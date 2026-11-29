@@ -28,7 +28,7 @@ text" and the PDF is rebuilt from its pictures first.
 
 Scores, per page:
   CER       edit distance over the true text's length, after NFC, ligatures expanded, line-end
-            hyphens joined and spaces collapsed
+            hyphens joined, spaces collapsed and direction marks dropped
   CER(f)    the same with accents and typographic signs folded to ASCII: what's misread beyond
             accents and signs such as curly quotes (signs with no ASCII form still count)
   words     the share of the true words found, in any order, ignoring case; (f) folded
@@ -38,9 +38,12 @@ Scores, per page:
   s/page    the OCR command's time over its pages, start-up included
 Chinese and Japanese, written without spaces, are scored by character (#228): spaces are left out
 of both texts, "words" are the characters found, and (f) also folds full-width letters, digits and
-signs to their usual forms (NFKC). Korean, Greek and Cyrillic are scored by words, as Latin is.
-Languages read with a language file (Korean, Cyrillic, Greek) need it added, or --language-folder
-naming a folder that holds it (crates/limarepdf-core/tools/fetch-ocr-languages.sh fetches them).
+signs to their usual forms (NFKC). Korean, Greek, Cyrillic and Arabic are scored by words, as Latin
+is, a word's marks (Arabic vowel signs, harakat) part of it, and folded away in (f). Right-to-left
+text is scored in reading order, as pdftotext gives it, without the direction marks it puts around
+each run (U+202A..U+202E), which no one sees. Languages read with a language file (Korean, Cyrillic,
+Greek, Arabic) need it added, or --language-folder naming a folder that holds it
+(crates/limarepdf-core/tools/fetch-ocr-languages.sh fetches them).
 With --tesseract, Tesseract reads the same pages rendered as the OCR renders them, in the case's
 language, its models from --tessdata DIR if given. A page whose pictures are marked at a lower
 resolution than they have (phone scans often say 72 dpi) is rendered larger than its pixels, which
@@ -75,8 +78,15 @@ FOLD = str.maketrans(
     | dict.fromkeys("“”„‟″«»", '"')
     | dict.fromkeys("‐‑‒–—―−", "-")
 )
-OCR_LANGS = ("latin", "chinese", "japanese", "korean", "cyrillic", "greek")  # `ocr --lang`
+OCR_LANGS = ("latin", "chinese", "japanese", "korean", "cyrillic", "greek", "arabic")  # `ocr --lang`
 UNSPACED = ("chinese", "japanese")  # written without spaces: scored by character
+# A word: letters and digits with the marks on them, which `\w` alone doesn't take (a word with
+# a vowel sign inside, as حوَّل, would be two).
+MARKS = "".join(chr(c) for c in range(0x300, 0x10000) if unicodedata.category(chr(c)).startswith("M"))
+WORD = re.compile(f"\\w[\\w{MARKS}]*")
+# The marks that set the direction of text without showing (bidi controls): pdftotext puts them
+# around each run of right-to-left text and of numbers in it.
+DIRECTION_MARKS = dict.fromkeys([0x61C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)])
 
 
 @dataclasses.dataclass
@@ -117,8 +127,9 @@ def levenshtein(a, b):
 
 
 def normalise(text):
-    """`text` in NFC, ligatures expanded, line-end hyphens joined, spaces collapsed."""
-    text = unicodedata.normalize("NFC", text).translate(LIGATURES)
+    """`text` in NFC, ligatures expanded, line-end hyphens joined, spaces collapsed, direction
+    marks dropped."""
+    text = unicodedata.normalize("NFC", text).translate(LIGATURES).translate(DIRECTION_MARKS)
     text = re.sub(r"(\w)-[ \t]*\n\s*(?=\w)", r"\1", text)
     return " ".join(text.split())
 
@@ -150,7 +161,7 @@ def compared(truth, read, unspaced):
 
 def words(text, by_char=False):
     """`text`'s words, ignoring case; `by_char`, its letters and digits each."""
-    return collections.Counter(re.findall(r"\w" if by_char else r"\w+", text.casefold()))
+    return collections.Counter(re.findall(r"\w", text.casefold()) if by_char else WORD.findall(text.casefold()))
 
 
 def words_found(truth, read, by_char=False):
@@ -381,6 +392,9 @@ def self_test():
         ("日本語のテスト、Ａ１が", "日本語のテスト、A1が", "日本語のテスト、A1が", "日本語のテスト、A1が"),
     )
     check("Greek accents folded", compared("Τρίτη", "Τριτη", False)[2:], ("Τριτη", "Τριτη"))
+    check("a word with harakat inside", words("حوَّل نائباً، 25"), collections.Counter(["حوَّل", "نائباً", "25"]))
+    check("harakat folded", compared("حوَّل", "حول", False)[2:], ("حول", "حول"))
+    check("direction marks dropped", normalise("‫الفصل ‪1‬‬"), "الفصل 1")
     check("characters found", words_found("中文字。", "中文", True), 2 / 3)
     check("characters as junk", junk("中文", "中文字字", True), 1.0)
     check("render dpi, letter", render_dpi(612, 792), 300)
@@ -393,8 +407,9 @@ def self_test():
     check("default pages", cases[0].pages, [1, 2])
     check("default lang", cases[0].lang, "eng")
     check("default ocr_lang", cases[0].ocr_lang, "latin")
-    korean = toml + 'ocr_lang = "korean"\n'
-    check("ocr_lang", parse_cases(tomllib.loads(korean), pathlib.Path("/m"))[0].ocr_lang, "korean")
+    for ocr_lang in ("korean", "arabic"):
+        given = toml + f'ocr_lang = "{ocr_lang}"\n'
+        check("ocr_lang", parse_cases(tomllib.loads(given), pathlib.Path("/m"))[0].ocr_lang, ocr_lang)
     check("lang", parse_cases(tomllib.loads(toml + 'lang = "fra+eng"\n'), pathlib.Path("/m"))[0].lang, "fra+eng")
     check("relative paths", (cases[0].input, cases[0].truth[1]), (pathlib.Path("/m/x.pdf"), pathlib.Path("/m/2.txt")))
     for bad, why in (
