@@ -1838,8 +1838,8 @@ fn language_files_read_korean() {
 }
 
 /// Arabic is read with its language file right to left, each line in reading order, into
-/// the text layer: it reads back and each word is found as read. The model leaves out
-/// numbers in Western digits, read as part of a line.
+/// the text layer: it reads back and each word is found as read. Its numbers in Western
+/// digits too, which the model leaves out of a line read whole: they are read alone.
 #[test]
 #[ignore]
 fn language_files_read_arabic() {
@@ -1849,13 +1849,14 @@ fn language_files_read_arabic() {
     let lines = ocr.read(img.as_raw(), img.width(), img.height()).unwrap();
     let read: Vec<String> = lines.iter().map(|l| l.text()).collect();
     assert_eq!(read.len(), want.len(), "{read:#?}");
-    let words = |s: &str| -> String {
+    let numbers = |s: &str| -> Vec<String> {
         let number = |w: &&str| w.chars().all(|c| c.is_ascii_digit());
-        let words: Vec<&str> = s.split_whitespace().filter(|w| !number(w)).collect();
-        words.join(" ")
+        let words = s.split_whitespace();
+        words.filter(number).map(String::from).collect()
     };
     for (w, r) in want.iter().zip(&read) {
-        assert!(cer(&words(w), &words(r)) <= 0.05, "{r} for {w}");
+        assert!(cer(w, r) <= 0.05, "{r} for {w}");
+        assert_eq!(numbers(r), numbers(w), "{r}");
     }
     let mut p = scanned(img);
     let r = p.ocr_pages(&[0], &ocr).unwrap();

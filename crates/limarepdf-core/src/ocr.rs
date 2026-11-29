@@ -179,6 +179,21 @@ fn widened(language: OcrLanguage) -> f32 {
     }
 }
 
+/// Whether the words found in a line of `language` that no letter was read in are read again
+/// alone ([`Ocr::reread`]): read as part of an Arabic line, the model leaves out numbers in
+/// Western digits, or some of their digits, which it reads in a picture of their own.
+fn rereads(language: OcrLanguage) -> bool {
+    match language {
+        OcrLanguage::Arabic => true,
+        OcrLanguage::Latin
+        | OcrLanguage::Cyrillic
+        | OcrLanguage::Greek
+        | OcrLanguage::Chinese
+        | OcrLanguage::Japanese
+        | OcrLanguage::Korean => false,
+    }
+}
+
 /// Whether the text layer can write `c`: a font has it, as text no one sees is written
 /// ([`crate::layout::Setter::invisible`]).
 fn layer_writes(c: char) -> bool {
@@ -354,7 +369,7 @@ impl Ocr {
             .ok_or_else(|| anyhow!("image data does not match its size"))?;
         let found = self.find_lines(&img, 0.0)?;
         let read = self.read_pictures(&found.pictures())?;
-        Ok(found.lines(&img, read))
+        self.lines(&img, &found, read)
     }
 
     /// The lines of `img` read upright: turned a quarter if they run down it, straightened,
@@ -415,7 +430,7 @@ impl Ocr {
         let read = read.into_iter().map(|r| r.expect("each line read"));
         let from_page = mx::inv(to_page).expect("a rotation or a shear");
         Ok(Upright {
-            lines: found.lines(&img, read.collect()),
+            lines: self.lines(&img, &found, read.collect())?,
             turns,
             slope,
             to_page,
@@ -501,7 +516,56 @@ impl Ocr {
             lines,
             pictures,
             slope,
+            least,
         })
+    }
+
+    /// The lines `found` in `img`, with what was `read` in each picture, their words' boxes
+    /// level along them: in pixels of `img` sheared so its lines run level, y less the slope
+    /// times x. Their words are in the order they are read ([`in_reading_order`]). In a
+    /// language that [`rereads`], the words found that no letter was read in are read again.
+    fn lines(&self, img: &GrayImage, found: &Found, mut read: Vec<Read>) -> Result<Vec<OcrLine>> {
+        if rereads(self.language) {
+            self.reread(img, found, &mut read)?;
+        }
+        Ok((found.pictures.iter().zip(&read).zip(&found.lines))
+            .map(|((pic, (chars, _)), words)| {
+                let b = level_box(words, found.slope);
+                OcrLine {
+                    words: in_reading_order(line_words(img, b, pic, chars, &gaps(words))),
+                }
+            })
+            .filter(|l| text(l.words.iter().flat_map(|w| w.text.chars())))
+            .collect())
+    }
+
+    /// Reads alone, each at its line's height, the words found in the lines `found` that no
+    /// letter was `read` in ([`without_letters`]), and puts what it reads in each in place of
+    /// what was read there, if a letter or digit. Each is read by itself: padded to the width
+    /// of a wider picture read with it, a number was read as nothing, or as letters.
+    fn reread(&self, img: &GrayImage, found: &Found, read: &mut [Read]) -> Result<()> {
+        let wide = widened(self.language);
+        let lines = found.lines.iter().zip(&found.pictures).zip(read);
+        for ((words, pic), (chars, _)) in lines {
+            let b = level_box(words, found.slope);
+            let least = found.least.max(b[3] - b[1]);
+            for w in without_letters(words, found.slope, pic, chars) {
+                let alone = LinePicture::new(img, w, found.slope, least, wide);
+                let (more, _) = self.read_pictures(&[&alone.image])?.remove(0);
+                // Not what it reads beside the word, in its margin.
+                let inside = |c: &&(char, usize, usize)| (w[0]..w[2]).contains(&alone.middle(c));
+                let more: Vec<_> = more.iter().filter(inside).collect();
+                if !more.iter().any(|c| c.0.is_alphanumeric()) {
+                    continue;
+                }
+                // At the steps of the line's picture where they are on the page.
+                chars.retain(|c| !(w[0]..w[2]).contains(&pic.middle(c)));
+                let step = |t| pic.step(alone.at(t));
+                chars.extend(more.iter().map(|&&(c, t0, t1)| (c, step(t0), step(t1))));
+                chars.sort_by_key(|c| c.1);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -516,32 +580,50 @@ struct Found {
     pictures: Vec<LinePicture>,
     /// How much the lines slope in the picture, down per across.
     slope: f32,
+    /// How tall a line's picture is at least, without its margin.
+    least: f32,
 }
 
 impl Found {
     fn pictures(&self) -> Vec<&GrayImage> {
         self.pictures.iter().map(|p| &p.image).collect()
     }
+}
 
-    /// The lines of `img`, with what was `read` in each picture, their words' boxes level
-    /// along them: in pixels of `img` sheared so its lines run level, y less the slope times x.
-    /// Their words are in the order they are read ([`in_reading_order`]).
-    fn lines(self, img: &GrayImage, read: Vec<Read>) -> Vec<OcrLine> {
-        (self.pictures.iter().zip(&read).zip(&self.lines))
-            .map(|((pic, (chars, _)), found)| {
-                let shown = line_words(img, level_box(found, self.slope), pic, chars, &gaps(found));
-                OcrLine {
-                    words: in_reading_order(shown),
-                }
-            })
-            // Lines with fewer than two letters or digits are almost always marks that
-            // are not text (logos, texture, stray specks).
-            .filter(|l| {
-                let alnum = l.words.iter().flat_map(|w| w.text.chars());
-                alnum.filter(|c| c.is_alphanumeric()).count() >= 2
-            })
-            .collect()
+/// Whether `chars` read in a line are text: lines with fewer than two letters or digits are
+/// almost always marks that are not (logos, texture, stray specks).
+fn text(chars: impl Iterator<Item = char>) -> bool {
+    chars.filter(|c| c.is_alphanumeric()).count() >= 2
+}
+
+/// The least part of its line's height a word found that no letter was read in is read
+/// alone at ([`without_letters`]): less tall, it is a dot or a speck.
+const REREAD_LEAST: f32 = 0.4;
+
+/// The words found in a line of text, `found`, sloping by `slope`, that no letter read in
+/// its picture `pic`, `chars`, is in: nothing, or digits and signs. Read as part of an Arabic
+/// line, the model leaves out numbers in Western digits, or some of their digits. Only those
+/// at least [`REREAD_LEAST`] of the line's height.
+fn without_letters(
+    found: &[[f32; 4]],
+    slope: f32,
+    pic: &LinePicture,
+    chars: &[(char, usize, usize)],
+) -> Vec<[f32; 4]> {
+    if !text(chars.iter().map(|c| c.0)) {
+        return Vec::new();
     }
+    let b = level_box(found, slope);
+    let letters: Vec<f32> = (chars.iter())
+        .filter(|c| c.0.is_alphabetic())
+        .map(|c| pic.middle(c))
+        .collect();
+    let tall = |w: &[f32; 4]| w[3] - w[1] - slope.abs() * (w[2] - w[0]);
+    (found.iter())
+        .filter(|w| tall(w) >= REREAD_LEAST * (b[3] - b[1]))
+        .filter(|w| !letters.iter().any(|x| (w[0]..w[2]).contains(x)))
+        .copied()
+        .collect()
 }
 
 /// A line's `words`, read left to right as they show, in the order they are read: a line
@@ -772,6 +854,17 @@ impl LinePicture {
     /// The page's x at the middle of step `t` of the model's output.
     fn at(&self, t: usize) -> f32 {
         self.x0 + (t as f32 + 0.5) * STEP as f32 * self.scale
+    }
+
+    /// The step of the model's output whose middle is nearest the page's `x`.
+    fn step(&self, x: f32) -> usize {
+        let t = (x - self.x0) / (STEP as f32 * self.scale) - 0.5;
+        t.round().max(0.0) as usize
+    }
+
+    /// The page's x at the middle of the steps a character read, `c`, is in.
+    fn middle(&self, c: &(char, usize, usize)) -> f32 {
+        (self.at(c.1) + self.at(c.2)) / 2.0
     }
 }
 
@@ -2264,6 +2357,46 @@ mod tests {
         let end = |p: &LinePicture| p.at(p.image.width() as usize / STEP as usize);
         let (a, l) = (end(&arabic), end(&latin));
         assert!((a - l).abs() < STEP as f32, "{a} for {l}");
+    }
+
+    /// Words found that no letter was read in, nothing or digits, are told apart, to be read
+    /// alone, but for dots and specks: read as part of an Arabic line, the model left out
+    /// numbers, or some of their digits.
+    #[test]
+    fn words_no_letter_was_read_in_are_found() {
+        let pic = LinePicture {
+            image: GrayImage::new(1, 1),
+            crop: GrayImage::new(1, 1),
+            rows: 0..1,
+            x0: 0.0,
+            scale: 1.0,
+        };
+        // Steps 8 pixels wide: their middles at 4, 12, 20 and so on.
+        let found = [
+            [10.0, 10.0, 50.0, 40.0],
+            [60.0, 12.0, 90.0, 38.0],
+            [100.0, 10.0, 140.0, 40.0],
+            [92.0, 10.0, 98.0, 16.0],
+            [150.0, 10.0, 180.0, 40.0],
+        ];
+        let chars = [
+            ('a', 2, 2),
+            ('b', 4, 5),
+            (' ', 6, 8),
+            (' ', 11, 11),
+            ('c', 13, 13),
+            ('d', 15, 16),
+            (' ', 17, 17),
+            ('4', 19, 19),
+            ('2', 21, 21),
+        ];
+        let words = [[60.0, 12.0, 90.0, 38.0], [150.0, 10.0, 180.0, 40.0]];
+        assert_eq!(without_letters(&found, 0.0, &pic, &chars), words);
+        // Nothing read, the line is no text.
+        assert!(without_letters(&found, 0.0, &pic, &[(' ', 3, 3)]).is_empty());
+        // Steps back from where they are on the page.
+        let steps = (pic.step(100.0), pic.step(108.0), pic.step(2.0));
+        assert_eq!(steps, (12, 13, 0));
     }
 
     /// Words keep the gap between them when the model reads the space late, in the next
