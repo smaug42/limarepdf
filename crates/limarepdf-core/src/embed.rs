@@ -27,6 +27,10 @@
 //! variable font is set at the chosen weight as it is cut down, which gives a TrueType font
 //! whatever its outlines.
 
+// Text written right to left is set for display only when it is OCR's, invisible: shown,
+// its lines would be reordered and its letters joined, which LimarePDF doesn't do yet (the
+// Unicode text design, section 6), so Liberation's Hebrew isn't offered.
+use crate::bidi::right_to_left;
 use crate::{Family, FontChoice, Pdf, Result};
 use anyhow::{anyhow, bail};
 use harfrust::{
@@ -1115,20 +1119,6 @@ impl Pdf {
             None => self.doc.add_object(obj),
         }
     }
-}
-
-/// Whether `c` is of a script written right to left (Hebrew, Arabic, Syriac, Thaana, N'Ko
-/// and the rest): such lines must be reordered for display, which LimarePDF doesn't do yet
-/// (the Unicode text design, section 6), so Liberation's Hebrew isn't offered.
-fn right_to_left(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0590}'..='\u{08FF}'
-            | '\u{FB1D}'..='\u{FDFF}'
-            | '\u{FE70}'..='\u{FEFF}'
-            | '\u{10800}'..='\u{10FFF}'
-            | '\u{1E800}'..='\u{1EFFF}'
-    )
 }
 
 /// Whether `c` is of a script whose letters change shape or combine around each other

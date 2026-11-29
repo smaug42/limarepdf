@@ -1301,7 +1301,10 @@ pub(crate) fn ordered_words(lines: &[&TextData], to_vis: M) -> Vec<(PageWord, us
             out.push(Some((word, li, start)));
         }
     }
-    crate::reading::reading_order(&boxes)
+    let classes: Vec<_> = (out.iter().flatten())
+        .map(|(w, _, _)| crate::bidi::word_class(&w.text))
+        .collect();
+    crate::reading::reading_order(&boxes, &classes)
         .into_iter()
         .filter_map(|(i, row)| {
             let mut w = out[i].take()?;
