@@ -82,15 +82,32 @@ copied. The page looks the same.
   in a group (a form XObject), of its own or with the rest of a page, as an app arranging pages, such as one
   printing two to a sheet, puts a whole page in one. A line counts when all of it is invisible. Invisible text that
   cuts out a shape for what is drawn after it (clipping) is the page's own.
-- **Languages:** those written in Latin letters, accents included: English, French, Spanish, German, Polish,
-  Czech, Hungarian and others, with signs such as €, £, °, © and ¿. A few come out as something like them: curly
-  quotes as straight ones, … as three dots, and ť and ď, which fonts often draw with a mark like an apostrophe, as t
-  and d'. Text in other scripts, such as Greek, Cyrillic or Chinese, isn't read.
-- **How:** LimarePDF's own image processing finds the words, and PaddleOCR's PP-OCRv6 small recognition model,
-  built into LimarePDF, reads them. A local (Sauvola) threshold decides black and white, so shadows and uneven
-  lighting in phone photos are handled.
-- **Text layer:** Helvetica for Western European text; a page with other letters (Polish, Czech or Hungarian ones,
-  for example) gets Liberation Sans, embedded.
+- **Languages:** one at a time, chosen in the tool's **Language** list (on the command line, `--lang`).
+  LimarePDF remembers it, and reading an area uses it too.
+  - **Latin letters**, the default: English, French, Spanish, German, Polish, Czech, Hungarian and others written
+    in them, accents included, with signs such as €, £, °, © and ¿. A few come out as something like them: curly
+    quotes as straight ones, … as three dots, and ť and ď, which fonts often draw with a mark like an apostrophe, as
+    t and d'. Vietnamese isn't read: most of its letters with two marks aren't among the model's.
+  - **Chinese** (simplified and traditional) and **Japanese**, written without spaces, as they are. Old forms of
+    some traditional characters come out as the forms used today: 爲 as 為, 靑 as 青, 吿 as 告.
+  - **Korean**, written with spaces between words; **Cyrillic**: Russian, Ukrainian, Belarusian, Bulgarian,
+    Serbian, Macedonian and others written in it; **Greek**, modern (monotonic). Each is read with a language file
+    you download and add once ([Adding a language file](#adding-a-language-file)). Greek's file has no long dashes
+    (– and —).
+
+  Each also reads Latin letters and digits among its own, as in names, codes and amounts, and Chinese and Japanese
+  read numbers in circles, ① to ⑳, as lists and laws number their items. Korean reads many of them as plain
+  numbers: ① as 1. A page in two scripts, such as Greek with Cyrillic, is read in the one chosen: the other comes
+  out wrong. Not read: other scripts, such as Arabic, Hebrew, Thai or Devanagari, Chinese and Japanese written in
+  columns (vertical text), and Greek with the accents of polytonic (older) writing.
+- **How:** LimarePDF's own image processing finds the words, and PaddleOCR's recognition models read them: PP-OCRv6
+  small, built into LimarePDF, for Latin letters, Chinese and Japanese, and its PP-OCRv5 models in the language
+  files. A local (Sauvola) threshold decides black and white, so shadows and uneven lighting in phone photos are
+  handled.
+- **Text layer:** Helvetica for Western European text; a page with other letters (Polish, Czech, Hungarian, Greek
+  or Cyrillic ones, for example) gets Liberation Sans, embedded. Chinese, Japanese and Korean are written in a font
+  installed on your computer that has their characters, such as Noto Sans CJK or Microsoft YaHei, embedded: when
+  none has them, LimarePDF says so before reading a page.
 - **Turned pages:** a page scanned on its side or upside down is turned upright, as **Pages > Rotate** turns it,
   and read. The report says which pages were turned; the turn and the text are one undo step. A page with only a
   few words is left as it is: they don't show which way up it is.
@@ -100,9 +117,33 @@ copied. The page looks the same.
   an area.
 - **Reading order:** a table with wide gaps, or a form whose fields are far apart, can come out column by column, so
   copied text may not keep its rows together. Each word is still where it shows, so searching and selecting work.
+  A page in two columns is read column by column, unless the gutter between them is only a few spaces wide
+  ([#339](https://github.com/smaug42/limarepdf/issues/339)); apps that read text with Poppler, such as Evince,
+  Okular and `pdftotext`, can take its lines out of order
+  ([#338](https://github.com/smaug42/limarepdf/issues/338)).
 
 Where: **Pages > Recognise text**, which opens the Recognise text (OCR) tool in the inspector, for the selected
 pages or all. It runs in the background and can be undone. On the command line: `limarepdf-cli ocr`.
+
+### Adding a language file
+
+Korean, Cyrillic and Greek are each read with a language file, PaddleOCR's recognition model for them (8 to 13 MB),
+which you download yourself: LimarePDF never connects to the internet.
+
+1. In the Recognise text (OCR) tool, choose the language in the **Language** list. Until its file is added, a note
+   gives the file's size, and **Recognise** and **Recognise an area** are greyed.
+2. Choose **Download**: your browser downloads the file from Hugging Face, as `inference.onnx`.
+3. Choose **Add language file…** and pick the file downloaded. LimarePDF checks it is the file published for one of
+   the languages, by its size and SHA-256, and keeps a copy: the download can then be deleted.
+
+The copy is kept in the `ocr-languages` folder of LimarePDF's settings folder (`~/.config/limarepdf/` on Linux,
+`~/Library/Application Support/limarepdf/` on macOS, `%APPDATA%\limarepdf\` on Windows), and checked again each time
+it is read: a file changed since it was added isn't read, and the message says to add it again. **Remove language
+file**, shown once a file is added, deletes the copy.
+
+On the command line, `limarepdf-cli ocr-language list` shows each language with where to download its file,
+`limarepdf-cli ocr-language add inference.onnx` adds one, and `limarepdf-cli ocr-language remove korean` removes
+one. The app and the command line share the folder.
 
 ### Tilted pages
 
@@ -328,6 +369,57 @@ The old book pages and the faxes, turned on their side either way or upside down
 they were upright: the book pages within 0.6 points of their character errors, the faxes within 2.3 points of their
 words found.
 
+**Other languages, a test page:** a page of a story, a constitution or a law in each language, set in a Noto font at
+12 pt, rendered at 300 and 150 dpi, tilted 2.5°, and made to look like a photocopy (tilted a little, blurred, with
+grain and specks).
+
+| Language | 300 dpi | 150 dpi | Tilted 2.5° | Photocopy | Tesseract, 300 dpi |
+| --- | --- | --- | --- | --- | --- |
+| Russian | 0.4% | 0.6% | 0.4% | 0.4% | 0.6% |
+| Ukrainian | 0.3% | 0.6% | 0.5% | 0.2% | 1.4% |
+| Greek | 1.4% | 1.1% | 1.3% | 1.6% | 1.4% |
+| Chinese, simplified | 0.2% | 0.2% | 0.0% | 0.2% | 3.9% |
+| Chinese, traditional | 1.2% | 1.2% | 1.2% | 1.0% | 9.0% |
+| Japanese | 0.7% | 0.7% | 0.7% | 0.7% | 1.3% |
+| Korean | 1.4% | 1.2% | 1.0% | 2.6% | 64% |
+
+96–100% of the words were found, Korean's 92–97%. Optimising first changed them by 0.8 points at most, either way.
+Traditional Chinese's errors include old forms read as today's (爲 as 為). Tesseract's Korean model wrote a space
+between every syllable and read some as Chinese characters, so its figure says little.
+
+**Other languages, real scans:** pages from Wikisource and other public archives, against their proofread or
+published text. Text was read back by Poppler, as above.
+
+| Pages | Character errors | Tesseract |
+| --- | --- | --- |
+| Russian: eight pages of four books of 1922–1927 | 0.7–11.0% | 1.3–19.6% |
+| Ukrainian: seven pages of three books of 1923–1929 and a 1930 magazine | 0.8–17.6% | 1.1–12.5% |
+| Serbian: two pages of two old books | 2.4–3.9% | 3.8–4.1% |
+| Greek: four pages of the Government Gazette, 1987–1999, in two columns | see below | 4.6–35.0% |
+| Greek, polytonic: two pages of books of 1881 and 1924 | 14.1–16.2% | 6.4–7.8% |
+| Chinese, simplified: five government documents of 1977–2019 | 0.7–3.1% | 6.1–22.2% |
+| Chinese, traditional: a page of a 1990 law and of a 1992 court judgement | 2.9–16.2% | 31.3–99.1% |
+| Japanese: five city notices of 2008–2024 | 14.4–33.3% | 18.4–81.6% |
+| Korean: five pages of a 1990s leaflet, a 2001 booklet and a 2024 decree | 3.6–27.4% | 63.3–100.2% |
+
+- **The Japanese notices'** published text gives their digits full-width (１２３), where they were read as
+  ordinary ones (123), which counts here as an error: with that set aside, 3.9–19.5%, Tesseract 4.4–75.3%.
+- **Polytonic Greek** isn't supported: its letters are read, but not its accents. With accents set aside, 5.3–6.1%,
+  Tesseract 5.4–6.1%; only 25–35% of the words were found with their accents.
+- **The Greek Gazette's two columns:** read back by LimarePDF, three of the pages had 2–4% character errors. Apps
+  that read text with Poppler took some of the two columns' lines out of order: 1.1–43.9%
+  ([#338](https://github.com/smaug42/limarepdf/issues/338)). On the fourth page, from 1987, the gutter between the
+  columns is only a few spaces wide, and lines were run across it: 70% or more in either reader
+  ([#339](https://github.com/smaug42/limarepdf/issues/339)).
+- **The worst pages:** a 1929 Ukrainian textbook (14.4–17.6%), whose italic block has lines touching and was read as
+  one ([#340](https://github.com/smaug42/limarepdf/issues/340)), and whose letter-spaced words were read letter by
+  letter; a poorly printed 2001 Korean booklet (18.9–27.4%), many of its words read with spaces between their
+  syllables; the Taipei judgement (16.2%), whose margin line numbers aren't in its published text.
+- **The 2024 Korean decree** is a small picture, 606 × 710 pixels. Optimising made it black and white, which wore
+  away the letters' thin strokes: 49.6% optimised, against 16.8% as it was.
+
+Pages in these languages took 2.5–4.7 seconds each, start-up and loading the language file included.
+
 On pages made with ImageMagick, an earlier measure found 0.4–1.7% character errors on clean 300 dpi text, 4–14% on
 blurred and noisy pages and 0–1.2% under strong shadows. Real scans read worse than those made-up pages.
 
@@ -340,15 +432,18 @@ first, and a sharp page under grey fine print up to 20 seconds, the fine print r
 
 Importing, optimising and OCR have automated tests. OCR was measured with `tools/ocr-accuracy.py` on the test
 sheet, also tilted and turned, rendered, scanned on a flatbed and printed over made-up patterned backgrounds, public
-scans with known text (old French, Spanish and German books and faxes, also turned, and engraved certificates), and
-real office, flatbed and phone scans, as above. The app's inspector tools for these weren't clicked through. The
-full record is in [Testing](developer/testing.md#scanning-and-ocr).
+scans with known text (old French, Spanish and German books and faxes, also turned, and engraved certificates), real
+office, flatbed and phone scans, and, for the other languages, a test page in each and public scans with known text
+(Russian, Ukrainian, Serbian, Greek, Chinese, Japanese and Korean), as above. The app's inspector tools for these
+weren't clicked through. The full record is in [Testing](developer/testing.md#scanning-and-ocr).
 
 ## Licence of the OCR model
 
 The recognition model (`crates/limarepdf-core/models/text-recognition.onnx`, with its list of characters) is
 PaddleOCR's PP-OCRv6 small by PaddlePaddle, licensed [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) and
-included unmodified. See `crates/limarepdf-core/models/README.md`, shipped as `OCR-MODEL.md` in release archives.
+included unmodified. The language files for Korean, Cyrillic and Greek are PaddleOCR's PP-OCRv5 mobile recognition
+models for them, also Apache 2.0: LimarePDF includes their lists of characters, unmodified, but not the models,
+which you download. See `crates/limarepdf-core/models/README.md`, shipped as `OCR-MODEL.md` in release archives.
 With its inference code, OCR adds about 25 MB to each binary.
 
 ---

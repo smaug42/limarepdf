@@ -31,7 +31,7 @@ use eframe::egui::{self, Ui};
 use limarepdf_core::render::{ImageFormat, MAX_DPI, MIN_DPI};
 use limarepdf_core::{
     parse_page_range, Bates, Cipher, Encryption, HeaderFooter, Info, LabelRange, LabelStyle,
-    OpenLayout, OpenPanel, Restrictions, ScanMode, ScanOptions, ViewPrefs, Watermark,
+    OcrLanguage, OpenLayout, OpenPanel, Restrictions, ScanMode, ScanOptions, ViewPrefs, Watermark,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -94,6 +94,12 @@ pub enum Apply {
     Ocr,
     /// Remove the recognised text from the OCR form's pages.
     RemoveOcr,
+    /// OCR reads this language from now on, in every document (#228).
+    OcrLanguage(OcrLanguage),
+    /// Add a language file for OCR, chosen in the system's chooser.
+    AddOcrLanguage,
+    /// Remove the language file of the language OCR reads.
+    RemoveOcrLanguage,
     Scans,
     Export,
     Split,
@@ -121,7 +127,11 @@ impl Apply {
                 kind: Stamp::Watermark,
                 ..
             } => "Watermark",
-            Apply::Ocr | Apply::RemoveOcr => "Recognise text (OCR)",
+            Apply::Ocr
+            | Apply::RemoveOcr
+            | Apply::OcrLanguage(_)
+            | Apply::AddOcrLanguage
+            | Apply::RemoveOcrLanguage => "Recognise text (OCR)",
             Apply::Scans => "Optimise scanned pages",
             Apply::Export => "Export pages as images",
             Apply::Split => "Split into files",
@@ -688,6 +698,9 @@ struct Parts {
     labelled: bool,
     here: Here,
     busy: bool,
+    /// See [`Ctx::ocr_language`].
+    ocr_language: OcrLanguage,
+    ocr_ready: bool,
 }
 
 /// Draw the task open for `t`, else its selected pages or the document. Returns the button
@@ -722,6 +735,8 @@ pub fn show(ui: &mut Ui, t: &mut Tab, c: &Ctx) -> Option<Apply> {
             pages: t.page_count(),
         },
         busy: c.busy,
+        ocr_language: c.ocr_language,
+        ocr_ready: c.ocr_ready,
     };
     let said = match (&t.forms.task, &pages) {
         (Some(_), _) => Vec::new(),
@@ -855,14 +870,14 @@ fn tool_ui(ui: &mut Ui, s: Section, f: &mut Forms, p: &Parts) -> Option<Apply> {
             stamp_change(ui, Stamp::HeaderFooter, press, p.hf_behind)
         }
         Section::Ocr => {
-            note(
-                ui,
-                "Scans and pages without text, in Latin-script languages.",
-            );
+            note(ui, "Scans and pages without text.");
+            let mut apply = ocr_language_ui(ui, p);
             range_row(ui, &mut f.ocr);
             ui.checkbox(&mut f.ocr_again, "Read recognised pages again");
             let run = egui::Button::new("Recognise");
-            let mut apply = ui.add_enabled(!p.busy, run).clicked().then_some(Apply::Ocr);
+            if ui.add_enabled(!p.busy && p.ocr_ready, run).clicked() {
+                apply = Some(Apply::Ocr);
+            }
             let remove = egui::Button::new("Remove recognised text");
             if ui.add_enabled(!p.busy, remove).clicked() {
                 apply = Some(Apply::RemoveOcr);
@@ -873,7 +888,8 @@ fn tool_ui(ui: &mut Ui, s: Section, f: &mut Forms, p: &Parts) -> Option<Apply> {
                 ui,
                 "Or drag boxes over text on any page, even one with text.",
             );
-            if ui.button("Recognise an area").clicked() {
+            let area = egui::Button::new("Recognise an area");
+            if ui.add_enabled(p.ocr_ready, area).clicked() {
                 apply = Some(Apply::Act(Act::Tool(Tool::OcrArea)));
             }
             apply
@@ -1607,6 +1623,51 @@ fn header_footer_ui(ui: &mut Ui, scope: egui::Id, s: &mut Hf, linked: bool) -> P
     p.left |= range_row(ui, &mut s.range).lost_focus();
     stamp_button(ui, linked, true, "headers and footers", &mut p);
     p
+}
+
+/// The language OCR reads, in every document and with the area tool too (#228). One read
+/// with a language file says where to download it and adds it, until it is added; then
+/// it can be removed.
+fn ocr_language_ui(ui: &mut Ui, p: &Parts) -> Option<Apply> {
+    let mut chosen = p.ocr_language;
+    grid(ui, "ocr", |ui| {
+        row(ui, "Language", |ui| {
+            egui::ComboBox::from_id_salt("ocr-language")
+                .selected_text(chosen.name())
+                .show_ui(ui, |ui| {
+                    for l in OcrLanguage::ALL {
+                        ui.selectable_value(&mut chosen, l, l.name());
+                    }
+                })
+                .response
+        });
+    });
+    if chosen != p.ocr_language {
+        return Some(Apply::OcrLanguage(chosen));
+    }
+    let file = chosen.file()?;
+    if p.ocr_ready {
+        let remove = egui::Button::new("Remove language file");
+        return (ui.add_enabled(!p.busy, remove).clicked()).then_some(Apply::RemoveOcrLanguage);
+    }
+    let mb = (file.size as f64 / 1e6).round();
+    let text = format!(
+        "{} is read with a language file ({mb} MB): download it, then add it. LimarePDF \
+         checks it is the file published.",
+        chosen.name()
+    );
+    note(ui, text);
+    let mut apply = None;
+    ui.horizontal(|ui| {
+        if ui.link("Download").on_hover_text(file.url).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(file.url));
+        }
+        let add = egui::Button::new("Add language file…");
+        if ui.add_enabled(!p.busy, add).clicked() {
+            apply = Some(Apply::AddOcrLanguage);
+        }
+    });
+    apply
 }
 
 fn scan_ui(ui: &mut Ui, pages: &mut String, o: &mut ScanOptions, busy: bool) -> bool {

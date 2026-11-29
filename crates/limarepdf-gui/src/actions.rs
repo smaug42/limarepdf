@@ -519,6 +519,10 @@ pub struct Ctx {
     pub fields_shown: bool,
     /// Spelling is checked as one types.
     pub spelling: bool,
+    /// The language OCR reads (#228), and whether it can: the model built in reads it, or
+    /// its language file has been added.
+    pub ocr_language: limarepdf_core::OcrLanguage,
+    pub ocr_ready: bool,
     pub theme: ThemePreference,
     pub page_look: PageLook,
     pub pictures_too: bool,

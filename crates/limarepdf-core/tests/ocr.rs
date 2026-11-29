@@ -7,10 +7,12 @@ use common::saved::{tools, Saved};
 use image::{DynamicImage, GrayImage, Luma};
 use limarepdf_core::print::{Orientation, PageSetup, Paper, PerSheet, Scale};
 use limarepdf_core::{
-    render, FontChoice, ImageImport, ObjectKind, Ocr, OcrResult, PageObject, Pdf, TextEdit,
+    add_font_files, render, FontChoice, ImageImport, LanguageFiles, ObjectKind, Ocr, OcrLanguage,
+    OcrResult, PageObject, Pdf, TextEdit,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Cursor;
+use std::sync::Once;
 
 const LINES: [&str; 6] = [
     "Invoice 2026-0417, issued on 12 October 2026.",
@@ -750,6 +752,40 @@ fn text_beside_a_bar_chart_is_read() {
     assert!(six_lines(&r), "{r:?}");
     let text = p.page_text(0);
     assert!(recall(&text) > 0.9, "recall {}: {text}", recall(&text));
+}
+
+/// Lines of dialogue, their dashes set apart by spaces, as Russian or French print them.
+const DIALOGUE: [&str; 3] = [
+    "— Where are you going? — she asked. — Home, before the rain.",
+    "— Wait for me, then. I have an umbrella.",
+    "He said nothing – and walked on alone.",
+];
+
+/// Dashes set apart by spaces are read in their place: too flat for words and too wide for
+/// specks, they were dropped, and the gap one left in a line split it in two, its end read
+/// after the next line.
+#[test]
+fn spaced_dashes_are_read_in_their_lines() {
+    let mut content = String::from("BT /F1 12 Tf 16 190 Td 18 TL\n");
+    for l in DIALOGUE {
+        // WinAnsiEncoding's em and en dashes.
+        let l = l.replace('—', "\\227").replace('–', "\\226");
+        content.push_str(&format!("({l}) '\n"));
+    }
+    content.push_str("ET");
+    let mut page = helvetica_page(432.0, 216.0, content);
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(read.len(), DIALOGUE.len(), "{text}");
+    let dash = |w: &&str| ["—", "–"].contains(w);
+    let dashes = |l: &str| l.split_whitespace().filter(dash).count();
+    for (want, got) in DIALOGUE.iter().zip(&read) {
+        assert_eq!(dashes(got), dashes(want), "{got}");
+        assert!(recall_of(&[want], got) >= 0.9, "{got}");
+    }
 }
 
 /// Words in `text` that LINES hasn't, ignoring end punctuation and words read in two
@@ -1605,4 +1641,232 @@ fn areas_off_the_page_read_nothing() {
     assert!(skipped(&r, "outside the page"), "{r:?}");
     assert!(p.ocr_areas(&[(1, [0.0, 0.0, 10.0, 10.0])], &ocr).is_err());
     assert_eq!(p.page_text(0).trim(), "");
+}
+
+/// A picture of lines in tests/data/ocr/ and its lines (its README.md): Chinese and Japanese
+/// drawn in Noto Sans CJK, as no font for them is on every machine.
+fn cjk_picture(name: &str) -> (GrayImage, Vec<String>) {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ocr/");
+    let img = image::open(format!("{dir}{name}.png")).unwrap().to_luma8();
+    let text = std::fs::read_to_string(format!("{dir}{name}.txt")).unwrap();
+    (img, text.lines().map(Into::into).collect())
+}
+
+/// The recogniser for `language`, read by the model built in: no language file is looked for.
+fn built_in(language: OcrLanguage) -> Ocr {
+    Ocr::for_language(language, &LanguageFiles::new(std::path::PathBuf::new())).unwrap()
+}
+
+/// The characters misread in `got`, as a share of `want`'s: the edit distance between them.
+fn cer(want: &str, got: &str) -> f32 {
+    let (want, got): (Vec<char>, Vec<char>) = (want.chars().collect(), got.chars().collect());
+    let mut row: Vec<usize> = (0..=got.len()).collect();
+    for (i, w) in want.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, g) in got.iter().enumerate() {
+            let next = (diagonal + usize::from(w != g))
+                .min(row[j] + 1)
+                .min(row[j + 1] + 1);
+            diagonal = std::mem::replace(&mut row[j + 1], next);
+        }
+    }
+    row[got.len()] as f32 / want.len().max(1) as f32
+}
+
+/// Chinese, simplified and traditional, and Japanese are read by the model built in, each
+/// line as one word: they are written without spaces. Numbers in circles, as ① to ⑩, are
+/// read as they are, not as plain numbers. Read as Latin letters, they aren't.
+#[test]
+fn reads_chinese_and_japanese() {
+    let pictures = [
+        ("chinese", OcrLanguage::Chinese),
+        ("chinese-traditional", OcrLanguage::Chinese),
+        ("japanese", OcrLanguage::Japanese),
+    ];
+    for (name, language) in pictures {
+        let (img, want) = cjk_picture(name);
+        let ocr = built_in(language);
+        assert_eq!(ocr.language(), language);
+        let lines = ocr.read(img.as_raw(), img.width(), img.height()).unwrap();
+        let read: Vec<String> = lines.iter().map(|l| l.text()).collect();
+        assert_eq!(read.len(), want.len(), "{name}: {read:#?}");
+        for (w, r) in want.iter().zip(&read) {
+            assert!(cer(w, r) <= 0.1, "{name}: {r} for {w}");
+            assert!(!r.contains(' '), "{name}: {r}");
+            let circled =
+                |s: &str| -> String { s.chars().filter(|c| ('①'..='⑳').contains(c)).collect() };
+            assert_eq!(circled(r), circled(w), "{name}: {r} for {w}");
+        }
+    }
+    let (img, _) = cjk_picture("chinese");
+    let latin = Ocr::bundled().unwrap();
+    let lines = latin.read(img.as_raw(), img.width(), img.height()).unwrap();
+    let read: String = lines.iter().map(|l| l.text()).collect();
+    assert!(read.chars().all(|c| (c as u32) < 0x3000), "{read}");
+}
+
+/// Limare Han Test, which has the characters of tests/data/ocr/han-words.txt, as an installed
+/// font: the font recognised Chinese is written in where nothing else is installed.
+fn han_font() {
+    static ADDED: Once = Once::new();
+    ADDED.call_once(|| {
+        let han = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/fonts/LimareHanTest.ttf"
+        );
+        add_font_files(&[std::path::Path::new(han)]);
+    });
+}
+
+/// Chinese read reaches the text layer, each run of characters between wide gaps a word: it
+/// reads back and is found as written, without spaces inside a word.
+#[test]
+fn chinese_reaches_the_text_layer() {
+    han_font();
+    let (img, want) = cjk_picture("han-words");
+    let mut p = scanned(img);
+    let r = p.ocr_pages(&[0], &built_in(OcrLanguage::Chinese)).unwrap();
+    let added = match r[..] {
+        [(0, OcrResult::Added { lines, words, .. })] => (lines, words),
+        _ => (0, 0),
+    };
+    assert_eq!(added, (2, 4), "{r:?}");
+    let text = p.page_text(0);
+    let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(read, want, "{text}");
+    for word in ["中国文字", "日本語", "中文"] {
+        assert_eq!(p.find_text_matches(0, word).unwrap().len(), 1, "{word}");
+    }
+    let again = Pdf::from_bytes(&p.to_bytes().unwrap(), None).unwrap();
+    assert_eq!(again.page_text(0), text);
+}
+
+/// Poppler reads recognised Chinese as LimarePDF does, each word whole. Not in the same
+/// order: it reads words this far apart as columns.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_chinese_text_layer_with_poppler() {
+    han_font();
+    let (img, want) = cjk_picture("han-words");
+    let mut p = scanned(img);
+    p.ocr_pages(&[0], &built_in(OcrLanguage::Chinese)).unwrap();
+    let poppler = tools::pdftotext(&p.to_bytes().unwrap());
+    let mut theirs: Vec<&str> = poppler.split_whitespace().collect();
+    let mut ours: Vec<&str> = want.iter().flat_map(|l| l.split(' ')).collect();
+    theirs.sort_unstable();
+    ours.sort_unstable();
+    assert_eq!(theirs, ours, "{poppler}");
+}
+
+/// The languages read with a language file.
+fn filed() -> impl Iterator<Item = OcrLanguage> {
+    OcrLanguage::ALL.into_iter().filter(|l| l.file().is_some())
+}
+
+/// The language files `tools/fetch-ocr-languages.sh` downloads, which aren't committed: the
+/// tests reading them are group G7, run with
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr::language_files`.
+fn fetched() -> LanguageFiles {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ocr-languages");
+    let files = LanguageFiles::new(dir);
+    for l in filed() {
+        let missing = format!("no {}.onnx in {dir}", l.key());
+        assert!(files.has(l), "{missing}: run tools/fetch-ocr-languages.sh");
+    }
+    files
+}
+
+/// The files published for Korean, Cyrillic and Greek are added, each known by what it holds
+/// (all are downloaded as inference.onnx), and its language is read with it.
+#[test]
+#[ignore]
+fn language_files_published_are_added() {
+    let fetched = fetched();
+    let dir = common::tool::Scratch::new("ocr-added");
+    let added = LanguageFiles::new(dir.join("added"));
+    let download = dir.join("inference.onnx");
+    for l in filed() {
+        assert!(!added.has(l));
+        std::fs::copy(fetched.dir().join(format!("{}.onnx", l.key())), &download).unwrap();
+        assert_eq!(added.add(&download).unwrap(), l);
+        assert_eq!(Ocr::for_language(l, &added).unwrap().language(), l);
+    }
+}
+
+/// Korean is read with its language file, its words a space apart as it is written, into the
+/// text layer: it reads back and each word is found as read. A line was read twice, the
+/// lower pieces of syllables such as 삼, one above the other, a line of their own.
+#[test]
+#[ignore]
+fn language_files_read_korean() {
+    han_font();
+    let (img, want) = cjk_picture("korean");
+    let ocr = Ocr::for_language(OcrLanguage::Korean, &fetched()).unwrap();
+    let lines = ocr.read(img.as_raw(), img.width(), img.height()).unwrap();
+    let read: Vec<String> = lines.iter().map(|l| l.text()).collect();
+    assert_eq!(read.len(), want.len(), "{read:#?}");
+    for (w, r) in want.iter().zip(&read) {
+        assert!(cer(w, r) <= 0.05, "{r} for {w}");
+    }
+    let mut p = scanned(img);
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let three = matches!(r[..], [(0, OcrResult::Added { lines: 3, .. })]);
+    assert!(three, "{r:?}");
+    let text = p.page_text(0);
+    let layer: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(layer, read, "{text}");
+    let all = read.join("\n");
+    for word in all.split_whitespace() {
+        let found = p.find_text_matches(0, word).unwrap().len();
+        assert_eq!(found, all.matches(word).count(), "{word}");
+    }
+}
+
+/// Cyrillic (Russian, Ukrainian, Serbian and Bulgarian) and modern Greek, printed in Liberation
+/// Sans and scanned at 300 dpi, are read with their language files into the text layer.
+#[test]
+#[ignore]
+fn language_files_read_cyrillic_and_greek() {
+    let files = fetched();
+    let pages: [(OcrLanguage, &[&str]); 2] = [
+        (
+            OcrLanguage::Cyrillic,
+            &[
+                "Заседание начнётся во вторник в десять утра.",
+                "Рахунок слід сплатити протягом тридцяти днів.",
+                "Їжак шукає їжу в ґрунті, а єнот спить.",
+                "Њихова кућа је близу ђачког дома.",
+                "Щастливи сме да ви видим отново.",
+            ],
+        ),
+        (
+            OcrLanguage::Greek,
+            &[
+                "Η συνεδρίαση αρχίζει την Τρίτη στις δέκα.",
+                "Παρακαλούμε πληρώστε το τιμολόγιο σε τριάντα ημέρες.",
+                "Ετοιμάσαμε καφέ και τσάι για όλους.",
+                "Τον Μάιο έφαγαν παϊδάκια στο χωριό.",
+            ],
+        ),
+    ];
+    for (language, want) in pages {
+        let mut page = Pdf::new();
+        page.insert_blank(0, 432.0, 216.0).unwrap();
+        for (i, l) in want.iter().enumerate() {
+            let at = (16.0, 30.0 + 24.0 * i as f32);
+            (page.add_text(0, at, l, FontChoice::default(), 12.0, [0.0; 3])).unwrap();
+        }
+        let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+        let ocr = Ocr::for_language(language, &files).unwrap();
+        let r = p.ocr_pages(&[0], &ocr).unwrap();
+        assert!(matches!(r[0].1, OcrResult::Added { .. }), "{r:?}");
+        let text = p.page_text(0);
+        let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(read.len(), want.len(), "{}: {text}", language.key());
+        for (w, r) in want.iter().zip(&read) {
+            assert!(cer(w, r) <= 0.05, "{r} for {w}");
+        }
+    }
 }

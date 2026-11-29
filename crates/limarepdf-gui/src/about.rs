@@ -251,7 +251,8 @@ fn credits(ui: &mut Ui) {
             row(
                 ui,
                 "Text recognition model:",
-                "PaddleOCR's PP-OCRv6 small by PaddlePaddle, Apache-2.0, included unmodified",
+                "PaddleOCR's PP-OCRv6 small by PaddlePaddle, and the character lists of its \
+                 Korean, Cyrillic and Greek models; Apache-2.0, included unmodified",
             );
             row(ui, "Fonts:", FONTS);
             row(ui, "Icons:", ICONS);

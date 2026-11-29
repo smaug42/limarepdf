@@ -5,7 +5,7 @@ use super::*;
 use limarepdf_core::render::{self, encode, ImageFormat, Renderer};
 use limarepdf_core::ImageImport;
 
-fn test_ctx() -> egui::Context {
+pub(super) fn test_ctx() -> egui::Context {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     theme::install(&ctx);
@@ -15,7 +15,7 @@ fn test_ctx() -> egui::Context {
 /// A 4 x 2 inch page scanned at 300 dpi: "The parcel left Ottawa on Friday." on baseline 40
 /// and "It weighs 12 kilograms." on baseline 70, from x 16. With `stamp`, a line of the
 /// page's own text below them, "LIM-000123" at 200,130.
-fn scan(stamp: bool) -> Pdf {
+pub(super) fn scan(stamp: bool) -> Pdf {
     let mut p = Pdf::new();
     p.insert_blank(0, 288.0, 144.0).unwrap();
     for (y, l) in [
@@ -51,7 +51,7 @@ fn scan_tab(ctx: &egui::Context, stamp: bool) -> App {
 
 /// Drag from page point `from` to `to` with the tool in use: [`drag_page`] on the 288-point
 /// page.
-fn drag_box(app: &mut App, ctx: &egui::Context, from: (f32, f32), to: (f32, f32)) {
+pub(super) fn drag_box(app: &mut App, ctx: &egui::Context, from: (f32, f32), to: (f32, f32)) {
     let tree = settled_at(app, ctx, 1400.0);
     let (page, _) = node(&tree, "Page 1").expect("the page");
     let (min, k) = (page.min, page.width() / 288.0);
@@ -69,7 +69,7 @@ fn drag_box(app: &mut App, ctx: &egui::Context, from: (f32, f32), to: (f32, f32)
 
 /// Takes in the task's result once it ends, for two minutes at most: recognising is slow in
 /// a test build.
-fn task_done(app: &mut App, ctx: &egui::Context) {
+pub(super) fn task_done(app: &mut App, ctx: &egui::Context) {
     for _ in 0..12000 {
         app.poll_loads(ctx);
         if !app.busy {

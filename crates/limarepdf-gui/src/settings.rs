@@ -346,6 +346,8 @@ pub struct Settings {
     pub print_binding: Binding,
     /// The picture quality Reduce file size last used (ENH-19), as Word remembers it.
     pub reduce_quality: limarepdf_core::PictureQuality,
+    /// The language chosen in the Recognise text tool, which the area tool reads too (#228).
+    pub ocr_language: limarepdf_core::OcrLanguage,
     pub accent: Accent,
     /// The folder Open and Save As start in, set in Settings (ENH-49), as Word's default
     /// file location; `None` for the one the system's chooser last used.
@@ -432,6 +434,7 @@ impl Settings {
             print_booklet: false,
             print_binding: Binding::Left,
             reduce_quality: limarepdf_core::PictureQuality::Print,
+            ocr_language: limarepdf_core::OcrLanguage::Latin,
             accent: Accent::Desktop,
             folder: None,
             window: WINDOW_DEFAULT,
@@ -573,6 +576,10 @@ impl Settings {
                         _ => Q::Print,
                     }
                 }
+                "ocr_language" => {
+                    use limarepdf_core::OcrLanguage;
+                    s.ocr_language = OcrLanguage::from_key(value).unwrap_or_default();
+                }
                 "print_binding" => {
                     s.print_binding = match value {
                         "right" => Binding::Right,
@@ -646,6 +653,12 @@ impl Settings {
     /// without a settings folder.
     pub fn dictionaries_folder(&self) -> Option<PathBuf> {
         Some(self.file.as_ref()?.parent()?.join("dictionaries"))
+    }
+
+    /// The folder of OCR's language files added (#228), beside the settings; `None` without a
+    /// settings folder.
+    pub fn ocr_languages_folder(&self) -> Option<PathBuf> {
+        Some(self.file.as_ref()?.parent()?.join("ocr-languages"))
     }
 
     /// The words added to the dictionary in earlier runs (`words.txt` beside the settings, a
@@ -808,6 +821,7 @@ impl Settings {
             }
         };
         text += &format!("reduce_quality = {quality}\n");
+        text += &format!("ocr_language = {}\n", self.ocr_language.key());
         if let Some(folder) = &self.folder {
             text += &format!("documents_folder = {}\n", folder.display());
         }
@@ -1222,7 +1236,21 @@ mod tests {
             assert_eq!(Settings::from_file(Some(f.clone())).reduce_quality, q);
         }
         std::fs::write(&f, "reduce_quality = tiny\n").unwrap();
-        assert_eq!(Settings::from_file(Some(f)).reduce_quality, Q::Print);
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.reduce_quality, Q::Print);
+        // The Recognise text tool's language (#228); anything else read is Latin letters.
+        use limarepdf_core::OcrLanguage;
+        assert_eq!(s.ocr_language, OcrLanguage::Latin);
+        for l in OcrLanguage::ALL {
+            s.ocr_language = l;
+            s.save();
+            assert_eq!(Settings::from_file(Some(f.clone())).ocr_language, l);
+        }
+        std::fs::write(&f, "ocr_language = hebrew\n").unwrap();
+        let s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.ocr_language, OcrLanguage::Latin);
+        let folder = s.ocr_languages_folder();
+        assert_eq!(folder, Some(f.with_file_name("ocr-languages")));
     }
 
     /// ENH-49: the documents folder set in Settings is kept, spaces and all; none set, or an

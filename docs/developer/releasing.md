@@ -24,6 +24,8 @@ How a release is made, for maintainers.
      `limarepdf-gui`'s winit entry at the winit version eframe uses; after a winit
      upgrade, whether it now handles Finder's "open documents" event or lets an app set its own delegate, either
      of which changes `macos.rs` (see [How it is built](architecture.md), BUG-28);
+   - run the OCR language-file tests, group G7: `sh tools/fetch-ocr-languages.sh` in `crates/limarepdf-core`,
+     then `cargo test -p limarepdf-core --release --test all -- --ignored ocr::language_files`;
    - after the updates, run `packaging/package-notices.sh` for each platform's targets (with the cargo-about
      version it names) and read what it reports ([Third-party licences](#third-party-licences)). A clarification in
      `about.toml` whose file changed is reported as a checksum mismatch: read the new file, then update that

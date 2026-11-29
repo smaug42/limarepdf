@@ -28,8 +28,9 @@ use eframe::egui::{self, AtomExt as _, Key};
 use limarepdf_core::disk::{self, OnDisk};
 use limarepdf_core::render::{image_names, Bitmap, ImageFormat};
 use limarepdf_core::{
-    parse_page_range, part_file_name, print, ImageImport, LinkTarget, OcrResult, OpenPanel, Pdf,
-    PictureFormat, Query, ScanResult, SplitBy, TrustEntry, TrustRole,
+    parse_page_range, part_file_name, print, ImageImport, LanguageFiles, LinkTarget, Ocr,
+    OcrLanguage, OcrResult, OpenPanel, Pdf, PictureFormat, Query, ScanResult, SplitBy, TrustEntry,
+    TrustRole,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -274,6 +275,32 @@ fn want_papers(
             let search = ask_papers(searches, tx, ctx, printer.clone());
             s.papers = dlg::Papers::Asking(search, printer);
         }
+    }
+}
+
+/// The languages OCR can read (#228): the model built in reads them, or their language
+/// file is in the folder beside the settings. Checked as the app starts, when the Recognise
+/// text tool opens and as a file is added or removed.
+fn ocr_readable(settings: &Settings) -> Vec<OcrLanguage> {
+    let files = settings.ocr_languages_folder().map(LanguageFiles::new);
+    let added = |l| files.as_ref().is_some_and(|f| f.has(l));
+    (OcrLanguage::ALL.into_iter())
+        .filter(|&l| l.file().is_none() || added(l))
+        .collect()
+}
+
+/// Makes the recogniser for `language`, with its file from `folder` when it is read with one
+/// (#228); in the task, as loading a language file takes a moment.
+fn ocr_maker(
+    language: OcrLanguage,
+    folder: Option<PathBuf>,
+) -> impl FnOnce() -> limarepdf_core::Result<Ocr> + Send + 'static {
+    move || match (language.file(), folder) {
+        (Some(_), None) => Err(anyhow::anyhow!(
+            "{} is read with a language file, and LimarePDF has no settings folder to keep it in",
+            language.name()
+        )),
+        (_, folder) => Ocr::for_language(language, &LanguageFiles::new(folder.unwrap_or_default())),
     }
 }
 
@@ -930,6 +957,8 @@ pub struct App {
     quit_ok: bool,
     /// A background job (scan optimisation, OCR) is running.
     busy: bool,
+    /// The languages OCR can read: see [`ocr_readable`].
+    ocr_readable: Vec<OcrLanguage>,
     palette: Option<Palette>,
     /// The inspector at the right (else collapsed to its strip).
     inspector: Panel,
@@ -1121,6 +1150,7 @@ impl App {
     /// An app with no tabs.
     fn with(settings: Settings, recent: Recent) -> Self {
         let (tx, rx) = channel();
+        let ocr_readable = ocr_readable(&settings);
         Self {
             tabs: Vec::new(),
             active: 0,
@@ -1133,6 +1163,7 @@ impl App {
             last_title: String::new(),
             quit_ok: false,
             busy: false,
+            ocr_readable,
             palette: None,
             inspector: Panel::new(settings.inspector_panel),
             popout: false,
@@ -2340,6 +2371,59 @@ impl App {
         None
     }
 
+    /// A language file for OCR to add. Never the system's chooser in tests.
+    #[cfg(not(test))]
+    fn pick_ocr_language() -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter("OCR language files (.onnx)", &["onnx"])
+            .pick_file()
+    }
+
+    #[cfg(test)]
+    fn pick_ocr_language() -> Option<PathBuf> {
+        None
+    }
+
+    /// Adds the language file `file` for OCR (#228), refused unless it is one published for
+    /// a language, and reads that language from now on; says what was added, or why not.
+    fn add_ocr_language(&mut self, ctx: &egui::Context, file: &Path) {
+        let not_added = "Language file not added";
+        let Some(folder) = self.settings.ocr_languages_folder() else {
+            let text = "LimarePDF has no settings folder to keep language files in.".into();
+            self.show(Dialog::Message(not_added.into(), text));
+            return;
+        };
+        match LanguageFiles::new(folder).add(file) {
+            Ok(l) => {
+                self.settings.ocr_language = l;
+                self.settings.save();
+                self.ocr_readable = ocr_readable(&self.settings);
+                let text = format!("Added the language file for {}", l.name());
+                self.notify(ctx, self.active, text, false);
+            }
+            Err(e) => self.show(Dialog::Message(not_added.into(), format!("{e:#}"))),
+        }
+    }
+
+    /// Removes the language file of the language OCR reads (#228).
+    fn remove_ocr_language(&mut self, ctx: &egui::Context) {
+        let l = self.settings.ocr_language;
+        let Some(folder) = self.settings.ocr_languages_folder() else {
+            return;
+        };
+        match LanguageFiles::new(folder).remove(l) {
+            Ok(_) => {
+                self.ocr_readable = ocr_readable(&self.settings);
+                let text = format!("Removed the language file for {}", l.name());
+                self.notify(ctx, self.active, text, false);
+            }
+            Err(e) => {
+                let title = "Language file not removed".into();
+                self.show(Dialog::Message(title, format!("{e:#}")));
+            }
+        }
+    }
+
     /// What spelling follows this frame (the settings and the document in front), the words
     /// added to the dictionary saved, and what went wrong reading a dictionary said.
     fn spelling_frame(&mut self, ctx: &egui::Context) {
@@ -2564,9 +2648,10 @@ impl App {
             self.notify(ctx, self.active, text, false);
             return;
         }
+        let s = &self.settings;
+        let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
         self.spawn_job(ctx, OCR_AREA_JOB, Vec::new(), move |p| {
-            let ocr = limarepdf_core::Ocr::bundled()?;
-            Ok(area_summary(&p.ocr_areas(&[(page, rect)], &ocr)?))
+            Ok(area_summary(&p.ocr_areas(&[(page, rect)], &ocr()?)?))
         });
     }
 
@@ -4132,7 +4217,11 @@ impl App {
                 t.placed(at, t.page_count() - before);
             }
             Act::Scans => self.reveal(Section::Scans),
-            Act::Ocr => self.reveal(Section::Ocr),
+            Act::Ocr => {
+                // A language file may have been added since, with the command line.
+                self.ocr_readable = ocr_readable(&self.settings);
+                self.reveal(Section::Ocr);
+            }
             Act::HeaderFooter => self.reveal(Section::HeaderFooter),
             Act::Watermark => self.reveal(Section::Watermark),
             // Crop again while the crop is being set ends it, as in Word.
@@ -5111,9 +5200,11 @@ impl App {
             Apply::Ocr => {
                 let f = &self.tabs[active].forms;
                 let again = f.ocr_again;
+                let s = &self.settings;
+                let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
                 match parse_page_range(&f.ocr, n) {
                     Ok(idx) => self.spawn_job(ctx, OCR_JOB, Vec::new(), move |p| {
-                        let ocr = limarepdf_core::Ocr::bundled()?;
+                        let ocr = ocr()?;
                         let done = match again {
                             true => p.ocr_pages_again(&idx, &ocr)?,
                             false => p.ocr_pages(&idx, &ocr)?,
@@ -5129,6 +5220,17 @@ impl App {
                 }),
                 Err(e) => self.tabs[active].error = Some(e.to_string()),
             },
+            // For every document, and remembered between runs.
+            Apply::OcrLanguage(l) => {
+                self.settings.ocr_language = l;
+                self.settings.save();
+            }
+            Apply::AddOcrLanguage => {
+                if let Some(file) = Self::pick_ocr_language() {
+                    self.add_ocr_language(ctx, &file);
+                }
+            }
+            Apply::RemoveOcrLanguage => self.remove_ocr_language(ctx),
             Apply::Scans => {
                 let f = &self.tabs[active].forms;
                 let opts = f.scan;
@@ -6329,6 +6431,8 @@ impl App {
             minimal: self.settings.minimal,
             snap: self.settings.snap,
             spelling: self.settings.spelling,
+            ocr_language: self.settings.ocr_language,
+            ocr_ready: self.ocr_readable.contains(&self.settings.ocr_language),
             accent: self.settings.accent,
             layout: self.settings.layout,
             cover: self.settings.cover,
@@ -9095,6 +9199,7 @@ mod tests {
     mod new_document;
     mod ocr_area;
     mod ocr_correct;
+    mod ocr_languages;
     mod organise;
     mod overflow;
     mod paragraphs;

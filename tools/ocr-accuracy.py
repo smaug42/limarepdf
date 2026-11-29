@@ -14,6 +14,7 @@ A manifest (TOML) lists the cases, with paths relative to it:
     pages = [1, 2]                         # optional: 1, 2, ... one per truth file
     words_only = false                     # optional: truth in no known order, words found only
     lang = "deu"                           # optional: Tesseract's language, eng by default
+    ocr_lang = "greek"                     # optional: LimarePDF's `ocr --lang`, latin by default
 
 tools/ocr-sheet/ holds a two-page test sheet with the true text of each page (page-1.txt, page-2.txt):
 print sheet.pdf, scan or photograph it, and list the scans with that truth. sheet.pdf is made from
@@ -35,6 +36,11 @@ Scores, per page:
             folded: a pattern read as text shows here (a misread word counts here as well as
             among the words not found)
   s/page    the OCR command's time over its pages, start-up included
+Chinese and Japanese, written without spaces, are scored by character (#228): spaces are left out
+of both texts, "words" are the characters found, and (f) also folds full-width letters, digits and
+signs to their usual forms (NFKC). Korean, Greek and Cyrillic are scored by words, as Latin is.
+Languages read with a language file (Korean, Cyrillic, Greek) need it added, or --language-folder
+naming a folder that holds it (crates/limarepdf-core/tools/fetch-ocr-languages.sh fetches them).
 With --tesseract, Tesseract reads the same pages rendered as the OCR renders them, in the case's
 language, its models from --tessdata DIR if given. A page whose pictures are marked at a lower
 resolution than they have (phone scans often say 72 dpi) is rendered larger than its pixels, which
@@ -42,7 +48,7 @@ hurts Tesseract more than LimarePDF; the measure notes it, and `images --dpi` wi
 resolution makes a fairer reference.
 
     python3 -I tools/ocr-accuracy.py MANIFEST --work DIR [--cli PATH] [--tesseract] [--tessdata DIR]
-                                     [--reader poppler|limarepdf] [--json OUT]
+                                     [--reader poppler|limarepdf] [--language-folder DIR] [--json OUT]
     python3 -I tools/ocr-accuracy.py --self-test
 """
 import argparse
@@ -69,6 +75,8 @@ FOLD = str.maketrans(
     | dict.fromkeys("“”„‟″«»", '"')
     | dict.fromkeys("‐‑‒–—―−", "-")
 )
+OCR_LANGS = ("latin", "chinese", "japanese", "korean", "cyrillic", "greek")  # `ocr --lang`
+UNSPACED = ("chinese", "japanese")  # written without spaces: scored by character
 
 
 @dataclasses.dataclass
@@ -79,6 +87,7 @@ class Case:
     truth: list
     words_only: bool = False
     lang: str = "eng"
+    ocr_lang: str = "latin"
 
 
 def levenshtein(a, b):
@@ -114,8 +123,12 @@ def normalise(text):
     return " ".join(text.split())
 
 
-def fold(text):
-    """`text` with accents and typographic signs folded to ASCII."""
+def fold(text, width=False):
+    """`text` with accents and typographic signs folded to ASCII; `width`, for Chinese and
+    Japanese, with full-width forms folded (NFKC) instead of accents: their marks, as in が, are
+    part of the letter."""
+    if width:
+        return " ".join(unicodedata.normalize("NFKC", text).translate(FOLD).split())
     text = unicodedata.normalize("NFD", text.translate(FOLD))
     text = "".join(c for c in text if not unicodedata.combining(c))
     return " ".join(unicodedata.normalize("NFC", text).split())
@@ -125,15 +138,30 @@ def cer(truth, read):
     return levenshtein(truth, read) / max(len(truth), 1)
 
 
-def words_found(truth, read):
+def compared(truth, read, unspaced):
+    """The true and read texts normalised, then folded; `unspaced`, Chinese or Japanese, without
+    their spaces."""
+    nt, nr = normalise(truth), normalise(read)
+    ft, fr = fold(nt, unspaced), fold(nr, unspaced)
+    if unspaced:
+        return tuple(s.replace(" ", "") for s in (nt, nr, ft, fr))
+    return nt, nr, ft, fr
+
+
+def words(text, by_char=False):
+    """`text`'s words, ignoring case; `by_char`, its letters and digits each."""
+    return collections.Counter(re.findall(r"\w" if by_char else r"\w+", text.casefold()))
+
+
+def words_found(truth, read, by_char=False):
     """The share of `truth`'s words that `read` has, in any order, ignoring case."""
-    t, r = (collections.Counter(re.findall(r"\w+", s.casefold())) for s in (truth, read))
+    t, r = words(truth, by_char), words(read, by_char)
     return sum((t & r).values()) / max(sum(t.values()), 1)
 
 
-def junk(truth, read):
+def junk(truth, read, by_char=False):
     """The words `read` has beyond `truth`'s, as a share of `truth`'s words, ignoring case."""
-    t, r = (collections.Counter(re.findall(r"\w+", s.casefold())) for s in (truth, read))
+    t, r = words(truth, by_char), words(read, by_char)
     return sum((r - t).values()) / max(sum(t.values()), 1)
 
 
@@ -141,9 +169,12 @@ def parse_cases(data, base):
     cases = []
     for c in data.get("case", []):
         name = c.get("name", "?")
-        unknown = set(c) - {"name", "input", "truth", "pages", "words_only", "lang"}
+        unknown = set(c) - {"name", "input", "truth", "pages", "words_only", "lang", "ocr_lang"}
         if unknown:
             raise ValueError(f"{name}: unknown keys {sorted(unknown)}")
+        ocr_lang = c.get("ocr_lang", "latin")
+        if ocr_lang not in OCR_LANGS:
+            raise ValueError(f"{name}: ocr_lang {ocr_lang!r} isn't one of {', '.join(OCR_LANGS)}")
         truth = [base / t for t in c["truth"]]
         pages = c.get("pages", list(range(1, len(truth) + 1)))
         if len(pages) != len(truth):
@@ -151,7 +182,7 @@ def parse_cases(data, base):
         lang = c.get("lang", "eng")
         if not re.fullmatch(r"[a-z_]+(\+[a-z_]+)*", lang):
             raise ValueError(f"{name}: lang {lang!r} isn't a Tesseract language like deu or fra+eng")
-        cases.append(Case(name, base / c["input"], pages, truth, c.get("words_only", False), lang))
+        cases.append(Case(name, base / c["input"], pages, truth, c.get("words_only", False), lang, ocr_lang))
     if not cases:
         raise ValueError("no [[case]] in the manifest")
     return cases
@@ -235,10 +266,9 @@ def tesseract_read(pdf, page, d, lang, tessdata):
 
 
 def score(case, label, read, secs):
-    rows = []
+    rows, unspaced = [], case.ocr_lang in UNSPACED
     for page, text, truth in zip(case.pages, read, case.truth):
-        nt, nr = normalise(truth.read_text(encoding="utf-8")), normalise(text)
-        ft, fr = fold(nt), fold(nr)
+        nt, nr, ft, fr = compared(truth.read_text(encoding="utf-8"), text, unspaced)
         rows.append(
             {
                 "case": case.name,
@@ -246,16 +276,16 @@ def score(case, label, read, secs):
                 "page": page,
                 "cer": None if case.words_only else cer(nt, nr),
                 "cer_folded": None if case.words_only else cer(ft, fr),
-                "words": words_found(nt, nr),
-                "words_folded": words_found(ft, fr),
-                "junk": junk(ft, fr),
+                "words": words_found(nt, nr, unspaced),
+                "words_folded": words_found(ft, fr, unspaced),
+                "junk": junk(ft, fr, unspaced),
                 "seconds": secs,
             }
         )
     return rows
 
 
-def measure(case, cli, work, tesseract, tessdata, reader):
+def measure(case, cli, work, tesseract, tessdata, reader, folder):
     """The case's score rows and notes; its outputs and read text left in a folder of `work`."""
     d = work / (re.sub(r"\W+", "-", case.name.lower()).strip("-") or "case")
     shutil.rmtree(d, ignore_errors=True)
@@ -278,7 +308,8 @@ def measure(case, cli, work, tesseract, tessdata, reader):
     for label, src in (("as is", pdf), ("optimized", d / "optimized.pdf")):
         stem = label.replace(" ", "-")
         start = time.perf_counter()
-        log = run(cli, "ocr", "-o", d / f"{stem}-ocr.pdf", src, "--pages", pages)
+        lang = ["--lang", case.ocr_lang] + (["--language-folder", folder] if folder else [])
+        log = run(cli, "ocr", "-o", d / f"{stem}-ocr.pdf", src, "--pages", pages, *lang)
         secs = (time.perf_counter() - start) / len(case.pages)
         notes += [f"{label}: {ln}" for ln in log.splitlines() if "skipped" in ln]
         read = [read_back(cli, d / f"{stem}-ocr.pdf", p, reader) for p in case.pages]
@@ -344,6 +375,14 @@ def self_test():
     check("no junk", junk("the cat the dog", "the dog"), 0.0)
     check("a misread word is junk", junk("the cat", "the cot"), 0.5)
     check("cer", cer("abcd", "abed"), 0.25)
+    check(
+        "Japanese without spaces, full-width folded",
+        compared("日本語の テスト、\nＡ１が", "日本語のテスト、A1が", True),
+        ("日本語のテスト、Ａ１が", "日本語のテスト、A1が", "日本語のテスト、A1が", "日本語のテスト、A1が"),
+    )
+    check("Greek accents folded", compared("Τρίτη", "Τριτη", False)[2:], ("Τριτη", "Τριτη"))
+    check("characters found", words_found("中文字。", "中文", True), 2 / 3)
+    check("characters as junk", junk("中文", "中文字字", True), 1.0)
     check("render dpi, letter", render_dpi(612, 792), 300)
     check("render dpi, a 29 x 37 in phone scan", round(render_dpi(29 * 72, 37 * 72), 1), 189.2)
     check("no note at the pictures' own size", upscale_note(1, 300, 612, 792), None)
@@ -353,12 +392,16 @@ def self_test():
     cases = parse_cases(tomllib.loads(toml), pathlib.Path("/m"))
     check("default pages", cases[0].pages, [1, 2])
     check("default lang", cases[0].lang, "eng")
+    check("default ocr_lang", cases[0].ocr_lang, "latin")
+    korean = toml + 'ocr_lang = "korean"\n'
+    check("ocr_lang", parse_cases(tomllib.loads(korean), pathlib.Path("/m"))[0].ocr_lang, "korean")
     check("lang", parse_cases(tomllib.loads(toml + 'lang = "fra+eng"\n'), pathlib.Path("/m"))[0].lang, "fra+eng")
     check("relative paths", (cases[0].input, cases[0].truth[1]), (pathlib.Path("/m/x.pdf"), pathlib.Path("/m/2.txt")))
     for bad, why in (
         (toml + "pages = [2]\n", "1 pages but 2"),
         (toml + "dpi = 3\n", "unknown keys"),
         (toml + 'lang = "-l x"\n', "isn't a Tesseract language"),
+        (toml + 'ocr_lang = "hebrew"\n', "isn't one of latin"),
         ("", "no [[case]]"),
     ):
         try:
@@ -382,14 +425,17 @@ if __name__ == "__main__":
     ap.add_argument("--tesseract", action="store_true")
     ap.add_argument("--tessdata", type=pathlib.Path, help="Tesseract's models (*.traineddata), if not its own")
     ap.add_argument("--reader", choices=["poppler", "limarepdf"], default="poppler", help="what reads the text back")
+    ap.add_argument("--language-folder", type=pathlib.Path, help="the OCR's language files, if not those added")
     ap.add_argument("--json", type=pathlib.Path, help="the scores and notes as JSON")
     args = ap.parse_args()
     manifest = args.manifest.resolve()
     tessdata = args.tessdata and args.tessdata.resolve()
+    folder = args.language_folder and args.language_folder.resolve()
     results, failed = [], 0
     for case in parse_cases(tomllib.loads(manifest.read_text(encoding="utf-8")), manifest.parent):
         try:
-            rows, notes = measure(case, args.cli, args.work.resolve(), args.tesseract, tessdata, args.reader)
+            work = args.work.resolve()
+            rows, notes = measure(case, args.cli, work, args.tesseract, tessdata, args.reader, folder)
         except (RuntimeError, OSError) as e:
             rows, notes, failed = [], [f"failed: {e}"], failed + 1
         results.append({"case": case.name, "rows": rows, "notes": notes})

@@ -21,8 +21,9 @@ OUT = Path(__file__).resolve().parents[1] / "tests" / "data" / "fonts" / "Limare
 EM = 1000
 # 2024-01-01, in seconds since 1904 as `head` gives dates.
 WHEN = 3786825600
-# The characters it has: Chinese and Japanese ideographs, kana and Hangul.
-CJK = "漢字中文日本語国あいう한국어"
+# The characters it has: Chinese and Japanese ideographs, kana and Hangul, then the Hangul
+# of tests/data/ocr/korean.txt, which the OCR tests read into the text layer.
+CJK = "漢字中文日本語国あいう한국어" "회의는화요일오전열시에작합니다청구서삼십이내지불해주커피와차를준비했습"
 
 
 def box(x0, y0, x1, y1):
@@ -46,7 +47,8 @@ def main():
     for i, c in enumerate(CJK):
         name = f"uni{ord(c):04X}"
         # Each its own shape, so a glyph drawn for another shows.
-        glyphs[name] = (box(50 + 10 * i, -100, 950 - 10 * i, 800), 1000)
+        inset, lift = 10 * (i % 14), 20 * (i // 14)
+        glyphs[name] = (box(50 + inset, -100 + lift, 950 - inset, 800), 1000)
         cmap[ord(c)] = name
     glyphs["A"] = (box(60, 0, 540, 700), 600)
     cmap[0x41] = "A"

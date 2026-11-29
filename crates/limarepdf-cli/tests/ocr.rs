@@ -1,7 +1,7 @@
 //! `ocr` and `remove-ocr` (#223, #224): pages with recognised text skipped unless read
 //! `--again`; recognised text taken out, the page's own text kept. Turned scans turned
 //! upright and reported (#225), tilted ones reported (#320). Areas read with `--area`
-//! (#226).
+//! (#226). Languages chosen with `--lang`, their files added with `ocr-language` (#228).
 
 use limarepdf_core::render::{self, encode, ImageFormat, Renderer};
 use limarepdf_core::{FontChoice, ImageImport, Pdf};
@@ -23,6 +23,7 @@ fn run(dir: &Path, args: &[&str]) -> Output {
             .current_dir(dir)
             .env("HOME", dir)
             .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("APPDATA", dir.join("config"))
             .args(args),
     )
     .unwrap()
@@ -159,6 +160,76 @@ fn turned_scans_are_reported() {
         assert!(out.contains(&turned), "{out}");
         assert!(text(&dir, "read.pdf").contains("Ottawa"), "{turn}");
     }
+}
+
+/// Fails with `why` in its errors, writing nothing.
+fn refused(dir: &Path, args: &[&str], why: &str) {
+    let res = run(dir, args);
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        !res.status.success() && err.contains(why),
+        "{args:?}: {err}"
+    );
+    assert!(!dir.join("bad.pdf").exists(), "{args:?}");
+}
+
+/// The language is chosen with `--lang`, in any case; one read with a language file not yet
+/// added says where to download it, and a language OCR doesn't read is refused (#228).
+#[test]
+fn languages_are_chosen() {
+    let dir = folder("lang");
+    scan_pdf(&dir);
+    let out = ok(&dir, "ocr in.pdf -o read.pdf --lang LATIN");
+    assert!(out.contains("page 1: 2 lines, "), "{out}");
+    assert!(text(&dir, "read.pdf").contains("Ottawa"));
+    let korean = "Korean is read with a language file that hasn't been added: download it from \
+                  https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/";
+    for (lang, why) in [("korean", korean), ("hebrew", "invalid value 'hebrew'")] {
+        let args = ["ocr", "in.pdf", "-o", "bad.pdf", "--lang", lang];
+        refused(&dir, &args, why);
+    }
+}
+
+/// `ocr-language` lists the languages and whether each is built in or its file added, adds
+/// only a file published for a language, by its size and SHA-256, and removes only a
+/// language's file (#228).
+#[test]
+fn language_files_are_listed_added_and_removed() {
+    let dir = folder("language-files");
+    let out = ok(&dir, "ocr-language list");
+    let korean = "  korean    Korean: not added; download it from \
+                  https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/";
+    for line in [
+        "  latin     Latin alphabet: built in\n",
+        "  japanese  Japanese: built in\n",
+        korean,
+        "  cyrillic  Cyrillic (Russian, Ukrainian and others): not added; download it from ",
+        "  greek     Greek (modern): not added; download it from ",
+        "Add a file downloaded with `limarepdf-cli ocr-language add FILE`.",
+    ] {
+        assert!(out.contains(line), "{out}");
+    }
+    std::fs::write(dir.join("inference.onnx"), b"not a model").unwrap();
+    let built_in = "Latin alphabet is read with the model built into LimarePDF";
+    for (args, why) in [
+        (
+            "add inference.onnx",
+            "inference.onnx isn't one of the language files LimarePDF reads",
+        ),
+        ("add missing.onnx", "reading missing.onnx"),
+        ("remove latin", built_in),
+        ("remove hebrew", "invalid value 'hebrew'"),
+    ] {
+        let args: Vec<_> = ["ocr-language"]
+            .into_iter()
+            .chain(args.split(' '))
+            .collect();
+        refused(&dir, &args, why);
+    }
+    let out = ok(&dir, "ocr-language remove Korean");
+    assert!(out.contains("Korean had no language file added"), "{out}");
+    let out = ok(&dir, "ocr-language list --language-folder elsewhere");
+    assert!(out.starts_with("Language files in elsewhere:\n"), "{out}");
 }
 
 /// A page tilted 2° or more is reported tilted, with a note on straightening it (#320); one

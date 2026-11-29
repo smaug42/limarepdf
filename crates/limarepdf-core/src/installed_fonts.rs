@@ -101,7 +101,7 @@ impl Language {
     ];
 
     /// A character any font for the language has, and fonts for the others usually don't.
-    fn sample(self) -> char {
+    pub(crate) fn sample(self) -> char {
         match self {
             Language::Japanese => 'あ',
             Language::SimplifiedChinese => '国',
