@@ -4,14 +4,18 @@
 //! aren't changed keeps it around them; where it can't be kept, the edit is refused and
 //! nothing changes.
 //!
-//! The core text reader doesn't read attached text, so the oracle here is the content:
-//! which letters sit inside which tag after the edit. Opt-in, Poppler reads it as other apps
-//! would: `cargo test -p limarepdf-core --test all -- --ignored actual_text::cross_check`.
+//! Reading (the page's text, search and its boxes) takes the outermost stretch's
+//! `/ActualText` in place of its letters, as other apps do (#228); editing works on the
+//! letters as drawn. So the oracle for edits here is the content: which letters sit inside
+//! which tag after the edit. Opt-in, Poppler reads it as other apps would:
+//! `cargo test -p limarepdf-core --test all -- --ignored actual_text::cross_check`.
 
 use crate::common;
 
 use common::saved::tools;
-use limarepdf_core::{FontChoice, ObjectKind, PartFont, Pdf, TextEdit, TextPart, TextSpan};
+use limarepdf_core::{
+    FontChoice, ObjectKind, PartFont, Pdf, SearchOptions, TextEdit, TextPart, TextSpan,
+};
 use lopdf::content::Content;
 use lopdf::{dictionary, Dictionary, Object, Stream};
 
@@ -288,6 +292,59 @@ fn the_fixtures_read_as_drawn() {
         let texts: Vec<_> = objs.iter().filter_map(|o| o.text.as_deref()).collect();
         assert_eq!(texts, [text]);
         assert_eq!(stretches(&p), [(want.0.into(), want.1.into())]);
+    }
+}
+
+/// Reading takes a stretch's attached text in place of its letters: the page's text, and
+/// search, which finds it, not the letters, where the letters are.
+#[test]
+fn a_stretch_reads_as_its_attached_text() {
+    let p = make(AFTER);
+    assert_eq!(p.page_text(0), "Old words KEPT");
+    let case = SearchOptions {
+        match_case: true,
+        whole_words: false,
+    };
+    assert!(p.search_with("Kept", case).unwrap().is_empty());
+    assert_eq!(p.search_with("KEPT", case).unwrap().len(), 1);
+    let bare = make("BT /F1 20 Tf 20 100 Td (Old words ) Tj (Kept) Tj ET");
+    assert_eq!(
+        p.find_text_matches(0, "KEPT").unwrap(),
+        bare.find_text_matches(0, "Kept").unwrap()
+    );
+}
+
+/// Only `/ActualText` is read in place of the letters, named in the page's resources too;
+/// `/Alt` describes them, and they read as drawn. Of stretches inside one another the
+/// outermost is read, and a stretch drawing letters of two lines is read once, on the first.
+#[test]
+fn which_attached_text_is_read() {
+    let named = "BT /F1 20 Tf 20 100 Td (Old words ) Tj /Span /P1 BDC (Kept) Tj EMC ET";
+    let props =
+        dictionary! { "P1" => dictionary! { "ActualText" => Object::string_literal("KEPT") } };
+    assert_eq!(make_with(named, props).page_text(0), "Old words KEPT");
+
+    for (what, content, want) in [
+        (
+            "a description",
+            "BT /F1 20 Tf 20 100 Td (Old words ) Tj /Span <</Alt (KEPT)>> BDC (Kept) Tj EMC ET",
+            "Old words Kept",
+        ),
+        (
+            "inside one another",
+            "BT /F1 20 Tf 20 100 Td (Old words ) Tj /Span <</ActualText (OUTER)>> BDC (Ke) Tj \
+             /Span <</ActualText (INNER)>> BDC (pt) Tj EMC EMC ET",
+            "Old words OUTER",
+        ),
+        (
+            "two lines",
+            "BT /F1 20 Tf 20 100 Td (Old words ) Tj \
+             /Span <</ActualText (KEPT LINES)>> BDC (Kept) Tj 0 -30 Td (lines) Tj EMC \
+             ( end) Tj ET",
+            "Old words KEPT LINES\nend",
+        ),
+    ] {
+        assert_eq!(make(content).page_text(0), want, "{what}");
     }
 }
 

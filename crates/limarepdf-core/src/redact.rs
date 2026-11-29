@@ -1217,6 +1217,8 @@ impl Pdf {
 
     /// Marks covering every match of `query` (as [`Pdf::find_text_matches`] finds them):
     /// (page, box in displayed-page points, y down), one box per line of each match.
+    /// Letters with text attached to read in their place are found both as read and as
+    /// drawn: what they show is on the page too.
     pub fn find_redaction_marks(&self, query: &str) -> Result<Vec<(usize, [f32; 4])>> {
         let q = crate::Query::new(query);
         if q.is_empty() {
@@ -1224,7 +1226,7 @@ impl Pdf {
         }
         let mut out = Vec::new();
         for (p, page) in self.page_ids().into_iter().enumerate() {
-            for m in self.text_matches_of(p, page, &q)? {
+            for m in self.text_matches_of(p, page, &q, true)? {
                 out.extend(m.into_iter().map(|b| (p, b)));
             }
         }

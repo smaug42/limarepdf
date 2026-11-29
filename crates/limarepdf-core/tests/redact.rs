@@ -565,6 +565,23 @@ fn removes_hidden_text_and_its_alternative_text() {
     Saved::of(&mut p).assert_gone(&["Zebra"]);
 }
 
+/// Letters drawn as "Secret" with "Public" attached, read in their place, are found by
+/// either: marking every "Secret" doesn't miss them. Redacted, their attached text goes too.
+#[test]
+fn finds_letters_by_their_attached_text_and_as_drawn() {
+    let page = "BT /F1 20 Tf 30 100 Td (Note ) Tj \
+                /Span <</ActualText (Public)>> BDC (Secret) Tj EMC ET";
+    let mut p = make(&[page]);
+    let drawn = p.find_redaction_marks("secret").unwrap();
+    assert_eq!(drawn.len(), 1, "found as drawn");
+    let read = p.find_redaction_marks("public").unwrap();
+    assert_eq!(read, drawn, "found as read");
+    let rep = p.redact(&drawn).unwrap();
+    assert_eq!(rep.pages[0].chars, 6);
+    assert!(!content(&p, 0).contains("ActualText"));
+    Saved::of(&mut p).assert_gone(&["Secret", "Public"]);
+}
+
 #[test]
 fn removes_drawings_under_a_mark_and_clips_those_crossing_it() {
     // A red background across the page, and a small blue square at 100,50 (user space).
@@ -1458,9 +1475,10 @@ fn a_redacted_form_s_copy_keeps_what_a_kept_form_inside_it_needs() {
 
         let mut back = Pdf::from_bytes(&saved.bytes, None).unwrap();
         for (i, was) in before.iter().enumerate() {
+            // Read as its attached text, as poppler reads it.
             let text = back.page_text(i);
             assert!(
-                text.contains("Retained text"),
+                text.contains("RetainedAltText"),
                 "{case}, page {}: {text}",
                 i + 1
             );

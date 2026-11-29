@@ -14,7 +14,7 @@ use crate::embed::{self, Face};
 use crate::fonts::winansi_byte;
 use crate::installed_fonts::Language;
 use crate::matrix as mx;
-use crate::objects::{ordered_words, TextData};
+use crate::objects::{ordered_words, Reading, TextData};
 use crate::overlay::FONT_PREFIX;
 use crate::scan::{best_angle, binarise, rotate_onto};
 use crate::{render, FontChoice, LanguageFiles, OcrLanguage, Pdf, Result};
@@ -910,7 +910,7 @@ enum Replaces {
 /// The box of line `t`'s words in displayed-page points (y down), `to_vis` taking its
 /// page's space there: `None` when it has no words.
 fn line_box(t: &TextData, to_vis: mx::M) -> Option<[f32; 4]> {
-    (ordered_words(&[t], to_vis).into_iter())
+    (ordered_words(&[t], to_vis, Reading::Drawn).into_iter())
         .map(|(w, _, _)| w.bbox)
         .reduce(|b, w| {
             [
@@ -1181,7 +1181,7 @@ impl Pdf {
         if unread || !(own.is_empty() || recognised || self.large_picture(page, &parsed)) {
             return Err("the page already has text".into());
         }
-        let words = ordered_words(&own, self.to_shown(page)?);
+        let words = ordered_words(&own, self.to_shown(page)?, Reading::Drawn);
         Ok(Target {
             own: words.into_iter().map(|(w, _, _)| w.bbox).collect(),
             replaces,
@@ -1215,7 +1215,7 @@ impl Pdf {
             true => self.stripped(page, &inside).map(|_| Replaces::Area(area))?,
             false => Replaces::Nothing,
         };
-        let own = (ordered_words(&lines, to_vis).into_iter())
+        let own = (ordered_words(&lines, to_vis, Reading::Drawn).into_iter())
             .filter(|(_, li, _)| !replaced[*li])
             .map(|(w, _, _)| w.bbox)
             .collect();
