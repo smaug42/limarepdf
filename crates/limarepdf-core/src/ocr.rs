@@ -1685,6 +1685,15 @@ fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, f32) {
         .filter(|c| if square { flat(c) } else { speck(c) })
         .copied()
         .collect();
+    // Dashes and hyphens set apart by spaces, as those of dialogue (— Где?): too flat for
+    // words, and most too wide for specks. They are solid, as pieces of a wave pattern
+    // mostly aren't.
+    let dash = |c: &Comp| {
+        let (cw, ch) = (c.w() as f32, c.h() as f32);
+        let solid = c.pixels as f32 >= 0.6 * cw * ch;
+        !square && solid && ch < 0.4 * th && cw >= 3.0 * ch && (0.3 * th..=3.0 * th).contains(&cw)
+    };
+    let dashes: Vec<Comp> = joined_up.iter().filter(|c| dash(c)).copied().collect();
     // Flat pieces of Hangul can be too wide for flat marks, as the ㅡ of 그.
     let bar =
         |c: &Comp| halves && (c.h() as f32) < 0.4 * th && (th..3.0 * th).contains(&(c.w() as f32));
@@ -1722,11 +1731,20 @@ fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, f32) {
     // too far from it to join up and beyond the margin of a line's picture, and flat
     // characters can be as far from either neighbour, the gap left reading as a space. Each
     // joins the word nearest beside it, which the joining of pieces then joins to its other
-    // neighbour if they come near enough.
-    for s in small.iter().filter(|_| square) {
+    // neighbour if they come near enough. So does a dash, a space or so away: dropped, it
+    // was missing from the start of a line, and the gap it left in one split the line in two.
+    // A dash is at the middle of the word's height, where a piece of an underline or of a
+    // form's rule, at its foot, isn't.
+    let marks = (small.iter().filter(|_| square).map(|s| (s, 0.6, false)))
+        .chain(dashes.iter().map(|s| (s, 1.0, true)));
+    for (s, reach, dash) in marks {
         let gap = |wd: &Comp| (s.x0.saturating_sub(wd.x1)).max(wd.x0.saturating_sub(s.x1));
+        let middle = |wd: &Comp| {
+            let mid = (s.y0 + s.y1) as f32 / 2.0 - wd.y0 as f32;
+            !dash || (0.25..=0.75).contains(&(mid / wd.h() as f32))
+        };
         let beside = (words.iter_mut())
-            .filter(|wd| s.y1 > wd.y0 && s.y0 < wd.y1 && gap(wd) as f32 <= 0.6 * th)
+            .filter(|wd| s.y1 > wd.y0 && s.y0 < wd.y1 && gap(wd) as f32 <= reach * th && middle(wd))
             .min_by_key(|wd| (gap(wd), wd.x0 > s.x0));
         if let Some(wd) = beside {
             wd.x0 = wd.x0.min(s.x0);
@@ -2033,6 +2051,62 @@ mod tests {
             boxes,
             [[27.0, 45.0, 113.0, 98.0], [147.0, 48.0, 267.0, 95.0]]
         );
+    }
+
+    /// A dash set apart by spaces joins the word beside it, starting a line or within one:
+    /// too flat for a word, it was dropped. A rule as flat with no word near stays out.
+    #[test]
+    fn spaced_dashes_join_the_word_beside_them() {
+        let mut img = GrayImage::from_pixel(400, 200, image::Luma([255]));
+        // — word — word, letters 12 by 20 pixels, 4 apart, and the spaces 10 wide.
+        ink(&mut img, 20, 49, 56, 52);
+        ink(&mut img, 136, 49, 172, 52);
+        for x in [66, 82, 98, 114, 182, 198, 214, 230] {
+            ink(&mut img, x, 40, x + 12, 60);
+        }
+        // A word, and a rule far from it.
+        for x in [20, 36, 52, 68] {
+            ink(&mut img, x, 100, x + 12, 120);
+        }
+        ink(&mut img, 200, 109, 240, 112);
+        let (boxes, th) = find_words(&img, OcrLanguage::Cyrillic);
+        assert_eq!(th, 20.0);
+        assert_eq!(boxes.len(), 3, "{boxes:?}");
+        let holds = |x0: f32, x1: f32, y: f32| {
+            (boxes.iter()).any(|b| b[0] <= x0 && x1 <= b[2] && b[1] <= y && y <= b[3])
+        };
+        assert!(holds(20.0, 56.0, 50.0), "{boxes:?}");
+        assert!(holds(136.0, 172.0, 50.0), "{boxes:?}");
+        let rule = |b: &[f32; 4]| b[1] > 90.0 && b[2] > 200.0;
+        assert!(!boxes.iter().any(rule), "{boxes:?}");
+    }
+
+    /// A flat piece a space from a word is no dash when it sits at the word's foot, as a piece
+    /// of an underline or a form's rule, or when it isn't solid, as a piece of a wave pattern:
+    /// joined, they were read as junk, and on patterned pages tied words to their neighbours.
+    #[test]
+    fn rules_and_pieces_of_patterns_are_no_dashes() {
+        let mut img = GrayImage::from_pixel(400, 200, image::Luma([255]));
+        // Two words of o's 12 by 20 pixels, 4 apart: the wave isn't solid, so solid letters
+        // wouldn't count for the letter height.
+        for top in [40, 100] {
+            for x in [20, 36, 52, 68] {
+                ink(&mut img, x, top, x + 12, top + 3);
+                ink(&mut img, x, top + 17, x + 12, top + 20);
+                ink(&mut img, x, top, x + 3, top + 20);
+                ink(&mut img, x + 9, top, x + 12, top + 20);
+            }
+        }
+        // At the first one's foot, a rule; beside the second, at its middle, a wave sloping
+        // down a pixel every eight.
+        ink(&mut img, 90, 57, 130, 60);
+        for i in 0..40 {
+            ink(&mut img, 90 + i, 104 + i / 8, 91 + i, 106 + i / 8);
+        }
+        let (boxes, th) = find_words(&img, OcrLanguage::Cyrillic);
+        assert_eq!(th, 20.0);
+        assert_eq!(boxes.len(), 2, "{boxes:?}");
+        assert!(boxes.iter().all(|b| b[2] < 90.0), "{boxes:?}");
     }
 
     /// Square characters fill the picture of their line as a line of letters does: it was
