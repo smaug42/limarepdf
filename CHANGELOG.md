@@ -33,6 +33,14 @@
   letters, the input method's window opens at its caret and a tag saying it runs past the page edge reads upright
   beside it. Before, it opened level in a box over the line. A tilted line still does
   ([Editing text](docs/content-editing.md#edit-a-line-of-text)).
+- Text recognition reads Chinese (simplified and traditional) and Japanese with the model built in, and Korean,
+  Cyrillic (Russian, Ukrainian, Serbian, Bulgarian and others) and Greek with a language file of 8 to 13 MB that
+  you download once from the link LimarePDF gives and add: LimarePDF connects to nothing, and checks the file by
+  its size and SHA-256. Choose the language in the Recognise text (OCR) tool's **Language** list, or with
+  `limarepdf-cli ocr --lang`; `limarepdf-cli ocr-language` lists, adds and removes the files. On a test page in
+  each language, 0.0–2.6% of the characters came out wrong; on 40 real scans, 0.7–33%, depending on the print.
+  Chinese, Japanese and Korean are written to the text layer in a font installed on the computer that has their
+  characters ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 
 ### Fixed
 
@@ -48,6 +56,11 @@
 - OCR reads text printed over patterned backgrounds, as on security-printed forms. Over a pattern as dark as the
   letters, or one joined in a single shape across the page, it found little or none of the text. Grey fine print
   over a whole page is still read along with the text on a sharp scan (#335).
+- OCR reads dashes set apart by spaces, as in dialogue (— Where to? — she asked.). Before, they were dropped, and
+  the gap one left could split its line in two, the end read after the next line; a page of Spanish dialogue went
+  from 4.0% of its characters wrong to 1.0%.
+- OCR no longer takes grain a pixel or two big, as on photocopies, for the dot of a letter below it. Joined to that
+  word, it could stretch the word up to the line above, and the two lines were read as one.
 
 ### Changed
 

@@ -221,7 +221,7 @@ Everything stays on your computer.
 
 | What | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| Settings, recent files, saved signatures, trusted certificates, digital IDs | `~/.config/limarepdf/` | `~/Library/Application Support/limarepdf/` | `%APPDATA%\limarepdf\` |
+| Settings, recent files, saved signatures, trusted certificates, digital IDs, OCR language files | `~/.config/limarepdf/` | `~/Library/Application Support/limarepdf/` | `%APPDATA%\limarepdf\` |
 | Recovery copies | `~/.local/state/limarepdf/recovery` | `~/Library/Application Support/limarepdf/recovery` | `%LOCALAPPDATA%\limarepdf\recovery` |
 
 In the settings folder:
@@ -233,6 +233,8 @@ In the settings folder:
 - `trust.txt`: the signers and authorities you trust.
 - `ids`: your digital IDs. Keep this folder private, and keep a backup of each ID (see
   [Digital IDs](signatures.md#digital-ids)).
+- `ocr-languages`: the language files added for recognising Korean, Cyrillic and Greek (see
+  [Adding a language file](scanning-and-ocr.md#adding-a-language-file)).
 
 On Linux, `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move these folders when they are set.
 

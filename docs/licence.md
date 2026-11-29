@@ -54,6 +54,8 @@ LimarePDF is dual-licensed under MIT or Apache-2.0, at your option. See [LICENSE
   Release archives include the notices as `DICTIONARY-LICENSE-English.txt` and
   `DICTIONARY-LICENSE-French.txt`, and the MPL-2.0 as `LICENSE-MPL-2.0.txt`.
 - **OCR model:** PaddleOCR's text recognition model PP-OCRv6 small, by PaddlePaddle, with its list of characters,
+  and the lists of characters of its PP-OCRv5 models for Korean, Cyrillic and Greek (the models themselves aren't
+  included: users add them as language files),
   [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) (the licence's text is `LICENSE-APACHE`), included
   unmodified; see `crates/limarepdf-core/models/README.md`, shipped as `OCR-MODEL.md` in release archives. It is run by
   the [rten](https://github.com/robertknight/rten) crate, and the words found are grouped into lines by the
