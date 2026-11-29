@@ -1814,8 +1814,10 @@ fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, f32) {
     joined.retain(|_| keep.next().unwrap());
     let mut words = joined;
     // Dots and accents: join them to the word just below. Square characters have none. Other
-    // small marks are specks.
-    for s in small.iter().filter(|_| !square) {
+    // small marks are specks, and so is grain, a pixel or two big: dots and accents fill over
+    // a fortieth of a square a letter high, and grain under a hundredth.
+    let dot = |s: &&Comp| s.pixels as f32 >= 0.01 * th * th;
+    for s in small.iter().filter(|_| !square).filter(dot) {
         let below = words.iter_mut().find(|wd| {
             s.x1 > wd.x0
                 && s.x0 < wd.x1
@@ -2107,6 +2109,33 @@ mod tests {
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 2, "{boxes:?}");
         assert!(boxes.iter().all(|b| b[2] < 90.0), "{boxes:?}");
+    }
+
+    /// Grain a pixel big between lines, as a photocopy's, is no dot: joined to the word below,
+    /// it stretched the word's box up towards the line above, and the lines were read as
+    /// one. A dot as big as an i's still joins.
+    #[test]
+    fn grain_above_a_word_is_no_dot() {
+        let mut img = GrayImage::from_pixel(400, 200, image::Luma([255]));
+        // Two lines of four-letter words, letters 12 by 20 pixels, 4 apart.
+        for top in [40, 80] {
+            for start in [20, 100, 180] {
+                for x in (start..start + 64).step_by(16) {
+                    ink(&mut img, x, top, x + 12, top + 20);
+                }
+            }
+        }
+        // Over the first word of the second line, grain; over the second, a dot.
+        for x in [26, 50, 70] {
+            ink(&mut img, x, 70, x + 1, 71);
+        }
+        ink(&mut img, 120, 70, 124, 74);
+        let (mut boxes, th) = find_words(&img, OcrLanguage::Latin);
+        assert_eq!(th, 20.0);
+        boxes.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
+        let tops: Vec<f32> = boxes.iter().map(|b| b[1]).collect();
+        assert_eq!(tops, [38.0, 38.0, 38.0, 68.0, 78.0, 78.0], "{boxes:?}");
+        assert_eq!(boxes[3][0], 97.0, "{boxes:?}");
     }
 
     /// Square characters fill the picture of their line as a line of letters does: it was
