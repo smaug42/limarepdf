@@ -1309,7 +1309,8 @@ impl Pdf {
     /// displayed page at that scale). A page given more than once, for boxes read on it, has
     /// them in one layer. One pen writes them all, so its fonts hold what every page needs:
     /// Helvetica itself when the text is all Western European, Liberation Sans embedded when
-    /// not, and installed fonts for Chinese, Japanese and Korean.
+    /// not, and installed fonts for Chinese, Japanese and Korean, and for Arabic, unshaped
+    /// as no one sees it ([`crate::layout::Setter::invisible`]).
     fn add_text_layers(&mut self, layers: &[(ObjectId, &[OcrLine], f32, mx::M)]) -> Result<()> {
         if layers.is_empty() {
             return Ok(());
@@ -1333,7 +1334,7 @@ impl Pdf {
             })
             .collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let setter = self.setter(FontChoice::default(), &words.concat());
+        let setter = (self.setter(FontChoice::default(), &words.concat())).invisible();
         let pen = self.pen_with(&setter, &words)?;
         let mut shown = 0;
         let mut pages: Vec<(ObjectId, Vec<String>, Vec<u8>)> = Vec::new();
@@ -2640,6 +2641,45 @@ mod tests {
         let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(read, lines, "{text}");
         for word in ["漢字中文", "日本語", "한국어"] {
+            assert_eq!(p.find_text_matches(0, word).unwrap().len(), 1, "{word}");
+        }
+        let fonts = base_fonts(&p);
+        let installed = |f: &String| f.contains('+') && !f.ends_with("+LiberationSans");
+        assert!(fonts.iter().any(installed), "{fonts:?}");
+    }
+
+    /// Arabic is written in an installed font that has it, Limare Arabic Test where nothing
+    /// else is installed, the letters unshaped as no one sees them, and read back and found
+    /// as OCR read it: "يحتوي الكتاب على 217 صفحة" (the book has 217 pages), its words in
+    /// reading order, from the right.
+    #[test]
+    fn arabic_is_written_in_an_installed_font() {
+        static ADDED: std::sync::Once = std::sync::Once::new();
+        ADDED.call_once(|| {
+            let arabic = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/data/fonts/LimareArabicTest.ttf"
+            );
+            crate::add_font_files(&[std::path::Path::new(arabic)]);
+        });
+        let read = ["يحتوي", "الكتاب", "على", "217", "صفحة"];
+        let words = (read.iter().enumerate())
+            .map(|(i, t)| {
+                let right = 380.0 - 60.0 * i as f32;
+                OcrWord {
+                    text: t.to_string(),
+                    bbox: [right - 50.0, 20.0, right, 34.0],
+                }
+            })
+            .collect();
+        let mut p = Pdf::new();
+        p.insert_blank(0, 400.0, 200.0).unwrap();
+        let page = p.page_ids()[0];
+        p.add_text_layers(&[(page, &[OcrLine { words }], 1.0, mx::ID)])
+            .unwrap();
+        let text = p.page_text(0);
+        assert_eq!(text.trim(), read.join(" "), "{text}");
+        for word in read {
             assert_eq!(p.find_text_matches(0, word).unwrap().len(), 1, "{word}");
         }
         let fonts = base_fonts(&p);

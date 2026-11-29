@@ -463,7 +463,14 @@ impl Face {
     /// outline: a colour emoji's, say, drawn by colour layers or pictures a PDF doesn't
     /// have, so it would show nothing.
     fn glyph(&self, c: char) -> Option<u16> {
-        if c.is_control() || right_to_left(c) || shaped(c) || emoji_part(c) {
+        self.glyph_as(c, false)
+    }
+
+    /// [`Face::glyph`], or with `invisible`, for text no one sees (an OCR text layer), the
+    /// glyph of a right-to-left or shaped script's character too: its character map's, the
+    /// letter drawn alone, which copies and searches as the character.
+    fn glyph_as(&self, c: char, invisible: bool) -> Option<u16> {
+        if c.is_control() || (!invisible && unwritten_script(c)) || emoji_part(c) {
             return None;
         }
         let g = self.font().charmap().map(c)?.to_u32() as u16;
@@ -505,8 +512,10 @@ impl Face {
     /// has the combined letter, else apart where it has the parts, each with the characters
     /// of `text` it came from; and those it can't write, each once, an emoji sequence whole
     /// ([`emoji_sequence`]). Each of `text`'s graphemes is put together by itself (NFC
-    /// never joins two), so what comes of it maps to the whole grapheme.
-    pub(crate) fn spelled(&self, text: &str) -> Spelled {
+    /// never joins two), so what comes of it maps to the whole grapheme. With `invisible`,
+    /// as text no one sees is written ([`Face::glyph_as`]).
+    pub(crate) fn spelled(&self, text: &str, invisible: bool) -> Spelled {
+        let covers = |c: char| self.glyph_as(c, invisible).is_some();
         let mut out = Spelled::default();
         let mut at = 0;
         for typed in text.graphemes(true) {
@@ -520,13 +529,13 @@ impl Face {
                 continue;
             }
             for c in cluster.chars() {
-                if self.covers(c) {
+                if covers(c) {
                     out.chars.push(c);
                     out.from.push(from);
                     continue;
                 }
                 let parts: Vec<char> = c.to_string().nfd().collect();
-                if parts.len() > 1 && parts.iter().all(|&p| self.covers(p)) {
+                if parts.len() > 1 && parts.iter().all(|&p| covers(p)) {
                     out.from.extend(parts.iter().map(|_| from));
                     out.chars.extend(parts);
                 } else if !out.missing.contains(c) {
@@ -541,7 +550,7 @@ impl Face {
     /// can't write, when there are any.
     #[cfg(test)]
     fn spell(&self, text: &str) -> std::result::Result<Vec<char>, String> {
-        let s = self.spelled(text);
+        let s = self.spelled(text, false);
         match s.missing.is_empty() {
             true => Ok(s.chars),
             false => Err(s.missing),
@@ -2048,7 +2057,7 @@ mod tests {
     #[test]
     fn what_is_spelled_maps_to_the_characters_typed() {
         let face = Face::liberation(SANS);
-        let s = face.spelled("e\u{301}x");
+        let s = face.spelled("e\u{301}x", false);
         assert_eq!(s.chars, ['é', 'x']);
         assert_eq!(s.from, [(0, 2), (2, 3)]);
         let parted = ('\u{C0}'..='\u{2FFF}')
@@ -2058,12 +2067,12 @@ mod tests {
                 together && parts.len() > 1 && parts.iter().all(|&p| face.covers(p))
             })
             .unwrap();
-        let s = face.spelled(&format!("a{parted}"));
+        let s = face.spelled(&format!("a{parted}"), false);
         let n = s.chars.len();
         assert!(n > 2, "{:?}", s.chars);
         assert_eq!(s.from[0], (0, 1));
         assert!(s.from[1..].iter().all(|&r| r == (1, 2)), "{:?}", s.from);
-        let s = face.spelled("a\u{2FFFE}b");
+        let s = face.spelled("a\u{2FFFE}b", false);
         assert_eq!(s.chars, ['a', 'b']);
         assert_eq!(s.from, [(0, 1), (2, 3)]);
         assert_eq!(s.missing, "\u{2FFFE}");

@@ -10,7 +10,10 @@ sequences the tests refuse. Limare Han Test is made up for the text pipeline's t
 NEW-02) by `tools/make_han_test_font.py` (fontTools), the same file on every run, and is part of LimarePDF under its
 own licence: plain boxes for a few Chinese, Japanese and Korean characters, and for the Hangul of the OCR test
 picture `tests/data/ocr/korean.png`, and no Latin letters but A, so text in other fonts falls back to it on any
-machine, and one glyph Latin A and Cyrillic А share. Limare Own Encoding and
+machine, and one glyph Latin A and Cyrillic А share. Limare Arabic Test is made up for the tests of Arabic
+recognised into the text layer (`src/ocr.rs`, `src/layout.rs`, #228) by `tools/make_arabic_test_font.py`
+(fontTools), the same file on every run, and is part of LimarePDF under its own licence: plain boxes for the Arabic
+letters, harakat, digits and punctuation, no shaping tables and no Latin letters. Limare Own Encoding and
 Limare Symbolic are made up for the tests of fonts' own
 encodings (`tests/own_encoding.rs`, PB-23) by `tools/make_encoding_test_fonts.py` (fontTools), the same files on
 every run, and are part of LimarePDF under its own licence: plain boxes named as TeX's OT1 fonts place them
@@ -25,3 +28,4 @@ every run, and are part of LimarePDF under its own licence: plain boxes named as
 | Cantarell-VF.otf | Cantarell by The Cantarell Authors | OpenType CFF2, variable (weight 100 to 800) | Arch Linux's `cantarell-fonts` 0.311 | `OFL-Cantarell.txt` | `712db58a8b471fdcf205aeae1fb1fd0555f242bf8929cc7791082cdf00d5eec2` |
 | LimareEmojiTest.ttf | Limare Emoji Test, made up | TrueType, static, with `COLR` and `CPAL` | `tools/make_emoji_test_font.py` (fontTools 4.67) | LimarePDF's (MIT or Apache-2.0) | `2d90b7face8da38186ae3362ec705e8acae641f26a362c2e1efa83551f268df6` |
 | LimareHanTest.ttf | Limare Han Test, made up | TrueType, static, no Latin letters but A | `tools/make_han_test_font.py` (fontTools 4.68) | LimarePDF's (MIT or Apache-2.0) | `3534e43b16c50da7eef9ac2fec6e0ae78a27e58ab0f18d5ad26d8d7482603711` |
+| LimareArabicTest.ttf | Limare Arabic Test, made up | TrueType, static, no Latin letters | `tools/make_arabic_test_font.py` (fontTools 4.68) | LimarePDF's (MIT or Apache-2.0) | `47b08b66eaa2cb1c89a94ec753e81aacab7e6e3f5e8a02f585eb342d66641545` |
