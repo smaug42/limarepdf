@@ -1932,10 +1932,13 @@ fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, f32) {
     let bar =
         |c: &Comp| halves && (c.h() as f32) < 0.4 * th && (th..3.0 * th).contains(&(c.w() as f32));
     let bars: Vec<Comp> = joined_up.iter().filter(|c| bar(c)).copied().collect();
-    // Square characters come in pieces less tall, joined below. A line of them without
-    // spaces joins up into one group, which can be most of the page wide: a line high, it
-    // is no texture.
-    let least = if square { 0.4 } else { 0.7 };
+    // Square characters come in pieces less tall, joined below. Arabic's letter height is
+    // that of its words with a tall letter, as alef or lam: words without, as حسب or بعد,
+    // are about half as tall, and were lost, the gap left splitting their line. A line of
+    // square characters without spaces joins up into one group, which can be most of the
+    // page wide: a line high, it is no texture.
+    let flat_words = language == OcrLanguage::Arabic;
+    let least = if square || flat_words { 0.4 } else { 0.7 };
     let line_high =
         |c: &Comp| square && (c.h() as f32) < 0.15 * h as f32 && c.h() as f32 <= 2.0 * th;
     let mut words: Vec<Comp> = joined_up
@@ -2121,6 +2124,30 @@ mod tests {
                 assert!(apart, "{a:?} overlaps {b:?}");
             }
         }
+    }
+
+    /// Arabic words of flat letters alone, as حسب or بعد, are found: the letter height is that
+    /// of words with a tall letter, as alef or lam, and they are about half as tall. In Latin
+    /// text, where it is the x-height, a group as flat is no word.
+    #[test]
+    fn arabic_words_of_flat_letters_are_found() {
+        let mut img = GrayImage::from_pixel(600, 300, image::Luma([255]));
+        // Words 40 pixels wide, 20 apart: a flat body 18 high, five with a tall letter 34
+        // high at their end, the fourth without, a dot under it.
+        for (i, x) in (40..400).step_by(60).enumerate() {
+            ink(&mut img, x, 66, x + 40, 84);
+            if i != 3 {
+                ink(&mut img, x + 34, 50, x + 40, 66);
+            }
+        }
+        ink(&mut img, 237, 88, 243, 94);
+        let (arabic, th) = find_words(&img, OcrLanguage::Arabic);
+        assert_eq!(th, 34.0);
+        assert_eq!(arabic.len(), 6, "{arabic:?}");
+        let flat = arabic.iter().find(|b| b[0] < 220.0 && b[2] > 260.0);
+        assert!(flat.is_some_and(|b| b[3] - b[1] < 34.0), "{arabic:?}");
+        let (latin, _) = find_words(&img, OcrLanguage::Latin);
+        assert_eq!(latin.len(), 5, "{latin:?}");
     }
 
     /// Ink `img` from `x0`, `y0` to before `x1`, `y1`.
