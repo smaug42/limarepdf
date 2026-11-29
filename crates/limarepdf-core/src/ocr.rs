@@ -194,6 +194,22 @@ fn rereads(language: OcrLanguage) -> bool {
     }
 }
 
+/// Whether the lines found in `language` that overlap are made one ([`joined`]): Arabic's
+/// words are found in pieces that overlap, and line grouping, which takes a word into a line
+/// only if it starts after the last, passed over some, to make lines of their own along the
+/// one printed: read again, and its text twice or three times.
+fn joins_lines(language: OcrLanguage) -> bool {
+    match language {
+        OcrLanguage::Arabic => true,
+        OcrLanguage::Latin
+        | OcrLanguage::Cyrillic
+        | OcrLanguage::Greek
+        | OcrLanguage::Chinese
+        | OcrLanguage::Japanese
+        | OcrLanguage::Korean => false,
+    }
+}
+
 /// Whether the text layer can write `c`: a font has it, as text no one sees is written
 /// ([`crate::layout::Setter::invisible`]).
 fn layer_writes(c: char) -> bool {
@@ -484,7 +500,7 @@ impl Ocr {
             .iter()
             .map(|b| RotatedRect::from_rect(RectF::from_tlbr(b[1], b[0], b[3], b[2])))
             .collect();
-        let lines: Vec<Vec<[f32; 4]>> = (self.layout.find_text_lines(&input, &rects).iter())
+        let mut lines: Vec<Vec<[f32; 4]>> = (self.layout.find_text_lines(&input, &rects).iter())
             .filter(|l| !l.is_empty())
             .map(|l| {
                 (l.iter().map(|r| r.bounding_rect()))
@@ -492,6 +508,9 @@ impl Ocr {
                     .collect()
             })
             .collect();
+        if joins_lines(self.language) {
+            lines = joined(lines, slope);
+        }
         let boxes: Vec<[f32; 4]> = (lines.iter())
             .map(|l| {
                 l.iter()
@@ -687,6 +706,35 @@ fn level_box(words: &[[f32; 4]], slope: f32) -> [f32; 4] {
             l[3].max(y + half),
         ]
     })
+}
+
+/// The lines `found`, their words' boxes, with those that overlap made one: across, and down
+/// by at least half the less tall one's height, level along them, sloping by `slope`. Each
+/// takes the place of the first of them, its words those of all. Made one, lines can overlap
+/// one passed over before, so they are joined again until none do.
+fn joined(mut found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
+    loop {
+        let n = found.len();
+        let mut lines: Vec<(Vec<[f32; 4]>, [f32; 4])> = Vec::new();
+        for words in found {
+            let b = level_box(&words, slope);
+            let over = |a: &[f32; 4]| {
+                let down = a[3].min(b[3]) - a[1].max(b[1]);
+                a[2].min(b[2]) > a[0].max(b[0]) && down >= 0.5 * (a[3] - a[1]).min(b[3] - b[1])
+            };
+            match lines.iter_mut().find(|(_, a)| over(a)) {
+                Some((line, a)) => {
+                    line.extend(words);
+                    *a = level_box(line, slope);
+                }
+                None => lines.push((words, b)),
+            }
+        }
+        found = lines.into_iter().map(|(words, _)| words).collect();
+        if found.len() == n {
+            return found;
+        }
+    }
 }
 
 /// A page's lines read upright ([`Ocr::read_upright`]), their word boxes in pixels of the
@@ -2357,6 +2405,45 @@ mod tests {
         let end = |p: &LinePicture| p.at(p.image.width() as usize / STEP as usize);
         let (a, l) = (end(&arabic), end(&latin));
         assert!((a - l).abs() < STEP as f32, "{a} for {l}");
+    }
+
+    /// Lines found along one printed line are made one, not those above or below it, nor
+    /// beside it: Arabic words found in pieces made lines of their own along the one printed,
+    /// read two or three times.
+    #[test]
+    fn lines_found_over_one_another_are_made_one() {
+        let printed = vec![[10.0, 100.0, 60.0, 150.0], [70.0, 100.0, 140.0, 150.0]];
+        let over = vec![[55.0, 112.0, 80.0, 140.0]];
+        let below = vec![[10.0, 160.0, 140.0, 210.0]];
+        let a_little = vec![[30.0, 196.0, 60.0, 226.0]];
+        let beside = vec![[200.0, 100.0, 260.0, 150.0]];
+        let found = vec![
+            printed.clone(),
+            below.clone(),
+            over.clone(),
+            a_little.clone(),
+            beside.clone(),
+        ];
+        let lines = joined(found, 0.0);
+        assert_eq!(lines, [[printed, over].concat(), below, a_little, beside]);
+        // Made one, two lines can overlap a third passed over before, beside the first: it
+        // is joined to them too.
+        let (first, third) = (
+            vec![[10.0, 100.0, 60.0, 150.0]],
+            vec![[50.0, 100.0, 150.0, 150.0]],
+        );
+        let low = vec![[100.0, 130.0, 140.0, 160.0]];
+        let lines = joined(vec![first.clone(), low.clone(), third.clone()], 0.0);
+        assert_eq!(lines, [[first, third, low].concat()]);
+        // Two long lines sloping, one below the other: their boxes overlap by most of their
+        // height, but level along their slope they don't, and they are kept apart.
+        let sloping = |y0: f32| -> Vec<[f32; 4]> {
+            (0..10)
+                .map(|i| (i * 100) as f32)
+                .map(|x| [x, y0 + 0.1 * x, x + 90.0, y0 + 50.0 + 0.1 * (x + 90.0)])
+                .collect()
+        };
+        assert_eq!(joined(vec![sloping(100.0), sloping(160.0)], 0.1).len(), 2);
     }
 
     /// Words found that no letter was read in, nothing or digits, are told apart, to be read
