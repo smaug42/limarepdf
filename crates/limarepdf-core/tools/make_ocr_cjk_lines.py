@@ -1,4 +1,5 @@
-"""Make the pictures of Chinese, Japanese and Korean lines the OCR tests read: tests/data/ocr/*.png.
+"""Make the pictures of Chinese, Japanese, Korean and Arabic lines the OCR tests read:
+tests/data/ocr/*.png.
 
 Usage, from the repository: python3 -I crates/limarepdf-core/tools/make_ocr_cjk_lines.py [OUT]
 
@@ -7,22 +8,25 @@ Each tests/data/ocr/NAME.txt holds lines of text, one a line; NAME.png, written 
 print: black on white, 8-bit grey, in the face of Noto Sans CJK named in FACES. A space in a
 line is drawn as a gap two characters wide, as between the words of a heading or a table's
 cells, but in Korean (SPACED), written with spaces between its words, as the font's own space.
-The tests can't draw them themselves: no font for Chinese, Japanese or Korean is on every
-machine.
+Arabic (RIGHT_TO_LEFT) is drawn in Noto Sans Arabic, each line whole from the right margin, its
+letters joined and its spaces the font's. The tests can't draw them themselves: no font for
+these languages is on every machine.
 
-The font is Noto Sans CJK's collection, NotoSansCJK-Regular.ttc (Arch Linux's noto-fonts-cjk);
-set NOTO_CJK to its path if it isn't in /usr/share/fonts/noto-cjk/. Needs Pillow. The output is
-the same on every run with the same Pillow and font.
+The fonts are Noto Sans CJK's collection, NotoSansCJK-Regular.ttc (Arch Linux's noto-fonts-cjk),
+and NotoSansArabic-Regular.ttf (Arch Linux's noto-fonts); set NOTO_CJK and NOTO_ARABIC to their
+paths if they aren't in /usr/share/fonts/noto-cjk/ and /usr/share/fonts/noto/. Needs Pillow,
+with raqm for Arabic. The output is the same on every run with the same Pillow and fonts.
 """
 
 import os
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
 
 DATA = Path(__file__).resolve().parents[1] / "tests" / "data" / "ocr"
 FONT = os.environ.get("NOTO_CJK", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc")
+ARABIC = os.environ.get("NOTO_ARABIC", "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf")
 # Each picture's face of the collection, by its family name.
 FACES = {
     "chinese": "Noto Sans CJK SC",
@@ -33,6 +37,8 @@ FACES = {
 }
 # The pictures whose spaces are drawn as the font's.
 SPACED = {"korean"}
+# The pictures written right to left, each in its own font and language.
+RIGHT_TO_LEFT = {"arabic": (ARABIC, "ar")}
 # 12 points at 300 dpi, in pixels; lines 1.6 of it apart, and a margin of 2 all round.
 SIZE = 50
 PITCH = 80
@@ -65,12 +71,34 @@ def picture(lines, font, spaced):
     return img
 
 
+def right_to_left(lines, font, language):
+    """`lines` drawn as a page shows them, each whole from the right margin."""
+    shaped = {"direction": "rtl", "language": language}
+    wide = max(font.getlength(l, **shaped) for l in lines)
+    width = int(wide) + 2 * MARGIN
+    height = PITCH * (len(lines) - 1) + SIZE + 2 * MARGIN
+    img = Image.new("L", (width, height), 255)
+    draw = ImageDraw.Draw(img)
+    for i, line in enumerate(lines):
+        y = MARGIN + SIZE + PITCH * i
+        draw.text((width - MARGIN, y), line, font=font, fill=0, anchor="rs", **shaped)
+    return img
+
+
 def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else DATA
     for name, family in FACES.items():
         lines = (DATA / f"{name}.txt").read_text(encoding="utf-8").splitlines()
         path = out / f"{name}.png"
         picture(lines, face(family), name in SPACED).save(path, optimize=True)
+        print(path)
+    if not features.check("raqm"):
+        sys.exit("this Pillow has no raqm: it can't join Arabic letters")
+    for name, (font, language) in RIGHT_TO_LEFT.items():
+        lines = (DATA / f"{name}.txt").read_text(encoding="utf-8").splitlines()
+        path = out / f"{name}.png"
+        img = right_to_left(lines, ImageFont.truetype(font, SIZE), language)
+        img.save(path, optimize=True)
         print(path)
 
 

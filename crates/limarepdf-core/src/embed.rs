@@ -1283,7 +1283,7 @@ fn to_unicode(glyphs: &[(u16, String)]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fonts::FontCtx;
     use crate::render::{self, Renderer};
@@ -2258,7 +2258,7 @@ mod tests {
 
     /// Runs an installed tool on `bytes`, for the opt-in cross-checks; `{}` in `args` is the
     /// file. Its standard output and error.
-    fn tool(name: &str, args: &[&str], bytes: &[u8]) -> (String, String) {
+    pub(crate) fn tool(name: &str, args: &[&str], bytes: &[u8]) -> (String, String) {
         // A file of its own for each run, as the cross-checks run side by side.
         static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

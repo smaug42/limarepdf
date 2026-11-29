@@ -5,7 +5,7 @@
 //!
 //! MODEL.onnx is a PaddleOCR text recognition model, CHARACTERS.txt its characters, one a line.
 //! LANGUAGE is the language whose characters are read: latin (the default), chinese, japanese,
-//! korean, cyrillic or greek.
+//! korean, cyrillic, greek or arabic.
 
 use limarepdf_core::OcrLanguage;
 

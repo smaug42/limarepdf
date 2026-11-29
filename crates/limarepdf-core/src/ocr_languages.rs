@@ -25,17 +25,20 @@ pub enum OcrLanguage {
     Cyrillic,
     /// Modern Greek, written with one accent (monotonic).
     Greek,
+    /// Arabic, written right to left.
+    Arabic,
 }
 
 impl OcrLanguage {
     /// All of them, in the order they are offered.
-    pub const ALL: [OcrLanguage; 6] = [
+    pub const ALL: [OcrLanguage; 7] = [
         OcrLanguage::Latin,
         OcrLanguage::Chinese,
         OcrLanguage::Japanese,
         OcrLanguage::Korean,
         OcrLanguage::Cyrillic,
         OcrLanguage::Greek,
+        OcrLanguage::Arabic,
     ];
 
     /// Its name in settings and on the command line: "latin", "korean" and so on.
@@ -47,6 +50,7 @@ impl OcrLanguage {
             OcrLanguage::Korean => "korean",
             OcrLanguage::Cyrillic => "cyrillic",
             OcrLanguage::Greek => "greek",
+            OcrLanguage::Arabic => "arabic",
         }
     }
 
@@ -66,6 +70,7 @@ impl OcrLanguage {
             OcrLanguage::Korean => "Korean",
             OcrLanguage::Cyrillic => "Cyrillic (Russian, Ukrainian and others)",
             OcrLanguage::Greek => "Greek (modern)",
+            OcrLanguage::Arabic => "Arabic",
         }
     }
 
@@ -76,6 +81,7 @@ impl OcrLanguage {
             OcrLanguage::Korean => Some(&KOREAN),
             OcrLanguage::Cyrillic => Some(&CYRILLIC),
             OcrLanguage::Greek => Some(&GREEK),
+            OcrLanguage::Arabic => Some(&ARABIC),
         }
     }
 }
@@ -113,6 +119,13 @@ static GREEK: LanguageFile = LanguageFile {
     size: 7_808_735,
     sha256: "2acf17fcaea2bc81b878e311e6263b8885f48bb03796f75f9f30ed3242bbaa6d",
     characters: include_str!("../models/greek-chars.txt"),
+};
+static ARABIC: LanguageFile = LanguageFile {
+    url: "https://huggingface.co/PaddlePaddle/arabic_PP-OCRv5_mobile_rec_onnx/resolve/\
+          14aaedcd75825982689ecf5cd64ab33ee083215a/inference.onnx",
+    size: 7_998_947,
+    sha256: "799113ebf267fbe742deb99eb36e8d42c9ddc5291ceacf92add41b4d52a59110",
+    characters: include_str!("../models/arabic-chars.txt"),
 };
 
 /// The folder of the language files added: one a language, named by its key, `korean.onnx`.
@@ -265,7 +278,7 @@ mod tests {
             .filter(|l| l.file().is_some())
             .map(OcrLanguage::key)
             .collect();
-        assert_eq!(files, ["korean", "cyrillic", "greek"]);
+        assert_eq!(files, ["korean", "cyrillic", "greek", "arabic"]);
         for l in OcrLanguage::ALL.into_iter().filter_map(OcrLanguage::file) {
             assert!(l.url.starts_with("https://huggingface.co/PaddlePaddle/"));
             assert!(!l.url.contains(' ') && l.url.ends_with("/inference.onnx"));
@@ -308,6 +321,11 @@ mod tests {
                 OcrLanguage::Greek,
                 354,
                 "31defc62c0c3ad3674a82da6192226a2ba98ef4ff014a7045cb88d59f9c3de31",
+            ),
+            (
+                OcrLanguage::Arabic,
+                747,
+                "7f92f7dbb9b75a4787a83bfb4f6d14a8ab515525130c9d40a9036f61cf6999e9",
             ),
         ] {
             // A list checked out on Windows may end its lines with CR LF.

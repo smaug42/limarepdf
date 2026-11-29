@@ -19,7 +19,7 @@ G3 = "Fetched samples: tests reading samples that aren't committed (tools/fetch-
 G4 = "Timings: measurements in a release build, for performance.md. Run at release preparation; not pass or fail."
 G5 = "CUPS: tests needing a running CUPS. Run by hand on a machine with CUPS at release preparation; recorded as not run until then."
 G6 = "Cross-checks: Poppler, Ghostscript and OpenSSL read what LimarePDF wrote. Run on every CI run, in the cross-check job."
-G7 = "OCR language files: tests reading the files OCR reads Korean, Cyrillic and Greek with, which aren't committed (tools/fetch-ocr-languages.sh). Run at release preparation and when OCR changes."
+G7 = "OCR language files: tests reading the files OCR reads Korean, Cyrillic, Greek and Arabic with, which aren't committed (tools/fetch-ocr-languages.sh). Run at release preparation and when OCR changes."
 
 # G1: the renderer's limits
 
@@ -524,6 +524,14 @@ group = "G6"
 needs = ["pdftotext"]
 
 [[test]]
+name = "ocr::tests::cross_check_arabic_text_layer_with_poppler"
+crate = "limarepdf-core"
+target = "--lib"
+file = "crates/limarepdf-core/src/ocr.rs"
+group = "G6"
+needs = ["pdftotext"]
+
+[[test]]
 name = "own_font::cross_check_edited_lines_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"
@@ -837,6 +845,13 @@ group = "G7"
 
 [[test]]
 name = "ocr::language_files_read_korean"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/ocr.rs"
+group = "G7"
+
+[[test]]
+name = "ocr::language_files_read_arabic"
 crate = "limarepdf-core"
 target = "--test all"
 file = "crates/limarepdf-core/tests/ocr.rs"
