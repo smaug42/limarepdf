@@ -7,6 +7,8 @@ __pycache__/
 /crates/limarepdf-core/tests/data/signatures/dss/
 # Downloaded by crates/limarepdf-core/tools/fetch-render-samples.sh; never committed.
 /crates/limarepdf-core/tests/data/render/
+# Downloaded by crates/limarepdf-core/tools/fetch-ocr-languages.sh; never committed (users add them).
+/crates/limarepdf-core/tests/data/ocr-languages/
 # The AUR's, winget-pkgs' and the Scoop bucket's clones a release updates (releasing.md); never committed.
 /aur/
 /win/

@@ -21,6 +21,7 @@ use limarepdf_core::{
     CertInfo, ChangeKind, FieldLock, LockAction, Permissions, Refusal, SigKind, SigStatus,
     SignatureReport, TimeSource, Trust, TrustList, TrustRole,
 };
+use limarepdf_core::{LanguageFiles, OcrLanguage};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -196,9 +197,9 @@ enum Cmd {
         jpeg_quality: Option<u8>,
     },
     /// Recognise text on scans and pages without text and add it as an invisible,
-    /// searchable layer. Reads languages written in Latin letters, accents included.
-    /// Pages on their side or upside down are turned upright; pages tilted 2° or more are
-    /// reported
+    /// searchable layer. Reads one language, or the languages of one script: by default
+    /// those written in Latin letters, accents included. Pages on their side or upside down
+    /// are turned upright; pages tilted 2° or more are reported
     Ocr {
         #[command(flatten)]
         io: Io,
@@ -212,6 +213,21 @@ enum Cmd {
         /// area are replaced; repeat for more
         #[arg(long = "area")]
         areas: Vec<String>,
+        /// The language: latin (English, French, Polish and others written in Latin letters),
+        /// chinese, japanese, korean, cyrillic (Russian, Ukrainian and others) or greek
+        /// (modern). Korean, Cyrillic and Greek are read with a language file added
+        /// first: see `limarepdf-cli ocr-language`
+        #[arg(long, default_value = "latin", value_parser = lang_arg(), ignore_case = true)]
+        lang: OcrLanguage,
+        /// Use the language files in this folder instead of LimarePDF's own
+        #[arg(long, value_name = "DIR")]
+        language_folder: Option<PathBuf>,
+    },
+    /// The language files OCR reads Korean, Cyrillic and Greek with, downloaded and added by
+    /// you: list the languages, add a file or remove one. LimarePDF downloads nothing itself
+    OcrLanguage {
+        #[command(subcommand)]
+        cmd: OcrLanguageCmd,
     },
     /// Remove recognised text (an invisible OCR layer) from pages; they look the same
     RemoveOcr {
@@ -1039,6 +1055,41 @@ fn read_all(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>> {
         .iter()
         .map(|p| std::fs::read(p).with_context(|| format!("reading {}", p.display())))
         .collect()
+}
+
+#[derive(Subcommand)]
+enum OcrLanguageCmd {
+    /// List the languages OCR reads, and for those read with a language file, whether it is
+    /// added or where to download it
+    List {
+        /// Use the language files in this folder instead of LimarePDF's own
+        #[arg(long, value_name = "DIR")]
+        language_folder: Option<PathBuf>,
+    },
+    /// Add a language file downloaded from the link `limarepdf-cli ocr-language list` gives:
+    /// refused unless it is that file, by its size and SHA-256, and copied into LimarePDF's
+    /// settings folder
+    Add {
+        file: PathBuf,
+        /// Use the language files in this folder instead of LimarePDF's own
+        #[arg(long, value_name = "DIR")]
+        language_folder: Option<PathBuf>,
+    },
+    /// Remove a language's file: korean, cyrillic or greek
+    Remove {
+        #[arg(value_parser = lang_arg(), ignore_case = true)]
+        lang: OcrLanguage,
+        /// Use the language files in this folder instead of LimarePDF's own
+        #[arg(long, value_name = "DIR")]
+        language_folder: Option<PathBuf>,
+    },
+}
+
+/// A language OCR reads, by its key: "latin", "korean" and so on.
+fn lang_arg() -> impl clap::builder::TypedValueParser<Value = OcrLanguage> {
+    use clap::builder::{PossibleValuesParser, TypedValueParser};
+    PossibleValuesParser::new(OcrLanguage::ALL.map(OcrLanguage::key))
+        .map(|k| OcrLanguage::from_key(&k).expect("one of the keys"))
 }
 
 #[derive(Subcommand)]
@@ -2839,6 +2890,63 @@ fn trust_path(explicit: &Option<PathBuf>) -> Result<PathBuf> {
     )
 }
 
+fn language_files(explicit: &Option<PathBuf>) -> Result<LanguageFiles> {
+    (explicit.clone().or_else(LanguageFiles::default_dir))
+        .map(LanguageFiles::new)
+        .context(
+            "LimarePDF can't find its settings folder (HOME or APPDATA isn't set); use \
+             --language-folder",
+        )
+}
+
+fn run_ocr_language(cmd: OcrLanguageCmd) -> Result<()> {
+    match cmd {
+        OcrLanguageCmd::List { language_folder } => {
+            let files = language_files(&language_folder)?;
+            out!("Language files in {}:", files.dir().display());
+            for l in OcrLanguage::ALL {
+                let status = match l.file() {
+                    None => "built in".to_string(),
+                    Some(_) if files.has(l) => "added".to_string(),
+                    Some(f) => format!("not added; download it from {}", f.url),
+                };
+                out!("  {:<9} {}: {status}", l.key(), l.name());
+            }
+            if OcrLanguage::ALL.iter().any(|&l| !files.has(l)) {
+                out!("Add a file downloaded with `limarepdf-cli ocr-language add FILE`.");
+            }
+        }
+        OcrLanguageCmd::Add {
+            file,
+            language_folder,
+        } => {
+            let files = language_files(&language_folder)?;
+            let l = files.add(&file)?;
+            out!(
+                "added the language file for {} to {}",
+                l.name(),
+                files.dir().display()
+            );
+        }
+        OcrLanguageCmd::Remove {
+            lang,
+            language_folder,
+        } => {
+            if lang.file().is_none() {
+                bail!(
+                    "{} is read with the model built into LimarePDF: it has no language file",
+                    lang.name()
+                );
+            }
+            match language_files(&language_folder)?.remove(lang)? {
+                true => out!("removed the language file for {}", lang.name()),
+                false => out!("{} had no language file added", lang.name()),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuses an `output` that is one of the `inputs`, by any path or link to it, so the input is
 /// never changed. The inputs are every file the command reads: besides the document, a picture,
 /// a password, form values, a trust list, a certificate or a digital ID (PB-139).
@@ -3447,8 +3555,14 @@ fn run(cmd: Cmd) -> Result<()> {
             pages,
             again,
             areas,
+            lang,
+            language_folder,
         } => run_edit(&io, |p| {
-            let ocr = Ocr::bundled()?;
+            let ocr = match lang.file() {
+                Some(_) => Ocr::for_language(lang, &language_files(&language_folder)?)?,
+                // The model built in, which needs no settings folder.
+                None => Ocr::for_language(lang, &LanguageFiles::new(PathBuf::new()))?,
+            };
             if !areas.is_empty() {
                 let boxes = areas
                     .iter()
@@ -3856,6 +3970,7 @@ fn run(cmd: Cmd) -> Result<()> {
                 std::process::exit(1)
             }
         }
+        Cmd::OcrLanguage { cmd } => run_ocr_language(cmd)?,
         Cmd::Trust { cmd } => run_trust(cmd)?,
         Cmd::Id { cmd } => run_id(cmd)?,
         Cmd::Sign {

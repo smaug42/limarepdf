@@ -6,15 +6,18 @@
 //! Each line is read by a PaddleOCR text recognition model (Apache-2.0; see
 //! `models/README.md`), run by rten: given the line's picture, the model gives for each
 //! step of it (8 pixels across) how likely each character is there, read out as CTC
-//! output is (repeats joined, blanks dropped).
+//! output is (repeats joined, blanks dropped). The model built in reads the languages
+//! written in Latin letters, Chinese and Japanese; Korean, Cyrillic and Greek are read with
+//! their own, a language file the user adds (`ocr_languages.rs`).
 
-use crate::embed::Face;
+use crate::embed::{self, Face};
 use crate::fonts::winansi_byte;
+use crate::installed_fonts::Language;
 use crate::matrix as mx;
 use crate::objects::{ordered_words, TextData};
 use crate::overlay::FONT_PREFIX;
 use crate::scan::{best_angle, binarise, rotate_onto};
-use crate::{render, FontChoice, Pdf, Result};
+use crate::{render, FontChoice, LanguageFiles, OcrLanguage, Pdf, Result};
 use anyhow::{anyhow, bail};
 use image::imageops::{self, FilterType};
 use image::{GrayImage, Luma};
@@ -77,6 +80,7 @@ pub struct Ocr {
     /// The model's classes that are read, each with the character it writes: none for the
     /// blank, class 0. Classes of characters LimarePDF doesn't read are left out.
     classes: Vec<(usize, Option<char>)>,
+    language: OcrLanguage,
 }
 
 /// A recognised word and its box in image pixels: left, top, right, bottom.
@@ -104,11 +108,16 @@ impl OcrLine {
 static MODEL: &[u8] = include_bytes!("../models/text-recognition.onnx");
 static CHARACTERS: &str = include_str!("../models/text-recognition-chars.txt");
 
-/// Whether `c` is read: a letter, digit or sign of the languages written in Latin letters
-/// that the text layer can write. Other scripts are left out, so a Latin letter isn't read
-/// as the Greek or Cyrillic one that looks the same.
-fn readable(c: char) -> bool {
-    let latin = matches!(c as u32,
+/// Whether `c` is read in `language`: a letter, digit or sign of the languages written in
+/// Latin letters that the text layer can write, or one of `language`'s own script. Other
+/// scripts are left out, so a Latin letter isn't read as the Greek or Cyrillic one that
+/// looks the same. So are the rarest Chinese characters (from U+20000) and old Korean
+/// letters, which few fonts have: one misread would leave a page's text unwritten.
+fn readable(c: char, language: OcrLanguage) -> bool {
+    let liberation =
+        || winansi_byte(c).is_some() || Face::liberation(FontChoice::default()).covers(c);
+    let n = c as u32;
+    let latin = matches!(n,
         0x20..=0x7E // ASCII
         | 0xA0..=0x24F // Latin-1, Latin Extended-A and -B
         | 0x1E00..=0x1EFF // Latin Extended Additional
@@ -116,26 +125,99 @@ fn readable(c: char) -> bool {
         | 0x20A0..=0x20CF // Currency Symbols
         | 0x2100..=0x214F // Letterlike Symbols
     );
-    latin && (winansi_byte(c).is_some() || Face::liberation(FontChoice::default()).covers(c))
+    let han = matches!(n,
+        0x3000..=0x303F // CJK Symbols and Punctuation
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF // Han
+        | 0xFF00..=0xFF60 | 0xFFE0..=0xFFEF // Full-width forms
+    );
+    // ① to ⑳, which fonts of Chinese, Japanese and Korean have.
+    let circled = matches!(n, 0x2460..=0x2473);
+    let own = match language {
+        OcrLanguage::Latin => false,
+        OcrLanguage::Chinese => han || circled,
+        // Hiragana, Katakana, half-width Katakana.
+        OcrLanguage::Japanese => han || circled || matches!(n, 0x3040..=0x30FF | 0xFF61..=0xFF9F),
+        // Hangul syllables and letters.
+        OcrLanguage::Korean => circled || matches!(n, 0xAC00..=0xD7A3 | 0x3131..=0x318E),
+        // Cyrillic and Cyrillic Supplement.
+        OcrLanguage::Cyrillic => matches!(n, 0x400..=0x52F) && liberation(),
+        // Greek, without the Coptic letters in its block.
+        OcrLanguage::Greek => matches!(n, 0x370..=0x3E1 | 0x3F0..=0x3FF) && liberation(),
+    };
+    own || latin && liberation()
+}
+
+/// Whether `language` is written in square characters (Han, kana, Hangul), each about a
+/// line high, rather than in letters most of which are an x-height high.
+fn square(language: OcrLanguage) -> bool {
+    match language {
+        OcrLanguage::Chinese | OcrLanguage::Japanese | OcrLanguage::Korean => true,
+        OcrLanguage::Latin | OcrLanguage::Cyrillic | OcrLanguage::Greek => false,
+    }
+}
+
+/// Refuses `language` when no font has its letters, as `writable` tells of a character.
+/// Chinese, Japanese and Korean are written in the fonts installed, so that is known before
+/// any page is read rather than as each page's text isn't written; the fonts built in write
+/// the others.
+fn check_fonts(language: OcrLanguage, writable: impl Fn(char) -> bool) -> Result<()> {
+    let cjk = match language {
+        OcrLanguage::Chinese => Language::SimplifiedChinese,
+        OcrLanguage::Japanese => Language::Japanese,
+        OcrLanguage::Korean => Language::Korean,
+        OcrLanguage::Latin | OcrLanguage::Cyrillic | OcrLanguage::Greek => return Ok(()),
+    };
+    let sample = cjk.sample();
+    if !writable(sample) {
+        bail!(
+            "No font on this computer has \"{sample}\": recognising {} needs a font for it, \
+             such as {}",
+            language.name(),
+            cjk.suggestion()
+        );
+    }
+    Ok(())
 }
 
 impl Ocr {
-    /// The recogniser with the model built into LimarePDF, which reads the languages
-    /// written in Latin letters.
+    /// The recogniser with the model built into LimarePDF, reading the languages written in
+    /// Latin letters.
     pub fn bundled() -> Result<Self> {
+        Self::built_in(OcrLanguage::Latin)
+    }
+
+    /// The recogniser for `language`: the model built in, or the language's file added to
+    /// `files`, checked again as it is loaded.
+    pub fn for_language(language: OcrLanguage, files: &LanguageFiles) -> Result<Self> {
+        let Some(file) = files.file(language) else {
+            return Self::built_in(language);
+        };
+        let model = files.model(language, file)?;
+        let model = Model::load(model)
+            .map_err(|e| anyhow!("cannot load the OCR model for {}: {e}", language.name()))?;
+        Self::with(model, file.characters, language)
+    }
+
+    fn built_in(language: OcrLanguage) -> Result<Self> {
         let model = Model::load_static_slice(MODEL)
             .map_err(|e| anyhow!("cannot load the OCR model: {e}"))?;
-        Self::with(model, CHARACTERS)
+        Self::with(model, CHARACTERS, language)
     }
 
     /// Load another PaddleOCR text recognition model (ONNX, reading lines 48 pixels high),
-    /// with its characters in the order of its classes, one a line (its `character_dict`).
-    pub fn new(model: Vec<u8>, characters: &str) -> Result<Self> {
+    /// with its characters in the order of its classes, one a line (its `character_dict`),
+    /// reading `language`'s.
+    pub fn new(model: Vec<u8>, characters: &str, language: OcrLanguage) -> Result<Self> {
         let model = Model::load(model).map_err(|e| anyhow!("cannot load the OCR model: {e}"))?;
-        Self::with(model, characters)
+        Self::with(model, characters, language)
     }
 
-    fn with(model: Model, characters: &str) -> Result<Self> {
+    /// The language it reads.
+    pub fn language(&self) -> OcrLanguage {
+        self.language
+    }
+
+    fn with(model: Model, characters: &str, language: OcrLanguage) -> Result<Self> {
         let list = characters.strip_suffix('\n').unwrap_or(characters);
         let mut classes = vec![(0, None)];
         let mut n = 0;
@@ -147,7 +229,7 @@ impl Ocr {
             let (Some(c), None) = (chars.next(), chars.next()) else {
                 bail!("line {n} of the OCR model's characters isn't one character");
             };
-            if readable(c) {
+            if readable(c, language) {
                 classes.push((n, Some(if c.is_whitespace() { ' ' } else { c })));
             }
         }
@@ -157,6 +239,7 @@ impl Ocr {
             layout: OcrEngine::new(OcrEngineParams::default())?,
             model,
             classes,
+            language,
         };
         let probe = NdTensor::full([1, 3, LINE_HEIGHT as usize, STEP as usize], 1.0);
         let found = ocr.run(probe)?.size(2);
@@ -342,7 +425,8 @@ impl Ocr {
     /// The lines in `img`, in reading order, and their pictures for the model, each line
     /// sloping by `slope` straightened in its picture.
     fn find_lines(&self, img: &GrayImage, slope: f32) -> Result<Found> {
-        let (words, th) = find_words(img);
+        let square = square(self.language);
+        let (words, th) = find_words(img, self.language);
         if words.is_empty() {
             return Ok(Found::default());
         }
@@ -375,9 +459,11 @@ impl Ocr {
                     })
             })
             .collect();
+        // Square characters are a line high themselves.
+        let least = if square { th } else { LINE_MIN * th };
         let pictures: Vec<LinePicture> = boxes
             .iter()
-            .map(|&b| LinePicture::new(img, b, slope, th))
+            .map(|&b| LinePicture::new(img, b, slope, least))
             .collect();
         Ok(Found {
             lines,
@@ -562,12 +648,12 @@ struct LinePicture {
 
 impl LinePicture {
     /// The line in box `b` of `page` (left, top, right, bottom), sloping by `slope`,
-    /// straightened, at least as tall as a line of letters `th` high and with a margin,
-    /// white beyond the page: the model reads a line best with a little space around it.
-    fn new(page: &GrayImage, b: [f32; 4], slope: f32, th: f32) -> Self {
+    /// straightened, at least `least` pixels tall and with a margin, white beyond the page:
+    /// the model reads a line best with a little space around it.
+    fn new(page: &GrayImage, b: [f32; 4], slope: f32, least: f32) -> Self {
         // The box is taller than the line by how far the line drops across it.
         let line = (b[3] - b[1] - slope.abs() * (b[2] - b[0])).max(1.0);
-        let h = line.max(LINE_MIN * th);
+        let h = line.max(least);
         let m = 0.1 * h;
         let x0 = (b[0] - m).floor();
         let middle = (b[0] + b[2]) / 2.0;
@@ -622,10 +708,21 @@ fn gaps(found: &[[f32; 4]]) -> Vec<(f32, f32)> {
     gaps
 }
 
+/// Whether `c` is Chinese or Japanese, which are written without spaces between words: a
+/// Han character, kana, or their punctuation and full-width forms.
+fn close_set(c: char) -> bool {
+    matches!(c as u32,
+        0x3000..=0x30FF // CJK punctuation, Hiragana, Katakana
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF // Han
+        | 0xFF00..=0xFFEF // Full-width and half-width forms
+    )
+}
+
 /// The words of the line in box `b` of `page`, read as `chars` from its picture `pic`
 /// (each character with its first and last step), with their boxes: down, the line's;
 /// across, the ink between the cuts either side, or where the model read the word if
-/// there is none. Two letters with one of the line's `gaps` between them are of two words.
+/// there is none. Two letters with one of the line's `gaps` between them are of two words;
+/// a Chinese or Japanese character and its neighbour only if the gap is wide.
 fn line_words(
     page: &GrayImage,
     b: [f32; 4],
@@ -654,16 +751,40 @@ fn line_words(
     let mut spaced: Vec<f32> = beside.iter().filter(|g| g.2).map(|g| g.1).collect();
     spaced.sort_by(f32::total_cmp);
     let least = spaced.get(spaced.len() / 2).map_or(0.0, |m| 0.6 * m);
+    // Korean sets its middle dots without spaces, as in 3·1 or 정치·경제, but about a space
+    // from the words either side: a gap beside one parts no words. Greek's ano teleia, the
+    // same character, takes a space after it.
+    let hangul = chars.iter().any(|c| matches!(c.0 as u32, 0xAC00..=0xD7A3));
     let mut apart = vec![false; chars.len()];
     for (i, wide, space) in beside {
-        apart[i] = !space && wide >= least;
+        let dot = hangul && (chars[i - 1].0 == '·' || chars[i].0 == '·');
+        apart[i] = !space && wide >= least && !dot;
     }
+    let tall = b[3] - b[1];
     for (i, &(c, t0, t1)) in chars.iter().enumerate() {
         if c == ' ' {
             space = Some((space.map_or(t0, |s| s.0), t1));
             continue;
         }
-        let gap = (space.take()).or_else(|| words.last().filter(|_| apart[i]).map(|w| (w.2, t0)));
+        let gap = match words.last() {
+            // Chinese and Japanese are written without spaces: beside one of their characters
+            // only a space read or a gap about as wide as the line is tall parts words, and
+            // between two of them only the gap.
+            Some(w) if close_set(c) || w.0.ends_with(close_set) => {
+                let both = close_set(c) && w.0.ends_with(close_set);
+                let (from, to) = (pic.at(w.2), pic.at(t0));
+                let wide = gaps.iter().any(|&(g, x)| x >= tall && from < g && g < to);
+                match (space.take(), both) {
+                    (Some(s), false) => Some(s),
+                    (Some(s), true) => wide.then_some(s),
+                    (None, _) => wide.then_some((w.2, t0)),
+                }
+            }
+            last => {
+                let parted = last.filter(|_| apart[i]).map(|w| (w.2, t0));
+                space.take().or(parted)
+            }
+        };
         match (words.last_mut(), gap) {
             (Some(w), None) => {
                 w.0.push(c);
@@ -900,6 +1021,7 @@ impl Pdf {
         if let Some(&(bad, _)) = asked.iter().find(|(p, _)| *p >= ids.len()) {
             bail!("no page {}", bad + 1);
         }
+        check_fonts(ocr.language, |c| embed::writable(FontChoice::default(), c))?;
         // Each by its place in `asked`. A page asked twice is read once.
         let mut todo: Vec<(usize, Target)> = Vec::new();
         let mut out: Vec<(usize, OcrResult)> = Vec::new();
@@ -1135,7 +1257,7 @@ impl Pdf {
     /// displayed page at that scale). A page given more than once, for boxes read on it, has
     /// them in one layer. One pen writes them all, so its fonts hold what every page needs:
     /// Helvetica itself when the text is all Western European, Liberation Sans embedded when
-    /// not.
+    /// not, and installed fonts for Chinese, Japanese and Korean.
     fn add_text_layers(&mut self, layers: &[(ObjectId, &[OcrLine], f32, mx::M)]) -> Result<()> {
         if layers.is_empty() {
             return Ok(());
@@ -1472,9 +1594,14 @@ fn letter_height(comps: &[Comp], fits: impl Fn(&Comp) -> bool) -> Option<f32> {
 }
 
 /// Word boxes (left, top, right, bottom, in pixels), padded for recognition, and the
-/// typical letter height (about the x-height) they were found with.
-fn find_words(g: &GrayImage) -> (Vec<[f32; 4]>, f32) {
+/// typical letter height (about the x-height) they were found with, in text in `language`.
+fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, f32) {
     let none = (Vec::new(), 0.0);
+    // Square characters (Han, kana, Hangul) are each a line high, and often in pieces. Most
+    // Hangul syllables are in pieces one over the other, so its letter height is about half
+    // a syllable's.
+    let square = square(language);
+    let halves = language == OcrLanguage::Korean;
     let (w, h) = g.dimensions();
     let mut bits = binarise(g);
     let mut comps: Vec<Comp> = components(&bits, g);
@@ -1551,12 +1678,61 @@ fn find_words(g: &GrayImage) -> (Vec<[f32; 4]>, f32) {
     // Very wide groups are texture or rules, not words: even long words are well under 15
     // x-heights across.
     let joined_up = components(&bits, g);
-    // Small marks left after joining: dots and accents to join to the word below.
-    let small: Vec<Comp> = joined_up.iter().filter(|c| speck(c)).copied().collect();
+    // Small marks left after joining: dots and accents to join to the word below. Among
+    // square characters, also flat ones, as ー or 一.
+    let flat = |c: &Comp| (c.h() as f32) < 0.4 * th && (c.w() as f32) < 1.5 * th;
+    let small: Vec<Comp> = (joined_up.iter())
+        .filter(|c| if square { flat(c) } else { speck(c) })
+        .copied()
+        .collect();
+    // Flat pieces of Hangul can be too wide for flat marks, as the ㅡ of 그.
+    let bar =
+        |c: &Comp| halves && (c.h() as f32) < 0.4 * th && (th..3.0 * th).contains(&(c.w() as f32));
+    let bars: Vec<Comp> = joined_up.iter().filter(|c| bar(c)).copied().collect();
+    // Square characters come in pieces less tall, joined below. A line of them without
+    // spaces joins up into one group, which can be most of the page wide: a line high, it
+    // is no texture.
+    let least = if square { 0.4 } else { 0.7 };
+    let line_high =
+        |c: &Comp| square && (c.h() as f32) < 0.15 * h as f32 && c.h() as f32 <= 2.0 * th;
     let mut words: Vec<Comp> = joined_up
         .into_iter()
-        .filter(|c| not_page_sized(c) && c.h() as f32 >= 0.7 * th)
+        .filter(|c| (not_page_sized(c) || line_high(c)) && c.h() as f32 >= least * th)
         .collect();
+    // Pieces of a square character one over the other: mostly within each other's width, and
+    // a fifth of a letter height apart or less, a quarter for Hangul's, the height of
+    // pieces.
+    let apart = if halves { 0.3 } else { 0.2 } * th;
+    let stacked = |a: &Comp, b: &Comp| {
+        let overlap_x = a.x1.min(b.x1).saturating_sub(a.x0.max(b.x0)) as f32;
+        let gap_y = a.y0.max(b.y0).saturating_sub(a.y1.min(b.y1)) as f32;
+        overlap_x >= 0.5 * a.w().min(b.w()) as f32 && gap_y <= apart
+    };
+    // A flat piece joins the pieces just over and under it, as the ㅡ of 는 its two ㄴs, which
+    // can then join up below: they are too far apart to by themselves.
+    for s in &bars {
+        for wd in words.iter_mut().filter(|wd| stacked(s, wd)) {
+            wd.x0 = wd.x0.min(s.x0);
+            wd.y0 = wd.y0.min(s.y0);
+            wd.x1 = wd.x1.max(s.x1);
+            wd.y1 = wd.y1.max(s.y1);
+        }
+    }
+    // The full stops and commas of square characters sit low beside the character before,
+    // too far from it to join up and beyond the margin of a line's picture, and flat
+    // characters can be as far from either neighbour, the gap left reading as a space. Each
+    // joins the word nearest beside it, which the joining of pieces then joins to its other
+    // neighbour if they come near enough.
+    for s in small.iter().filter(|_| square) {
+        let gap = |wd: &Comp| (s.x0.saturating_sub(wd.x1)).max(wd.x0.saturating_sub(s.x1));
+        let beside = (words.iter_mut())
+            .filter(|wd| s.y1 > wd.y0 && s.y0 < wd.y1 && gap(wd) as f32 <= 0.6 * th)
+            .min_by_key(|wd| (gap(wd), wd.x0 > s.x0));
+        if let Some(wd) = beside {
+            wd.x0 = wd.x0.min(s.x0);
+            wd.x1 = wd.x1.max(s.x1);
+        }
+    }
     // Join boxes of about the same height that touch or overlap on the same row (widely
     // spaced letters, as in logos). Measuring the overlap against the taller box keeps a
     // group spanning several lines (blurred letters that touch) from swallowing words.
@@ -1564,28 +1740,40 @@ fn find_words(g: &GrayImage) -> (Vec<[f32; 4]>, f32) {
     // letters whose facing sides share no row, so their gap was not filled. Their boxes
     // overlap, or would with the margin added below, and line grouping cannot chain
     // overlapping boxes: it reads one of them as a line of its own. Joined, they must
-    // still fit in one line.
-    words.sort_unstable_by_key(|c| c.x0);
-    let mut joined: Vec<Comp> = Vec::with_capacity(words.len());
-    for c in words {
-        let near = joined.iter_mut().rev().find(|j| {
-            let overlap_y = j.y1.min(c.y1).saturating_sub(j.y0.max(c.y0)) as f32;
-            let spaced =
-                c.x0 as f32 <= j.x1 as f32 + 0.1 * th && overlap_y >= 0.6 * c.h().max(j.h()) as f32;
-            let pieces = (c.x0 as f32) < j.x1 as f32 + 0.3 * th
-                && overlap_y >= 0.5 * c.h().min(j.h()) as f32
-                && (j.y1.max(c.y1) - j.y0.min(c.y0)) as f32 <= 3.0 * th;
-            spaced || pieces
-        });
-        match near {
-            Some(j) => {
-                j.x0 = j.x0.min(c.x0);
-                j.y0 = j.y0.min(c.y0);
-                j.x1 = j.x1.max(c.x1);
-                j.y1 = j.y1.max(c.y1);
-                j.pixels += c.pixels;
+    // still fit in one line. Square characters also come in pieces stacked, as the ㄹ under
+    // the 여 of 열: those share no row at all. A group can grow to meet a piece looked at
+    // before, as the ㅆ of 있고 grows by the ㄱ beside to meet the ㅇ over it: join again
+    // until nothing more joins.
+    let mut joined = words;
+    loop {
+        let before = joined.len();
+        joined.sort_unstable_by_key(|c| c.x0);
+        let mut again: Vec<Comp> = Vec::with_capacity(before);
+        for c in joined {
+            let near = again.iter_mut().rev().find(|j| {
+                let overlap_y = j.y1.min(c.y1).saturating_sub(j.y0.max(c.y0)) as f32;
+                let tall = (j.y1.max(c.y1) - j.y0.min(c.y0)) as f32;
+                let spaced = c.x0 as f32 <= j.x1 as f32 + 0.1 * th
+                    && overlap_y >= 0.6 * c.h().max(j.h()) as f32;
+                let pieces = (c.x0 as f32) < j.x1 as f32 + 0.3 * th
+                    && overlap_y >= 0.5 * c.h().min(j.h()) as f32
+                    && tall <= 3.0 * th;
+                spaced || pieces || (square && stacked(j, &c) && tall <= 2.2 * th)
+            });
+            match near {
+                Some(j) => {
+                    j.x0 = j.x0.min(c.x0);
+                    j.y0 = j.y0.min(c.y0);
+                    j.x1 = j.x1.max(c.x1);
+                    j.y1 = j.y1.max(c.y1);
+                    j.pixels += c.pixels;
+                }
+                None => again.push(c),
             }
-            None => joined.push(c),
+        }
+        joined = again;
+        if joined.len() == before {
+            break;
         }
     }
     // Scanner edges: nothing touching the outermost 1% of the image is read.
@@ -1607,8 +1795,9 @@ fn find_words(g: &GrayImage) -> (Vec<[f32; 4]>, f32) {
     let mut keep = alone.iter().map(|a| !a);
     joined.retain(|_| keep.next().unwrap());
     let mut words = joined;
-    // Dots and accents: join them to the word just below. Other small marks are specks.
-    for s in small {
+    // Dots and accents: join them to the word just below. Square characters have none. Other
+    // small marks are specks.
+    for s in small.iter().filter(|_| !square) {
         let below = words.iter_mut().find(|wd| {
             s.x1 > wd.x0
                 && s.x0 < wd.x1
@@ -1670,7 +1859,7 @@ mod tests {
         // Facing sides that share no row: the gap between them is not filled.
         ink(148, 140, 160, 150);
         ink(163, 151, 175, 166);
-        let (boxes, _) = find_words(&img);
+        let (boxes, _) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(boxes.len(), 12, "{boxes:?}");
         for (i, a) in boxes.iter().enumerate() {
             for b in &boxes[i + 1..] {
@@ -1678,6 +1867,184 @@ mod tests {
                 assert!(apart, "{a:?} overlaps {b:?}");
             }
         }
+    }
+
+    /// Ink `img` from `x0`, `y0` to before `x1`, `y1`.
+    fn ink(img: &mut GrayImage, x0: u32, y0: u32, x1: u32, y1: u32) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+    }
+
+    /// A square character like 口, 34 pixels wide and 40 high, from `x`, `y`.
+    fn square_box(img: &mut GrayImage, x: u32, y: u32) {
+        ink(img, x, y, x + 34, y + 4);
+        ink(img, x, y + 36, x + 34, y + 40);
+        ink(img, x, y, x + 4, y + 40);
+        ink(img, x + 30, y, x + 34, y + 40);
+    }
+
+    /// A line of square characters 40 pixels high, from x 30 to 532 of a page 600 wide,
+    /// without spaces: ten like 口 and one like L, which join up, then one in two halves that
+    /// don't, and a full stop low beside it, as far from it as a Chinese one.
+    fn square_line() -> GrayImage {
+        let mut img = GrayImage::from_pixel(600, 300, image::Luma([255]));
+        for x in (30..430).step_by(40) {
+            square_box(&mut img, x, 50);
+        }
+        ink(&mut img, 430, 50, 434, 90);
+        ink(&mut img, 430, 86, 464, 90);
+        ink(&mut img, 470, 50, 504, 68);
+        ink(&mut img, 470, 69, 504, 86);
+        ink(&mut img, 524, 80, 532, 88);
+        img
+    }
+
+    /// Square characters make the boxes of their lines, from the first to the full stop: a
+    /// line of them without spaces joined up into a group too wide for a word, and a
+    /// character in pieces less tall than letters, were dropped, and a full stop left out.
+    /// So were flat ones, as ー or 一, too far from their neighbours to join up: the gap
+    /// they left read as a space.
+    #[test]
+    fn square_characters_make_line_boxes() {
+        let mut img = square_line();
+        // 口ー口, and 一口 starting a line.
+        square_box(&mut img, 30, 150);
+        ink(&mut img, 84, 168, 114, 172);
+        square_box(&mut img, 134, 150);
+        ink(&mut img, 30, 238, 60, 242);
+        square_box(&mut img, 80, 220);
+        let (mut boxes, th) = find_words(&img, OcrLanguage::Chinese);
+        assert_eq!(th, 40.0);
+        boxes.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
+        let want = [
+            [24.0, 46.0, 538.0, 94.0],
+            [24.0, 146.0, 120.0, 194.0],
+            [128.0, 146.0, 174.0, 194.0],
+            [24.0, 216.0, 120.0, 264.0],
+        ];
+        assert_eq!(boxes, want);
+    }
+
+    /// A square character in pieces one above the other, as 열 or 二, makes one box: sharing
+    /// no row, they made two, and line grouping read the lower one as a line of its own,
+    /// so Korean lines were read twice.
+    #[test]
+    fn square_characters_in_stacked_pieces_make_one_box() {
+        let mut img = GrayImage::from_pixel(600, 300, image::Luma([255]));
+        // 口口 二 口口, the 二 in halves a pixel apart.
+        for x in [30, 70, 210, 250] {
+            square_box(&mut img, x, 50);
+        }
+        ink(&mut img, 130, 50, 164, 68);
+        ink(&mut img, 130, 69, 164, 90);
+        let (mut boxes, th) = find_words(&img, OcrLanguage::Chinese);
+        assert_eq!(th, 40.0);
+        boxes.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap());
+        let want = [
+            [24.0, 46.0, 110.0, 94.0],
+            [124.0, 46.0, 170.0, 94.0],
+            [204.0, 46.0, 290.0, 94.0],
+        ];
+        assert_eq!(boxes, want);
+    }
+
+    /// Hangul syllables in pieces make one box each, the letter height being a piece's, half a
+    /// syllable: 는, a ㄴ over a ㅡ over a ㄴ, the ㅡ too wide for a flat mark, and 부, a ㅂ
+    /// over a ㅜ that the syllable beside joins first. Their pieces were a quarter of a letter
+    /// height apart, too far to join: the ㅡ was dropped and the ㅂ left a box of its own,
+    /// and line grouping read the pieces as lines of their own.
+    #[test]
+    fn hangul_syllables_in_pieces_make_one_box() {
+        let mut img = GrayImage::from_pixel(400, 300, image::Luma([255]));
+        // A word of three syllables, each a box over a box, as 모: the letter height is theirs.
+        for x in [30, 70, 110] {
+            for y in [50, 73] {
+                ink(&mut img, x, y, x + 34, y + 3);
+                ink(&mut img, x, y + 17, x + 34, y + 20);
+                ink(&mut img, x, y, x + 3, y + 20);
+                ink(&mut img, x + 31, y, x + 34, y + 20);
+            }
+        }
+        // 는.
+        for (top, bottom) in [(50, 66), (79, 93)] {
+            ink(&mut img, 173, top, 176, bottom);
+            ink(&mut img, 173, bottom - 3, 203, bottom);
+        }
+        ink(&mut img, 170, 71, 209, 75);
+        // 부, then a syllable whose side facing the ㅜ is open by its bar, so their gap is not
+        // filled.
+        ink(&mut img, 245, 50, 248, 70);
+        ink(&mut img, 268, 50, 271, 70);
+        ink(&mut img, 248, 58, 268, 61);
+        ink(&mut img, 248, 67, 268, 70);
+        ink(&mut img, 240, 75, 282, 79);
+        ink(&mut img, 259, 79, 263, 93);
+        ink(&mut img, 286, 50, 320, 53);
+        ink(&mut img, 317, 50, 320, 93);
+        ink(&mut img, 286, 90, 320, 93);
+        let (mut boxes, th) = find_words(&img, OcrLanguage::Korean);
+        assert_eq!(th, 20.0);
+        boxes.sort_by(|a, b| (a[0], a[1]).partial_cmp(&(b[0], b[1])).unwrap());
+        let want = [
+            [27.0, 48.0, 147.0, 95.0],
+            [167.0, 48.0, 212.0, 95.0],
+            [237.0, 48.0, 323.0, 95.0],
+        ];
+        assert_eq!(boxes, want);
+    }
+
+    /// Pieces join a group that grew after they were looked at: the ㅇ and ㅣ of 있 overlap
+    /// the ㅆ under them, joined with the ㅗ of 고 beside, too little to join, until the ㄱ of 고
+    /// joins those. They were two boxes, and the comma after them was read twice.
+    #[test]
+    fn pieces_join_a_group_grown_later() {
+        let mut img = GrayImage::from_pixel(400, 300, image::Luma([255]));
+        // A word of three syllables, each a box over a box: the letter height is theirs.
+        for x in [150, 190, 230] {
+            for y in [50, 73] {
+                ink(&mut img, x, y, x + 34, y + 3);
+                ink(&mut img, x, y + 17, x + 34, y + 20);
+                ink(&mut img, x, y, x + 3, y + 20);
+                ink(&mut img, x + 31, y, x + 34, y + 20);
+            }
+        }
+        // 있: ㅇ and ㅣ, which join up, and ㅆ under them.
+        ink(&mut img, 30, 50, 54, 53);
+        ink(&mut img, 30, 69, 54, 72);
+        ink(&mut img, 30, 50, 33, 72);
+        ink(&mut img, 51, 50, 54, 72);
+        ink(&mut img, 60, 47, 64, 74);
+        ink(&mut img, 32, 77, 66, 80);
+        ink(&mut img, 32, 92, 66, 95);
+        ink(&mut img, 32, 77, 35, 95);
+        ink(&mut img, 63, 77, 66, 95);
+        // 고: ㅗ, joined up with the ㅆ, and ㄱ over it.
+        ink(&mut img, 88, 67, 92, 92);
+        ink(&mut img, 70, 92, 110, 96);
+        ink(&mut img, 74, 52, 106, 55);
+        ink(&mut img, 103, 52, 106, 78);
+        let (mut boxes, th) = find_words(&img, OcrLanguage::Korean);
+        assert_eq!(th, 20.0);
+        boxes.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap());
+        assert_eq!(
+            boxes,
+            [[27.0, 45.0, 113.0, 98.0], [147.0, 48.0, 267.0, 95.0]]
+        );
+    }
+
+    /// Square characters fill the picture of their line as a line of letters does: it was
+    /// made as tall as letters with capitals and descenders, leaving them small.
+    #[test]
+    fn square_characters_fill_their_line_picture() {
+        let ocr = Ocr::built_in(OcrLanguage::Chinese).unwrap();
+        let found = ocr.find_lines(&square_line(), 0.0).unwrap();
+        assert_eq!(found.pictures.len(), 1);
+        let pic = &found.pictures[0];
+        let filled = 40.0 / pic.crop.height() as f32;
+        assert!(filled > 0.65, "{} of {}", 40, pic.crop.height());
     }
 
     /// Words keep the gap between them when the model reads the space late, in the next
@@ -1747,6 +2114,168 @@ mod tests {
         .is_empty());
     }
 
+    /// Chinese and Japanese, written without spaces, read as one word between gaps about as
+    /// wide as the line is tall: the gaps between their characters, and spaces the model
+    /// reads between them, cut a line into a word a character.
+    #[test]
+    fn chinese_and_japanese_are_read_without_spaces() {
+        // Characters 20 pixels wide, 6 apart, then two more after a wide gap.
+        let mut page = GrayImage::from_pixel(200, 40, image::Luma([255]));
+        for x in (10..30).chain(36..56).chain(100..120).chain(126..146) {
+            for y in 10..30 {
+                page.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+        let pic = LinePicture {
+            image: GrayImage::new(1, 1),
+            crop: page.clone(),
+            rows: 5..35,
+            x0: 0.0,
+            scale: 1.0,
+        };
+        let text = |chars: &[(char, usize, usize)], gaps: &[(f32, f32)]| -> Vec<String> {
+            let words = line_words(&page, [0.0, 5.0, 200.0, 35.0], &pic, chars, gaps);
+            words.into_iter().map(|w| w.text).collect()
+        };
+        let narrow = [(33.0, 6.0), (123.0, 6.0)];
+        let both = [(33.0, 6.0), (78.0, 44.0), (123.0, 6.0)];
+        let close = [('中', 2, 2), ('国', 5, 5), ('文', 13, 13), ('字', 16, 16)];
+        assert_eq!(text(&close, &narrow), ["中国文字"]);
+        assert_eq!(text(&close, &both), ["中国", "文字"]);
+        // A space read between two of them parts them only where the gap is wide.
+        let spaced = [
+            ('中', 2, 2),
+            (' ', 3, 3),
+            ('国', 5, 5),
+            (' ', 9, 9),
+            ('文', 13, 13),
+            ('字', 16, 16),
+        ];
+        assert_eq!(text(&spaced, &narrow), ["中国文字"]);
+        assert_eq!(text(&spaced, &both), ["中国", "文字"]);
+        // Beside a word in Latin letters, a space read parts them; a narrow gap doesn't.
+        let mixed = [('P', 2, 2), ('D', 3, 3), ('F', 4, 4), ('文', 13, 13)];
+        assert_eq!(text(&mixed, &[(60.0, 6.0)]), ["PDF文"]);
+        let mixed = [('P', 2, 2), ('D', 3, 3), (' ', 9, 9), ('文', 13, 13)];
+        assert_eq!(text(&mixed, &[]), ["PD", "文"]);
+        // Korean is written with spaces: its gaps part words as Latin letters' do.
+        let korean = [('한', 2, 2), ('국', 5, 5), ('어', 13, 13)];
+        assert_eq!(text(&korean, &[(78.0, 44.0)]), ["한국", "어"]);
+    }
+
+    /// Korean sets its middle dots between words without spaces, as in 3·1 or 정치·경제, but
+    /// about a space from each: the gap beside one parted the words. Greek's ano teleia, the
+    /// same character after NFC, takes a space after it.
+    #[test]
+    fn korean_middle_dots_part_no_words() {
+        let mut page = GrayImage::from_pixel(120, 40, image::Luma([255]));
+        for x in (10..54).chain(66..100) {
+            for y in 10..30 {
+                page.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+        let pic = LinePicture {
+            image: GrayImage::new(1, 1),
+            crop: page.clone(),
+            rows: 5..35,
+            x0: 0.0,
+            scale: 1.0,
+        };
+        let text = |chars: &[(char, usize, usize)]| -> Vec<String> {
+            let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, chars, &[(60.0, 12.0)]);
+            words.into_iter().map(|w| w.text).collect()
+        };
+        let korean = [
+            ('정', 2, 2),
+            ('치', 4, 4),
+            ('·', 6, 6),
+            ('경', 9, 9),
+            ('제', 11, 11),
+        ];
+        assert_eq!(text(&korean), ["정치·경제"]);
+        let digits = [('3', 2, 2), ('·', 6, 6), ('1', 9, 9), ('운', 11, 11)];
+        assert_eq!(text(&digits), ["3·1운"]);
+        let greek = [
+            ('λ', 2, 2),
+            ('ο', 4, 4),
+            ('·', 6, 6),
+            ('κ', 9, 9),
+            ('α', 11, 11),
+        ];
+        assert_eq!(text(&greek), ["λο·", "κα"]);
+    }
+
+    /// Each language reads Latin letters and its own script's, and no other: a Latin letter
+    /// isn't read as the Greek or Cyrillic one that looks the same, nor Korean text as
+    /// Chinese characters; and characters few fonts have aren't read at all. Numbers in
+    /// circles, as Korean laws number their paragraphs, are read in the languages whose fonts
+    /// have them: they were read as plain numbers.
+    #[test]
+    fn each_language_reads_its_own_letters() {
+        use OcrLanguage::{Chinese, Cyrillic, Greek, Japanese, Korean};
+        let cases: [(char, &[OcrLanguage]); 18] = [
+            ('é', &OcrLanguage::ALL),
+            ('ł', &OcrLanguage::ALL),
+            ('€', &OcrLanguage::ALL),
+            ('Ж', &[Cyrillic]),
+            ('λ', &[Greek]),
+            // Coptic, in the Greek block.
+            ('Ϣ', &[]),
+            ('中', &[Chinese, Japanese]),
+            ('。', &[Chinese, Japanese]),
+            ('あ', &[Japanese]),
+            ('ｱ', &[Japanese]),
+            ('한', &[Korean]),
+            ('ㄱ', &[Korean]),
+            ('①', &[Chinese, Japanese, Korean]),
+            ('⑳', &[Chinese, Japanese, Korean]),
+            ('㉑', &[]),
+            // Old Korean letters, and a Chinese character beyond the most used.
+            ('\u{1100}', &[]),
+            ('\u{20000}', &[]),
+            ('א', &[]),
+        ];
+        for (c, want) in cases {
+            let read: Vec<OcrLanguage> = (OcrLanguage::ALL.into_iter())
+                .filter(|&l| readable(c, l))
+                .collect();
+            assert_eq!(read, want, "{c} U+{:04X}", c as u32);
+        }
+    }
+
+    /// Chinese, Japanese and Korean are refused before a page is read when no font has
+    /// them, with one to install; the others are written in the fonts built in.
+    #[test]
+    fn chinese_japanese_and_korean_need_an_installed_font() {
+        let refused = |l| check_fonts(l, |_| false).unwrap_err().to_string();
+        assert_eq!(
+            refused(OcrLanguage::Korean),
+            "No font on this computer has \"한\": recognising Korean needs a font for it, \
+             such as Noto Sans CJK KR"
+        );
+        assert_eq!(
+            refused(OcrLanguage::Chinese),
+            "No font on this computer has \"国\": recognising Chinese needs a font for it, \
+             such as Noto Sans CJK SC"
+        );
+        assert!(refused(OcrLanguage::Japanese).contains("has \"あ\""));
+        assert!(check_fonts(OcrLanguage::Japanese, |c| c == 'あ').is_ok());
+        for l in OcrLanguage::ALL.into_iter().filter(|&l| !square(l)) {
+            assert!(check_fonts(l, |_| false).is_ok(), "{}", l.key());
+        }
+    }
+
+    /// A language read with a file that hasn't been added says where to download it.
+    #[test]
+    fn a_language_file_not_added_is_asked_for() {
+        let none = format!("limarepdf-ocr-languages-none-{}", std::process::id());
+        let files = LanguageFiles::new(std::env::temp_dir().join(none));
+        for l in OcrLanguage::ALL.into_iter().filter(|l| l.file().is_some()) {
+            let e = format!("{:#}", Ocr::for_language(l, &files).err().unwrap());
+            assert!(e.contains(l.file().unwrap().url), "{e}");
+        }
+    }
+
     /// A page's letters show how it lies: its lines level, sloping or running down it. A
     /// few letters show nothing.
     #[test]
@@ -1801,7 +2330,7 @@ mod tests {
                 page.put_pixel(x, y, image::Luma([0]));
             }
         }
-        let pic = LinePicture::new(&page, [0.0, 100.0, 400.0, 160.0], 0.05, 10.0);
+        let pic = LinePicture::new(&page, [0.0, 100.0, 400.0, 160.0], 0.05, LINE_MIN * 10.0);
         let (h, middle) = (pic.crop.height(), (pic.rows.start + pic.rows.end) / 2);
         assert_eq!((pic.x0, h, pic.rows.clone()), (-4.0, 48, 4..44));
         // The page's columns 10 to 390.
@@ -1909,5 +2438,49 @@ mod tests {
         let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(read, lines, "{text}");
         assert_eq!(base_fonts(&p), ["Helvetica"]);
+    }
+
+    /// Greek and Cyrillic are written in Liberation Sans embedded, and read back as written.
+    #[test]
+    fn greek_and_cyrillic_are_written_in_liberation_sans() {
+        let lines = [
+            "Ελληνικά γράμματα, όχι λατινικά",
+            "Кириллица и текст: Їжак, ґанок",
+        ];
+        let p = layered(&lines);
+        let text = p.page_text(0);
+        let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(read, lines, "{text}");
+        let fonts = base_fonts(&p);
+        assert!(
+            fonts.iter().all(|f| f.ends_with("+LiberationSans")),
+            "{fonts:?}"
+        );
+    }
+
+    /// Chinese, Japanese and Korean are written in an installed font that has them, Limare
+    /// Han Test where nothing else is installed (the spaces between words in Liberation
+    /// Sans), and read back and found as written: no space inside a word.
+    #[test]
+    fn chinese_japanese_and_korean_are_written_in_installed_fonts() {
+        static ADDED: std::sync::Once = std::sync::Once::new();
+        ADDED.call_once(|| {
+            let han = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/data/fonts/LimareHanTest.ttf"
+            );
+            crate::add_font_files(&[std::path::Path::new(han)]);
+        });
+        let lines = ["漢字中文 日本語", "あいう 国", "한국어"];
+        let p = layered(&lines);
+        let text = p.page_text(0);
+        let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(read, lines, "{text}");
+        for word in ["漢字中文", "日本語", "한국어"] {
+            assert_eq!(p.find_text_matches(0, word).unwrap().len(), 1, "{word}");
+        }
+        let fonts = base_fonts(&p);
+        let installed = |f: &String| f.contains('+') && !f.ends_with("+LiberationSans");
+        assert!(fonts.iter().any(installed), "{fonts:?}");
     }
 }
