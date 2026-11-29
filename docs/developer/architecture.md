@@ -399,6 +399,22 @@ by page object: `update` forgets the pages an edit changed, or all of them when 
 Snippets are cut at word boundaries (`tail`, `head`; `Snippet::around` cuts shorter for the app's rows), and
 `match_count` says the count in words for the app and the CLI.
 
+Text written right to left (#228) is read in its order: `reading.rs` reads a row or column most of whose words are
+written right to left (Arabic, Hebrew) from the right, and `bidi.rs` orders a row's words and their characters,
+numbers and Latin words in it still left to right, and a row read left to right turns round its stretches of them
+(UAX #9's rules for one level of text inside another, merged into five classes; the order is its own inverse, so
+text written as it shows reads back as it was read). Text that a tag's `/ActualText` attaches to letters
+(`attached.rs`, `ActualTexts`: the outermost stretches, each taken by the first line with its letters) is read in
+their place, as other apps read it (`Reading::Attached`), in the page's text, search, exports and the CLI; OCR
+places a page's lines by their letters as drawn (`Reading::Drawn`), and redaction finds a query both ways, since
+what letters show is on the page too. OCR (`ocr.rs`) orders a recognised line the same way (`in_reading_order`)
+and writes it into the text layer as it shows (`as_shown`), left to right and unshaped, in an installed font
+(`layout::Setter::invisible`), as LibreOffice writes such text. For Arabic, lines are read 1.5 times as wide
+(`widened`), the words in a line no letter was read in are read again alone (`rereads`), lines found over one
+another are made one, again until none overlap (`joins_lines`, `joined`), and `find_words` keeps words 0.4 of a
+line high, as for Chinese, Japanese and Korean. Every language's lines are padded grey to the batch's widest, as
+the models were taught.
+
 A `Query` holds its options (`SearchOptions`, NEW-04a), so a changed option is a new search on the thread as a
 changed query is. Match case compares the page's original characters (`orig`, at the same indices as the folded
 ones, as `fold` maps one character to one) with the query only whitespace-collapsed (`collapse`), the skips worked

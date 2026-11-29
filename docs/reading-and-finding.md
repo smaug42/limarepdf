@@ -329,6 +329,10 @@ and `limarepdf-cli text`, so they always agree.
   fonts put ” where the standard encoding has ", and – where it has {). The standard Symbol and ZapfDingbats fonts
   have encodings of their own too, so their Greek letters, maths signs and dingbats read as such. Ligatures such as
   "ﬁ" come out as their letters, so searching for "find" finds it.
+  Where a file attaches the text that some letters stand for (`/ActualText`), as LibreOffice does for the Arabic
+  it draws a piece at a time, or for a whole word given for an abbreviation, that text is read in their place, as
+  other apps read it: searching, copying and export text get it, not the pieces drawn. Editing the line shows the
+  letters as drawn, and redaction finds both, so marking a word doesn't miss what the letters show.
   Chinese, Japanese and Korean fonts without a ToUnicode map (common in files whose fonts aren't embedded) are read
   through their character map, as pdf.js does: a Unicode one (such as `UniJIS-UCS2-H`) gives the text directly;
   others (such as Shift-JIS `90ms-RKSJ-H`) give character numbers, which Adobe's tables for Japanese, Simplified and
@@ -350,6 +354,11 @@ and `limarepdf-cli text`, so they always agree.
   are read top to bottom; columns of text a column at a time; anything else row by row, left to right. Lines are
   separated by line breaks. Narrow columns, such as the page numbers of a table of contents, stay with their rows.
   Tables with wide columns come out a column at a time.
+- **Right to left:** a row most of whose words are written right to left (Arabic, Hebrew) is read from the right,
+  each word's letters in the order they are written, its numbers and Latin words still left to right; in a row
+  read left to right, a stretch of Arabic or Hebrew reads from its right. Columns of such text are read from the
+  right one. A PDF draws such text as it shows, left to right across the page, so other readers' order can differ
+  where the file doesn't say it: Poppler, for one, puts the Arabic comma at the start of the word after it.
 - **Where highlights go:** search highlights and selected words are placed using each character's width in the
   font. When a file uses one of the standard PDF fonts without including its widths, LimarePDF uses Adobe's
   published widths for them. Placement was checked on a real scan and on documents made by LaTeX, Sphinx,

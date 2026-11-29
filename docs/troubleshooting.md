@@ -233,7 +233,7 @@ In the settings folder:
 - `trust.txt`: the signers and authorities you trust.
 - `ids`: your digital IDs. Keep this folder private, and keep a backup of each ID (see
   [Digital IDs](signatures.md#digital-ids)).
-- `ocr-languages`: the language files added for recognising Korean, Cyrillic and Greek (see
+- `ocr-languages`: the language files added for recognising Korean, Cyrillic, Greek and Arabic (see
   [Adding a language file](scanning-and-ocr.md#adding-a-language-file)).
 
 On Linux, `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move these folders when they are set.
