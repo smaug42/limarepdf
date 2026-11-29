@@ -205,6 +205,7 @@ fn language_files_are_listed_added_and_removed() {
         korean,
         "  cyrillic  Cyrillic (Russian, Ukrainian and others): not added; download it from ",
         "  greek     Greek (modern): not added; download it from ",
+        "  arabic    Arabic: not added; download it from ",
         "Add a file downloaded with `limarepdf-cli ocr-language add FILE`.",
     ] {
         assert!(out.contains(line), "{out}");

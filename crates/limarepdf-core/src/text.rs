@@ -1,5 +1,5 @@
 use crate::matrix::{self as mx, M};
-use crate::objects::{span_boxes, Piece};
+use crate::objects::{span_boxes, Piece, Reading};
 use crate::{words_text, Pdf, Result};
 use lopdf::ObjectId;
 use rayon::prelude::*;
@@ -206,23 +206,37 @@ impl Pdf {
         if q.is_empty() {
             return Ok(Vec::new());
         }
-        self.text_matches_of(page_index, self.page_id_at(page_index)?, &q)
+        self.text_matches_of(page_index, self.page_id_at(page_index)?, &q, false)
     }
 
     /// [`Pdf::find_text_matches`] of `q` (not empty) on page `page_index`, the object
-    /// `page`: for a loop over pages, which finds them once.
+    /// `page`: for a loop over pages, which finds them once. `drawn_too`: letters with text
+    /// attached to read in their place are found as drawn as well, for redacting, as what
+    /// they show is on the page too.
     pub(crate) fn text_matches_of(
         &self,
         page_index: usize,
         page: ObjectId,
         q: &Query,
+        drawn_too: bool,
     ) -> Result<Vec<Vec<[f32; 4]>>> {
-        let page = PageText::read(self, page)?;
-        Ok(find_on(page_index, &page, None, false, q, 0)
-            .into_iter()
-            .map(|f| f.hit.boxes.into_iter().map(|(_, b)| b).collect::<Vec<_>>())
-            .filter(|b| !b.is_empty())
-            .collect())
+        let matches = |t: &PageText| {
+            (find_on(page_index, t, None, false, q, 0).into_iter())
+                .map(|f| f.hit.boxes.into_iter().map(|(_, b)| b).collect::<Vec<_>>())
+                .filter(|b| !b.is_empty())
+                .collect::<Vec<_>>()
+        };
+        let read = PageText::read(self, page, Reading::Attached)?;
+        let mut out = matches(&read);
+        // Read as drawn, a page without attached text reads the same.
+        if drawn_too && read.alts.iter().any(|a| !a.is_empty()) {
+            for m in matches(&PageText::read(self, page, Reading::Drawn)?) {
+                if !out.contains(&m) {
+                    out.push(m);
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -301,6 +315,9 @@ pub struct PageText {
     breaks: Vec<usize>,
     /// Each text line's pieces.
     lines: Vec<Vec<Piece>>,
+    /// Each text line's letters read as their attached text, from and to: a match takes
+    /// them all or none.
+    alts: Vec<Vec<(usize, usize)>>,
     /// The page object each of the page's own text lines is, in order; those after them,
     /// inside form XObjects, are none.
     objects: Vec<usize>,
@@ -311,16 +328,18 @@ pub struct PageText {
 }
 
 impl PageText {
-    /// The text of the page with object `page`.
-    fn read(pdf: &Pdf, page: ObjectId) -> Result<Self> {
-        let (words, lines, objects, to_vis) = pdf.search_parts(page)?;
+    /// The text of the page with object `page`, its letters with text attached read as
+    /// `reading` says.
+    fn read(pdf: &Pdf, page: ObjectId, reading: Reading) -> Result<Self> {
+        let (words, lines, alts, objects, to_vis) = pdf.search_parts(page, reading)?;
         let mut t = PageText {
             lines,
+            alts,
             objects,
             to_vis,
             ..Default::default()
         };
-        for (i, (w, li, start)) in words.iter().enumerate() {
+        for (i, (w, li, places)) in words.iter().enumerate() {
             if i > 0 {
                 if words[i - 1].0.line != w.line {
                     t.breaks.push(t.text.len());
@@ -329,10 +348,10 @@ impl PageText {
                 t.orig.push(' ');
                 t.from.push(None);
             }
-            for (k, c) in w.text.chars().enumerate() {
+            for (c, &at) in w.text.chars().zip(places) {
                 t.text.push(fold(c));
                 t.orig.push(c);
-                t.from.push(Some((*li as u32, (start + k) as u32)));
+                t.from.push(Some((*li as u32, at as u32)));
             }
         }
         Ok(t)
@@ -341,7 +360,7 @@ impl PageText {
     /// The text of the page with object `page`, or none, with why, for a page that can't be
     /// read.
     fn read_or_why(pdf: &Pdf, page: ObjectId) -> Self {
-        PageText::read(pdf, page).unwrap_or_else(|e| PageText {
+        PageText::read(pdf, page, Reading::Attached).unwrap_or_else(|e| PageText {
             unread: Some(match e.downcast_ref::<crate::TooComplex>() {
                 Some(_) => "it is too complex to read".to_string(),
                 None => format!("{e:#}"),
@@ -359,10 +378,12 @@ impl PageText {
             .flatten()
             .map(|p| size_of::<Piece>() + p.spans.len() * size_of::<(f32, f32)>())
             .sum();
+        let alts: usize = self.alts.iter().map(Vec::len).sum();
         size_of::<Self>()
             + self.text.len() * (2 * size_of::<char>() + size_of::<Place>())
             + (self.breaks.len() + self.objects.len()) * size_of::<usize>()
-            + self.lines.len() * size_of::<Vec<Piece>>()
+            + self.lines.len() * (size_of::<Vec<Piece>>() + size_of::<Vec<(usize, usize)>>())
+            + alts * size_of::<(usize, usize)>()
             + pieces
             + self.unread.as_ref().map_or(0, String::len)
     }
@@ -442,12 +463,25 @@ fn find_on(
         .map(|(s, e)| {
             let spill = e.saturating_sub(n + 1);
             // The characters of the match on each text line it touches; a run on one line
-            // includes the spaces between its words.
+            // includes the spaces between its words, and goes either way: text written right
+            // to left reads from the right. It takes all the letters read as attached text
+            // it touches.
             let mut runs: Vec<(usize, u32, u32, u32)> = Vec::new();
             for (pg, (li, ci)) in (s..e).filter_map(place) {
                 match runs.last_mut() {
-                    Some(p) if p.0 == pg && p.1 == li && ci >= p.3 => p.3 = ci + 1,
+                    Some(p) if p.0 == pg && p.1 == li => {
+                        (p.2, p.3) = (p.2.min(ci), p.3.max(ci + 1))
+                    }
                     _ => runs.push((pg, li, ci, ci + 1)),
+                }
+            }
+            for r in &mut runs {
+                let alts = text_of(r.0).and_then(|t| t.alts.get(r.1 as usize));
+                for &(a, b) in alts.into_iter().flatten() {
+                    let (a, b) = (a as u32, b as u32);
+                    if a < r.3 && r.2 < b {
+                        (r.2, r.3) = (r.2.min(a), r.3.max(b));
+                    }
                 }
             }
             let boxes = runs

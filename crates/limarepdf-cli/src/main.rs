@@ -214,8 +214,8 @@ enum Cmd {
         #[arg(long = "area")]
         areas: Vec<String>,
         /// The language: latin (English, French, Polish and others written in Latin letters),
-        /// chinese, japanese, korean, cyrillic (Russian, Ukrainian and others) or greek
-        /// (modern). Korean, Cyrillic and Greek are read with a language file added
+        /// chinese, japanese, korean, cyrillic (Russian, Ukrainian and others), greek (modern)
+        /// or arabic. Korean, Cyrillic, Greek and Arabic are read with a language file added
         /// first: see `limarepdf-cli ocr-language`
         #[arg(long, default_value = "latin", value_parser = lang_arg(), ignore_case = true)]
         lang: OcrLanguage,
@@ -223,8 +223,9 @@ enum Cmd {
         #[arg(long, value_name = "DIR")]
         language_folder: Option<PathBuf>,
     },
-    /// The language files OCR reads Korean, Cyrillic and Greek with, downloaded and added by
-    /// you: list the languages, add a file or remove one. LimarePDF downloads nothing itself
+    /// The language files OCR reads Korean, Cyrillic, Greek and Arabic with, downloaded and
+    /// added by you: list the languages, add a file or remove one. LimarePDF downloads nothing
+    /// itself
     OcrLanguage {
         #[command(subcommand)]
         cmd: OcrLanguageCmd,
@@ -1075,7 +1076,7 @@ enum OcrLanguageCmd {
         #[arg(long, value_name = "DIR")]
         language_folder: Option<PathBuf>,
     },
-    /// Remove a language's file: korean, cyrillic or greek
+    /// Remove a language's file: korean, cyrillic, greek or arabic
     Remove {
         #[arg(value_parser = lang_arg(), ignore_case = true)]
         lang: OcrLanguage,

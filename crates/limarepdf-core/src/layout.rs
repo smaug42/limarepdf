@@ -14,9 +14,10 @@
 //! installed family that has it. Else it is refused. A space between two words that fall
 //! back to one font goes with them. New text in an embedded face is shaped with the font's
 //! own features (kerning, ligatures, marks); text in a standard font itself is shown in
-//! WinAnsi codes, kerned as its bundled face kerns it.
+//! WinAnsi codes, kerned as its bundled face kerns it. Text no one sees (an OCR text layer)
+//! is written in right-to-left and shaped scripts too, unshaped ([`Setter::invisible`]).
 
-use crate::embed::{self, emoji_sequence, Face, Placed, Shaped};
+use crate::embed::{self, emoji_sequence, unwritten_script, Face, Placed, Shaped};
 use crate::fonts::winansi_byte;
 use crate::installed_fonts::{maps_all, Language};
 use crate::{std14, Family, FontChoice, Pdf, Result};
@@ -125,6 +126,8 @@ pub(crate) struct Setter {
     /// text fitting WinAnsi (the Unicode text design, question 2); otherwise its embedded
     /// face.
     standard: bool,
+    /// Whether it sets text no one sees ([`Setter::invisible`]).
+    invisible: bool,
     /// The document's language, for shaping.
     language: Option<harfrust::Language>,
     /// Which of Chinese, Japanese and Korean the text is, when something says so.
@@ -133,13 +136,13 @@ pub(crate) struct Setter {
     laid: RefCell<Kept<String, Rc<Laid>, LAID_MOST, LAID_CHARS>>,
 }
 
-/// The font each word went to, by the font asked, whether that is written as itself, the
-/// language for Chinese, Japanese and Korean, and the word; kept while the installed
-/// families stay as they are (their count).
+/// The font each word went to, by the font asked, whether that is written as itself,
+/// whether the text is seen, the language for Chinese, Japanese and Korean, and the word;
+/// kept while the installed families stay as they are (their count).
 type Units = (usize, Kept<UnitKey, Option<SetIn>, UNITS_MOST, UNITS_BYTES>);
 
 /// What a word's font is kept by ([`Units`]).
-type UnitKey = (FontChoice, bool, Option<Language>, String);
+type UnitKey = (FontChoice, bool, bool, Option<Language>, String);
 
 static UNITS: LazyLock<Mutex<Units>> = LazyLock::new(Mutex::default);
 
@@ -207,10 +210,20 @@ impl Setter {
         Self {
             asked: f,
             standard,
+            invisible: false,
             language: lang.and_then(|l| l.parse().ok()),
             cjk,
             laid: RefCell::default(),
         }
+    }
+
+    /// The setter for text no one sees, only copies and searches (an OCR text layer,
+    /// `ocr.rs`): it writes the characters of right-to-left and shaped scripts too, unshaped,
+    /// a glyph each, the letter alone as the face's character map gives it, in the order
+    /// given.
+    pub(crate) fn invisible(mut self) -> Self {
+        self.invisible = true;
+        self
     }
 
     /// The font asked for, as it is written.
@@ -298,11 +311,11 @@ impl Setter {
             let space: String = chars[a..b].iter().collect();
             pieces[i].1 = match (before, after) {
                 (Some(x), Some(y)) if x == y => Some(x),
-                _ if covers(own, &space) => Some(own),
+                _ if self.covers(own, &space) => Some(own),
                 _ => [before, after]
                     .into_iter()
                     .flatten()
-                    .find(|&f| covers(f, &space)),
+                    .find(|&f| self.covers(f, &space)),
             };
         }
         pieces.into_iter().map(|(r, f, _)| (r, f)).collect()
@@ -310,7 +323,13 @@ impl Setter {
 
     /// The font a word goes to: the first in the order of fonts tried that has all of it.
     fn unit_font(&self, unit: &str) -> Option<SetIn> {
-        let key = (self.asked, self.standard, self.cjk, unit.to_string());
+        let key = (
+            self.asked,
+            self.standard,
+            self.invisible,
+            self.cjk,
+            unit.to_string(),
+        );
         let count = crate::typefaces::typeface_count();
         {
             let mut units = UNITS.lock().unwrap_or_else(|e| e.into_inner());
@@ -329,15 +348,15 @@ impl Setter {
 
     fn find_font(&self, unit: &str) -> Option<SetIn> {
         let own = self.own();
-        if covers(own, unit) {
+        if self.covers(own, unit) {
             return Some(own);
         }
-        let installed = |f: FontChoice| could(f, unit) && covers(SetIn::Face(f), unit);
+        let installed = |f: FontChoice| could(f, unit) && self.covers(SetIn::Face(f), unit);
         if let Some(f) = self.script_fonts(unit).into_iter().find(|&f| installed(f)) {
             return Some(SetIn::Face(f));
         }
         let stand_in = SetIn::Face(self.asked.standard());
-        if !self.asked.is_standard() && covers(stand_in, unit) {
+        if !self.asked.is_standard() && self.covers(stand_in, unit) {
             return Some(stand_in);
         }
         (crate::typefaces::every_typeface().into_iter())
@@ -437,7 +456,7 @@ impl Setter {
                 for c in cluster.chars() {
                     let one = c.to_string();
                     let found = match c.is_whitespace() {
-                        true => covers(self.own(), &one),
+                        true => self.covers(self.own(), &one),
                         false => self.unit_font(&one).is_some(),
                     };
                     if !found {
@@ -508,6 +527,20 @@ impl Setter {
         out
     }
 
+    /// Whether `font` has every character of `text`, as it writes them (a standard font
+    /// itself: WinAnsi; a face: [`Face::spelled`]). Control characters never.
+    fn covers(&self, font: SetIn, text: &str) -> bool {
+        if text.chars().any(char::is_control) {
+            return false;
+        }
+        match font {
+            SetIn::Standard(_) => text.chars().all(|c| winansi_byte(c).is_some()),
+            SetIn::Face(f) => {
+                Face::of(f).is_ok_and(|face| face.spelled(text, self.invisible).missing.is_empty())
+            }
+        }
+    }
+
     /// A stretch of the text in one font and one script, set, its characters mapped to
     /// `chars`.
     fn run(&self, font: SetIn, chars: &[char], script: Script) -> Run {
@@ -523,9 +556,24 @@ impl Setter {
                         glyphs: Vec::new(),
                     };
                 };
-                let spelled = face.spelled(&chars.iter().collect::<String>());
+                let spelled = face.spelled(&chars.iter().collect::<String>(), self.invisible);
                 let (text, from) = (spelled.chars, spelled.from);
-                let glyphs = face.shape(&text, script, language, false);
+                let glyphs = match self.invisible && text.iter().any(|&c| unwritten_script(c)) {
+                    // Unshaped, the letters alone, as copying and searching need nothing more.
+                    true => (text.iter().enumerate())
+                        .map(|(i, &c)| {
+                            let glyph = face_glyph(face, c);
+                            Shaped {
+                                glyph,
+                                chars: (i, i + 1),
+                                advance: face.advance(glyph),
+                                x: 0.0,
+                                y: 0.0,
+                            }
+                        })
+                        .collect(),
+                    false => face.shape(&text, script, language, false),
+                };
                 Run {
                     font,
                     text,
@@ -759,20 +807,8 @@ fn harfrust_script(s: Script) -> harfrust::Script {
     harfrust::Script::from_iso15924_tag(tag).unwrap_or(harfrust::Script::COMMON)
 }
 
-/// Whether `font` has every character of `text`, as it writes them (a standard font
-/// itself: WinAnsi; a face: [`Face::spelled`]). Control characters never.
-fn covers(font: SetIn, text: &str) -> bool {
-    if text.chars().any(char::is_control) {
-        return false;
-    }
-    match font {
-        SetIn::Standard(_) => text.chars().all(|c| winansi_byte(c).is_some()),
-        SetIn::Face(f) => Face::of(f).is_ok_and(|face| face.spelled(text).missing.is_empty()),
-    }
-}
-
 /// Whether installed font `f`'s character map has `text`'s characters, put together or
-/// apart: asked before [`covers`] reads the whole font, so looking through installed
+/// apart: asked before [`Setter::covers`] reads the whole font, so looking through installed
 /// fonts reads none of them.
 fn could(f: FontChoice, text: &str) -> bool {
     let Some(file) = f.typeface().and_then(|t| t.face(f.bold, f.italic).cloned()) else {
@@ -1361,7 +1397,7 @@ mod tests {
         let units = UNITS.lock().unwrap_or_else(|e| e.into_inner());
         (
             units.1.map.len(),
-            units.1.map.keys().map(|k| k.3.len()).sum(),
+            units.1.map.keys().map(|k| k.4.len()).sum(),
         )
     }
 
@@ -1470,6 +1506,40 @@ mod tests {
         assert_eq!(spans, [(0, 3), (3, 6)]);
         let w = s.width("ffi", 12.0) * 0.8;
         assert_eq!(s.lines("ffiffi", w, 12.0), ["ffi", "ffi"]);
+    }
+
+    /// Text no one sees (an OCR text layer) is written in right-to-left scripts too, which
+    /// text that is seen isn't yet: in the order given, unshaped, a glyph each, the letter
+    /// alone, a mark taking no room. Other scripts are shaped as ever: "ffi" in Source
+    /// Serif 4 is one ligature.
+    #[test]
+    fn invisible_text_is_written_in_right_to_left_scripts_unshaped() {
+        let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fonts");
+        let installed = |file: &str| FontChoice {
+            family: Family::Installed(crate::add_font_files(&[fonts.join(file).as_path()])[0]),
+            bold: false,
+            italic: false,
+        };
+        let arabic = installed("LimareArabicTest.ttf");
+        let text = "كَتَبَ كتاباً";
+        assert!(Setter::new(arabic, text, None).missing(text).contains('ك'));
+        let s = Setter::new(arabic, text, None).invisible();
+        assert_eq!(s.missing(text), "");
+        let face = Face::of(arabic).unwrap();
+        let glyphs: Vec<(u16, f32)> = (s.lay(text).runs.iter())
+            .flat_map(|r| &r.glyphs)
+            .map(|g| (g.glyph, g.advance))
+            .collect();
+        let letters: Vec<(u16, f32)> = (text.chars())
+            .map(|c| face.glyph_of(c).unwrap())
+            .map(|g| (g, face.advance(g)))
+            .collect();
+        assert_eq!(glyphs, letters);
+        assert_eq!(face.advance(face.glyph_of('\u{64E}').unwrap()), 0.0);
+        let serif = installed("SourceSerif4-Regular.otf");
+        let s = Setter::new(serif, "office", None).invisible();
+        let spans: Vec<(usize, usize)> = s.lay("office").clusters().iter().map(|c| c.0).collect();
+        assert_eq!(spans, [(0, 1), (1, 4), (4, 5), (5, 6)]);
     }
 
     /// [`break_ranges`] as it was before S1-15 (`260a7b7`), a long word shrunk a grapheme at

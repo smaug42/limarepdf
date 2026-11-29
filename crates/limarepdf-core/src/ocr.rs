@@ -7,14 +7,17 @@
 //! `models/README.md`), run by rten: given the line's picture, the model gives for each
 //! step of it (8 pixels across) how likely each character is there, read out as CTC
 //! output is (repeats joined, blanks dropped). The model built in reads the languages
-//! written in Latin letters, Chinese and Japanese; Korean, Cyrillic and Greek are read with
-//! their own, a language file the user adds (`ocr_languages.rs`).
+//! written in Latin letters, Chinese and Japanese; Korean, Cyrillic, Greek and Arabic are read
+//! with their own, a language file the user adds (`ocr_languages.rs`). Arabic is read right to
+//! left (`Found::lines`).
 
-use crate::embed::{self, Face};
+use crate::bidi::{self, Class};
+use crate::embed::Face;
 use crate::fonts::winansi_byte;
 use crate::installed_fonts::Language;
+use crate::layout::Setter;
 use crate::matrix as mx;
-use crate::objects::{ordered_words, TextData};
+use crate::objects::{ordered_words, Reading, TextData};
 use crate::overlay::FONT_PREFIX;
 use crate::scan::{best_angle, binarise, rotate_onto};
 use crate::{render, FontChoice, LanguageFiles, OcrLanguage, Pdf, Result};
@@ -143,6 +146,9 @@ fn readable(c: char, language: OcrLanguage) -> bool {
         OcrLanguage::Cyrillic => matches!(n, 0x400..=0x52F) && liberation(),
         // Greek, without the Coptic letters in its block.
         OcrLanguage::Greek => matches!(n, 0x370..=0x3E1 | 0x3F0..=0x3FF) && liberation(),
+        // Arabic and Arabic Supplement, where a font installed has them: not the forms letters
+        // take joined (presentation forms), which would copy as themselves.
+        OcrLanguage::Arabic => matches!(n, 0x600..=0x6FF | 0x750..=0x77F) && layer_writes(c),
     };
     own || latin && liberation()
 }
@@ -152,28 +158,84 @@ fn readable(c: char, language: OcrLanguage) -> bool {
 fn square(language: OcrLanguage) -> bool {
     match language {
         OcrLanguage::Chinese | OcrLanguage::Japanese | OcrLanguage::Korean => true,
-        OcrLanguage::Latin | OcrLanguage::Cyrillic | OcrLanguage::Greek => false,
+        OcrLanguage::Latin | OcrLanguage::Cyrillic | OcrLanguage::Greek | OcrLanguage::Arabic => {
+            false
+        }
     }
 }
 
+/// How much wider than its height makes it a line of `language` is read. The model reads
+/// about a character a step: Arabic's letters, joined, are narrow, and at their own width it
+/// left letters out of a long line, most of them at the 48 pixels a line of 12 pt is read at.
+fn widened(language: OcrLanguage) -> f32 {
+    match language {
+        OcrLanguage::Arabic => 1.5,
+        OcrLanguage::Latin
+        | OcrLanguage::Cyrillic
+        | OcrLanguage::Greek
+        | OcrLanguage::Chinese
+        | OcrLanguage::Japanese
+        | OcrLanguage::Korean => 1.0,
+    }
+}
+
+/// Whether the words found in a line of `language` that no letter was read in are read again
+/// alone ([`Ocr::reread`]): read as part of an Arabic line, the model leaves out numbers in
+/// Western digits, or some of their digits, which it reads in a picture of their own.
+fn rereads(language: OcrLanguage) -> bool {
+    match language {
+        OcrLanguage::Arabic => true,
+        OcrLanguage::Latin
+        | OcrLanguage::Cyrillic
+        | OcrLanguage::Greek
+        | OcrLanguage::Chinese
+        | OcrLanguage::Japanese
+        | OcrLanguage::Korean => false,
+    }
+}
+
+/// Whether the lines found in `language` that overlap are made one ([`joined`]): Arabic's
+/// words are found in pieces that overlap, and line grouping, which takes a word into a line
+/// only if it starts after the last, passed over some, to make lines of their own along the
+/// one printed: read again, and its text twice or three times.
+fn joins_lines(language: OcrLanguage) -> bool {
+    match language {
+        OcrLanguage::Arabic => true,
+        OcrLanguage::Latin
+        | OcrLanguage::Cyrillic
+        | OcrLanguage::Greek
+        | OcrLanguage::Chinese
+        | OcrLanguage::Japanese
+        | OcrLanguage::Korean => false,
+    }
+}
+
+/// Whether the text layer can write `c`: a font has it, as text no one sees is written
+/// ([`crate::layout::Setter::invisible`]).
+fn layer_writes(c: char) -> bool {
+    let text = c.to_string();
+    let setter = Setter::new(FontChoice::default(), &text, None).invisible();
+    !c.is_control() && setter.missing(&text).is_empty()
+}
+
 /// Refuses `language` when no font has its letters, as `writable` tells of a character.
-/// Chinese, Japanese and Korean are written in the fonts installed, so that is known before
-/// any page is read rather than as each page's text isn't written; the fonts built in write
-/// the others.
+/// Chinese, Japanese, Korean and Arabic are written in the fonts installed, so that is known
+/// before any page is read rather than as each page's text isn't written; the fonts built in
+/// write the others.
 fn check_fonts(language: OcrLanguage, writable: impl Fn(char) -> bool) -> Result<()> {
-    let cjk = match language {
-        OcrLanguage::Chinese => Language::SimplifiedChinese,
-        OcrLanguage::Japanese => Language::Japanese,
-        OcrLanguage::Korean => Language::Korean,
+    let cjk = |l: Language| (l.sample(), l.suggestion());
+    let (sample, suggestion) = match language {
+        OcrLanguage::Chinese => cjk(Language::SimplifiedChinese),
+        OcrLanguage::Japanese => cjk(Language::Japanese),
+        OcrLanguage::Korean => cjk(Language::Korean),
+        OcrLanguage::Arabic => ('ب', "Noto Sans Arabic"),
         OcrLanguage::Latin | OcrLanguage::Cyrillic | OcrLanguage::Greek => return Ok(()),
     };
-    let sample = cjk.sample();
     if !writable(sample) {
         bail!(
             "No font on this computer has \"{sample}\": recognising {} needs a font for it, \
-             such as {}",
+             such as {suggestion}",
             language.name(),
-            cjk.suggestion()
         );
     }
     Ok(())
@@ -295,9 +357,10 @@ impl Ocr {
         for batch in order.chunks(BATCH) {
             let widest = batch.iter().map(|&i| pictures[i].width()).max();
             let wide = widest.unwrap_or(STEP).div_ceil(STEP) * STEP;
-            // White, (255 / 255 - 0.5) / 0.5, beyond each line's end.
+            // Grey, 0, beyond each line's end, as the models were taught with: padded white,
+            // a line much shorter than the batch's widest was read as other letters.
             let shape = [batch.len(), 3, LINE_HEIGHT as usize, wide as usize];
-            let mut t = NdTensor::full(shape, 1.0);
+            let mut t = NdTensor::full(shape, 0.0);
             for (k, &i) in batch.iter().enumerate() {
                 for (x, y, px) in pictures[i].enumerate_pixels() {
                     let v = px.0[0] as f32 / 127.5 - 1.0;
@@ -323,7 +386,7 @@ impl Ocr {
             .ok_or_else(|| anyhow!("image data does not match its size"))?;
         let found = self.find_lines(&img, 0.0)?;
         let read = self.read_pictures(&found.pictures())?;
-        Ok(found.lines(&img, read))
+        self.lines(&img, &found, read)
     }
 
     /// The lines of `img` read upright: turned a quarter if they run down it, straightened,
@@ -384,7 +447,7 @@ impl Ocr {
         let read = read.into_iter().map(|r| r.expect("each line read"));
         let from_page = mx::inv(to_page).expect("a rotation or a shear");
         Ok(Upright {
-            lines: found.lines(&img, read.collect()),
+            lines: self.lines(&img, &found, read.collect())?,
             turns,
             slope,
             to_page,
@@ -438,7 +501,7 @@ impl Ocr {
             .iter()
             .map(|b| RotatedRect::from_rect(RectF::from_tlbr(b[1], b[0], b[3], b[2])))
             .collect();
-        let lines: Vec<Vec<[f32; 4]>> = (self.layout.find_text_lines(&input, &rects).iter())
+        let mut lines: Vec<Vec<[f32; 4]>> = (self.layout.find_text_lines(&input, &rects).iter())
             .filter(|l| !l.is_empty())
             .map(|l| {
                 (l.iter().map(|r| r.bounding_rect()))
@@ -446,6 +509,9 @@ impl Ocr {
                     .collect()
             })
             .collect();
+        if joins_lines(self.language) {
+            lines = joined(lines, slope);
+        }
         let boxes: Vec<[f32; 4]> = (lines.iter())
             .map(|l| {
                 l.iter()
@@ -461,15 +527,64 @@ impl Ocr {
             .collect();
         // Square characters are a line high themselves.
         let least = if square { th } else { LINE_MIN * th };
+        let wide = widened(self.language);
         let pictures: Vec<LinePicture> = boxes
             .iter()
-            .map(|&b| LinePicture::new(img, b, slope, least))
+            .map(|&b| LinePicture::new(img, b, slope, least, wide))
             .collect();
         Ok(Found {
             lines,
             pictures,
             slope,
+            least,
         })
+    }
+
+    /// The lines `found` in `img`, with what was `read` in each picture, their words' boxes
+    /// level along them: in pixels of `img` sheared so its lines run level, y less the slope
+    /// times x. Their words are in the order they are read ([`in_reading_order`]). In a
+    /// language that [`rereads`], the words found that no letter was read in are read again.
+    fn lines(&self, img: &GrayImage, found: &Found, mut read: Vec<Read>) -> Result<Vec<OcrLine>> {
+        if rereads(self.language) {
+            self.reread(img, found, &mut read)?;
+        }
+        Ok((found.pictures.iter().zip(&read).zip(&found.lines))
+            .map(|((pic, (chars, _)), words)| {
+                let b = level_box(words, found.slope);
+                OcrLine {
+                    words: in_reading_order(line_words(img, b, pic, chars, &gaps(words))),
+                }
+            })
+            .filter(|l| text(l.words.iter().flat_map(|w| w.text.chars())))
+            .collect())
+    }
+
+    /// Reads alone, each at its line's height, the words found in the lines `found` that no
+    /// letter was `read` in ([`without_letters`]), and puts what it reads in each in place of
+    /// what was read there, if a letter or digit.
+    fn reread(&self, img: &GrayImage, found: &Found, read: &mut [Read]) -> Result<()> {
+        let wide = widened(self.language);
+        let lines = found.lines.iter().zip(&found.pictures).zip(read);
+        for ((words, pic), (chars, _)) in lines {
+            let b = level_box(words, found.slope);
+            let least = found.least.max(b[3] - b[1]);
+            for w in without_letters(words, found.slope, pic, chars) {
+                let alone = LinePicture::new(img, w, found.slope, least, wide);
+                let (more, _) = self.read_pictures(&[&alone.image])?.remove(0);
+                // Not what it reads beside the word, in its margin.
+                let inside = |c: &&(char, usize, usize)| (w[0]..w[2]).contains(&alone.middle(c));
+                let more: Vec<_> = more.iter().filter(inside).collect();
+                if !more.iter().any(|c| c.0.is_alphanumeric()) {
+                    continue;
+                }
+                // At the steps of the line's picture where they are on the page.
+                chars.retain(|c| !(w[0]..w[2]).contains(&pic.middle(c)));
+                let step = |t| pic.step(alone.at(t));
+                chars.extend(more.iter().map(|&&(c, t0, t1)| (c, step(t0), step(t1))));
+                chars.sort_by_key(|c| c.1);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -484,28 +599,97 @@ struct Found {
     pictures: Vec<LinePicture>,
     /// How much the lines slope in the picture, down per across.
     slope: f32,
+    /// How tall a line's picture is at least, without its margin.
+    least: f32,
 }
 
 impl Found {
     fn pictures(&self) -> Vec<&GrayImage> {
         self.pictures.iter().map(|p| &p.image).collect()
     }
+}
 
-    /// The lines of `img`, with what was `read` in each picture, their words' boxes level
-    /// along them: in pixels of `img` sheared so its lines run level, y less the slope times x.
-    fn lines(self, img: &GrayImage, read: Vec<Read>) -> Vec<OcrLine> {
-        (self.pictures.iter().zip(&read).zip(&self.lines))
-            .map(|((pic, (chars, _)), found)| OcrLine {
-                words: line_words(img, level_box(found, self.slope), pic, chars, &gaps(found)),
-            })
-            // Lines with fewer than two letters or digits are almost always marks that
-            // are not text (logos, texture, stray specks).
-            .filter(|l| {
-                let alnum = l.words.iter().flat_map(|w| w.text.chars());
-                alnum.filter(|c| c.is_alphanumeric()).count() >= 2
-            })
-            .collect()
+/// Whether `chars` read in a line are text: lines with fewer than two letters or digits are
+/// almost always marks that are not (logos, texture, stray specks).
+fn text(chars: impl Iterator<Item = char>) -> bool {
+    chars.filter(|c| c.is_alphanumeric()).count() >= 2
+}
+
+/// The least part of its line's height a word found that no letter was read in is read
+/// alone at ([`without_letters`]): less tall, it is a dot or a speck.
+const REREAD_LEAST: f32 = 0.4;
+
+/// The words found in a line of text, `found`, sloping by `slope`, that no letter read in
+/// its picture `pic`, `chars`, is in: nothing, or digits and signs. Read as part of an Arabic
+/// line, the model leaves out numbers in Western digits, or some of their digits. Only those
+/// at least [`REREAD_LEAST`] of the line's height.
+fn without_letters(
+    found: &[[f32; 4]],
+    slope: f32,
+    pic: &LinePicture,
+    chars: &[(char, usize, usize)],
+) -> Vec<[f32; 4]> {
+    if !text(chars.iter().map(|c| c.0)) {
+        return Vec::new();
     }
+    let b = level_box(found, slope);
+    let letters: Vec<f32> = (chars.iter())
+        .filter(|c| c.0.is_alphabetic())
+        .map(|c| pic.middle(c))
+        .collect();
+    let tall = |w: &[f32; 4]| w[3] - w[1] - slope.abs() * (w[2] - w[0]);
+    (found.iter())
+        .filter(|w| tall(w) >= REREAD_LEAST * (b[3] - b[1]))
+        .filter(|w| !letters.iter().any(|x| (w[0]..w[2]).contains(x)))
+        .copied()
+        .collect()
+}
+
+/// A line's `words`, read left to right as they show, in the order they are read: a line
+/// with text written right to left takes its stretches of it, and in a line read right to
+/// left the whole line, the other way round, but for numbers and Latin words in them
+/// ([`crate::bidi`]); a bracket drawn right to left is read as the one it shows turned
+/// round. The line reads right to left when more of its words do, as the page's rows do
+/// ([`crate::reading`]), so it reads back from the page as it was read here.
+fn in_reading_order(words: Vec<OcrWord>) -> Vec<OcrWord> {
+    if !any_right_to_left(&words) {
+        return words;
+    }
+    let classes: Vec<Class> = words.iter().map(|w| bidi::word_class(&w.text)).collect();
+    let rtl = bidi::mostly_right_to_left(classes.iter().copied());
+    let mut words: Vec<Option<OcrWord>> = words.into_iter().map(Some).collect();
+    (bidi::reorder_words(&classes, rtl).into_iter())
+        .filter_map(|i| words[i].take())
+        .map(|w| OcrWord {
+            text: bidi::reorder_shapes(&w.text, rtl),
+            bbox: w.bbox,
+        })
+        .collect()
+}
+
+/// `line` as it shows, for writing, when it has text written right to left: its words left
+/// to right, each word's characters as they show ([`in_reading_order`] undone), as
+/// LibreOffice writes such text and reading takes it back. A bracket stays the character
+/// read, not the shape drawn: PDF text holds the characters.
+fn as_shown(line: &OcrLine) -> Option<OcrLine> {
+    if !any_right_to_left(&line.words) {
+        return None;
+    }
+    let classes = line.words.iter().map(|w| bidi::word_class(&w.text));
+    let rtl = bidi::mostly_right_to_left(classes);
+    let mut words: Vec<OcrWord> = (line.words.iter())
+        .map(|w| OcrWord {
+            text: bidi::reorder_chars(&w.text, rtl),
+            bbox: w.bbox,
+        })
+        .collect();
+    words.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
+    Some(OcrLine { words })
+}
+
+/// Whether any of `words` has text written right to left.
+fn any_right_to_left(words: &[OcrWord]) -> bool {
+    (words.iter()).any(|w| w.text.chars().any(bidi::right_to_left))
 }
 
 /// The box of a line sloping by `slope` whose words' boxes are `words`, in pixels sheared so
@@ -522,6 +706,35 @@ fn level_box(words: &[[f32; 4]], slope: f32) -> [f32; 4] {
             l[3].max(y + half),
         ]
     })
+}
+
+/// The lines `found`, their words' boxes, with those that overlap made one: across, and down
+/// by at least half the less tall one's height, level along them, sloping by `slope`. Each
+/// takes the place of the first of them, its words those of all. Made one, lines can overlap
+/// one passed over before, so they are joined again until none do.
+fn joined(mut found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
+    loop {
+        let n = found.len();
+        let mut lines: Vec<(Vec<[f32; 4]>, [f32; 4])> = Vec::new();
+        for words in found {
+            let b = level_box(&words, slope);
+            let over = |a: &[f32; 4]| {
+                let down = a[3].min(b[3]) - a[1].max(b[1]);
+                a[2].min(b[2]) > a[0].max(b[0]) && down >= 0.5 * (a[3] - a[1]).min(b[3] - b[1])
+            };
+            match lines.iter_mut().find(|(_, a)| over(a)) {
+                Some((line, a)) => {
+                    line.extend(words);
+                    *a = level_box(line, slope);
+                }
+                None => lines.push((words, b)),
+            }
+        }
+        found = lines.into_iter().map(|(words, _)| words).collect();
+        if found.len() == n {
+            return found;
+        }
+    }
 }
 
 /// A page's lines read upright ([`Ocr::read_upright`]), their word boxes in pixels of the
@@ -649,8 +862,9 @@ struct LinePicture {
 impl LinePicture {
     /// The line in box `b` of `page` (left, top, right, bottom), sloping by `slope`,
     /// straightened, at least `least` pixels tall and with a margin, white beyond the page:
-    /// the model reads a line best with a little space around it.
-    fn new(page: &GrayImage, b: [f32; 4], slope: f32, least: f32) -> Self {
+    /// the model reads a line best with a little space around it. Read `wide` times as wide
+    /// as its height makes it ([`widened`]).
+    fn new(page: &GrayImage, b: [f32; 4], slope: f32, least: f32, wide: f32) -> Self {
         // The box is taller than the line by how far the line drops across it.
         let line = (b[3] - b[1] - slope.abs() * (b[2] - b[0])).max(1.0);
         let h = line.max(least);
@@ -674,7 +888,7 @@ impl LinePicture {
             let v = at(px, row as i64) * (1.0 - f) + at(px, row as i64 + 1) * f;
             Luma([v.round() as u8])
         });
-        let across = (w as f32 * LINE_HEIGHT as f32 / h as f32).round() as u32;
+        let across = (wide * w as f32 * LINE_HEIGHT as f32 / h as f32).round() as u32;
         let across = across.clamp(STEP, MAX_WIDTH);
         LinePicture {
             image: imageops::resize(&crop, across, LINE_HEIGHT, FilterType::Triangle),
@@ -688,6 +902,17 @@ impl LinePicture {
     /// The page's x at the middle of step `t` of the model's output.
     fn at(&self, t: usize) -> f32 {
         self.x0 + (t as f32 + 0.5) * STEP as f32 * self.scale
+    }
+
+    /// The step of the model's output whose middle is nearest the page's `x`.
+    fn step(&self, x: f32) -> usize {
+        let t = (x - self.x0) / (STEP as f32 * self.scale) - 0.5;
+        t.round().max(0.0) as usize
+    }
+
+    /// The page's x at the middle of the steps a character read, `c`, is in.
+    fn middle(&self, c: &(char, usize, usize)) -> f32 {
+        (self.at(c.1) + self.at(c.2)) / 2.0
     }
 }
 
@@ -910,7 +1135,7 @@ enum Replaces {
 /// The box of line `t`'s words in displayed-page points (y down), `to_vis` taking its
 /// page's space there: `None` when it has no words.
 fn line_box(t: &TextData, to_vis: mx::M) -> Option<[f32; 4]> {
-    (ordered_words(&[t], to_vis).into_iter())
+    (ordered_words(&[t], to_vis, Reading::Drawn).into_iter())
         .map(|(w, _, _)| w.bbox)
         .reduce(|b, w| {
             [
@@ -1021,7 +1246,7 @@ impl Pdf {
         if let Some(&(bad, _)) = asked.iter().find(|(p, _)| *p >= ids.len()) {
             bail!("no page {}", bad + 1);
         }
-        check_fonts(ocr.language, |c| embed::writable(FontChoice::default(), c))?;
+        check_fonts(ocr.language, layer_writes)?;
         // Each by its place in `asked`. A page asked twice is read once.
         let mut todo: Vec<(usize, Target)> = Vec::new();
         let mut out: Vec<(usize, OcrResult)> = Vec::new();
@@ -1181,7 +1406,7 @@ impl Pdf {
         if unread || !(own.is_empty() || recognised || self.large_picture(page, &parsed)) {
             return Err("the page already has text".into());
         }
-        let words = ordered_words(&own, self.to_shown(page)?);
+        let words = ordered_words(&own, self.to_shown(page)?, Reading::Drawn);
         Ok(Target {
             own: words.into_iter().map(|(w, _, _)| w.bbox).collect(),
             replaces,
@@ -1215,7 +1440,7 @@ impl Pdf {
             true => self.stripped(page, &inside).map(|_| Replaces::Area(area))?,
             false => Replaces::Nothing,
         };
-        let own = (ordered_words(&lines, to_vis).into_iter())
+        let own = (ordered_words(&lines, to_vis, Reading::Drawn).into_iter())
             .filter(|(_, li, _)| !replaced[*li])
             .map(|(w, _, _)| w.bbox)
             .collect();
@@ -1257,13 +1482,22 @@ impl Pdf {
     /// displayed page at that scale). A page given more than once, for boxes read on it, has
     /// them in one layer. One pen writes them all, so its fonts hold what every page needs:
     /// Helvetica itself when the text is all Western European, Liberation Sans embedded when
-    /// not, and installed fonts for Chinese, Japanese and Korean.
+    /// not, and installed fonts for Chinese, Japanese and Korean, and for Arabic, unshaped
+    /// as no one sees it ([`crate::layout::Setter::invisible`]).
     fn add_text_layers(&mut self, layers: &[(ObjectId, &[OcrLine], f32, mx::M)]) -> Result<()> {
         if layers.is_empty() {
             return Ok(());
         }
+        // Lines with text written right to left are written as they show.
+        let as_they_show: Vec<Vec<OcrLine>> = (layers.iter())
+            .map(|(_, lines, ..)| {
+                (lines.iter())
+                    .map(|l| as_shown(l).unwrap_or_else(|| l.clone()))
+                    .collect()
+            })
+            .collect();
         // Each word a line of the pen's, with the space after it but the last of a line's.
-        let words: Vec<String> = (layers.iter().flat_map(|(_, lines, ..)| *lines))
+        let words: Vec<String> = (as_they_show.iter().flatten())
             .flat_map(|line| {
                 let last = line.words.len().saturating_sub(1);
                 (line.words.iter().enumerate()).map(move |(i, w)| match i < last {
@@ -1273,11 +1507,11 @@ impl Pdf {
             })
             .collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let setter = self.setter(FontChoice::default(), &words.concat());
+        let setter = (self.setter(FontChoice::default(), &words.concat())).invisible();
         let pen = self.pen_with(&setter, &words)?;
         let mut shown = 0;
         let mut pages: Vec<(ObjectId, Vec<String>, Vec<u8>)> = Vec::new();
-        for &(page, lines, scale, to_page) in layers {
+        for (&(page, _, scale, to_page), lines) in layers.iter().zip(&as_they_show) {
             let at = match pages.iter().position(|(p, ..)| *p == page) {
                 Some(at) => at,
                 None => {
@@ -1698,10 +1932,13 @@ fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, f32) {
     let bar =
         |c: &Comp| halves && (c.h() as f32) < 0.4 * th && (th..3.0 * th).contains(&(c.w() as f32));
     let bars: Vec<Comp> = joined_up.iter().filter(|c| bar(c)).copied().collect();
-    // Square characters come in pieces less tall, joined below. A line of them without
-    // spaces joins up into one group, which can be most of the page wide: a line high, it
-    // is no texture.
-    let least = if square { 0.4 } else { 0.7 };
+    // Square characters come in pieces less tall, joined below. Arabic's letter height is
+    // that of its words with a tall letter, as alef or lam: words without, as حسب or بعد,
+    // are about half as tall, and were lost, the gap left splitting their line. A line of
+    // square characters without spaces joins up into one group, which can be most of the
+    // page wide: a line high, it is no texture.
+    let flat_words = language == OcrLanguage::Arabic;
+    let least = if square || flat_words { 0.4 } else { 0.7 };
     let line_high =
         |c: &Comp| square && (c.h() as f32) < 0.15 * h as f32 && c.h() as f32 <= 2.0 * th;
     let mut words: Vec<Comp> = joined_up
@@ -1887,6 +2124,30 @@ mod tests {
                 assert!(apart, "{a:?} overlaps {b:?}");
             }
         }
+    }
+
+    /// Arabic words of flat letters alone, as حسب or بعد, are found: the letter height is that
+    /// of words with a tall letter, as alef or lam, and they are about half as tall. In Latin
+    /// text, where it is the x-height, a group as flat is no word.
+    #[test]
+    fn arabic_words_of_flat_letters_are_found() {
+        let mut img = GrayImage::from_pixel(600, 300, image::Luma([255]));
+        // Words 40 pixels wide, 20 apart: a flat body 18 high, five with a tall letter 34
+        // high at their end, the fourth without, a dot under it.
+        for (i, x) in (40..400).step_by(60).enumerate() {
+            ink(&mut img, x, 66, x + 40, 84);
+            if i != 3 {
+                ink(&mut img, x + 34, 50, x + 40, 66);
+            }
+        }
+        ink(&mut img, 237, 88, 243, 94);
+        let (arabic, th) = find_words(&img, OcrLanguage::Arabic);
+        assert_eq!(th, 34.0);
+        assert_eq!(arabic.len(), 6, "{arabic:?}");
+        let flat = arabic.iter().find(|b| b[0] < 220.0 && b[2] > 260.0);
+        assert!(flat.is_some_and(|b| b[3] - b[1] < 34.0), "{arabic:?}");
+        let (latin, _) = find_words(&img, OcrLanguage::Latin);
+        assert_eq!(latin.len(), 5, "{latin:?}");
     }
 
     /// Ink `img` from `x0`, `y0` to before `x1`, `y1`.
@@ -2150,6 +2411,108 @@ mod tests {
         assert!(filled > 0.65, "{} of {}", 40, pic.crop.height());
     }
 
+    /// Arabic is read half as wide again as its height makes it, and its steps still land
+    /// where they are on the page: at its own width, the model left letters out of a long
+    /// line.
+    #[test]
+    fn arabic_lines_are_read_wider() {
+        let mut img = GrayImage::from_pixel(600, 200, image::Luma([255]));
+        for x in (30..530).step_by(50) {
+            ink(&mut img, x, 80, x + 36, 100);
+        }
+        let picture = |l| {
+            let mut found = Ocr::built_in(l).unwrap().find_lines(&img, 0.0).unwrap();
+            assert_eq!(found.pictures.len(), 1);
+            found.pictures.remove(0)
+        };
+        let (latin, arabic) = (picture(OcrLanguage::Latin), picture(OcrLanguage::Arabic));
+        assert_eq!(arabic.crop, latin.crop);
+        let wider = arabic.image.width() as f32 / latin.image.width() as f32;
+        assert!((wider - 1.5).abs() < 0.01, "{wider}");
+        let end = |p: &LinePicture| p.at(p.image.width() as usize / STEP as usize);
+        let (a, l) = (end(&arabic), end(&latin));
+        assert!((a - l).abs() < STEP as f32, "{a} for {l}");
+    }
+
+    /// Lines found along one printed line are made one, not those above or below it, nor
+    /// beside it: Arabic words found in pieces made lines of their own along the one printed,
+    /// read two or three times.
+    #[test]
+    fn lines_found_over_one_another_are_made_one() {
+        let printed = vec![[10.0, 100.0, 60.0, 150.0], [70.0, 100.0, 140.0, 150.0]];
+        let over = vec![[55.0, 112.0, 80.0, 140.0]];
+        let below = vec![[10.0, 160.0, 140.0, 210.0]];
+        let a_little = vec![[30.0, 196.0, 60.0, 226.0]];
+        let beside = vec![[200.0, 100.0, 260.0, 150.0]];
+        let found = vec![
+            printed.clone(),
+            below.clone(),
+            over.clone(),
+            a_little.clone(),
+            beside.clone(),
+        ];
+        let lines = joined(found, 0.0);
+        assert_eq!(lines, [[printed, over].concat(), below, a_little, beside]);
+        // Made one, two lines can overlap a third passed over before, beside the first: it
+        // is joined to them too.
+        let (first, third) = (
+            vec![[10.0, 100.0, 60.0, 150.0]],
+            vec![[50.0, 100.0, 150.0, 150.0]],
+        );
+        let low = vec![[100.0, 130.0, 140.0, 160.0]];
+        let lines = joined(vec![first.clone(), low.clone(), third.clone()], 0.0);
+        assert_eq!(lines, [[first, third, low].concat()]);
+        // Two long lines sloping, one below the other: their boxes overlap by most of their
+        // height, but level along their slope they don't, and they are kept apart.
+        let sloping = |y0: f32| -> Vec<[f32; 4]> {
+            (0..10)
+                .map(|i| (i * 100) as f32)
+                .map(|x| [x, y0 + 0.1 * x, x + 90.0, y0 + 50.0 + 0.1 * (x + 90.0)])
+                .collect()
+        };
+        assert_eq!(joined(vec![sloping(100.0), sloping(160.0)], 0.1).len(), 2);
+    }
+
+    /// Words found that no letter was read in, nothing or digits, are told apart, to be read
+    /// alone, but for dots and specks: read as part of an Arabic line, the model left out
+    /// numbers, or some of their digits.
+    #[test]
+    fn words_no_letter_was_read_in_are_found() {
+        let pic = LinePicture {
+            image: GrayImage::new(1, 1),
+            crop: GrayImage::new(1, 1),
+            rows: 0..1,
+            x0: 0.0,
+            scale: 1.0,
+        };
+        // Steps 8 pixels wide: their middles at 4, 12, 20 and so on.
+        let found = [
+            [10.0, 10.0, 50.0, 40.0],
+            [60.0, 12.0, 90.0, 38.0],
+            [100.0, 10.0, 140.0, 40.0],
+            [92.0, 10.0, 98.0, 16.0],
+            [150.0, 10.0, 180.0, 40.0],
+        ];
+        let chars = [
+            ('a', 2, 2),
+            ('b', 4, 5),
+            (' ', 6, 8),
+            (' ', 11, 11),
+            ('c', 13, 13),
+            ('d', 15, 16),
+            (' ', 17, 17),
+            ('4', 19, 19),
+            ('2', 21, 21),
+        ];
+        let words = [[60.0, 12.0, 90.0, 38.0], [150.0, 10.0, 180.0, 40.0]];
+        assert_eq!(without_letters(&found, 0.0, &pic, &chars), words);
+        // Nothing read, the line is no text.
+        assert!(without_letters(&found, 0.0, &pic, &[(' ', 3, 3)]).is_empty());
+        // Steps back from where they are on the page.
+        let steps = (pic.step(100.0), pic.step(108.0), pic.step(2.0));
+        assert_eq!(steps, (12, 13, 0));
+    }
+
     /// Words keep the gap between them when the model reads the space late, in the next
     /// word's first letter: their boxes touched, and the text read back ran them together.
     #[test]
@@ -2312,11 +2675,14 @@ mod tests {
     /// isn't read as the Greek or Cyrillic one that looks the same, nor Korean text as
     /// Chinese characters; and characters few fonts have aren't read at all. Numbers in
     /// circles, as Korean laws number their paragraphs, are read in the languages whose fonts
-    /// have them: they were read as plain numbers.
+    /// have them: they were read as plain numbers. Arabic letters are read where a font has
+    /// them (here Limare Arabic Test), but not the forms they take joined, which the model
+    /// has a few of.
     #[test]
     fn each_language_reads_its_own_letters() {
-        use OcrLanguage::{Chinese, Cyrillic, Greek, Japanese, Korean};
-        let cases: [(char, &[OcrLanguage]); 18] = [
+        use OcrLanguage::{Arabic, Chinese, Cyrillic, Greek, Japanese, Korean};
+        arabic_font();
+        let cases: [(char, &[OcrLanguage]); 22] = [
             ('é', &OcrLanguage::ALL),
             ('ł', &OcrLanguage::ALL),
             ('€', &OcrLanguage::ALL),
@@ -2336,6 +2702,12 @@ mod tests {
             // Old Korean letters, and a Chinese character beyond the most used.
             ('\u{1100}', &[]),
             ('\u{20000}', &[]),
+            ('ب', &[Arabic]),
+            // A harakah, and a digit as Arabic writes it.
+            ('\u{64E}', &[Arabic]),
+            ('٣', &[Arabic]),
+            // Peh joined on both sides, a presentation form.
+            ('\u{FB59}', &[]),
             ('א', &[]),
         ];
         for (c, want) in cases {
@@ -2346,10 +2718,10 @@ mod tests {
         }
     }
 
-    /// Chinese, Japanese and Korean are refused before a page is read when no font has
-    /// them, with one to install; the others are written in the fonts built in.
+    /// Chinese, Japanese, Korean and Arabic are refused before a page is read when no font
+    /// has them, with one to install; the others are written in the fonts built in.
     #[test]
-    fn chinese_japanese_and_korean_need_an_installed_font() {
+    fn chinese_japanese_korean_and_arabic_need_an_installed_font() {
         let refused = |l| check_fonts(l, |_| false).unwrap_err().to_string();
         assert_eq!(
             refused(OcrLanguage::Korean),
@@ -2363,7 +2735,14 @@ mod tests {
         );
         assert!(refused(OcrLanguage::Japanese).contains("has \"あ\""));
         assert!(check_fonts(OcrLanguage::Japanese, |c| c == 'あ').is_ok());
-        for l in OcrLanguage::ALL.into_iter().filter(|&l| !square(l)) {
+        assert_eq!(
+            refused(OcrLanguage::Arabic),
+            "No font on this computer has \"ب\": recognising Arabic needs a font for it, such \
+             as Noto Sans Arabic"
+        );
+        assert!(check_fonts(OcrLanguage::Arabic, |c| c == 'ب').is_ok());
+        use OcrLanguage::{Cyrillic, Greek, Latin};
+        for l in [Latin, Cyrillic, Greek] {
             assert!(check_fonts(l, |_| false).is_ok(), "{}", l.key());
         }
     }
@@ -2433,7 +2812,8 @@ mod tests {
                 page.put_pixel(x, y, image::Luma([0]));
             }
         }
-        let pic = LinePicture::new(&page, [0.0, 100.0, 400.0, 160.0], 0.05, LINE_MIN * 10.0);
+        let b = [0.0, 100.0, 400.0, 160.0];
+        let pic = LinePicture::new(&page, b, 0.05, LINE_MIN * 10.0, 1.0);
         let (h, middle) = (pic.crop.height(), (pic.rows.start + pic.rows.end) / 2);
         assert_eq!((pic.x0, h, pic.rows.clone()), (-4.0, 48, 4..44));
         // The page's columns 10 to 390.
@@ -2585,5 +2965,117 @@ mod tests {
         let fonts = base_fonts(&p);
         let installed = |f: &String| f.contains('+') && !f.ends_with("+LiberationSans");
         assert!(fonts.iter().any(installed), "{fonts:?}");
+    }
+
+    /// Limare Arabic Test, which has the Arabic letters, as an installed font: the font
+    /// recognised Arabic is written in where nothing else is installed.
+    fn arabic_font() {
+        static ADDED: std::sync::Once = std::sync::Once::new();
+        ADDED.call_once(|| {
+            let arabic = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/data/fonts/LimareArabicTest.ttf"
+            );
+            crate::add_font_files(&[std::path::Path::new(arabic)]);
+        });
+    }
+
+    /// Arabic is written in an installed font that has it, Limare Arabic Test where nothing
+    /// else is installed, the letters unshaped as no one sees them, and read back and found
+    /// as OCR read it: "يحتوي الكتاب على 217 صفحة" (the book has 217 pages), its words in
+    /// reading order, from the right.
+    #[test]
+    fn arabic_is_written_in_an_installed_font() {
+        arabic_font();
+        let read = ["يحتوي", "الكتاب", "على", "217", "صفحة"];
+        let words = (read.iter().enumerate())
+            .map(|(i, t)| {
+                let right = 380.0 - 60.0 * i as f32;
+                OcrWord {
+                    text: t.to_string(),
+                    bbox: [right - 50.0, 20.0, right, 34.0],
+                }
+            })
+            .collect();
+        let mut p = Pdf::new();
+        p.insert_blank(0, 400.0, 200.0).unwrap();
+        let page = p.page_ids()[0];
+        p.add_text_layers(&[(page, &[OcrLine { words }], 1.0, mx::ID)])
+            .unwrap();
+        let text = p.page_text(0);
+        assert_eq!(text.trim(), read.join(" "), "{text}");
+        for word in read {
+            assert_eq!(p.find_text_matches(0, word).unwrap().len(), 1, "{word}");
+        }
+        let fonts = base_fonts(&p);
+        let installed = |f: &String| f.contains('+') && !f.ends_with("+LiberationSans");
+        assert!(fonts.iter().any(installed), "{fonts:?}");
+    }
+
+    /// Poppler reads recognised Arabic as LimarePDF does, its words in reading order, from the
+    /// right: "تأسست الجمعية في عام 1948" (the society was founded in 1948). It marks where
+    /// the direction changes too (U+202A to U+202C), which aren't compared.
+    /// `cargo test -p limarepdf-core --lib ocr -- --ignored cross_check`.
+    #[test]
+    #[ignore]
+    fn cross_check_arabic_text_layer_with_poppler() {
+        arabic_font();
+        let read = ["تأسست", "الجمعية", "في", "عام", "1948"];
+        let words = (read.iter().enumerate())
+            .map(|(i, t)| {
+                let right = 380.0 - 70.0 * i as f32;
+                OcrWord {
+                    text: t.to_string(),
+                    bbox: [right - 60.0, 20.0, right, 34.0],
+                }
+            })
+            .collect();
+        let mut p = Pdf::new();
+        p.insert_blank(0, 400.0, 200.0).unwrap();
+        let page = p.page_ids()[0];
+        p.add_text_layers(&[(page, &[OcrLine { words }], 1.0, mx::ID)])
+            .unwrap();
+        let bytes = p.to_bytes().unwrap();
+        let (poppler, _) = crate::embed::tests::tool("pdftotext", &["{}", "-"], &bytes);
+        let marks = '\u{202A}'..='\u{202C}';
+        let text: String = poppler.chars().filter(|c| !marks.contains(c)).collect();
+        assert_eq!(text.trim(), read.join(" "), "{poppler}");
+    }
+
+    /// Words `texts` across a line, left to right, 10 pixels apart.
+    fn across(texts: &[&str]) -> Vec<OcrWord> {
+        (texts.iter().enumerate())
+            .map(|(i, t)| OcrWord {
+                text: t.to_string(),
+                bbox: [60.0 * i as f32, 0.0, 60.0 * i as f32 + 50.0, 14.0],
+            })
+            .collect()
+    }
+
+    /// "كتاب (جديد) عن PDF 2026" (a new book about PDF, 2026) as it shows and OCR reads it,
+    /// left to right, reads right to left: the Latin word and the number left to right, the
+    /// brackets drawn mirrored read the right way round. Written, each word shows as read,
+    /// its brackets the characters read.
+    #[test]
+    fn a_line_written_right_to_left_reads_from_the_right() {
+        let read = in_reading_order(across(&["PDF", "2026", "نع", "(ديدج)", "باتك"]));
+        let texts: Vec<&str> = read.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, ["كتاب", "(جديد)", "عن", "PDF", "2026"]);
+        let lefts: Vec<f32> = read.iter().map(|w| w.bbox[0]).collect();
+        assert_eq!(lefts, [240.0, 180.0, 120.0, 0.0, 60.0]);
+        let written = as_shown(&OcrLine { words: read }).expect("written as it shows");
+        let texts: Vec<&str> = written.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, ["PDF", "2026", "نع", ")ديدج(", "باتك"]);
+        let lefts: Vec<f32> = written.words.iter().map(|w| w.bbox[0]).collect();
+        assert_eq!(lefts, [0.0, 60.0, 120.0, 180.0, 240.0]);
+    }
+
+    /// A line with nothing written right to left is read and written as it shows.
+    #[test]
+    fn a_line_written_left_to_right_reads_as_it_shows() {
+        let read = in_reading_order(across(&["Room", "(12)", "is", "free"]));
+        let texts: Vec<&str> = read.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, ["Room", "(12)", "is", "free"]);
+        assert!(as_shown(&OcrLine { words: read }).is_none());
     }
 }

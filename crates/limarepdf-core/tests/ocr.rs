@@ -1643,8 +1643,8 @@ fn areas_off_the_page_read_nothing() {
     assert_eq!(p.page_text(0).trim(), "");
 }
 
-/// A picture of lines in tests/data/ocr/ and its lines (its README.md): Chinese and Japanese
-/// drawn in Noto Sans CJK, as no font for them is on every machine.
+/// A picture of lines in tests/data/ocr/ and its lines (its README.md): Chinese, Japanese,
+/// Korean and Arabic drawn in Noto fonts, as no font for them is on every machine.
 fn cjk_picture(name: &str) -> (GrayImage, Vec<String>) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ocr/");
     let img = image::open(format!("{dir}{name}.png")).unwrap().to_luma8();
@@ -1719,6 +1719,19 @@ fn han_font() {
     });
 }
 
+/// Limare Arabic Test, which has the Arabic letters, as an installed font: the font
+/// recognised Arabic is written in where nothing else is installed.
+fn arabic_font() {
+    static ADDED: Once = Once::new();
+    ADDED.call_once(|| {
+        let arabic = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/fonts/LimareArabicTest.ttf"
+        );
+        add_font_files(&[std::path::Path::new(arabic)]);
+    });
+}
+
 /// Chinese read reaches the text layer, each run of characters between wide gaps a word: it
 /// reads back and is found as written, without spaces inside a word.
 #[test]
@@ -1778,8 +1791,8 @@ fn fetched() -> LanguageFiles {
     files
 }
 
-/// The files published for Korean, Cyrillic and Greek are added, each known by what it holds
-/// (all are downloaded as inference.onnx), and its language is read with it.
+/// The files published for Korean, Cyrillic, Greek and Arabic are added, each known by what it
+/// holds (all are downloaded as inference.onnx), and its language is read with it.
 #[test]
 #[ignore]
 fn language_files_published_are_added() {
@@ -1821,6 +1834,58 @@ fn language_files_read_korean() {
     for word in all.split_whitespace() {
         let found = p.find_text_matches(0, word).unwrap().len();
         assert_eq!(found, all.matches(word).count(), "{word}");
+    }
+}
+
+/// Arabic is read with its language file right to left, each line in reading order, into
+/// the text layer: it reads back and each word is found as read. Its numbers in Western
+/// digits too, which the model leaves out of a line read whole: they are read alone.
+#[test]
+#[ignore]
+fn language_files_read_arabic() {
+    arabic_font();
+    let (img, want) = cjk_picture("arabic");
+    let ocr = Ocr::for_language(OcrLanguage::Arabic, &fetched()).unwrap();
+    let lines = ocr.read(img.as_raw(), img.width(), img.height()).unwrap();
+    let read: Vec<String> = lines.iter().map(|l| l.text()).collect();
+    assert_eq!(read.len(), want.len(), "{read:#?}");
+    let numbers = |s: &str| -> Vec<String> {
+        let number = |w: &&str| w.chars().all(|c| c.is_ascii_digit());
+        let words = s.split_whitespace();
+        words.filter(number).map(String::from).collect()
+    };
+    for (w, r) in want.iter().zip(&read) {
+        assert!(cer(w, r) <= 0.05, "{r} for {w}");
+        assert_eq!(numbers(r), numbers(w), "{r}");
+    }
+    let mut p = scanned(img);
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let four = matches!(r[..], [(0, OcrResult::Added { lines: 4, .. })]);
+    assert!(four, "{r:?}");
+    let text = p.page_text(0);
+    let layer: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(layer, read, "{text}");
+    let all = read.join("\n");
+    for word in all.split_whitespace() {
+        let found = p.find_text_matches(0, word).unwrap().len();
+        assert_eq!(found, all.matches(word).count(), "{word}");
+    }
+}
+
+/// Short Arabic lines, as headings, read with long ones are read as they are alone, and words
+/// of flat letters alone, as بعد and هذه, keep their lines whole. Padded white to the width of
+/// the long lines read with them, the short lines were read as other letters; and the flat
+/// words were lost, the words after them read as lines of their own.
+#[test]
+#[ignore]
+fn language_files_read_short_arabic_lines_with_long_ones() {
+    let (img, want) = cjk_picture("arabic-headings");
+    let ocr = Ocr::for_language(OcrLanguage::Arabic, &fetched()).unwrap();
+    let lines = ocr.read(img.as_raw(), img.width(), img.height()).unwrap();
+    let read: Vec<String> = lines.iter().map(|l| l.text()).collect();
+    assert_eq!(read.len(), want.len(), "{read:#?}");
+    for (w, r) in want.iter().zip(&read) {
+        assert!(cer(w, r) <= 0.05, "{r} for {w}");
     }
 }
 

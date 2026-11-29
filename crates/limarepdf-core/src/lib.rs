@@ -10,6 +10,7 @@ mod asn1;
 mod atomic;
 mod attached;
 mod base_encodings;
+mod bidi;
 mod blank;
 mod budget;
 mod child;

@@ -5,12 +5,16 @@
 //! around them; where it can't, the edit is refused (PB-71).
 //!
 //! The structure tree's own attached text for a tag (by its `/MCID`) isn't changed here.
+//!
+//! Reading takes a stretch's `/ActualText` in place of its letters ([`ActualTexts`]), as
+//! other apps do: LibreOffice draws each dotted Arabic letter as a dot with no text and a
+//! base, with the letter attached (#228).
 
 use crate::objects::{Obj, TextData};
 use crate::{reach, Pdf, Result};
 use anyhow::bail;
 use lopdf::content::Operation;
-use lopdf::{Dictionary, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
@@ -64,14 +68,15 @@ impl Attached {
         for (i, o) in ops.iter().enumerate() {
             match o.operator.as_str() {
                 "BDC" => {
+                    let alt = |d: &Dictionary| reach::ALT.iter().any(|k| d.has(k));
+                    // Copied only when it has attached text: most tags have none.
                     let props = match o.operands.get(1) {
-                        Some(Object::Dictionary(d)) => d.clone(),
-                        Some(Object::Name(n)) => named(n),
-                        _ => Dictionary::new(),
+                        Some(Object::Dictionary(d)) => alt(d).then(|| d.clone()),
+                        Some(Object::Name(n)) => Some(named(n)).filter(alt),
+                        _ => None,
                     };
-                    let alt = reach::ALT.iter().any(|k| props.has(k));
-                    open.push(alt.then_some(out.len()));
-                    if alt {
+                    open.push(props.as_ref().map(|_| out.len()));
+                    if let Some(props) = props {
                         out.push(Attached {
                             bdc: i,
                             emc: ops.len(),
@@ -131,6 +136,55 @@ impl Attached {
         (objs.iter().filter_map(|o| o.text.as_ref()))
             .flat_map(|o| &o.runs)
             .any(|r| self.holds(r.op) && !mine(r.op))
+    }
+}
+
+/// The text read in place of letters of a content stream: its outermost stretches with
+/// `/ActualText`, in the order they open (none inside another), each with its text until
+/// a line's letters take it ([`ActualTexts::on`]).
+pub(crate) struct ActualTexts(Vec<(Attached, Option<String>)>);
+
+impl ActualTexts {
+    /// Those of operators `ops`, named properties looked up by `named`, texts written by
+    /// reference read in `doc`. A stretch whose `/ActualText` isn't a string has none.
+    pub fn of(doc: &Document, ops: &[Operation], named: impl Fn(&[u8]) -> Dictionary) -> Self {
+        let mut out: Vec<(Attached, Option<String>)> = Vec::new();
+        for a in Attached::of(ops, named) {
+            if out.last().is_some_and(|(o, _)| o.holds(a.bdc)) {
+                continue;
+            }
+            let text = (a.props.get(b"ActualText").ok())
+                .and_then(|o| doc.dereference(o).ok())
+                .and_then(|(_, o)| o.as_str().ok())
+                .map(crate::doc::decode_text);
+            if let Some(text) = text {
+                out.push((a, Some(text)));
+            }
+        }
+        ActualTexts(out)
+    }
+
+    /// The text read in place of letters of line `t`, in order: each stretch's letters on
+    /// it ([`Attached::letters`]), from and to in its text, and the stretch's text. The first
+    /// line to have its letters takes the text, so another line's share reads as nothing.
+    pub fn on(&mut self, t: &TextData) -> Vec<((usize, usize), String)> {
+        let mut out = Vec::new();
+        let mut last = None;
+        for r in &t.runs {
+            let k = self.0.partition_point(|(a, _)| a.bdc < r.op);
+            let Some(k) = k.checked_sub(1).filter(|&k| self.0[k].0.holds(r.op)) else {
+                continue;
+            };
+            // A stretch's shows on a line are next to each other: none is inside another.
+            if last.replace(k) == Some(k) {
+                continue;
+            }
+            let (a, text) = &mut self.0[k];
+            if let Some(letters) = a.letters(t) {
+                out.push((letters, text.take().unwrap_or_default()));
+            }
+        }
+        out
     }
 }
 

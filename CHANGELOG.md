@@ -34,13 +34,14 @@
   beside it. Before, it opened level in a box over the line. A tilted line still does
   ([Editing text](docs/content-editing.md#edit-a-line-of-text)).
 - Text recognition reads Chinese (simplified and traditional) and Japanese with the model built in, and Korean,
-  Cyrillic (Russian, Ukrainian, Serbian, Bulgarian and others) and Greek with a language file of 8 to 13 MB that
-  you download once from the link LimarePDF gives and add: LimarePDF connects to nothing, and checks the file by
-  its size and SHA-256. Choose the language in the Recognise text (OCR) tool's **Language** list, or with
+  Cyrillic (Russian, Ukrainian, Serbian, Bulgarian and others), Greek and Arabic with a language file of 8 to 13 MB
+  that you download once from the link LimarePDF gives and add: LimarePDF connects to nothing, and checks the file
+  by its size and SHA-256. Choose the language in the Recognise text (OCR) tool's **Language** list, or with
   `limarepdf-cli ocr --lang`; `limarepdf-cli ocr-language` lists, adds and removes the files. On a test page in
-  each language, 0.0–2.6% of the characters came out wrong; on 40 real scans, 0.7–33%, depending on the print.
-  Chinese, Japanese and Korean are written to the text layer in a font installed on the computer that has their
-  characters ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
+  each language, 0.0–3.9% of the characters came out wrong; on 48 real scans, 0.6–32%, depending on the print.
+  Arabic is read right to left, its numbers and Latin words left to right; a line of it read wrongly can be cleared,
+  not yet corrected (#342). Chinese, Japanese, Korean and Arabic are written to the text layer in a font installed
+  on the computer that has their characters ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 
 ### Fixed
 
@@ -61,6 +62,14 @@
   from 4.0% of its characters wrong to 1.0%.
 - OCR no longer takes grain a pixel or two big, as on photocopies, for the dot of a letter below it. Joined to that
   word, it could stretch the word up to the line above, and the two lines were read as one.
+- Text written right to left, as Arabic and Hebrew are, is read in its order in search, copying and export text: a
+  row mostly of it from the right, its numbers and Latin words still left to right, and columns of it from the
+  right one. Before, it was read left to right, as it is drawn
+  ([How text is read](docs/reading-and-finding.md#how-text-is-read)).
+- Where a file attaches the text some letters stand for (`/ActualText`), as LibreOffice does for the Arabic it draws
+  a piece of a letter at a time, or for a whole word given for an abbreviation, that text is read in their place, as
+  other apps read it: search, copying and export text get it. Editing still shows the letters as drawn, and
+  redaction finds both. Before, the letters were read as drawn.
 
 ### Changed
 

@@ -1,6 +1,7 @@
 //! A page-content object model: text lines, images, form XObjects and vector paths,
 //! recovered from the page's content stream so they can be selected and edited.
 
+use crate::attached::ActualTexts;
 use crate::budget::{self, TooComplex, Work};
 use crate::colour::{Paint, Space};
 use crate::decorate::{self, Decoration, InkAt, Painted, Seg};
@@ -180,6 +181,12 @@ pub(crate) struct TextData {
     pub pieces: Vec<Piece>,
     /// The parts of the line in one style each ([`PageObject::spans`]).
     pub spans: Vec<Span>,
+    /// What reading takes in place of some of its letters, in order: their characters in
+    /// `text`, from and to, and the text attached to them ([`ActualTexts`]). `text` is
+    /// the letters as drawn, for editing.
+    ///
+    /// [`ActualTexts`]: crate::attached::ActualTexts
+    pub alts: Vec<((usize, usize), String)>,
 }
 
 impl TextData {
@@ -499,6 +506,12 @@ impl Pdf {
             .operations;
 
         let res = self.resolved_dict(resources);
+        let mut texts = ActualTexts::of(&self.doc, &ops, |n| {
+            let named = (res.get(b"Properties").ok())
+                .and_then(|o| self.doc.dereference(o).ok())
+                .and_then(|(_, o)| o.as_dict().ok());
+            self.resolved_dict(named.and_then(|d| d.get(n).ok()))
+        });
         let fonts = self.resolved_dict(res.get(b"Font").ok());
         let xobjs = self.resolved_dict(res.get(b"XObject").ok());
         let colour_spaces = self.resolved_dict(res.get(b"ColorSpace").ok());
@@ -808,7 +821,7 @@ impl Pdf {
                     block.push(ri);
                 }
                 "ET" => {
-                    group_runs(std::mem::take(&mut block), &mut objs);
+                    group_runs(std::mem::take(&mut block), &mut objs, &mut texts);
                 }
                 // ---- paths
                 "m" | "l" if v.len() >= 2 => {
@@ -1220,7 +1233,7 @@ impl Pdf {
             .filter(|(_, o)| o.text.is_some())
             .map(|(id, _)| id)
             .collect();
-        Ok(ordered_words(&lines, to_vis)
+        Ok(ordered_words(&lines, to_vis, Reading::Attached)
             .into_iter()
             .map(|(mut w, li, _)| {
                 w.object = ids.get(li).copied();
@@ -1229,23 +1242,32 @@ impl Pdf {
             .collect())
     }
 
-    /// What search reads of the page with object `page`: its words in reading order, each
-    /// with its text line and first character there (see [`ordered_words`]), each text
-    /// line's pieces, the page object each of the page's own text lines is (as for
-    /// [`Pdf::page_words`]), and the matrix from page user space to displayed-page points.
-    pub(crate) fn search_parts(&self, page: ObjectId) -> Result<SearchParts> {
+    /// What search reads of the page with object `page`, its letters with text attached read
+    /// as `reading` says: its words in reading order, each with its text line and where each
+    /// of its characters is there (see [`ordered_words`]), each text line's pieces and the
+    /// letters it reads as attached text ([`TextData::alts`]: none read as drawn), the page
+    /// object each of the page's own text lines is (as for [`Pdf::page_words`]), and the
+    /// matrix from page user space to displayed-page points.
+    pub(crate) fn search_parts(&self, page: ObjectId, reading: Reading) -> Result<SearchParts> {
         let parsed = self.parse_page_of(page)?;
         let (vd, _, _) = self.vis_down(page);
         let to_vis = mx::inv(vd).ok_or_else(|| anyhow!("degenerate page transform"))?;
         let lines: Vec<&TextData> = parsed.text_lines().collect();
-        let words = ordered_words(&lines, to_vis);
+        let words = ordered_words(&lines, to_vis, reading);
         let ids = (parsed.objs.iter().enumerate())
             .filter(|(_, o)| o.text.is_some())
             .map(|(id, _)| id)
             .collect();
+        let alts = (lines.iter())
+            .map(|l| match reading {
+                Reading::Attached => l.alts.iter().map(|(r, _)| *r).collect(),
+                Reading::Drawn => Vec::new(),
+            })
+            .collect();
         Ok((
             words,
             lines.iter().map(|l| l.pieces.clone()).collect(),
+            alts,
             ids,
             to_vis,
         ))
@@ -1254,61 +1276,157 @@ impl Pdf {
 
 /// See [`Pdf::search_parts`].
 pub(crate) type SearchParts = (
-    Vec<(PageWord, usize, usize)>,
+    Vec<(PageWord, usize, Vec<usize>)>,
     Vec<Vec<Piece>>,
+    Vec<Vec<(usize, usize)>>,
     Vec<usize>,
     M,
 );
 
-/// The words of a page's text lines in reading order (see [`Pdf::page_words`]), each with
-/// the index of the text line it came from and its first character there.
-pub(crate) fn ordered_words(lines: &[&TextData], to_vis: M) -> Vec<(PageWord, usize, usize)> {
+/// How letters with text attached to read in their place ([`TextData::alts`]) are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// As that text, as other apps read them.
+    Attached,
+    /// As they are drawn: what they show, and where text drawn on another line reads.
+    Drawn,
+}
+
+/// A part of a text line a word is made of: a character of its text, or letters read as
+/// their attached text, by its index in [`TextData::alts`].
+#[derive(Clone, Copy, Debug)]
+enum Unit {
+    Char(usize),
+    Alt(usize),
+}
+
+/// The units of line `t`, of `n` characters, each with its characters, from and to, in
+/// order: a unit a character, but for letters read as their attached text when `reading`
+/// says so, which are one.
+fn units(t: &TextData, n: usize, reading: Reading) -> Vec<(Unit, (usize, usize))> {
+    let alts = match reading {
+        Reading::Attached => &t.alts[..],
+        Reading::Drawn => &[],
+    };
+    let mut out = Vec::with_capacity(n);
+    let (mut i, mut j) = (0, 0);
+    while i < n {
+        // Each starts after the one before it ends; one that didn't would be passed over.
+        while alts.get(j).is_some_and(|((a, _), _)| *a < i) {
+            j += 1;
+        }
+        match alts.get(j) {
+            Some(&((a, b), _)) if a == i => {
+                out.push((Unit::Alt(j), (a, b)));
+                (i, j) = (b, j + 1);
+            }
+            _ => {
+                out.push((Unit::Char(i), (i, i + 1)));
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The words of a page's text lines in reading order (see [`Pdf::page_words`]), their
+/// letters with text attached read as `reading` says, each with the index of the text line
+/// it came from and where each of its characters is there: letters read as their attached
+/// text, all of it at the first of them. A word whose letters read as nothing (their text
+/// read on another line) is none.
+///
+/// Words are found as they show, left to right, then read in the order their row is read
+/// in ([`crate::reading`]), and each word's units in it: text written right to left reads
+/// from the right.
+pub(crate) fn ordered_words(
+    lines: &[&TextData],
+    to_vis: M,
+    reading: Reading,
+) -> Vec<(PageWord, usize, Vec<usize>)> {
+    use crate::bidi::{self, Class};
     // Lines that share a slope, as a tilted scan's recognised text does, are ordered as on
     // the page turned level: tilted, a line's box reaches into the next line's.
     let level = shared_slope(lines, to_vis).map(|a| {
         let (s, c) = a.sin_cos();
         mul(to_vis, [c, -s, s, c, 0.0, 0.0])
     });
-    let mut out = Vec::new();
+    let texts: Vec<Vec<char>> = lines.iter().map(|t| t.text.chars().collect()).collect();
+    // A unit of line `li`'s text added to `s`, and which way it is written.
+    let push = |s: &mut String, li: usize, u: Unit| match u {
+        Unit::Char(k) => s.push(texts[li][k]),
+        Unit::Alt(j) => s.push_str(&lines[li].alts[j].1),
+    };
+    let class_of = |li: usize, u: Unit| match u {
+        Unit::Char(k) => bidi::class(texts[li][k]),
+        Unit::Alt(j) => bidi::word_class(&lines[li].alts[j].1),
+    };
+    // The words as they show, each with its units left to right.
+    let mut shown = Vec::new();
     let mut boxes = Vec::new();
+    let mut classes = Vec::new();
     for (li, t) in lines.iter().enumerate() {
-        let chars: Vec<char> = t.text.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            if chars[i].is_whitespace() {
-                i += 1;
+        let chars = &texts[li];
+        let units = units(t, chars.len(), reading);
+        let blank = |&(u, _): &(Unit, _)| match u {
+            Unit::Char(k) => chars[k].is_whitespace(),
+            Unit::Alt(j) => {
+                let s = &t.alts[j].1;
+                !s.is_empty() && s.chars().all(char::is_whitespace)
+            }
+        };
+        for word in units.split(blank).filter(|w| !w.is_empty()) {
+            let (start, end) = (word[0].1 .0, word[word.len() - 1].1 .1);
+            let mut text = String::new();
+            for &(u, _) in word {
+                push(&mut text, li, u);
+            }
+            let quads = span_quads(&t.pieces, start, end);
+            if quads.is_empty() || text.is_empty() {
                 continue;
             }
-            let start = i;
-            while i < chars.len() && !chars[i].is_whitespace() {
-                i += 1;
-            }
-            let quads = span_quads(&t.pieces, start, i);
-            if quads.is_empty() {
-                continue;
-            }
-            let word = PageWord {
-                text: chars[start..i].iter().collect(),
-                bbox: mx::transform_rect(to_vis, mx::aabb(quads.iter().flatten().copied())),
-                line: li,
-                object: None,
-                chars: (start, i),
-            };
+            classes.push(bidi::word_class(&text));
+            let word_box = mx::transform_rect(to_vis, mx::aabb(quads.iter().flatten().copied()));
             boxes.push(match level {
                 Some(m) => mx::aabb(quads.iter().flatten().map(|&(x, y)| apply(m, x, y))),
-                None => word.bbox,
+                None => word_box,
             });
-            out.push(Some((word, li, start)));
+            let w = PageWord {
+                text,
+                bbox: word_box,
+                line: li,
+                object: None,
+                chars: (start, end),
+            };
+            let parts: Vec<Unit> = word.iter().map(|&(u, _)| u).collect();
+            shown.push(Some((w, li, parts)));
         }
     }
-    crate::reading::reading_order(&boxes)
-        .into_iter()
-        .filter_map(|(i, row)| {
-            let mut w = out[i].take()?;
-            w.0.line = row;
-            Some(w)
-        })
-        .collect()
+    let order = crate::reading::reading_order(&boxes, &classes);
+    let mut out = Vec::with_capacity(order.len());
+    for row in order.chunk_by(|a, b| a.1 == b.1) {
+        let rtl = bidi::mostly_right_to_left(row.iter().map(|&(i, _)| classes[i]));
+        for &(i, r) in row {
+            let Some((mut w, li, units)) = shown[i].take() else {
+                continue;
+            };
+            let unit_classes: Vec<Class> = units.iter().map(|&u| class_of(li, u)).collect();
+            let (mut text, mut places) = (String::new(), Vec::new());
+            for k in bidi::reorder(&unit_classes, rtl) {
+                let (n, at) = match units[k] {
+                    Unit::Char(c) => (1, c),
+                    Unit::Alt(j) => {
+                        let ((a, _), s) = &lines[li].alts[j];
+                        (s.chars().count(), *a)
+                    }
+                };
+                push(&mut text, li, units[k]);
+                places.extend(std::iter::repeat_n(at, n));
+            }
+            (w.text, w.line) = (text, r);
+            out.push((w, li, places));
+        }
+    }
+    out
 }
 
 /// How far from level, either way, a line may slope to count towards a page's
@@ -1456,10 +1574,11 @@ fn line_box(pieces: &[Piece], text: &str) -> [f32; 4] {
     mx::aabb(points)
 }
 
-/// Turn the show operations of one BT..ET block into line objects.
-fn group_runs(runs: Vec<RunInfo>, out: &mut Vec<Obj>) {
+/// Turn the show operations of one BT..ET block into line objects, taking the text read in
+/// place of their letters from `texts`.
+fn group_runs(runs: Vec<RunInfo>, out: &mut Vec<Obj>, texts: &mut ActualTexts) {
     let mut cur: Vec<RunInfo> = Vec::new();
-    let flush = |cur: &mut Vec<RunInfo>, out: &mut Vec<Obj>| {
+    let mut flush = |cur: &mut Vec<RunInfo>, out: &mut Vec<Obj>| {
         if cur.is_empty() {
             return;
         }
@@ -1514,29 +1633,32 @@ fn group_runs(runs: Vec<RunInfo>, out: &mut Vec<Obj>) {
         let origin = (first.start.0 - lift * up.0, first.start.1 - lift * up.1);
         let spans = styled_spans(&group, &pieces, rise, main.size);
         let bb = line_box(&pieces, &text);
+        let mut line = TextData {
+            runs: group.iter().map(|r| r.run.clone()).collect(),
+            tm_end: group.last().unwrap().tm_after,
+            tlm_end: group.last().unwrap().tlm_after,
+            text,
+            base: spans[0].base.clone(),
+            size: spans[0].size,
+            origin,
+            dir: first.dir,
+            fill: spans[0].fill,
+            reuse: spans[0].reuse,
+            hidden: !group.iter().any(|r| r.visible),
+            vertical: group.iter().any(|r| r.vertical),
+            flipped: first.flipped,
+            pieces,
+            spans,
+            alts: Vec::new(),
+        };
+        line.alts = texts.on(&line);
         out.push(Obj {
             kind: ObjectKind::Text,
             first: first.run.op,
             last: group.last().unwrap().run.op,
             ctm: first.ctm,
             bbox: bb,
-            text: Some(TextData {
-                runs: group.iter().map(|r| r.run.clone()).collect(),
-                tm_end: group.last().unwrap().tm_after,
-                tlm_end: group.last().unwrap().tlm_after,
-                text,
-                base: spans[0].base.clone(),
-                size: spans[0].size,
-                origin,
-                dir: first.dir,
-                fill: spans[0].fill,
-                reuse: spans[0].reuse,
-                hidden: !group.iter().any(|r| r.visible),
-                vertical: group.iter().any(|r| r.vertical),
-                flipped: first.flipped,
-                pieces,
-                spans,
-            }),
+            text: Some(line),
             path: None,
             inline: false,
         });

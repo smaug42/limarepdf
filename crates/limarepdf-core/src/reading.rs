@@ -8,6 +8,13 @@
 //! strip that separates two columns of text. What can't be cut is read as rows, top to
 //! bottom, each left to right. Narrow columns, such as the page numbers of a table of
 //! contents or labels side by side on a form, are read with their rows instead.
+//!
+//! A row most of whose words are written right to left (Arabic, Hebrew) is read from the
+//! right, its Latin words and numbers still left to right, and a row read left to right
+//! turns round its stretches of them (`bidi.rs`); columns of such text are read from the
+//! right one.
+
+use crate::bidi::{self, Class};
 
 /// How wide an empty band across a region must be, in text heights, to separate blocks
 /// of rows: more than the leading between lines of a paragraph.
@@ -20,8 +27,9 @@ const COL_GAP: f32 = 1.0;
 const COL_WIDTH: f32 = 10.0;
 
 /// The reading order of word boxes (displayed-page points, y down) as (index into
-/// `boxes`, row) pairs. Rows number the visual lines from 0, in reading order.
-pub(crate) fn reading_order(boxes: &[[f32; 4]]) -> Vec<(usize, usize)> {
+/// `boxes`, row) pairs, `classes` being the words' ([`bidi::word_class`]). Rows number
+/// the visual lines from 0, in reading order.
+pub(crate) fn reading_order(boxes: &[[f32; 4]], classes: &[Class]) -> Vec<(usize, usize)> {
     let mut heights: Vec<f32> = boxes
         .iter()
         .map(|b| b[3] - b[1])
@@ -35,9 +43,9 @@ pub(crate) fn reading_order(boxes: &[[f32; 4]]) -> Vec<(usize, usize)> {
     // can have tens of thousands of blocks (one per line) and run out of stack.
     let mut todo: Vec<Vec<usize>> = vec![(0..boxes.len()).collect()];
     while let Some(idx) = todo.pop() {
-        match cut(boxes, idx, h) {
+        match cut(boxes, classes, idx, h) {
             Ok(parts) => todo.extend(parts.into_iter().rev()),
-            Err(idx) => read_rows(boxes, idx, &mut out, &mut rows),
+            Err(idx) => read_rows(boxes, classes, idx, &mut out, &mut rows),
         }
     }
     out
@@ -67,8 +75,14 @@ pub(crate) fn gaps(boxes: &[[f32; 4]], idx: &[usize], axis: usize) -> Vec<(f32, 
 /// The boxes `idx` of text height `h` cut into blocks in reading order, or `idx` back if
 /// they can't be cut. Wide bands across are cut first, all at once: cutting at the widest
 /// and then within each side, as the method goes, ends the same way, since a side's
-/// bands are the region's bands on that side.
-fn cut(boxes: &[[f32; 4]], idx: Vec<usize>, h: f32) -> Result<Vec<Vec<usize>>, Vec<usize>> {
+/// bands are the region's bands on that side. Columns most of whose words are written
+/// right to left, by their `classes`, are read from the right one.
+fn cut(
+    boxes: &[[f32; 4]],
+    classes: &[Class],
+    idx: Vec<usize>,
+    h: f32,
+) -> Result<Vec<Vec<usize>>, Vec<usize>> {
     if idx.len() < 2 {
         return Err(idx);
     }
@@ -87,8 +101,9 @@ fn cut(boxes: &[[f32; 4]], idx: Vec<usize>, h: f32) -> Result<Vec<Vec<usize>>, V
     }
     match column_at(boxes, &idx, h) {
         Some(x) => {
+            let rtl = bidi::mostly_right_to_left(idx.iter().map(|&i| classes[i]));
             let (a, b) = idx.into_iter().partition(|&i| boxes[i][0] < x);
-            Ok(vec![a, b])
+            Ok(if rtl { vec![b, a] } else { vec![a, b] })
         }
         None => Err(idx),
     }
@@ -111,9 +126,10 @@ fn column_at(boxes: &[[f32; 4]], idx: &[usize], h: f32) -> Option<f32> {
 }
 
 /// Boxes with no wide gaps between them: group them into rows by their vertical middles
-/// and read each row left to right.
+/// and read each row in its direction, by its words' `classes`.
 fn read_rows(
     boxes: &[[f32; 4]],
+    classes: &[Class],
     mut idx: Vec<usize>,
     out: &mut Vec<(usize, usize)>,
     rows: &mut usize,
@@ -124,7 +140,7 @@ fn read_rows(
     let mut bottom = f32::MIN;
     for i in idx {
         if !row.is_empty() && mid(i) > bottom {
-            flush(boxes, &mut row, out, rows);
+            flush(boxes, classes, &mut row, out, rows);
         }
         bottom = if row.is_empty() {
             boxes[i][3]
@@ -133,11 +149,12 @@ fn read_rows(
         };
         row.push(i);
     }
-    flush(boxes, &mut row, out, rows);
+    flush(boxes, classes, &mut row, out, rows);
 }
 
 fn flush(
     boxes: &[[f32; 4]],
+    classes: &[Class],
     row: &mut Vec<usize>,
     out: &mut Vec<(usize, usize)>,
     rows: &mut usize,
@@ -146,7 +163,11 @@ fn flush(
         return;
     }
     row.sort_by(|&a, &b| boxes[a][0].total_cmp(&boxes[b][0]));
-    out.extend(row.drain(..).map(|i| (i, *rows)));
+    let shown: Vec<Class> = row.iter().map(|&i| classes[i]).collect();
+    let rtl = bidi::mostly_right_to_left(shown.iter().copied());
+    let order = bidi::reorder_words(&shown, rtl);
+    out.extend(order.into_iter().map(|k| (row[k], *rows)));
+    row.clear();
     *rows += 1;
 }
 
@@ -159,8 +180,73 @@ mod tests {
         [x, y, x + w, y + 10.0]
     }
 
+    /// `boxes`' reading order, all of them words of Latin letters.
     fn order(boxes: &[[f32; 4]]) -> Vec<usize> {
-        reading_order(boxes).into_iter().map(|(i, _)| i).collect()
+        order_of(boxes, &latin(boxes.len()))
+    }
+
+    fn order_of(boxes: &[[f32; 4]], classes: &[Class]) -> Vec<usize> {
+        reading_order(boxes, classes)
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn latin(n: usize) -> Vec<Class> {
+        vec![Class::Left; n]
+    }
+
+    #[test]
+    fn a_row_of_arabic_is_read_from_the_right() {
+        let boxes = [
+            word(120.0, 100.0, 40.0),
+            word(30.0, 100.0, 40.0),
+            word(75.0, 100.0, 40.0),
+        ];
+        assert_eq!(order_of(&boxes, &[Class::Right; 3]), [0, 2, 1]);
+    }
+
+    #[test]
+    fn latin_words_and_numbers_in_a_row_of_arabic_read_left_to_right() {
+        // Left to right on the page: Arabic, two Latin words and a number, two Arabic.
+        let (r, l, n) = (Class::Right, Class::Left, Class::Number);
+        let boxes = [
+            word(210.0, 100.0, 40.0),
+            word(75.0, 100.0, 40.0),
+            word(165.0, 100.0, 40.0),
+            word(30.0, 100.0, 40.0),
+            word(120.0, 100.0, 40.0),
+            word(255.0, 100.0, 40.0),
+        ];
+        assert_eq!(order_of(&boxes, &[r, l, n, r, l, r]), [5, 0, 1, 4, 2, 3]);
+        let rows: Vec<usize> = (reading_order(&boxes, &[r, l, n, r, l, r]).iter())
+            .map(|r| r.1)
+            .collect();
+        assert_eq!(rows, [0; 6]);
+    }
+
+    #[test]
+    fn a_row_of_latin_turns_its_arabic_round() {
+        let (r, l) = (Class::Right, Class::Left);
+        let boxes = [
+            word(165.0, 100.0, 40.0),
+            word(75.0, 100.0, 40.0),
+            word(30.0, 100.0, 40.0),
+            word(120.0, 100.0, 40.0),
+        ];
+        assert_eq!(order_of(&boxes, &[l, r, l, r]), [2, 3, 1, 0]);
+    }
+
+    #[test]
+    fn columns_of_arabic_are_read_from_the_right_one() {
+        let mut boxes = Vec::new();
+        for line in 0..4 {
+            let y = 100.0 + 12.0 * line as f32;
+            boxes.push(word(300.0, y, 200.0));
+            boxes.push(word(70.0, y, 200.0));
+        }
+        let arabic = [Class::Right; 8];
+        assert_eq!(order_of(&boxes, &arabic), [0, 2, 4, 6, 1, 3, 5, 7]);
     }
 
     #[test]
@@ -172,7 +258,9 @@ mod tests {
             word(30.0, 112.0, 40.0),
         ];
         assert_eq!(order(&boxes), [1, 2, 3, 0]);
-        let rows: Vec<usize> = reading_order(&boxes).iter().map(|r| r.1).collect();
+        let rows: Vec<usize> = (reading_order(&boxes, &latin(4)).iter())
+            .map(|r| r.1)
+            .collect();
         assert_eq!(rows, [0, 0, 1, 2]);
     }
 
@@ -223,14 +311,14 @@ mod tests {
             word(80.0, 100.0, 30.0),
             word(30.0, 109.0, 45.0),
         ];
-        let got = reading_order(&boxes);
+        let got = reading_order(&boxes, &latin(4));
         assert_eq!(got, [(1, 0), (2, 0), (3, 1), (0, 1)]);
     }
 
     #[test]
     fn nothing_or_one_word() {
-        assert!(reading_order(&[]).is_empty());
-        assert_eq!(reading_order(&[word(0.0, 0.0, 5.0)]), [(0, 0)]);
+        assert!(reading_order(&[], &[]).is_empty());
+        assert_eq!(reading_order(&[word(0.0, 0.0, 5.0)], &latin(1)), [(0, 0)]);
     }
 
     #[test]
@@ -273,7 +361,7 @@ mod tests {
                     return;
                 }
             }
-            read_rows(b, idx, out, r);
+            read_rows(b, &latin(b.len()), idx, out, r);
         }
         let mut heights: Vec<f32> = boxes
             .iter()
@@ -307,7 +395,8 @@ mod tests {
                     boxes.push([x, y, x + 10.0 + next(120) as f32, y + 10.0 + tall]);
                 }
             }
-            assert_eq!(reading_order(&boxes), by_widest_cut(&boxes), "{boxes:?}");
+            let got = reading_order(&boxes, &latin(boxes.len()));
+            assert_eq!(got, by_widest_cut(&boxes), "{boxes:?}");
         }
     }
 }
