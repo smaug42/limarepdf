@@ -10,6 +10,7 @@
 //! written in Latin letters, Chinese and Japanese; Korean, Cyrillic and Greek are read with
 //! their own, a language file the user adds (`ocr_languages.rs`).
 
+use crate::bidi::{self, Class};
 use crate::embed::{self, Face};
 use crate::fonts::winansi_byte;
 use crate::installed_fonts::Language;
@@ -493,10 +494,14 @@ impl Found {
 
     /// The lines of `img`, with what was `read` in each picture, their words' boxes level
     /// along them: in pixels of `img` sheared so its lines run level, y less the slope times x.
+    /// Their words are in the order they are read ([`in_reading_order`]).
     fn lines(self, img: &GrayImage, read: Vec<Read>) -> Vec<OcrLine> {
         (self.pictures.iter().zip(&read).zip(&self.lines))
-            .map(|((pic, (chars, _)), found)| OcrLine {
-                words: line_words(img, level_box(found, self.slope), pic, chars, &gaps(found)),
+            .map(|((pic, (chars, _)), found)| {
+                let shown = line_words(img, level_box(found, self.slope), pic, chars, &gaps(found));
+                OcrLine {
+                    words: in_reading_order(shown),
+                }
             })
             // Lines with fewer than two letters or digits are almost always marks that
             // are not text (logos, texture, stray specks).
@@ -506,6 +511,53 @@ impl Found {
             })
             .collect()
     }
+}
+
+/// A line's `words`, read left to right as they show, in the order they are read: a line
+/// with text written right to left takes its stretches of it, and in a line read right to
+/// left the whole line, the other way round, but for numbers and Latin words in them
+/// ([`crate::bidi`]); a bracket drawn right to left is read as the one it shows turned
+/// round. The line reads right to left when more of its words do, as the page's rows do
+/// ([`crate::reading`]), so it reads back from the page as it was read here.
+fn in_reading_order(words: Vec<OcrWord>) -> Vec<OcrWord> {
+    if !any_right_to_left(&words) {
+        return words;
+    }
+    let classes: Vec<Class> = words.iter().map(|w| bidi::word_class(&w.text)).collect();
+    let rtl = bidi::mostly_right_to_left(classes.iter().copied());
+    let mut words: Vec<Option<OcrWord>> = words.into_iter().map(Some).collect();
+    (bidi::reorder_words(&classes, rtl).into_iter())
+        .filter_map(|i| words[i].take())
+        .map(|w| OcrWord {
+            text: bidi::reorder_shapes(&w.text, rtl),
+            bbox: w.bbox,
+        })
+        .collect()
+}
+
+/// `line` as it shows, for writing, when it has text written right to left: its words left
+/// to right, each word's characters as they show ([`in_reading_order`] undone), as
+/// LibreOffice writes such text and reading takes it back. A bracket stays the character
+/// read, not the shape drawn: PDF text holds the characters.
+fn as_shown(line: &OcrLine) -> Option<OcrLine> {
+    if !any_right_to_left(&line.words) {
+        return None;
+    }
+    let classes = line.words.iter().map(|w| bidi::word_class(&w.text));
+    let rtl = bidi::mostly_right_to_left(classes);
+    let mut words: Vec<OcrWord> = (line.words.iter())
+        .map(|w| OcrWord {
+            text: bidi::reorder_chars(&w.text, rtl),
+            bbox: w.bbox,
+        })
+        .collect();
+    words.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
+    Some(OcrLine { words })
+}
+
+/// Whether any of `words` has text written right to left.
+fn any_right_to_left(words: &[OcrWord]) -> bool {
+    (words.iter()).any(|w| w.text.chars().any(bidi::right_to_left))
 }
 
 /// The box of a line sloping by `slope` whose words' boxes are `words`, in pixels sheared so
@@ -1262,8 +1314,16 @@ impl Pdf {
         if layers.is_empty() {
             return Ok(());
         }
+        // Lines with text written right to left are written as they show.
+        let as_they_show: Vec<Vec<OcrLine>> = (layers.iter())
+            .map(|(_, lines, ..)| {
+                (lines.iter())
+                    .map(|l| as_shown(l).unwrap_or_else(|| l.clone()))
+                    .collect()
+            })
+            .collect();
         // Each word a line of the pen's, with the space after it but the last of a line's.
-        let words: Vec<String> = (layers.iter().flat_map(|(_, lines, ..)| *lines))
+        let words: Vec<String> = (as_they_show.iter().flatten())
             .flat_map(|line| {
                 let last = line.words.len().saturating_sub(1);
                 (line.words.iter().enumerate()).map(move |(i, w)| match i < last {
@@ -1277,7 +1337,7 @@ impl Pdf {
         let pen = self.pen_with(&setter, &words)?;
         let mut shown = 0;
         let mut pages: Vec<(ObjectId, Vec<String>, Vec<u8>)> = Vec::new();
-        for &(page, lines, scale, to_page) in layers {
+        for (&(page, _, scale, to_page), lines) in layers.iter().zip(&as_they_show) {
             let at = match pages.iter().position(|(p, ..)| *p == page) {
                 Some(at) => at,
                 None => {
@@ -2585,5 +2645,42 @@ mod tests {
         let fonts = base_fonts(&p);
         let installed = |f: &String| f.contains('+') && !f.ends_with("+LiberationSans");
         assert!(fonts.iter().any(installed), "{fonts:?}");
+    }
+
+    /// Words `texts` across a line, left to right, 10 pixels apart.
+    fn across(texts: &[&str]) -> Vec<OcrWord> {
+        (texts.iter().enumerate())
+            .map(|(i, t)| OcrWord {
+                text: t.to_string(),
+                bbox: [60.0 * i as f32, 0.0, 60.0 * i as f32 + 50.0, 14.0],
+            })
+            .collect()
+    }
+
+    /// "كتاب (جديد) عن PDF 2026" (a new book about PDF, 2026) as it shows and OCR reads it,
+    /// left to right, reads right to left: the Latin word and the number left to right, the
+    /// brackets drawn mirrored read the right way round. Written, each word shows as read,
+    /// its brackets the characters read.
+    #[test]
+    fn a_line_written_right_to_left_reads_from_the_right() {
+        let read = in_reading_order(across(&["PDF", "2026", "نع", "(ديدج)", "باتك"]));
+        let texts: Vec<&str> = read.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, ["كتاب", "(جديد)", "عن", "PDF", "2026"]);
+        let lefts: Vec<f32> = read.iter().map(|w| w.bbox[0]).collect();
+        assert_eq!(lefts, [240.0, 180.0, 120.0, 0.0, 60.0]);
+        let written = as_shown(&OcrLine { words: read }).expect("written as it shows");
+        let texts: Vec<&str> = written.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, ["PDF", "2026", "نع", ")ديدج(", "باتك"]);
+        let lefts: Vec<f32> = written.words.iter().map(|w| w.bbox[0]).collect();
+        assert_eq!(lefts, [0.0, 60.0, 120.0, 180.0, 240.0]);
+    }
+
+    /// A line with nothing written right to left is read and written as it shows.
+    #[test]
+    fn a_line_written_left_to_right_reads_as_it_shows() {
+        let read = in_reading_order(across(&["Room", "(12)", "is", "free"]));
+        let texts: Vec<&str> = read.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, ["Room", "(12)", "is", "free"]);
+        assert!(as_shown(&OcrLine { words: read }).is_none());
     }
 }
