@@ -856,3 +856,10 @@ crate = "limarepdf-core"
 target = "--test all"
 file = "crates/limarepdf-core/tests/ocr.rs"
 group = "G7"
+
+[[test]]
+name = "ocr::language_files_read_short_arabic_lines_with_long_ones"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/ocr.rs"
+group = "G7"

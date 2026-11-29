@@ -1872,6 +1872,23 @@ fn language_files_read_arabic() {
     }
 }
 
+/// Short Arabic lines, as headings, read with long ones are read as they are alone, and words
+/// of flat letters alone, as بعد and هذه, keep their lines whole. Padded white to the width of
+/// the long lines read with them, the short lines were read as other letters; and the flat
+/// words were lost, the words after them read as lines of their own.
+#[test]
+#[ignore]
+fn language_files_read_short_arabic_lines_with_long_ones() {
+    let (img, want) = cjk_picture("arabic-headings");
+    let ocr = Ocr::for_language(OcrLanguage::Arabic, &fetched()).unwrap();
+    let lines = ocr.read(img.as_raw(), img.width(), img.height()).unwrap();
+    let read: Vec<String> = lines.iter().map(|l| l.text()).collect();
+    assert_eq!(read.len(), want.len(), "{read:#?}");
+    for (w, r) in want.iter().zip(&read) {
+        assert!(cer(w, r) <= 0.05, "{r} for {w}");
+    }
+}
+
 /// Cyrillic (Russian, Ukrainian, Serbian and Bulgarian) and modern Greek, printed in Liberation
 /// Sans and scanned at 300 dpi, are read with their language files into the text layer.
 #[test]

@@ -357,9 +357,10 @@ impl Ocr {
         for batch in order.chunks(BATCH) {
             let widest = batch.iter().map(|&i| pictures[i].width()).max();
             let wide = widest.unwrap_or(STEP).div_ceil(STEP) * STEP;
-            // White, (255 / 255 - 0.5) / 0.5, beyond each line's end.
+            // Grey, 0, beyond each line's end, as the models were taught with: padded white,
+            // a line much shorter than the batch's widest was read as other letters.
             let shape = [batch.len(), 3, LINE_HEIGHT as usize, wide as usize];
-            let mut t = NdTensor::full(shape, 1.0);
+            let mut t = NdTensor::full(shape, 0.0);
             for (k, &i) in batch.iter().enumerate() {
                 for (x, y, px) in pictures[i].enumerate_pixels() {
                     let v = px.0[0] as f32 / 127.5 - 1.0;
@@ -560,8 +561,7 @@ impl Ocr {
 
     /// Reads alone, each at its line's height, the words found in the lines `found` that no
     /// letter was `read` in ([`without_letters`]), and puts what it reads in each in place of
-    /// what was read there, if a letter or digit. Each is read by itself: padded to the width
-    /// of a wider picture read with it, a number was read as nothing, or as letters.
+    /// what was read there, if a letter or digit.
     fn reread(&self, img: &GrayImage, found: &Found, read: &mut [Read]) -> Result<()> {
         let wide = widened(self.language);
         let lines = found.lines.iter().zip(&found.pictures).zip(read);

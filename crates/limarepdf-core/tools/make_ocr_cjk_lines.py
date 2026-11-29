@@ -38,7 +38,7 @@ FACES = {
 # The pictures whose spaces are drawn as the font's.
 SPACED = {"korean"}
 # The pictures written right to left, each in its own font and language.
-RIGHT_TO_LEFT = {"arabic": (ARABIC, "ar")}
+RIGHT_TO_LEFT = {"arabic": (ARABIC, "ar"), "arabic-headings": (ARABIC, "ar")}
 # 12 points at 300 dpi, in pixels; lines 1.6 of it apart, and a margin of 2 all round.
 SIZE = 50
 PITCH = 80
