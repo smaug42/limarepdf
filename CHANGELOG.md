@@ -48,6 +48,12 @@
   scan. The rest of the page stays as scanned; lines left stay recognised, and the report says why. On clean scans
   of a test page in those fonts, all 48 lines were made editable; in other common fonts, 41 to 44 of 48
   ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
+- A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
+  makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
+  in a document a question asks first; after **Make editable**, each page is made editable at once as editing
+  starts on it. A note says how many lines were made editable and why any were left, with Undo. The scan notice
+  has a **Make text editable** button too (#347)
+  ([Scans and OCR](docs/scanning-and-ocr.md#editing-a-scans-text-where-it-is)).
 
 ### Fixed
 

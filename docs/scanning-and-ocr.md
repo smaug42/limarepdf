@@ -19,7 +19,8 @@ the pictures in LimarePDF.
 5. Close the tool with the × at the top of the inspector, and save.
 
 A PDF that is already a scan works the same way: start at step 3. When a document's pages are scans without text,
-a notice above the pages says so, with a **Recognise text** button.
+a notice above the pages says so, with **Recognise text** and **Make text editable** buttons
+([Making recognised text editable](#making-recognised-text-editable)).
 
 To straighten tilted pages, optimise before recognising text: pages with text over them, such as recognised text,
 aren't straightened. To straighten a page that was recognised already, remove its recognised text, optimise it,
@@ -252,8 +253,9 @@ written in, Helvetica, stretched along the line as it is written, so a word read
   typed yet: a line read wrongly can be cleared, not corrected
   ([#342](https://github.com/smaug42/limarepdf/issues/342)).
 
-With Show recognised text off, recognised text isn't drawn, and a double-click selects a word, as on any page.
-`limarepdf-cli objects` lists these lines as "(hidden)".
+With Show recognised text off, recognised text isn't drawn, and a double-click on a word offers to make the page's
+text editable ([Editing a scan's text where it is](#editing-a-scans-text-where-it-is)); after **Not now** it
+selects the word, as on any page. `limarepdf-cli objects` lists these lines as "(hidden)".
 
 ### Making recognised text editable
 
@@ -299,6 +301,25 @@ are read first. Correct misread words before or after: before with
 
 It runs in the background, for the selected pages or all, about 2 seconds a page on a 6-core machine, 4 for a page
 still to be read. On the command line: `limarepdf-cli ocr-to-text`.
+
+#### Editing a scan's text where it is
+
+A double-click on a scan's print, or **Edit > Edit text** and a click on it, makes that page's text editable as
+above, and opens the line clicked: after a double-click with its word selected, after Edit text with the caret
+where you clicked. On a page whose text was recognised, a click on a recognised line does this; on a page with no
+text, a click anywhere on it.
+
+- **The first time in a document,** a question by the click asks first. **Make editable** makes the page's text
+  editable, and from then on each page's text is made editable at once as editing starts on it. **Not now**
+  changes nothing, and isn't asked again in that document: a double-click selects a word, and Edit text adds new
+  text, as on any page. Esc or a click elsewhere puts the question away, to be asked next time.
+- **A note** says how many lines were made editable and why any were left as scanned, with Undo: each page's
+  change is one undo step. When no line could be made editable, the note says why and no line opens. The scan
+  notice above the pages updates, or goes once no page is a scan without text.
+- **Insert > Text** still adds new text on a scan, and with
+  [Show recognised text](#seeing-and-correcting-recognised-text) on, a double-click still corrects the recognised
+  text instead.
+- **The scan notice** has a **Make text editable** button too, for every page of the document at once.
 
 ### Getting good results
 

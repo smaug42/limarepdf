@@ -2,7 +2,7 @@ use crate::actions::{self, Act, Ctx};
 use crate::banners::{self, Banner};
 use crate::dialogs::{LinkAsk, LinkForm};
 use crate::editor::{
-    align_paragraphs, Action, Aligned, Editor, Match, NotAligned, StampPick, Tool, Typed,
+    align_paragraphs, Action, Aligned, Editor, Match, NotAligned, ScanClick, StampPick, Tool, Typed,
 };
 use crate::icon;
 use crate::inspector::{Forms, Hf, Sec, Wm};
@@ -413,6 +413,9 @@ pub struct Tab {
     /// An area whose text is to be recognised (page, box in displayed-page points), read by
     /// the app in the background after the frame (#226).
     pub read_area: Option<(usize, [f32; 4])>,
+    /// A scan's page whose text is to be made editable, editing having started on its print
+    /// there, made by the app in the background after the frame (#347).
+    pub make_editable: Option<ScanClick>,
     /// State of the inspector's page and document forms.
     pub forms: Forms,
     /// Something undoable just happened, for the undo toast.
@@ -580,6 +583,7 @@ impl Tab {
             ed: Editor::for_tab(id),
             requested: Vec::new(),
             read_area: None,
+            make_editable: None,
             forms: Forms::default(),
             notice: None,
             info: None,
@@ -1425,6 +1429,7 @@ impl Tab {
                     }
                 }
                 Action::RecogniseArea(p, rect) => self.read_area = Some((p, rect)),
+                Action::MakeEditable(c) => self.make_editable = Some(c),
                 Action::AddStamp(p, place) => {
                     let pick = self.ed.stamp.clone();
                     let picture = match &pick {
@@ -3127,7 +3132,7 @@ impl Tab {
                         let id = ui.scope_id().with(("banner buttons", i));
                         let last = ui.data(|d| d.get_temp(id));
                         let width = crate::dialogs::reading_order(ui, last, |ui| {
-                            if let Some((label, act)) = b.action() {
+                            for &(label, act) in b.actions() {
                                 // Highlighting fields is a switch, as in View, showing
                                 // whether it is on.
                                 let clicked = if act == Act::ToggleFields {

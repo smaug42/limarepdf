@@ -1407,8 +1407,8 @@ mod tests {
             b.text
         );
         assert_eq!(
-            b.action().map(|a| a.1),
-            Some(crate::actions::Act::Signatures)
+            b.actions(),
+            [("Signatures", crate::actions::Act::Signatures)]
         );
     }
 

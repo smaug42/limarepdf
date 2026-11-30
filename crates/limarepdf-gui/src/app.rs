@@ -2,10 +2,10 @@ use crate::about;
 use crate::accent;
 use crate::actions::{self, menu_item, tooltip, Act, Action, Ctx, ACTIONS};
 use crate::band::{self, Band};
-use crate::banners::Kind as BannerKind;
+use crate::banners::{self, Kind as BannerKind};
 use crate::dialogs::{self as dlg, Ask, Btn, Choice, Outcome, Shell};
 use crate::digital::{self, IdsWindow, SignOut, SignWindow};
-use crate::editor::{self, Action as EdAction, Parked, Prepared, Tool};
+use crate::editor::{self, Action as EdAction, Parked, Prepared, ScanClick, Tool};
 use crate::icon;
 use crate::incoming::Incoming;
 use crate::inspector::{self, Apply, Section};
@@ -446,6 +446,67 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
     }
     push_skipped(&mut text, &skipped);
     text
+}
+
+/// Summary of making one scanned page's text editable as editing started on its print
+/// (#347), for a toast: the lines written, and those left as scanned with why. `changed`: the
+/// page was read first, so its text can be searched even when none of its lines is written.
+fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String {
+    let Some((p, r)) = report.first() else {
+        return "The page's text wasn't made editable".into();
+    };
+    let n = p + 1;
+    let (lines, left) = match r {
+        OcrResult::Converted { lines, left } => (*lines, left),
+        OcrResult::Skipped(why) => return format!("Page {n}'s text wasn't made editable: {why}"),
+        OcrResult::Added { .. } | OcrResult::Removed { .. } => {
+            return format!("Page {n}'s text wasn't made editable")
+        }
+    };
+    let why = match left.first() {
+        Some((_, why)) if left.iter().all(|l| &l.1 == why) => Some(why.as_str()),
+        _ => None,
+    };
+    if lines == 0 {
+        let mut text = format!("No line on page {n} could be made editable");
+        match why {
+            Some(why) => text.push_str(&format!(": {why}")),
+            None if left.len() > 1 => text.push_str(", for several reasons"),
+            None => {}
+        }
+        if changed {
+            text.push_str("; its text was recognised, so it can be searched and copied");
+        }
+        return text;
+    }
+    let s = if lines == 1 { "" } else { "s" };
+    let mut text = format!("Page {n}'s text made editable: {lines} line{s}");
+    match (left.len(), why) {
+        (0, _) => {}
+        (1, Some(why)) => text.push_str(&format!("; one left as scanned because {why}")),
+        (k, Some(why)) => text.push_str(&format!("; {k} left as scanned, each because {why}")),
+        (k, None) => text.push_str(&format!("; {k} left as scanned, for several reasons")),
+    }
+    text
+}
+
+/// The text of pages `idx` made editable (#229) with the recogniser `ocr` makes: whether the
+/// pages changed (one read first has, even when none of its lines is written), and the report.
+fn editable_pages(
+    p: &mut Pdf,
+    idx: &[usize],
+    ocr: impl FnOnce() -> limarepdf_core::Result<Ocr>,
+) -> limarepdf_core::Result<(bool, Vec<(usize, OcrResult)>)> {
+    let ocr = ocr()?;
+    let drawn = |p: &Pdf| {
+        let ids = p.page_ids();
+        (idx.iter())
+            .map(|&i| p.doc.get_page_content(ids[i]))
+            .collect::<Vec<_>>()
+    };
+    let was = drawn(p);
+    let report = p.ocr_to_text(idx, &ocr)?;
+    Ok((drawn(p) != was, report))
 }
 
 fn push_skipped(text: &mut String, skipped: &[String]) {
@@ -908,6 +969,9 @@ impl Excerpt {
 const OCR_JOB: &str = "Recognise text";
 /// Title of Make text editable's job (#229): a scan's text is there after it too.
 const OCR_TEXT_JOB: &str = "Make text editable";
+/// Title of the job making a scanned page's text editable as editing starts on its print
+/// (#347): said in a toast, the line clicked opened after it.
+const OCR_EDIT_JOB: &str = "Make the page's text editable";
 /// Title of an area's OCR job (#226), its own: the rest of a scan is still to recognise, so
 /// the scan banner stays.
 const OCR_AREA_JOB: &str = "Recognise text in an area";
@@ -1010,6 +1074,9 @@ pub struct App {
     busy: bool,
     /// The languages OCR can read: see [`ocr_readable`].
     ocr_readable: Vec<OcrLanguage>,
+    /// The click on a scan's print whose page's text is being made editable (#347): its line
+    /// opens when the job is done.
+    scan_click: Option<ScanClick>,
     palette: Option<Palette>,
     /// The inspector at the right (else collapsed to its strip).
     inspector: Panel,
@@ -1215,6 +1282,7 @@ impl App {
             quit_ok: false,
             busy: false,
             ocr_readable,
+            scan_click: None,
             palette: None,
             inspector: Panel::new(settings.inspector_panel),
             popout: false,
@@ -2272,6 +2340,9 @@ impl App {
                     self.status.clear();
                     self.destinations.release(Owner::Job { id: job });
                     self.job_ended(job);
+                    let click = (title == OCR_EDIT_JOB)
+                        .then(|| self.scan_click.take())
+                        .flatten();
                     // Its tab was closed meanwhile: what it wrote or printed, or what failed,
                     // is still said (PB-87).
                     let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) else {
@@ -2311,12 +2382,27 @@ impl App {
                         if title == OCR_JOB || title == OCR_TEXT_JOB {
                             t.banners.retain(|b| b.kind != BannerKind::Scanned);
                         }
+                        // One page's (#347): the line clicked opens, if its text was made
+                        // editable, and the banner stays while pages without text are left.
+                        if let Some(c) = click {
+                            t.ed.open_scan_line(c);
+                            match banners::scanned(&t.pdf) {
+                                Some(b) => {
+                                    if t.banners.iter().any(|s| s.kind == BannerKind::Scanned) {
+                                        t.show_banner(b);
+                                    }
+                                }
+                                None => t.drop_banner(BannerKind::Scanned),
+                            }
+                        }
                     }
                     // An area's text, added in the tab in front, is said in a toast with Undo,
-                    // as the tool stays for the next box.
+                    // as the tool stays for the next box; so is a page's made editable as
+                    // editing started there, or why it wasn't.
                     let i = self.tabs.iter().position(|t| t.id == tab);
-                    if changed && title == OCR_AREA_JOB && i == Some(self.active) {
-                        self.notify(ctx, self.active, text, true);
+                    let toast = (changed && title == OCR_AREA_JOB) || title == OCR_EDIT_JOB;
+                    if toast && i == Some(self.active) {
+                        self.notify(ctx, self.active, text, changed);
                         continue;
                     }
                     self.show(Dialog::Message(title.into(), text));
@@ -2704,6 +2790,45 @@ impl App {
         self.spawn_job(ctx, OCR_AREA_JOB, Vec::new(), move |p| {
             Ok(area_summary(&p.ocr_areas(&[(page, rect)], &ocr()?)?))
         });
+    }
+
+    /// Make the text of the active tab's pages `idx` editable (#229) in the background, said
+    /// in a message when done.
+    fn make_editable(&mut self, ctx: &egui::Context, idx: Vec<usize>) {
+        let s = &self.settings;
+        let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
+        self.spawn_job(ctx, OCR_TEXT_JOB, Vec::new(), move |p| {
+            let (changed, report) = editable_pages(p, &idx, ocr)?;
+            Ok((changed, editable_summary(&report)))
+        });
+    }
+
+    /// Make the text of the page clicked editable, editing having started on its print
+    /// (#347), in the background; the line clicked opens when it is done. While a task runs
+    /// nothing starts, and a toast says to try again. Without the language's file the OCR
+    /// section shows, which says how to add it.
+    fn make_page_editable(&mut self, ctx: &egui::Context, c: ScanClick) {
+        if self.busy {
+            let text = "The page's text wasn't made editable: wait for the task under way to \
+                        finish, then try again"
+                .into();
+            self.notify(ctx, self.active, text, false);
+            return;
+        }
+        self.ocr_readable = ocr_readable(&self.settings);
+        if !self.ocr_readable.contains(&self.settings.ocr_language) {
+            self.reveal(Section::Ocr);
+            return;
+        }
+        let s = &self.settings;
+        let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
+        self.spawn_job(ctx, OCR_EDIT_JOB, Vec::new(), move |p| {
+            let (changed, report) = editable_pages(p, &[c.page], ocr)?;
+            Ok((changed, page_editable_summary(&report, changed)))
+        });
+        if self.busy {
+            self.scan_click = Some(c);
+        }
     }
 
     /// Job `id` ended: its thread is joined (it has sent its result).
@@ -4273,6 +4398,16 @@ impl App {
                 self.ocr_readable = ocr_readable(&self.settings);
                 self.reveal(Section::Ocr);
             }
+            // The scan banner's, for every page; without the language's file, the OCR
+            // section says how to add it.
+            Act::OcrToText if has && !self.busy => {
+                self.ocr_readable = ocr_readable(&self.settings);
+                let all = (0..self.tabs[self.active].page_count()).collect();
+                match self.ocr_readable.contains(&self.settings.ocr_language) {
+                    true => self.make_editable(ctx, all),
+                    false => self.reveal(Section::Ocr),
+                }
+            }
             Act::HeaderFooter => self.reveal(Section::HeaderFooter),
             Act::Watermark => self.reveal(Section::Watermark),
             // Crop again while the crop is being set ends it, as in Word.
@@ -5265,26 +5400,10 @@ impl App {
                     Err(e) => self.tabs[active].error = Some(e.to_string()),
                 }
             }
-            Apply::OcrToText => {
-                let s = &self.settings;
-                let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
-                match parse_page_range(&self.tabs[active].forms.ocr, n) {
-                    Ok(idx) => self.spawn_job(ctx, OCR_TEXT_JOB, Vec::new(), move |p| {
-                        let ocr = ocr()?;
-                        // A page read first has changed even when none of its lines is written.
-                        let drawn = |p: &Pdf| {
-                            let ids = p.page_ids();
-                            idx.iter()
-                                .map(|&i| p.doc.get_page_content(ids[i]))
-                                .collect::<Vec<_>>()
-                        };
-                        let was = drawn(p);
-                        let text = editable_summary(&p.ocr_to_text(&idx, &ocr)?);
-                        Ok((drawn(p) != was, text))
-                    }),
-                    Err(e) => self.tabs[active].error = Some(e.to_string()),
-                }
-            }
+            Apply::OcrToText => match parse_page_range(&self.tabs[active].forms.ocr, n) {
+                Ok(idx) => self.make_editable(ctx, idx),
+                Err(e) => self.tabs[active].error = Some(e.to_string()),
+            },
             Apply::RemoveOcr => match parse_page_range(&self.tabs[active].forms.ocr, n) {
                 Ok(idx) => self.spawn_job(ctx, "Remove recognised text", Vec::new(), move |p| {
                     Ok(removal_summary(&p.remove_recognised_text(&idx)?))
@@ -9047,7 +9166,7 @@ impl eframe::App for App {
 
         // Commands chosen from right-click menus on pages and thumbnails, and undoable
         // changes the editor reports.
-        let (mut notice, mut info, mut area) = (None, None, None);
+        let (mut notice, mut info, mut area, mut scan) = (None, None, None, None);
         if let Some(t) = self.tabs.get_mut(self.active) {
             // The digital signature tool lists the empty signature fields, and opens the
             // signing window once its place is chosen.
@@ -9068,6 +9187,7 @@ impl eframe::App for App {
             acts.append(&mut t.requested);
             (notice, info) = (t.notice.take(), t.info.take());
             area = t.read_area.take();
+            scan = t.make_editable.take();
         }
         if let Some(text) = notice {
             self.notify(&ctx, self.active, text, true);
@@ -9088,6 +9208,11 @@ impl eframe::App for App {
         }
         if let Some(a) = area {
             self.run_command(&ctx, OCR_AREA_JOB, |app, ctx| app.recognise_area(ctx, a));
+        }
+        if let Some(c) = scan {
+            self.run_command(&ctx, OCR_EDIT_JOB, |app, ctx| {
+                app.make_page_editable(ctx, c)
+            });
         }
         self.shown = None;
         // By its id, as a command above may have opened or closed tabs. The tab in front
@@ -9270,6 +9395,7 @@ mod tests {
     mod new_document;
     mod ocr_area;
     mod ocr_correct;
+    mod ocr_edit_scan;
     mod ocr_editable;
     mod ocr_languages;
     mod organise;
