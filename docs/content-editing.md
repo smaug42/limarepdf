@@ -69,6 +69,10 @@ character you clicked along the line, and a double-click selects the word you cl
 runs. Recognised text is corrected where it is shown, while **Show recognised text** is on
 ([Scans and OCR](scanning-and-ocr.md#seeing-and-correcting-recognised-text)).
 
+On a scan, whose words are print in a picture, the same double-click or Edit text click first offers to make the
+page's text editable, then opens the line clicked
+([Editing a scan's text where it is](scanning-and-ocr.md#editing-a-scans-text-where-it-is)).
+
 ## Edit a paragraph
 
 To edit whole paragraphs, their lines rewrapping as you type, as in a word processor, turn on **Paragraph** in

@@ -30,7 +30,8 @@ with Acrobat are still to be tested.
 - **Stamp pages:** headers, footers, page numbers, Bates numbers, and text or picture watermarks.
 - **Scans:** turn images into PDFs, shrink and straighten scanned pages, and add a searchable text layer with
   built-in OCR (languages written in Latin letters, accents included, Chinese and Japanese; Korean, Cyrillic, Greek
-  and Arabic with a language file the user downloads and adds), then make its lines editable text.
+  and Arabic with a language file the user downloads and adds), then make its lines editable text, for chosen
+  pages or as editing starts on a scan's print.
 - **Redact:** mark text, areas or search results, then remove what is under them for good (text, the covered parts
   of pictures and scans, drawings), checked afterwards; and remove hidden information such as metadata, scripts,
   attachments and hidden layers.
