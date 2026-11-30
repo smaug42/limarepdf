@@ -666,8 +666,15 @@ fn gutter(spaces: f32) -> f32 {
 /// COLUMN points wide and [`gutter`] `spaces` apart, on an 8.5 x 3 inch page, as a greyscale
 /// image at 300 dpi.
 fn columns_image(spaces: f32) -> GrayImage {
+    columns_page(spaces, &[])
+}
+
+/// [`columns_image`] with the lines of a paragraph `below` it across the page, the page a line
+/// taller for each.
+fn columns_page(spaces: f32, below: &[&str]) -> GrayImage {
     let mut p = Pdf::new();
-    p.insert_blank(0, 612.0, 216.0).unwrap();
+    let height = 216.0 + 13.0 * below.len() as f32;
+    p.insert_blank(0, 612.0, height).unwrap();
     let font = FontChoice::default();
     (p.add_text(0, (50.0, 44.0), HEADING, font, 16.0, [0.0; 3])).unwrap();
     let right = 50.0 + COLUMN + gutter(spaces);
@@ -679,6 +686,10 @@ fn columns_image(spaces: f32) -> GrayImage {
                 x += text_width(w, 10.0) + spacing(line);
             }
         }
+    }
+    for (i, l) in below.iter().enumerate() {
+        let y = 76.0 + 13.0 * (LEFT.len() + i) as f32 + 6.0;
+        (p.add_text(0, (50.0, y), l, font, 10.0, [0.0; 3])).unwrap();
     }
     gray(&mut p, 300.0 / 72.0)
 }
@@ -728,6 +739,93 @@ fn columns_close_together_are_read_a_column_at_a_time() {
         let one_side = l.bbox[2] < middle || l.bbox[0] > middle;
         assert!(one_side, "across the gutter at {middle}: {l:?}");
     }
+}
+
+/// A paragraph across the page under columns close together is written after both. Moved apart
+/// while recognition grouped their lines, the right column was written after the paragraph,
+/// which ran on from the left column's lines (#339); LimarePDF read them in order either way.
+#[test]
+fn a_paragraph_under_columns_close_together_is_read_after_them() {
+    const BELOW: [&str; 2] = [
+        "Notices for the autumn meeting are posted at the gate and in the ferry office, and all",
+        "members who wish to speak are asked to give their names to the clerk by the end of June.",
+    ];
+    let mut p = scanned(columns_page(2.0, &BELOW));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 19), "{r:?}");
+    let mut lines = columns();
+    lines.extend(BELOW.map(String::from));
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &lines), "{text}");
+    let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
+    assert!(words_in_order(&copied, &lines), "{copied}");
+    let written: Vec<String> = (p.page_objects(0).unwrap().into_iter())
+        .filter(|o| o.kind == ObjectKind::Text)
+        .filter_map(|o| o.text)
+        .collect();
+    assert!(words_in_order(&written.join("\n"), &lines), "{written:?}");
+}
+
+/// Two columns of their own in part of the right column, close together, are written in their
+/// place in it. Counted a gutter further right than the rest of the right column, the second
+/// was written after the right column's lines under them (#339). Poppler and LimarePDF read
+/// the two a row at a time, as they do printed text so close (LimarePDF's reading: #358).
+#[test]
+fn columns_within_a_column_are_written_in_their_place() {
+    const INNER_LEFT: [&str; 4] = [
+        "Moorings in the west basin",
+        "are let for the whole year",
+        "and the fee is paid to the",
+        "harbour office in January",
+    ];
+    const INNER_RIGHT: [&str; 4] = [
+        "Visitors at the north quay",
+        "pay for each night they stay",
+        "at the box beside the gate or",
+        "to the warden in the evening",
+    ];
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    (page.add_text(0, (50.0, 44.0), HEADING, font, 16.0, [0.0; 3])).unwrap();
+    let right = 50.0 + COLUMN + gutter(2.0);
+    let widest = INNER_LEFT
+        .map(|l| text_width(l, 10.0))
+        .into_iter()
+        .fold(0.0, f32::max);
+    let inner = right + widest + gutter(2.0);
+    for i in 0..LEFT.len() {
+        let y = 76.0 + 13.0 * i as f32;
+        let mut justified = vec![(LEFT[i], 50.0)];
+        match i.checked_sub(2).filter(|&k| k < INNER_LEFT.len()) {
+            Some(k) => {
+                (page.add_text(0, (right, y), INNER_LEFT[k], font, 10.0, [0.0; 3])).unwrap();
+                (page.add_text(0, (inner, y), INNER_RIGHT[k], font, 10.0, [0.0; 3])).unwrap();
+            }
+            None => justified.push((RIGHT[i], right)),
+        }
+        for (line, mut x) in justified {
+            for w in line.split_whitespace() {
+                (page.add_text(0, (x, y), w, font, 10.0, [0.0; 3])).unwrap();
+                x += text_width(w, 10.0) + spacing(line);
+            }
+        }
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 21), "{r:?}");
+    let right_column = RIGHT[..2]
+        .iter()
+        .chain(&INNER_LEFT)
+        .chain(&INNER_RIGHT)
+        .chain(&RIGHT[6..]);
+    let all = [HEADING].iter().chain(&LEFT).chain(right_column);
+    let lines: Vec<String> = all.map(|l| l.to_string()).collect();
+    let written: Vec<String> = (p.page_objects(0).unwrap().into_iter())
+        .filter(|o| o.kind == ObjectKind::Text)
+        .filter_map(|o| o.text)
+        .collect();
+    assert!(words_in_order(&written.join("\n"), &lines), "{written:?}");
 }
 
 /// Poppler reads the columns a column at a time, as LimarePDF does, far apart and close.
@@ -946,6 +1044,129 @@ fn cross_check_a_table_in_smaller_print_with_poppler() {
     let mut p = read_plots();
     let poppler = tools::pdftotext(&p.to_bytes().unwrap());
     assert!(words_in_order(&poppler, &plots()), "{poppler}");
+}
+
+/// A receipt's rows, a field to a column.
+const RECEIPT: [[&str; 3]; 2] = [
+    ["Receipt 20417", "Qty 12", "Total 45.00"],
+    ["Ref: HSG/2026/A-12", "Date: 2026-02-11", "Paid in cash"],
+];
+
+/// LEFT's first four lines in 11-point Helvetica, RECEIPT in 9-point, its fields 18 points
+/// apart, then LEFT's last four, read.
+fn read_receipt() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let mut y = 44.0;
+    for l in &LEFT[..4] {
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    for row in RECEIPT {
+        let mut x = 50.0;
+        for field in row {
+            (page.add_text(0, (x, y), field, font, 9.0, [0.0; 3])).unwrap();
+            x += text_width(field, 9.0) + 18.0;
+        }
+        y += 12.0;
+    }
+    for l in &LEFT[4..] {
+        y += 14.0;
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// LEFT's lines, RECEIPT's rows between them.
+fn receipt() -> Vec<String> {
+    let (above, below) = (LEFT[..4].iter(), LEFT[4..].iter());
+    let rows = RECEIPT.map(|r| r.join(" "));
+    let lines = above.map(|l| l.to_string()).chain(rows);
+    lines.chain(below.map(|l| l.to_string())).collect()
+}
+
+/// A table's row read as one line, its cells far apart, keeps its own size, as a row read a
+/// line to a cell does: as long as half the text's lines, it was taken for the text and
+/// written at its size, and on the test sheet Poppler read its cells apart from the row above,
+/// written at its own (#338).
+#[test]
+fn a_row_read_as_one_line_keeps_its_size() {
+    let p = read_receipt();
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &receipt()), "{text}");
+    let lines = hidden_lines(&p);
+    let size = |word: &str| {
+        let mut all = lines.iter();
+        let line = all.find(|l| l.text.as_deref().unwrap_or("").contains(word));
+        line.and_then(|l| l.font_size).unwrap()
+    };
+    let text = size("harbour");
+    for word in ["Receipt", "Ref:"] {
+        let size = size(word);
+        assert!(size < 0.9 * text, "{word} at {size} by {text}");
+    }
+}
+
+/// Poppler reads the receipt a row at a time.
+#[test]
+#[ignore]
+fn cross_check_a_row_read_as_one_line_with_poppler() {
+    let mut p = read_receipt();
+    let poppler = tools::pdftotext(&p.to_bytes().unwrap());
+    assert!(words_in_order(&poppler, &receipt()), "{poppler}");
+}
+
+/// A form's rows, a label and its value, half with letters below the line.
+const FORM: [[&str; 2]; 4] = [
+    ["Holder", "R. Thibodeau"],
+    ["Paying by", "cheque"],
+    ["Plot", "C-03"],
+    ["Signed", "yes"],
+];
+
+/// LEFT's first four lines in 11-point Helvetica, then FORM in the same print, each value two
+/// ems after its label, read.
+fn read_form() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let mut y = 44.0;
+    for l in &LEFT[..4] {
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    for [label, value] in FORM {
+        (page.add_text(0, (50.0, y), label, font, 11.0, [0.0; 3])).unwrap();
+        let x = 50.0 + text_width(label, 11.0) + 22.0;
+        (page.add_text(0, (x, y), value, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// A form's rows, each a label and a value far apart, are written at one size, as the text
+/// is: each at its own, those without letters below the line were a fifth smaller than the
+/// rest, and on a scanned form Poppler read the rows out of order (#338).
+#[test]
+fn the_rows_of_a_form_are_written_at_one_size() {
+    let p = read_form();
+    let text = p.page_text(0);
+    let (above, form) = (LEFT[..4].iter(), FORM.map(|r| r.join(" ")));
+    let lines: Vec<String> = above.map(|l| l.to_string()).chain(form).collect();
+    assert!(words_in_order(&text, &lines), "{text}");
+    let hidden = hidden_lines(&p);
+    let size = |label: &str| {
+        let mut all = hidden.iter();
+        let line = all.find(|l| l.text.as_deref().unwrap_or("").starts_with(label));
+        line.and_then(|l| l.font_size).unwrap()
+    };
+    let sizes = FORM.map(|[label, _]| size(label));
+    assert!(sizes.iter().all(|&s| s == sizes[0]), "{sizes:?}");
 }
 
 /// Text another app wrote sloping with a tilted scan's lines, as Tesseract does, is read line

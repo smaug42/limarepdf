@@ -507,26 +507,57 @@ impl Ocr {
         let none = ImageSource::from_bytes(&[255], (1, 1))
             .map_err(|e| anyhow!("cannot prepare the image: {e}"))?;
         let input = self.layout.prepare_input(none)?;
-        // Words right of a narrow gutter are moved a page's width right, and back after: ocrs
-        // finds the gap between the columns wide enough then (#339). Boxes lie within the page.
-        let width = img.width() as f32;
-        let rects: Vec<RotatedRect> = (words.iter().zip(column_shifts(&words, th, slope)))
-            .map(|(b, k)| {
-                let dx = k as f32 * width;
-                RotatedRect::from_rect(RectF::from_tlbr(b[1], b[0] + dx, b[3], b[2] + dx))
-            })
+        let rects: Vec<RotatedRect> = (words.iter())
+            .map(|b| RotatedRect::from_rect(RectF::from_tlbr(b[1], b[0], b[3], b[2])))
             .collect();
-        let mut lines: Vec<Vec<[f32; 4]>> = (self.layout.find_text_lines(&input, &rects).iter())
-            .filter(|l| !l.is_empty())
-            .map(|l| {
-                (l.iter().map(|r| r.bounding_rect()))
-                    .map(|r| {
-                        let dx = (r.center().x / width).floor().max(0.0) * width;
-                        [r.left() - dx, r.top(), r.right() - dx, r.bottom()]
-                    })
-                    .collect()
-            })
+        // ocrs joins columns' lines across a narrow gutter (#339): its lines are split there,
+        // and the rows the gutter runs down read a column at a time. ocrs returns the boxes it
+        // is given, so a word's side is found by its box.
+        let key =
+            |r: &RotatedRect| [r.center().x, r.center().y, r.width(), r.height()].map(f32::to_bits);
+        let sides = column_sides(&words, th, slope);
+        let sides: HashMap<[u32; 4], (usize, Vec<u8>)> = (rects.iter().zip(sides))
+            .filter_map(|(r, s)| Some((key(r), s?)))
             .collect();
+        let mut pieces: Vec<(Vec<[f32; 4]>, Side)> = Vec::new();
+        let mut split = HashSet::new();
+        for line in self.layout.find_text_lines(&input, &rects) {
+            let first = pieces.len();
+            for r in line {
+                let side = sides.get(&key(&r)).cloned();
+                let r = r.bounding_rect();
+                let b = [r.left(), r.top(), r.right(), r.bottom()];
+                match pieces[first..].last_mut() {
+                    Some((_, Some(at)))
+                        if (side.as_ref())
+                            .is_some_and(|s| s.0 == at.0 && either_side(&s.1, &at.1)) =>
+                    {
+                        split.insert(at.0);
+                        pieces.push((vec![b], side));
+                    }
+                    Some((piece, at)) => {
+                        piece.push(b);
+                        if at.is_none() {
+                            *at = side;
+                        }
+                    }
+                    None => pieces.push((vec![b], side)),
+                }
+            }
+        }
+        // A block of rows with a line split takes the places its lines had, in the order its
+        // gutters read it.
+        for block in split {
+            let at: Vec<usize> = (0..pieces.len())
+                .filter(|&i| pieces[i].1.as_ref().is_some_and(|s| s.0 == block))
+                .collect();
+            let mut read: Vec<_> = at.iter().map(|&i| std::mem::take(&mut pieces[i])).collect();
+            read.sort_by(|a, b| a.1.cmp(&b.1));
+            for (i, p) in at.into_iter().zip(read) {
+                pieces[i] = p;
+            }
+        }
+        let mut lines: Vec<Vec<[f32; 4]>> = pieces.into_iter().map(|p| p.0).collect();
         if joins_lines(self.language) {
             lines = joined(lines, slope);
         }
@@ -608,6 +639,11 @@ impl Ocr {
 
 /// What the model reads in a line's picture: [`Ocr::decode`].
 type Read = (Vec<(char, usize, usize)>, f32);
+
+/// Where a word lies among the gutters between columns: [`column_sides`].
+type Side = Option<(usize, Vec<u8>)>;
+/// A gutter between columns: its first and last rows, and its band's left and right edges.
+type Gutter = (usize, usize, f32, f32);
 
 /// The lines found in a picture, not yet read: [`Ocr::find_lines`].
 #[derive(Default)]
@@ -755,17 +791,20 @@ fn joined(mut found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
     }
 }
 
-/// How many page widths each of `words` is moved right while ocrs groups them into lines: one
-/// for each gutter left of it. The boxes are padded as [`find_words`] pads them, around letters
-/// `th` high, in lines sloping by `slope`. ocrs keeps columns apart only at gutters three word
-/// spaces wide or more, and joins their lines across narrower ones (#339). A gutter here is an
-/// empty band down four rows or more, clearly wider than their spaces, the next column's rows
-/// starting at its right edge, with a column of text on each side: three words or more and a
-/// dozen letter heights across before the next gap as wide. A river down a column, and the
-/// spaces of typewritten rows that line up, are no wider than a space; a table's cells and a
-/// form's labels have fewer words, each cell to itself.
-fn column_shifts(words: &[[f32; 4]], th: f32, slope: f32) -> Vec<usize> {
-    let mut shifts = vec![0; words.len()];
+/// Where each of `words` lies among the gutters found between columns: none outside the rows a
+/// gutter runs down, else the block of those rows and the word's way through its gutters
+/// ([`read_path`]). The boxes are padded as [`find_words`] pads them, around letters `th` high,
+/// in lines sloping by `slope`. ocrs keeps columns apart only at gutters three word spaces wide
+/// or more, and joins their lines across narrower ones (#339). A gutter here is an empty band
+/// down four rows or more, clearly wider than their spaces, the next column's rows starting at
+/// its right edge, with a column of text on each side: three words or more and a dozen letter
+/// heights across before the next gap as wide. A river down a column, and the spaces of
+/// typewritten rows that line up, are no wider than a space; a table's cells and a form's
+/// labels have fewer words, each cell to itself. Gutters whose rows overlap share a block. In a
+/// block, gutters whose bands overlap down rows that meet are one, its band moving with a
+/// column's edge.
+fn column_sides(words: &[[f32; 4]], th: f32, slope: f32) -> Vec<Side> {
+    let mut sides = vec![None; words.len()];
     // Across the ink, along rows sloping by `slope`, and down the middle, along columns.
     let pad = 0.15 * th;
     let middle = |i: usize| {
@@ -813,7 +852,7 @@ fn column_shifts(words: &[[f32; 4]], th: f32, slope: f32) -> Vec<usize> {
         v.get(v.len() / 2).copied()
     };
     let Some(space) = median(gaps.concat()) else {
-        return shifts;
+        return sides;
     };
     // Gaps clearly wider than the spaces of their row, or of the page in a row of few, as
     // (row, word before).
@@ -830,6 +869,7 @@ fn column_shifts(words: &[[f32; 4]], th: f32, slope: f32) -> Vec<usize> {
     // Those whose next words start at one edge, by row.
     let edge = |&(r, k): &(usize, usize)| across(rows[r][k + 1]).0;
     wide.sort_by(|a, b| edge(a).total_cmp(&edge(b)));
+    let mut gutters: Vec<Gutter> = Vec::new();
     for group in wide.chunk_by(|a, b| edge(b) - edge(a) <= 0.3 * th) {
         let mut at: Vec<(usize, usize)> = group.to_vec();
         at.sort();
@@ -902,14 +942,76 @@ fn column_shifts(words: &[[f32; 4]], th: f32, slope: f32) -> Vec<usize> {
                 .take_while(&one_sided)
                 .last()
                 .unwrap_or(last);
-            for &i in rows[above..=below].iter().flatten() {
-                if across(i).0 >= hi {
-                    shifts[i] += 1;
-                }
+            gutters.push((above, below, lo, hi));
+        }
+    }
+    gutters.sort_by_key(|g| g.0);
+    let mut blocks: Vec<Vec<Gutter>> = Vec::new();
+    for g in gutters {
+        match blocks.last_mut() {
+            Some(block) if block.iter().any(|c| g.0 <= c.1) => block.push(g),
+            _ => blocks.push(vec![g]),
+        }
+    }
+    let meet = |a: &Gutter, b: &Gutter| a.0 <= b.1 + 1 && b.0 <= a.1 + 1 && a.2 < b.3 && b.2 < a.3;
+    for (block, mut cuts) in blocks.into_iter().enumerate() {
+        while let Some((i, j)) = (0..cuts.len())
+            .flat_map(|i| (i + 1..cuts.len()).map(move |j| (i, j)))
+            .find(|&(i, j)| meet(&cuts[i], &cuts[j]))
+        {
+            let b = cuts.swap_remove(j);
+            let a = &mut cuts[i];
+            *a = (a.0.min(b.0), a.1.max(b.1), a.2.max(b.2), a.3.min(b.3));
+        }
+        let (first, last) =
+            (cuts.iter()).fold((usize::MAX, 0), |(f, l), c| (f.min(c.0), l.max(c.1)));
+        for (r, row) in rows.iter().enumerate().take(last + 1).skip(first) {
+            for &i in row {
+                sides[i] = Some((block, read_path(&cuts, r, across(i).0)));
             }
         }
     }
-    shifts
+    sides
+}
+
+/// The way a block's `cuts` read the word starting `x` across in row `r`, a column at a time:
+/// at each, the gutter down the most rows of the part of the block the word is in, its rows
+/// cut to that part, and whether the word lies above it (0), left of it (1), right (2) or below
+/// (3). A column split in two for some of its rows is read down to them, then each of the two,
+/// then on below them.
+fn read_path(cuts: &[Gutter], r: usize, x: f32) -> Vec<u8> {
+    let mut path = Vec::new();
+    let (mut top, mut bottom, mut left, mut right) = (0, usize::MAX, f32::MIN, f32::MAX);
+    loop {
+        let cut = (cuts.iter())
+            .filter(|c| left < c.3 && c.3 < right)
+            .map(|c| (c.0.max(top), c.1.min(bottom), c.3))
+            .filter(|c| c.0 <= c.1)
+            .max_by(|a, b| (a.1 - a.0).cmp(&(b.1 - b.0)).then(b.2.total_cmp(&a.2)));
+        let Some((first, last, edge)) = cut else {
+            return path;
+        };
+        path.push(if r < first {
+            bottom = first - 1;
+            0
+        } else if r > last {
+            top = last + 1;
+            3
+        } else if x < edge {
+            (top, bottom, right) = (first, last, edge);
+            1
+        } else {
+            (top, bottom, left) = (first, last, edge);
+            2
+        });
+    }
+}
+
+/// Whether two words with these ways through their block's gutters ([`read_path`]) lie on
+/// either side of one, not one above or below it.
+fn either_side(a: &[u8], b: &[u8]) -> bool {
+    let parting = a.iter().zip(b).find(|(a, b)| a != b);
+    matches!(parting, Some((&1, &2) | (&2, &1)))
 }
 
 /// A page's lines read upright ([`Ocr::read_upright`]), their word boxes in pixels of the
@@ -1767,26 +1869,39 @@ impl Pdf {
                 ((height / scale / 1.15).max(1.0), width.max(1.0))
             })
             .collect();
-        // A table's cells, lines much shorter than the text's with one such beside them, keep
-        // their own sizes: written at the text's, cells in print a little smaller stood taller
-        // than it, and rows close together read as one block, cut a column at a time.
-        // Poppler reads them apart either way. The text's width is the middle of the lines',
-        // each counted by its width.
+        // A table's cells, lines much shorter than the text's with one such beside them, share
+        // sizes among themselves, apart from the text's: written at the text's, cells in print
+        // a little smaller stood taller than it, and rows close together read as one block,
+        // cut a column at a time. The text's width is the middle of the lines', each counted
+        // by its width. A row read as one line is its cells an em and a half or more apart,
+        // each short: written at the text's size, Poppler read a receipt's rows apart, and
+        // each at its own, a form's rows out of order.
         let widths: Vec<(f32, f32)> = own.iter().map(|&(_, w)| (w, w)).collect();
         let text_width = middle_size(&widths, &(0..own.len()).collect::<Vec<_>>());
-        let short = |i: usize| own[i].1 < 0.5 * text_width;
+        let cells: Vec<(f32, usize)> = (lines.iter().zip(&own))
+            .map(|(l, &(size, _))| {
+                let gap = 1.5 * size * scale;
+                let runs = l.words.chunk_by(|a, b| b.bbox[0] - a.bbox[2] < gap);
+                runs.fold((0.0f32, 0), |(widest, n), r| {
+                    (widest.max(r[r.len() - 1].bbox[2] - r[0].bbox[0]), n + 1)
+                })
+            })
+            .collect();
+        let short = |i: usize| cells[i].0 < 0.5 * text_width;
         let beside = |i: usize, j: usize| {
             let (a, b) = (boxes[i], boxes[j]);
             let level = a[3].min(b[3]) - a[1].max(b[1]) > 0.5 * (a[3] - a[1]).min(b[3] - b[1]);
             level && (a[2] < b[0] || b[2] < a[0])
         };
-        let text: Vec<usize> = (0..lines.len())
-            .filter(|&i| !short(i) || !(0..lines.len()).any(|j| short(j) && beside(i, j)))
-            .collect();
-        let mut sizes: Vec<f32> = own.iter().map(|&(size, _)| size).collect();
-        let shared = shared_sizes(&text.iter().map(|&i| own[i]).collect::<Vec<_>>());
-        for (&i, size) in text.iter().zip(shared) {
-            sizes[i] = size;
+        let table = |i: usize| cells[i].1 > 1 || (0..lines.len()).any(|j| short(j) && beside(i, j));
+        let (in_tables, text): (Vec<usize>, Vec<usize>) =
+            (0..lines.len()).partition(|&i| short(i) && table(i));
+        let mut sizes = vec![0.0; lines.len()];
+        for group in [text, in_tables] {
+            let shared = shared_sizes(&group.iter().map(|&i| own[i]).collect::<Vec<_>>());
+            for (&i, size) in group.iter().zip(shared) {
+                sizes[i] = size;
+            }
         }
         for (((line, &(own, _)), &size), b) in lines.iter().zip(&own).zip(&sizes).zip(&boxes) {
             if line.words.is_empty() {
