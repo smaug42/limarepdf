@@ -1790,13 +1790,19 @@ impl Pdf {
             let (_, y) = mx::apply(to_page, middle, baseline);
             let y = vh - y / scale;
             let _ = writeln!(s, "BT 3 Tr /{font} {size:.2} Tf");
+            // Poppler takes a line of one-letter words for letter-spaced text, and runs them
+            // together where they are under 0.4 em apart: a table's "4 x 6 m" read "4x6 m".
+            let apart = match line.words.iter().all(|w| w.text.chars().count() == 1) {
+                true => (0.25 * own).max(0.45 * size),
+                false => 0.25 * own,
+            };
             for (i, w) in line.words.iter().enumerate() {
                 let x = mx::apply(to_page, w.bbox[0], baseline).0;
-                // A word ends about a space before the next: a box can reach the next where
-                // no gap shows in the ink (a rule under a form's line), and words without a
-                // gap between them read back as one. Boxes overlapping further are of lines
-                // grouped wrongly, which giving up most of a word doesn't mend.
-                let before = (line.words.get(i + 1)).map(|n| n.bbox[0] - 0.25 * own * scale);
+                // A word ends about a space before the next, or `apart`: a box can reach the
+                // next where no gap shows in the ink (a rule under a form's line), and words
+                // without a gap between them read back as one. Boxes overlapping further are
+                // of lines grouped wrongly, which giving up most of a word doesn't mend.
+                let before = (line.words.get(i + 1)).map(|n| n.bbox[0] - apart * scale);
                 let end = match before {
                     Some(e) if e >= (w.bbox[0] + w.bbox[2]) / 2.0 => w.bbox[2].min(e),
                     _ => w.bbox[2],

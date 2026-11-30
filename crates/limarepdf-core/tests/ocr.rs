@@ -826,6 +826,63 @@ fn a_form_table_with_cells_close_together_is_read_a_row_at_a_time() {
     assert!(words_in_order(&copied, &rows), "{copied}");
 }
 
+/// A table's sizes, each word a letter or a digit.
+const SIZES: [&str; 3] = ["4 x 6 m", "3 x 6 m", "2 x 4 m"];
+
+/// Five of LEFT's lines over SIZES, a row to a line, all in 10-point Helvetica, read.
+fn read_sizes() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let lines = LEFT[..5].iter().chain(&SIZES);
+    for (i, l) in lines.enumerate() {
+        let y = 44.0 + 14.0 * i as f32;
+        (page.add_text(0, (50.0, y), l, font, 10.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 8), "{r:?}");
+    p
+}
+
+/// LEFT's five lines, then SIZES.
+fn sizes() -> Vec<String> {
+    let lines = LEFT[..5].iter().chain(&SIZES);
+    lines.map(|l| l.to_string()).collect()
+}
+
+/// A line of one-letter words, a table's sizes written at the size of the text beside it, has
+/// its words 0.4 em or more apart: Poppler takes such a line for letter-spaced text and runs
+/// its words together where they are closer, and the sizes read "4x6 m" (#338).
+#[test]
+fn one_letter_words_are_written_apart() {
+    let p = read_sizes();
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &sizes()), "{text}");
+    let objects = p.page_objects(0).unwrap();
+    let words = p.page_words(0).unwrap();
+    let mut apart = 0;
+    for pair in words.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if a.object == b.object && [a, b].iter().all(|w| w.text.chars().count() == 1) {
+            let size = objects[a.object.unwrap()].font_size.unwrap();
+            let gap = b.bbox[0] - a.bbox[2];
+            assert!(gap >= 0.4 * size, "{gap} at {size}: {a:?} {b:?}");
+            apart += 1;
+        }
+    }
+    assert_eq!(apart, 9);
+}
+
+/// Poppler reads the sizes with their spaces.
+#[test]
+#[ignore]
+fn cross_check_one_letter_words_with_poppler() {
+    let mut p = read_sizes();
+    let poppler = tools::pdftotext(&p.to_bytes().unwrap());
+    assert!(words_in_order(&poppler, &sizes()), "{poppler}");
+}
+
 /// Text another app wrote sloping with a tilted scan's lines, as Tesseract does, is read line
 /// by line: tilted, the end of each line drops past the start of the next (#320).
 #[test]
