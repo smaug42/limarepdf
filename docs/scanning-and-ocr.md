@@ -118,6 +118,14 @@ copied. The page looks the same.
   few words is left as it is: they don't show which way up it is.
 - **Tilted pages:** a page scanned tilted by up to 5° is read as it is, as well as a straight one, and stays
   tilted. From 2°, the report says so; see [Tilted pages](#tilted-pages).
+- **Grey fine print:** tiny grey text repeated in rows under the whole page, as on some security-printed forms, is
+  painted out before the page is read, so a sharp scan's fine print isn't read as lines of its own. Print as small
+  and as pale as it goes with it; larger grey print, such as a heading or a caption, stays. A band of fine print
+  under only part of the text is read with it, as rows of words that aren't the page's text; blurred a little, as in
+  a phone scan, neither is read.
+- **Small print beside larger text:** a line well under the page's size, such as a 7-point footer under 12-point
+  text, is left out or read as a few letters ([#345](https://github.com/smaug42/limarepdf/issues/345)). From 8
+  points it is read, and a page all in small print is read at 5.
 - **Not handled:** handwriting, vertical text. Text in a picture on a page with text of its own is read only as
   an area.
 - **Reading order:** a table with wide gaps, or a form whose fields are far apart, can come out column by column, so
@@ -305,8 +313,8 @@ still to be read. On the command line: `limarepdf-cli ocr-to-text`.
   optimise them. Made black and white at that resolution, as Automatic does with text, they lost about a third of
   the words read, and up to more than half.
 - **Ordinary print:** 150 dpi is enough. A clean page read as well at 100 and 150 dpi as at 300.
-- **Forms on patterned backgrounds:** recognise them without optimising first. Optimised, twenty phone scans of such
-  forms lost three points of words found on average.
+- **Forms on patterned backgrounds:** recognise them without optimising first. Optimised, twelve of fourteen such
+  forms read the same, but the two from one phone's scanning app lost one and four points of words found.
 
 ### Accuracy and speed
 
@@ -357,29 +365,35 @@ not how right either is.
 | A flatbed scanner at 300 dpi | 59–99% |
 | A flatbed scanner, greyscale at 150 dpi | 37–46% |
 | A phone's scanning app, a plain printed page | 90% |
-| A phone's scanning app, forms on patterned security backgrounds | 18–89% |
+| An office copier, forms on patterned security backgrounds | 69–92% |
+| Flatbed scanners, forms on patterned security backgrounds | 39–68% |
+| Phones' scanning apps, forms on patterned security backgrounds | 15–98% |
 
-Patterned backgrounds read worst: of twenty such forms, half agreed on 53% of the words or more. Tesseract, the
+Patterned backgrounds read worst: of fourteen such forms, half agreed on 58% of the words or more. Tesseract, the
 yardstick here, reads such backgrounds no better (below). One phone scan of a photocopied card with textured bands
 was tried earlier: all its body text and headings were read, plus a few short junk lines from the texture.
 
 **Patterned backgrounds:** both pages of the test sheet printed over made-up security backgrounds
 (`tools/ocr-sheet/patterns.py`): crossing waves, light, dense and dark; a guilloche rosette; a dot screen with VOID
 in larger dots; waves over a colour gradient; microprint, text under a point high; and grey fine print, 3-point text
-over the whole page. Each was rendered at 300 dpi, made to look like a phone scan (a little blur, uneven light, noise
-and JPEG), and given a phone app's document look (its contrast pushed), and recognised as it was.
+over the whole page, light and darker, and in a band across part of it. Each was rendered at 300 dpi, made to look
+like a phone scan (a little blur, uneven light, noise and JPEG), and given a phone app's document look (its contrast
+pushed), and recognised as it was.
 
 | Background | Rendered | Phone scan | Document look | Tesseract, rendered |
 | --- | --- | --- | --- | --- |
 | None, to compare | 99% | 99% | 99% | 87–95% |
-| Light or dense waves, waves over a gradient, the rosette, the dot screen, microprint | 99–100% | 99% | 99–100% | 87–95% |
-| Dark waves | 99% | 94–99% | 94–95% | 0% |
-| Grey fine print | 57–72% | 99% | 99% | 87–95% |
+| Light or dense waves, waves over a gradient, the rosette, the dot screen, microprint | 99–100% | 99% | 98–99% | 87–95% |
+| Dark waves | 99% | 94–99% | 99% | 0% |
+| Grey fine print | 99% | 99% | 98–99% | 87–95% |
+| Darker grey fine print | 99% | 99% | 99% | 22–25% |
+| A band of grey fine print | 84–88% | 99% | 99% | 86–95% |
 
-Optimised first, the dark waves read 96–100% as phone scans and with the document look. Words read that aren't on
-the page stayed at two in a hundred or fewer, one on the plain page, except with the fine print: rendered sharp, it
-is read as text, six to eight times as many words again as the page has, and the page's own lines with it. Blurred a
-little, as in a phone scan, it isn't ([#335](https://github.com/smaug42/limarepdf/issues/335)).
+Optimised first, the dark waves read 97–100% as phone scans and with the document look. Words read that aren't on
+the page stayed at two in a hundred or fewer, one on the plain page, except with the band of fine print: rendered
+sharp, it is read as text, one and a half to three times as many words again as the page has, up to five times
+optimised first. Blurred a little, as in a phone scan, it isn't. Fine print under the whole page is painted out
+before the page is read ([#335](https://github.com/smaug42/limarepdf/issues/335)).
 
 **Engraved certificates:** three stock certificates of 1918 and 1921 from Wikimedia Commons, pictures at 200 and
 300 dpi with guilloche borders, underprints and small italic script, against their text typed out from the
@@ -489,7 +503,8 @@ blurred and noisy pages and 0–1.2% under strong shadows. Real scans read worse
 Speed: about 2.5 seconds a page, from 0.7 to 3.4, on a 6-core machine, start-up included, and 4 seconds for a
 large magazine page. A page upside down, or on its side with its top to the right, takes about a second more: it is
 read a second time, turned round. A phone scan of a patterned form takes about 2.8 seconds, the pattern taken off
-first, and a sharp page under grey fine print up to 20 seconds, the fine print read too. Pages run in parallel.
+first, and a sharp page under grey fine print about 2.7, the fine print painted out first; with a band of it, up to
+9 seconds, the band read too. Pages run in parallel.
 
 ## How this was tested
 
