@@ -61,8 +61,12 @@
 - OCR reads the text on a scan with a bar chart or filled boxes. Where the bars held more ink than the letters,
   it found no text on the page.
 - OCR reads text printed over patterned backgrounds, as on security-printed forms. Over a pattern as dark as the
-  letters, or one joined in a single shape across the page, it found little or none of the text. Grey fine print
-  over a whole page is still read along with the text on a sharp scan (#335).
+  letters, or one joined in a single shape across the page, it found little or none of the text.
+- OCR reads a sharp scan of a form under grey fine print, tiny text repeated in rows under the whole page: the fine
+  print is painted out first. Before, it came out black with the letters, its rows were read as lines cutting
+  through the page's, and only 31–75% of the test sheet's words were found, with up to 14 times as many words of
+  fine print, in up to 38 seconds a page; now 99% are, in under 3 seconds. A band of fine print under part of the
+  page is still read with the text (#335).
 - OCR reads dashes set apart by spaces, as in dialogue (— Where to? — she asked.). Before, they were dropped, and
   the gap one left could split its line in two, the end read after the next line; a page of Spanish dialogue went
   from 4.0% of its characters wrong to 1.0%.

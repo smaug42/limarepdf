@@ -390,8 +390,9 @@ impl Ocr {
     /// running across it. Lines are returned in reading order. [`Pdf::ocr_pages`] turns a
     /// page upright and straightens it first.
     pub fn read(&self, luma: &[u8], width: u32, height: u32) -> Result<Vec<OcrLine>> {
-        let img = GrayImage::from_raw(width, height, luma.to_vec())
+        let mut img = GrayImage::from_raw(width, height, luma.to_vec())
             .ok_or_else(|| anyhow!("image data does not match its size"))?;
+        ink_groups(&mut img);
         let found = self.find_lines(&img, 0.0)?;
         let read = self.read_pictures(&found.pictures())?;
         self.lines(&img, &found, read)
@@ -401,9 +402,10 @@ impl Ocr {
     /// and turned round if they are upside down. A page with too little to tell how it lies
     /// is read as it is. Not to `turn`, lines running down it or upside down aren't read:
     /// none are given, and `turns` says how far they are from upright.
-    pub(crate) fn read_upright(&self, img: GrayImage, turn: bool) -> Result<Upright> {
+    pub(crate) fn read_upright(&self, mut img: GrayImage, turn: bool) -> Result<Upright> {
         let (w, h) = img.dimensions();
-        let lies = lie(&img);
+        let comps = ink_groups(&mut img);
+        let lies = lie(&img, &comps);
         let (down, slope) = lies.unwrap_or((false, 0.0));
         let unread = |turns| Upright {
             lines: Vec::new(),
@@ -772,6 +774,17 @@ const SHOWN_TILT: f32 = 0.0349;
 /// How much surer of the longest lines turned round than as they are the model must be for
 /// a page to be read upside down.
 const UPSIDE_DOWN: f32 = 0.1;
+/// The groups of ink of the page `g`, with any fine print painted out of it first
+/// ([`without_fine_print`]).
+fn ink_groups(g: &mut GrayImage) -> Vec<Comp> {
+    let mut bits = binarise(g);
+    let comps = components(&bits, g);
+    match without_fine_print(g, &mut bits, &comps, &mut Vec::new()) {
+        true => components(&binarise(g), g),
+        false => comps,
+    }
+}
+
 /// Fewest letters a page is turned or straightened by: fewer don't show how it lies.
 const LIE_LETTERS: usize = 20;
 
@@ -779,10 +792,9 @@ const LIE_LETTERS: usize = 20;
 /// turned a quarter clockwise, and then how much they slope, in radians (y down), or 0 when
 /// that is too little to matter. Measured on the middles of its letters: those of a line are
 /// in a row, close across it and spread along it. None for a page with few letters: they
-/// don't show how it lies.
-fn lie(g: &GrayImage) -> Option<(bool, f32)> {
+/// don't show how it lies. `comps` are its groups of ink ([`ink_groups`]).
+fn lie(g: &GrayImage, comps: &[Comp]) -> Option<(bool, f32)> {
     let (w, h) = g.dimensions();
-    let comps = components(&binarise(g), g);
     let big = |c: &Comp| c.w().max(c.h());
     let most = 0.1 * w.min(h) as f32;
     let fits = |&s: &u32| s >= 4 && (s as f32) < most;
@@ -1732,6 +1744,10 @@ fn two_greys(hist: &[u64; 256]) -> (u8, f32, f32) {
     (best.0, best.1, best.2)
 }
 
+/// How far apart two greys are to be of two kinds of print: a quarter of the grey range.
+/// Blurred letters joined by their grey edges part too, which only helps.
+const APART: f32 = 64.0;
+
 /// Text printed over a pattern, as security printing lays it on cheques and certificates,
 /// joins up with the pattern into groups: these of `groups`, in `b`. Where a group's greys
 /// in `g` fall into two clearly different groups, the text is the darker: whiten the
@@ -1743,9 +1759,6 @@ fn lift_patterns<'a>(
     groups: impl Iterator<Item = &'a Comp>,
     stack: &mut Vec<usize>,
 ) -> bool {
-    // A quarter of the grey range apart: blurred letters joined by their grey edges part
-    // too, which only helps.
-    const APART: f32 = 64.0;
     let w = b.width() as usize;
     let in_box = move |c: &Comp| {
         let (x0, x1) = (c.x0 as usize, c.x1 as usize);
@@ -1797,6 +1810,179 @@ fn lift_patterns<'a>(
         }
     }
     lifted
+}
+
+/// Fine print: grey text far smaller than the page's own, printed in rows under all of it,
+/// as some security forms repeat a line of tiny text across the page. Sharp, it comes out
+/// black with the letters, and its rows are read as lines cutting through the page's (#335).
+/// Where the page's groups `comps`, found in `bits` from `g`, show it round the letters and in
+/// the gaps between them, it is painted out of `g` with the paper's grey: every pixel as pale
+/// as it, but those of paler groups taller than it. Whether there was fine print.
+fn without_fine_print(
+    g: &mut GrayImage,
+    bits: &mut GrayImage,
+    comps: &[Comp],
+    stack: &mut Vec<usize>,
+) -> bool {
+    let (w, h) = g.dimensions();
+    let mean = |c: &Comp| 255.0 - c.dark as f32 / c.pixels as f32;
+    let sized: Vec<&Comp> = (comps.iter())
+        .filter(|c| c.h() >= 3 && (c.h() as f32) < 0.15 * h as f32)
+        .filter(|c| (c.w() as f32) < 0.6 * w as f32)
+        .collect();
+    // The groups' greys, each counted for its pixels, part into the letters' and a paler one.
+    let mut hist = [0u64; 256];
+    for c in &sized {
+        hist[mean(c) as usize] += c.pixels as u64;
+    }
+    let (t, dark, light) = two_greys(&hist);
+    if light - dark < APART {
+        return false;
+    }
+    let (pale, letters): (Vec<&Comp>, Vec<&Comp>) = sized.iter().partition(|c| mean(c) > t as f32);
+    let Some(small) = median(pale.iter().map(|c| c.h()).collect()) else {
+        return false;
+    };
+    let letters: Vec<Comp> = letters.into_iter().copied().collect();
+    let Some(th) = letter_height(&letters, |_| true) else {
+        return false;
+    };
+    // At most two thirds of the letters' height.
+    if 3.0 * small > 2.0 * th {
+        return false;
+    }
+    // Where the paler print is, in cells half its height.
+    let s = ((small / 2.0).round() as u32).max(1);
+    let (gw, gh) = (w.div_ceil(s) as usize, h.div_ceil(s) as usize);
+    let mut cells = vec![false; gw * gh];
+    for c in &pale {
+        for y in c.y0 / s..=(c.y1 - 1) / s {
+            let row = y as usize * gw;
+            cells[row + (c.x0 / s) as usize..=row + ((c.x1 - 1) / s) as usize].fill(true);
+        }
+    }
+    // Whether any is in the box from `x0`, `y0` to before `x1`, `y1`, in pixels.
+    let any = |x0: i64, y0: i64, x1: i64, y1: i64| {
+        let (x0, y0) = (x0.max(0), y0.max(0));
+        let (x1, y1) = (x1.min(w as i64), y1.min(h as i64));
+        if x0 >= x1 || y0 >= y1 {
+            return false;
+        }
+        let s = s as i64;
+        (y0 / s..=(y1 - 1) / s).any(|y| {
+            let row = y as usize * gw;
+            cells[row + (x0 / s) as usize..=row + ((x1 - 1) / s) as usize].contains(&true)
+        })
+    };
+    // Under the text, it is both above and below most of its letters, or both left and
+    // right of them on a page lying on its side, within a letter's height.
+    let reach = th as i64;
+    let (mut seen, mut under) = (0usize, 0usize);
+    let mut text = (w, h, 0, 0);
+    for c in (letters.iter()).filter(|c| (0.5 * th..=2.0 * th).contains(&(c.h() as f32))) {
+        let (x0, y0, x1, y1) = (c.x0 as i64, c.y0 as i64, c.x1 as i64, c.y1 as i64);
+        let across = any(x0, y0 - reach, x1, y0) && any(x0, y1, x1, y1 + reach);
+        let down = any(x0 - reach, y0, x0, y1) && any(x1, y0, x1 + reach, y1);
+        seen += 1;
+        under += usize::from(across || down);
+        text = (
+            text.0.min(c.x0),
+            text.1.min(c.y0),
+            text.2.max(c.x1),
+            text.3.max(c.y1),
+        );
+    }
+    // Fewer letters don't show it, as they don't show how a page lies.
+    if seen < LIE_LETTERS || 2 * under <= seen {
+        return false;
+    }
+    // And it fills the gaps in the text: most squares a letter high, where the letters are,
+    // that no letter is in hold some. Small print between lines of larger, as on a fax read
+    // at low resolution, leaves the space round paragraphs and fields blank.
+    let n = (th as u32).max(1);
+    let nw = w.div_ceil(n) as usize;
+    let mut lettered = vec![false; nw * h.div_ceil(n) as usize];
+    for c in &letters {
+        for y in c.y0 / n..=(c.y1 - 1) / n {
+            let row = y as usize * nw;
+            lettered[row + (c.x0 / n) as usize..=row + ((c.x1 - 1) / n) as usize].fill(true);
+        }
+    }
+    let (mut gaps, mut filled) = (0usize, 0usize);
+    for y in text.1 / n..text.3.div_ceil(n) {
+        for x in text.0 / n..text.2.div_ceil(n) {
+            if !lettered[y as usize * nw + x as usize] {
+                let (x, y, n) = (x as i64, y as i64, n as i64);
+                gaps += 1;
+                filled += usize::from(any(x * n, y * n, (x + 1) * n, (y + 1) * n));
+            }
+        }
+    }
+    if 2 * filled <= gaps {
+        return false;
+    }
+    // Paler groups taller than the fine print, as headings or rules in its grey, stay: marked
+    // 2. Not those as dark as the letters in places: letters it joined, marked 3.
+    let w = w as usize;
+    for c in pale.iter().filter(|c| c.h() as f32 > 1.5 * small) {
+        paint(bits, c.seed, 1, stack);
+        let (grey, marks): (&[u8], &mut [u8]) = (g, bits);
+        let (x0, x1) = (c.x0 as usize, c.x1 as usize);
+        let in_box = (c.y0 as usize..c.y1 as usize).flat_map(|y| (y * w + x0)..(y * w + x1));
+        let letter = (in_box.clone()).any(|i| marks[i] == 1 && grey[i] as f32 <= dark);
+        for i in in_box {
+            if marks[i] == 1 {
+                marks[i] = if letter { 3 } else { 2 };
+            }
+        }
+    }
+    // Paint with the paper's grey every other pixel at least half-way from the split to the
+    // fine print's mean, as #322 lifts patterns: most of the fine print's pixels are too pale
+    // to come out black, but the model reads the page's grey. Where it touches a letter, the
+    // letter's pale edge goes too.
+    let paler = ((t as f32 + light) / 2.0).ceil() as u8;
+    let n = (4.0 * th).round() as usize;
+    let paper = paper_greys(g, n);
+    let cols = w.div_ceil(n);
+    let rows = g.chunks_exact_mut(w).zip(bits.chunks_exact(w));
+    for (y, (row, marks)) in rows.enumerate() {
+        let paper = &paper[y / n * cols..][..cols];
+        for (x, (v, &mark)) in row.iter_mut().zip(marks).enumerate() {
+            if mark != 2 && *v >= paler {
+                *v = paper[x / n];
+            }
+        }
+    }
+    true
+}
+
+/// The paper's grey in `g`, in cells `n` pixels square, row by row: in each, the grey a tenth
+/// of its pixels are at least as light as. Print covers less of a few letters' square.
+fn paper_greys(g: &GrayImage, n: usize) -> Vec<u8> {
+    let w = g.width() as usize;
+    let cols = w.div_ceil(n);
+    let mut counts = vec![[0u32; 256]; cols * (g.height() as usize).div_ceil(n)];
+    for (y, row) in g.chunks_exact(w).enumerate() {
+        let counts = &mut counts[y / n * cols..][..cols];
+        for (cell, run) in counts.iter_mut().zip(row.chunks(n)) {
+            for &v in run {
+                cell[v as usize] += 1;
+            }
+        }
+    }
+    (counts.iter())
+        .map(|c| {
+            let tenth = c.iter().sum::<u32>().div_ceil(10);
+            let mut lighter = 0;
+            (0..=255u8)
+                .rev()
+                .find(|&v| {
+                    lighter += c[v as usize];
+                    lighter >= tenth
+                })
+                .unwrap_or(255)
+        })
+        .collect()
 }
 
 /// Median of `heights`.
@@ -2784,11 +2970,64 @@ mod tests {
             }
             img
         };
-        assert_eq!(lie(&page(0.0, 180)), Some((false, 0.0)));
-        let (down, slope) = lie(&page(0.05, 180)).unwrap();
+        let lies = |mut g: GrayImage| {
+            let comps = ink_groups(&mut g);
+            lie(&g, &comps)
+        };
+        assert_eq!(lies(page(0.0, 180)), Some((false, 0.0)));
+        let (down, slope) = lies(page(0.05, 180)).unwrap();
         assert!(!down && (slope - 0.05f32.atan()).abs() < 0.002, "{slope}");
-        assert_eq!(lie(&imageops::rotate90(&page(0.0, 180))), Some((true, 0.0)));
-        assert_eq!(lie(&page(0.0, 12)), None);
+        assert_eq!(lies(imageops::rotate90(&page(0.0, 180))), Some((true, 0.0)));
+        assert_eq!(lies(page(0.0, 12)), None);
+    }
+
+    /// Grey fine print in rows under the page's letters is painted out with the paper's grey,
+    /// the letters kept, and a heading in its grey. A band of it below them, as small grey
+    /// print, stays, and so do rows of it beside each line alone, the space between the lines
+    /// blank, as small print between larger shows on a fax (#335).
+    #[test]
+    fn fine_print_under_the_letters_is_painted_out() {
+        // A heading of ten grey letters 12 by 20, and lines `pitch` pixels apart of 30 black
+        // ones, from 60 down to 400, over rows at `rows` of grey letters 3 by 4.
+        let page = |rows: &[u32], pitch: usize| {
+            let mut img = GrayImage::from_pixel(800, 500, image::Luma([250]));
+            let mut grey = |x0: u32, y0: u32, x1: u32, y1: u32| {
+                for (x, y) in (x0..x1).flat_map(|x| (y0..y1).map(move |y| (x, y))) {
+                    img.put_pixel(x, y, image::Luma([150]));
+                }
+            };
+            for x in (40..220).step_by(18) {
+                grey(x, 10, x + 12, 30);
+            }
+            for &y in rows {
+                for x in (4..796).step_by(5) {
+                    grey(x, y, x + 3, y + 4);
+                }
+            }
+            for y in (60..400).step_by(pitch) {
+                for x in (40..580).step_by(18) {
+                    ink(&mut img, x, y, x + 12, y + 20);
+                }
+            }
+            img
+        };
+        let cleaned = |mut g: GrayImage| {
+            let mut bits = binarise(&g);
+            let comps = components(&bits, &g);
+            let found = without_fine_print(&mut g, &mut bits, &comps, &mut Vec::new());
+            (found, g)
+        };
+        let rows = |r: std::ops::Range<u32>| r.step_by(6).collect::<Vec<_>>();
+        let (found, g) = cleaned(page(&rows(40..400), 80));
+        assert!(found);
+        let count = |v: u8| g.pixels().filter(|p| p.0[0] == v).count();
+        assert_eq!(count(0), 5 * 30 * 12 * 20);
+        assert_eq!(count(150), 10 * 12 * 20);
+        assert_eq!(count(0) + count(150) + count(250), 800 * 500);
+        let band = page(&rows(420..480), 80);
+        assert_eq!(cleaned(band.clone()), (false, band));
+        let beside = page(&[50, 84, 170, 204, 290, 324], 120);
+        assert_eq!(cleaned(beside.clone()), (false, beside));
     }
 
     /// A point of a picture goes where turning the picture a quarter at a time takes it.

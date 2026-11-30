@@ -877,6 +877,100 @@ fn text_over_a_dot_screen_is_read() {
     read_over(&dots);
 }
 
+/// Rows of 3-point text in `grey` (0 black, 1 white) repeated across the 288 x 216 point
+/// page, as some security forms print it under their text.
+fn fine_print(grey: f32) -> String {
+    let row = "SECURITY DOCUMENT ORIGINAL ".repeat(7);
+    let mut s = format!("{grey} g BT /F1 3 Tf\n");
+    for k in 0..51 {
+        let x = -((k * 7) % 50) as f32;
+        let y = k as f32 * 4.3;
+        s.push_str(&format!("1 0 0 1 {x} {y:.1} Tm ({row}) Tj\n"));
+    }
+    s.push_str("ET");
+    s
+}
+
+/// Text printed over grey fine print is read: on a sharp page the fine print came out black
+/// with the letters, its rows read as lines of their own that cut through the page's (#335).
+#[test]
+fn text_over_grey_fine_print_is_read() {
+    read_over(&fine_print(0.67));
+}
+
+/// Lines of grey 5-point print.
+const TERMS: [&str; 4] = [
+    "Members keep their plots tidy and their paths clear of tools.",
+    "Water may be drawn from the tanks only before ten in the morning.",
+    "Fees are due by the first of April and are not refunded.",
+    "The committee may end the use of a plot left untended for a season.",
+];
+
+/// The text of a page drawing `content` read.
+fn read_page(content: String) -> (Vec<(usize, OcrResult)>, String) {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scanned(gray(
+        &mut helvetica_page(288.0, 216.0, content),
+        300.0 / 72.0,
+    ));
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    (r, text)
+}
+
+/// Whether page 1 alone was read, to `n` lines, and left the way up it was.
+fn lines_read(r: &[(usize, OcrResult)], n: usize) -> bool {
+    matches!(r, [(0, OcrResult::Added { lines, turned: 0, .. })] if *lines == n)
+}
+
+/// Smaller grey print beside the text, as a caption under it, is read with it: only fine
+/// print running under the text is left out (#335).
+#[test]
+fn a_grey_caption_beside_text_is_read() {
+    let mut content = String::from("BT /F1 12 Tf 16 190 Td 18 TL\n");
+    for l in LINES {
+        content.push_str(&format!("({l}) '\n"));
+    }
+    content.push_str(&format!(
+        "ET 0.6 g BT /F1 8 Tf 16 70 Td ({}) Tj ET",
+        TERMS[0]
+    ));
+    let (r, text) = read_page(content);
+    assert!(lines_read(&r, 7), "{r:?}: {text}");
+    assert!(recall(&text) > 0.9, "recall {}: {text}", recall(&text));
+    let caption = recall_of(&TERMS[..1], &text);
+    assert!(caption > 0.9, "caption {caption}: {text}");
+}
+
+/// Grey small print under a black heading, as a form's terms, is read with it (#335).
+#[test]
+fn grey_terms_under_a_heading_are_read() {
+    let mut content = String::from("BT /F1 12 Tf 16 180 Td (Terms of use) Tj ET\n");
+    content.push_str("0.6 g BT /F1 5 Tf 16 160 Td 8 TL\n");
+    for l in TERMS {
+        content.push_str(&format!("({l}) '\n"));
+    }
+    content.push_str("ET");
+    let (r, text) = read_page(content);
+    assert!(lines_read(&r, 5), "{r:?}: {text}");
+    assert!(text.contains("Terms of use"), "{text}");
+    let terms = recall_of(&TERMS, &text);
+    assert!(terms > 0.9, "terms {terms}: {text}");
+}
+
+/// A page printed all in grey is read.
+#[test]
+fn a_page_all_in_grey_is_read() {
+    let mut content = String::from("0.6 g BT /F1 12 Tf 16 190 Td 18 TL\n");
+    for l in LINES {
+        content.push_str(&format!("({l}) '\n"));
+    }
+    content.push_str("ET");
+    let (r, text) = read_page(content);
+    assert!(six_lines(&r), "{r:?}: {text}");
+    assert!(recall(&text) > 0.9, "recall {}: {text}", recall(&text));
+}
+
 /// Read again, a page's recognised text is replaced: a line corrected wrongly reads as the
 /// page shows it once more (#224).
 #[test]
