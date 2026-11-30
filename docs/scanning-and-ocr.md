@@ -247,6 +247,51 @@ written in, Helvetica, stretched along the line as it is written, so a word read
 With Show recognised text off, recognised text isn't drawn, and a double-click selects a word, as on any page.
 `limarepdf-cli objects` lists these lines as "(hidden)".
 
+### Making recognised text editable
+
+**Make text editable**, beside **Recognise** in the Recognise text (OCR) tool, turns a scan's recognised lines
+into ordinary text, seen and edited as any page's, and takes their print out of the scan. Pages not recognised yet
+are read first. Correct misread words before or after: before with
+[Show recognised text](#seeing-and-correcting-recognised-text), after as any text.
+
+<img src="images/editable-text.png" width="757" alt="Scanned field notes made editable: the heading in Helvetica bold and the lines in Times, ordinary text over the paper. The third line is opened for editing, “gauge” selected, with the text toolbar below it; the font box shows Times at 12 points, and the inspector shows Selected text, editing one line, font Times, PDF font Times-Roman">
+
+- **The font:** each line is written in the one of Helvetica, Times and Courier its print matches most closely,
+  regular, bold, italic or bold italic, as new text is ([Add text](content-editing.md#add-text)): letters they
+  lack in their Liberation face, embedded. Arial, Times New Roman and Courier New are as wide. It is written at
+  the print's size and colour, each word where it was printed. The lines of a paragraph get one size, so it can
+  be edited as a paragraph ([Edit a paragraph](content-editing.md#edit-a-paragraph)).
+- **Print in Helvetica, Times or Courier,** or in Arial, Times New Roman or Courier New, matches closely: on a
+  test page of 48 lines in the three, scanned clean at 300 or 150 dpi, all 48 were made editable, 46 to 48 in
+  their own weight and slant, and all 47 of a printed notice scanned at 300 dpi.
+- **Print in other fonts** is written in the nearest of the three, in its own weight and slant, at a size that
+  takes the line's width, or is left recognised when none comes close enough: 41 to 44 of 48 lines in other
+  common fonts were written, 38 to 42 in their own weight and slant. Old book type varies: from a quarter of a
+  page's lines written, in a book of 1884, to nine tenths, in one of 1895.
+- **The scan:** each written line's print is filled with the colour of the paper around it, and the picture is
+  stored again as it was (JPEG as JPEG, black and white as CCITT G4), or JBIG2 as CCITT G4 and JPEG 2000 as JPEG.
+  The rest of the page stays as it was scanned: pictures, signatures, stamps, rules, and the lines left. A
+  picture that another page shows too is kept as it was there. A JPEG is stored a little above its own quality,
+  so a page with most of its lines left can grow, by up to a fifth; the pages measured otherwise shrank, by up
+  to nine tenths.
+- **Lines left recognised** stay invisible over their print, searchable as before. The report gives each with its
+  reason: printed on a photo or a tinted box ("its print isn't on plain paper"), in a font none of the three
+  matches ("its print doesn't match a font closely enough"), its print not found under its recognised text, most
+  often on a tilted page ("its print wasn't found under its recognised text"), too small to match, running into
+  other marks, running down the page or not straight across it, in a script written right to left or with joined
+  letters, such as Arabic, with characters Liberation's fonts don't have, or printed in a picture LimarePDF can't
+  change, such as one inside a group (a form XObject).
+- **Photocopies, faxes and tilted pages** leave more lines. Written were 25 to 31 of the test page's 48
+  photocopied, from 2 of a fax's 26 lines to 41 of 70, and from a third to nine tenths of a page's lines tilted
+  2.5°, all of them tilted 1°. Lines are written level, so on a page tilted 2° or more
+  ([Tilted pages](#tilted-pages)), straighten it first: remove its recognised text, optimise it with
+  **Straighten tilted pages** on, then make its text editable.
+- **Look the pages over afterwards:** a word written where its print was misread, or in the nearest font, shows
+  now. The whole change is one undo step.
+
+It runs in the background, for the selected pages or all, about 2 seconds a page on a 6-core machine, 4 for a page
+still to be read. On the command line: `limarepdf-cli ocr-to-text`.
+
 ### Getting good results
 
 - **Tilted pages:** optimising first isn't needed for the text: a tilted page is read as well as a straight one,
