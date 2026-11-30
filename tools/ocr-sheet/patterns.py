@@ -7,10 +7,11 @@ tools/ocr-accuracy.py.
 
 Renders sheet.pdf's pages at 300 dpi with Poppler's pdftoppm and prints each over made-up
 backgrounds, as security printing lays text over them: crossing waves (light, dense and dark), a
-guilloche rosette, a dot screen with VOID in larger dots, grey fine print (3-point text) and
-microprint (under a point, as on cheques), waves over a colour gradient, and the plain page to
-compare. Each is saved as it is (PNG), as a phone scan (a little blur, uneven light, noise and
-JPEG) and as a phone app's document look (the contrast pushed).
+guilloche rosette, a dot screen with VOID in larger dots, grey fine print (3-point text: light,
+darker, and in a band across part of the page, #335) and microprint (under a point, as on
+cheques), waves over a colour gradient, and the plain page to compare. Each is saved as it is
+(PNG), as a phone scan (a little blur, uneven light, noise and JPEG) and as a phone app's document
+look (the contrast pushed).
 OUT_DIR/manifest.toml lists them all with the sheet's true text. Needs numpy and Pillow.
 """
 import argparse
@@ -71,6 +72,15 @@ def small_text(size, colour, px, pitch):
     return im
 
 
+def band(im, top, bottom):
+    """Only the part of `im` from `top` to `bottom`, as fractions of its height."""
+    w, h = im.size
+    out = blank(im.size)
+    box = (0, round(top * h), w, round(bottom * h))
+    out.paste(im.crop(box), box[:2])
+    return out
+
+
 def void_screen(size, colour):
     """A dot screen whose dots are larger inside a big VOID, as on copy-evident paper."""
     w, h = size
@@ -128,6 +138,8 @@ def backgrounds(size):
         "waves-dark": waves(size, (110, 150, 120), 12, 9, 140, 2, 0.6),
         "rosette-pink": rosette(size, (225, 160, 185), 2),
         "fine-print": small_text(size, (170, 170, 170), 13, 18),
+        "fine-print-dark": small_text(size, (140, 140, 140), 13, 18),
+        "fine-print-band": band(small_text(size, (170, 170, 170), 13, 18), 0.3, 0.45),
         "microprint": small_text(size, (140, 140, 140), 4, 6),
         "void-screen": void_screen(size, (150, 150, 150)),
         "gradient-waves": printed(gradient(size), waves(size, (175, 185, 215), 10, 8, 120, 2, 0.5)),
