@@ -507,15 +507,23 @@ impl Ocr {
         let none = ImageSource::from_bytes(&[255], (1, 1))
             .map_err(|e| anyhow!("cannot prepare the image: {e}"))?;
         let input = self.layout.prepare_input(none)?;
-        let rects: Vec<RotatedRect> = words
-            .iter()
-            .map(|b| RotatedRect::from_rect(RectF::from_tlbr(b[1], b[0], b[3], b[2])))
+        // Words right of a narrow gutter are moved a page's width right, and back after: ocrs
+        // finds the gap between the columns wide enough then (#339). Boxes lie within the page.
+        let width = img.width() as f32;
+        let rects: Vec<RotatedRect> = (words.iter().zip(column_shifts(&words, th, slope)))
+            .map(|(b, k)| {
+                let dx = k as f32 * width;
+                RotatedRect::from_rect(RectF::from_tlbr(b[1], b[0] + dx, b[3], b[2] + dx))
+            })
             .collect();
         let mut lines: Vec<Vec<[f32; 4]>> = (self.layout.find_text_lines(&input, &rects).iter())
             .filter(|l| !l.is_empty())
             .map(|l| {
                 (l.iter().map(|r| r.bounding_rect()))
-                    .map(|r| [r.left(), r.top(), r.right(), r.bottom()])
+                    .map(|r| {
+                        let dx = (r.center().x / width).floor().max(0.0) * width;
+                        [r.left() - dx, r.top(), r.right() - dx, r.bottom()]
+                    })
                     .collect()
             })
             .collect();
@@ -745,6 +753,163 @@ fn joined(mut found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
             return found;
         }
     }
+}
+
+/// How many page widths each of `words` is moved right while ocrs groups them into lines: one
+/// for each gutter left of it. The boxes are padded as [`find_words`] pads them, around letters
+/// `th` high, in lines sloping by `slope`. ocrs keeps columns apart only at gutters three word
+/// spaces wide or more, and joins their lines across narrower ones (#339). A gutter here is an
+/// empty band down four rows or more, clearly wider than their spaces, the next column's rows
+/// starting at its right edge, with a column of text on each side: three words or more and a
+/// dozen letter heights across before the next gap as wide. A river down a column, and the
+/// spaces of typewritten rows that line up, are no wider than a space; a table's cells and a
+/// form's labels have fewer words, each cell to itself.
+fn column_shifts(words: &[[f32; 4]], th: f32, slope: f32) -> Vec<usize> {
+    let mut shifts = vec![0; words.len()];
+    // Across the ink, along rows sloping by `slope`, and down the middle, along columns.
+    let pad = 0.15 * th;
+    let middle = |i: usize| {
+        (
+            (words[i][0] + words[i][2]) / 2.0,
+            (words[i][1] + words[i][3]) / 2.0,
+        )
+    };
+    let across = |i: usize| {
+        let y = middle(i).1;
+        (words[i][0] + pad + slope * y, words[i][2] - pad + slope * y)
+    };
+    let down = |i: usize| middle(i).1 - slope * middle(i).0;
+    // Rows by their words' middles, as the reader groups them, each left to right.
+    let mut order: Vec<usize> = (0..words.len()).collect();
+    order.sort_by(|&a, &b| down(a).total_cmp(&down(b)));
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut bottom = f32::MIN;
+    for i in order {
+        let b = words[i];
+        let half = ((b[3] - b[1] - slope.abs() * (b[2] - b[0])) / 2.0).max(0.5);
+        match rows.last_mut() {
+            Some(row) if down(i) <= bottom => {
+                row.push(i);
+                bottom = bottom.max(down(i) + half);
+            }
+            _ => {
+                rows.push(vec![i]);
+                bottom = down(i) + half;
+            }
+        }
+    }
+    for row in &mut rows {
+        row.sort_by(|&a, &b| across(a).0.total_cmp(&across(b).0));
+    }
+    let gaps: Vec<Vec<f32>> = (rows.iter())
+        .map(|row| {
+            row.windows(2)
+                .map(|p| across(p[1]).0 - across(p[0]).1)
+                .collect()
+        })
+        .collect();
+    let median = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v.get(v.len() / 2).copied()
+    };
+    let Some(space) = median(gaps.concat()) else {
+        return shifts;
+    };
+    // Gaps clearly wider than the spaces of their row, or of the page in a row of few, as
+    // (row, word before).
+    let mut wide: Vec<(usize, usize)> = Vec::new();
+    for (r, g) in gaps.iter().enumerate() {
+        let own = (g.len() >= 4).then(|| median(g.clone())).flatten();
+        let least = 1.5 * own.unwrap_or(space).max(space);
+        wide.extend((0..g.len()).filter(|&k| g[k] >= least).map(|k| (r, k)));
+    }
+    let mut breaks: Vec<Vec<usize>> = vec![Vec::new(); rows.len()];
+    for &(r, k) in &wide {
+        breaks[r].push(k);
+    }
+    // Those whose next words start at one edge, by row.
+    let edge = |&(r, k): &(usize, usize)| across(rows[r][k + 1]).0;
+    wide.sort_by(|a, b| edge(a).total_cmp(&edge(b)));
+    for group in wide.chunk_by(|a, b| edge(b) - edge(a) <= 0.3 * th) {
+        let mut at: Vec<(usize, usize)> = group.to_vec();
+        at.sort();
+        at.dedup_by_key(|a| a.0);
+        // Runs of them with no word between across the band they leave, as
+        // (rows they're in, band).
+        type Run = (Vec<(usize, usize)>, (f32, f32));
+        let mut runs: Vec<Run> = Vec::new();
+        let mut next = at.iter().peekable();
+        let mut run: Option<Run> = None;
+        let (first, last) = (at[0].0, at[at.len() - 1].0);
+        for (r, row) in rows.iter().enumerate().take(last + 1).skip(first) {
+            if let Some(&(_, k)) = next.next_if(|a| a.0 == r) {
+                let gap = (across(row[k]).1, across(row[k + 1]).0);
+                if let Some((found, (lo, hi))) = &mut run {
+                    let band = (lo.max(gap.0), hi.min(gap.1));
+                    if band.1 - band.0 >= 1.2 * space {
+                        found.push((r, k));
+                        (*lo, *hi) = band;
+                        continue;
+                    }
+                }
+                runs.extend(run.replace((vec![(r, k)], gap)));
+            } else if let Some(&(_, (lo, hi))) = run.as_ref() {
+                let crosses = |&i: &usize| across(i).0 < hi && across(i).1 > lo;
+                if row.iter().any(crosses) {
+                    runs.extend(run.take());
+                }
+            }
+        }
+        runs.extend(run);
+        for (found, (lo, hi)) in runs {
+            // The words on a side of the band in each of its rows, as far as the row's next
+            // wide gap: a column's run on to the next gutter or the row's end, a table's
+            // stop at the next cell.
+            let count = |left: bool| {
+                (found.iter())
+                    .map(|&(r, k)| {
+                        let b = &breaks[r];
+                        let at = b.partition_point(|&c| c < k);
+                        let (start, end) = match left {
+                            true => (at.checked_sub(1).map_or(0, |a| b[a] + 1), k + 1),
+                            false => (k + 1, b.get(at + 1).map_or(rows[r].len(), |&c| c + 1)),
+                        };
+                        let on = &rows[r][start..end];
+                        let span = across(on[on.len() - 1]).1 - across(on[0]).0;
+                        (on.len() as f32, span)
+                    })
+                    .unzip::<f32, f32, Vec<f32>, Vec<f32>>()
+            };
+            let (left, right) = (count(true), count(false));
+            let column = |(n, span): (Vec<f32>, Vec<f32>)| {
+                median(n).unwrap_or(0.0) >= 3.0 && median(span).unwrap_or(0.0) >= 12.0 * th
+            };
+            if found.len() < 4 || !column(left) || !column(right) {
+                continue;
+            }
+            // Rows above and below with words on one side only are those of a column too.
+            let one_sided = |r: &usize| {
+                rows[*r].iter().all(|&i| across(i).1 <= lo)
+                    || rows[*r].iter().all(|&i| across(i).0 >= hi)
+            };
+            let (first, last) = (found[0].0, found[found.len() - 1].0);
+            let above = (0..first)
+                .rev()
+                .take_while(&one_sided)
+                .last()
+                .unwrap_or(first);
+            let below = (last + 1..rows.len())
+                .take_while(&one_sided)
+                .last()
+                .unwrap_or(last);
+            for &i in rows[above..=below].iter().flatten() {
+                if across(i).0 >= hi {
+                    shifts[i] += 1;
+                }
+            }
+        }
+    }
+    shifts
 }
 
 /// A page's lines read upright ([`Ocr::read_upright`]), their word boxes in pixels of the

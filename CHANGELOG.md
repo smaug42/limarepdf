@@ -84,6 +84,8 @@
   out of order: two pages of the Greek Government Gazette went from 29.8% and 43.9% of their characters wrong to
   1.9% and 1.1%. A file recognised before keeps its text until it is read again
   ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
+- OCR reads two columns whose gutter is only two or three spaces wide a column at a time. Before, each row was read
+  as one line across both columns: a 1987 page of the Gazette went from 74.0% of its characters wrong to 9.1%.
 - Text written right to left, as Arabic and Hebrew are, is read in its order in search, copying and export text: a
   row mostly of it from the right, its numbers and Latin words still left to right, and columns of it from the
   right one. Before, it was read left to right, as it is drawn

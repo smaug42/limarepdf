@@ -7,8 +7,8 @@ use common::saved::{tools, Saved};
 use image::{DynamicImage, GrayImage, Luma};
 use limarepdf_core::print::{Orientation, PageSetup, Paper, PerSheet, Scale};
 use limarepdf_core::{
-    add_font_files, render, text_width, FontChoice, ImageImport, LanguageFiles, ObjectKind, Ocr,
-    OcrLanguage, OcrResult, PageObject, Pdf, TextEdit,
+    add_font_files, render, text_width, Family, FontChoice, ImageImport, LanguageFiles, ObjectKind,
+    Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Cursor;
@@ -712,6 +712,118 @@ fn columns_are_written_at_one_size() {
     let (heading, body) = sizes.split_first().unwrap();
     let one = body.iter().all(|s| (s - body[0]).abs() < 0.01);
     assert!(one && *heading > 1.3 * body[0], "{sizes:?}");
+}
+
+/// Columns two of their spaces apart, as a gazette's narrow gutter, are read a column at a time:
+/// too close for recognition to find, each row was read as one line across both (#339).
+#[test]
+fn columns_close_together_are_read_a_column_at_a_time() {
+    let p = read_columns(2.0);
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &columns()), "{text}");
+    let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
+    assert!(words_in_order(&copied, &columns()), "{copied}");
+    let middle = 50.0 + COLUMN + gutter(2.0) / 2.0;
+    for l in hidden_lines(&p) {
+        let one_side = l.bbox[2] < middle || l.bbox[0] > middle;
+        assert!(one_side, "across the gutter at {middle}: {l:?}");
+    }
+}
+
+/// Poppler reads the columns a column at a time, as LimarePDF does, far apart and close.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_columns_with_poppler() {
+    for spaces in [6.0, 2.0] {
+        let mut p = read_columns(spaces);
+        let poppler = tools::pdftotext(&p.to_bytes().unwrap());
+        assert!(words_in_order(&poppler, &columns()), "{spaces}: {poppler}");
+    }
+}
+
+/// Rows whose halves are a space of theirs apart, as a river running down a justified column,
+/// are read a row at a time: a gutter is wider than the spaces between words (a guard).
+#[test]
+fn a_river_down_a_column_is_not_a_gutter() {
+    let mut p = scanned(columns_image(1.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 9), "{r:?}");
+    let rows = LEFT.iter().zip(RIGHT).map(|(l, r)| format!("{l} {r}"));
+    let rows: Vec<String> = [HEADING.to_string()].into_iter().chain(rows).collect();
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &rows), "{text}");
+}
+
+/// Typewritten rows, a space in each at the same place as the letters of a fixed-width face
+/// line up, are read a row at a time (a guard).
+#[test]
+fn typewritten_rows_whose_spaces_line_up_are_read_whole() {
+    const TYPED: [&str; 6] = [
+        "The ferry leaves at seven from the quay and the first bus",
+        "Boats moored in the west basin pay the summer rate",
+        "Tickets for the bus are sold at the office by the gate",
+        "Lost keys are taken to the office and kept for a month",
+        "Nets left on a wall are moved to the store each evening",
+        "Fuel is sold at the pump beside the slipway until six",
+    ];
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let courier = FontChoice {
+        family: Family::Courier,
+        ..Default::default()
+    };
+    for (i, l) in TYPED.iter().enumerate() {
+        let at = (40.0, 50.0 + 20.0 * i as f32);
+        (page.add_text(0, at, l, courier, 12.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(six_lines(&r), "{r:?}");
+    let text = p.page_text(0);
+    let typed = TYPED.map(String::from);
+    assert!(words_in_order(&text, &typed), "{text}");
+}
+
+/// A form's table, a label and four cells to a row, each two spaces from the next, is read a
+/// line to a row, as recognition finds them: its cells line up down the rows like narrow
+/// gutters, and a label with the cells beside it was taken for a column, each row read as
+/// four lines (a guard).
+#[test]
+fn a_form_table_with_cells_close_together_is_read_a_row_at_a_time() {
+    const LABELS: [&str; 5] = [
+        "Mooring in the west basin",
+        "Berth at the north quay",
+        "Winter storage ashore",
+        "Use of the slipway crane",
+        "Visitors at the pontoon",
+    ];
+    const CELLS: [&str; 4] = ["Raise", "Lower", "For good", "For one season"];
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let width = |s: &str| text_width(s, 10.0);
+    let y = |i: usize| 50.0 + 22.0 * i as f32;
+    // The labels set against the cells.
+    let mut x = 40.0 + LABELS.map(width).into_iter().fold(0.0, f32::max);
+    for (i, l) in LABELS.iter().enumerate() {
+        (page.add_text(0, (x - width(l), y(i)), l, font, 10.0, [0.0; 3])).unwrap();
+    }
+    for cell in CELLS {
+        x += 2.0 * width(" ");
+        for i in 0..LABELS.len() {
+            (page.add_text(0, (x, y(i)), cell, font, 10.0, [0.0; 3])).unwrap();
+        }
+        x += width(cell);
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 5), "{r:?}");
+    let rows = LABELS.map(|l| format!("{l} {}", CELLS.join(" ")));
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &rows), "{text}");
+    let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
+    assert!(words_in_order(&copied, &rows), "{copied}");
 }
 
 /// Text another app wrote sloping with a tilted scan's lines, as Tesseract does, is read line

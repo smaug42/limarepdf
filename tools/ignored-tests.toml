@@ -516,6 +516,14 @@ group = "G6"
 needs = ["pdftotext"]
 
 [[test]]
+name = "ocr::cross_check_columns_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/ocr.rs"
+group = "G6"
+needs = ["pdftotext"]
+
+[[test]]
 name = "ocr::cross_check_chinese_text_layer_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"
