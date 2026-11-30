@@ -1,0 +1,981 @@
+//! Recognised text made editable (#229): each line whose print matches a font closely is
+//! written as ordinary text in that font, at its size and in its colour, where it was printed,
+//! and its print is taken out of the scan; a line that can't be is left recognised, with why.
+//! Opt-in, Poppler reads the text once and finds the print gone:
+//! `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
+
+use crate::common;
+
+use common::saved::{tools, Saved};
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, GrayImage, Luma};
+use limarepdf_core::{
+    add_font_files, render, text_width, typeface, Family, FontChoice, ObjectKind, Ocr, OcrResult,
+    PageObject, Pdf, TextEdit,
+};
+use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
+use std::io::Write;
+use std::sync::OnceLock;
+
+/// The lines of [`sheet_page`], printed in standard fonts, which hayro draws in Foxit's faces,
+/// not in Liberation's: each one's font as written, its size, its baseline from the page's top
+/// and its text, from x 24.
+const SHEET: [(&str, f32, f32, &str); 6] = [
+    ("Helvetica-Bold", 14.0, 36.0, "Harbour Office Notice"),
+    (
+        "Times-Roman",
+        12.0,
+        64.0,
+        "The harbour office opens at seven every morning,",
+    ),
+    (
+        "Times-Roman",
+        12.0,
+        80.0,
+        "and the first ferry leaves for the island at eight.",
+    ),
+    (
+        "Times-Roman",
+        12.0,
+        96.0,
+        "Tickets bought on board cost two euros more.",
+    ),
+    ("Courier", 10.0, 122.0, "Ref. HX-2207, valid until 30 June."),
+    (
+        "Helvetica",
+        11.0,
+        146.0,
+        "Lost property is kept for a month.",
+    ),
+];
+
+/// A 5 x 2.5 inch page of SHEET, a rule under its heading and a black square at its right: a
+/// logo, which isn't text.
+fn sheet_page() -> Pdf {
+    let mut content = String::from("0 g 24 135.6 312 0.8 re f 290 20 50 50 re f\n");
+    for (font, size, y, text) in SHEET {
+        let y = 180.0 - y;
+        content.push_str(&format!("BT /{font} {size} Tf 24 {y} Td ({text}) Tj ET\n"));
+    }
+    let fonts = ["Helvetica-Bold", "Times-Roman", "Courier", "Helvetica"];
+    page_in(360.0, 180.0, &fonts, content)
+}
+
+/// A `w` x `h` point page drawing `content`, which names each of `fonts` (standard fonts) by
+/// its own name.
+fn page_in(w: f32, h: f32, fonts: &[&str], content: String) -> Pdf {
+    let mut p = Pdf::new();
+    p.insert_blank(0, w, h).unwrap();
+    let mut res = Dictionary::new();
+    for &f in fonts {
+        res.set(f, standard(&mut p, f));
+    }
+    let cs = (p.doc).add_object(Stream::new(Dictionary::new(), content.into_bytes()));
+    let page = p.page_ids()[0];
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    d.set("Contents", cs);
+    d.set("Resources", dictionary! { "Font" => res });
+    p
+}
+
+fn standard(p: &mut Pdf, font: &str) -> ObjectId {
+    p.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => font, "Encoding" => "WinAnsiEncoding",
+    })
+}
+
+/// Page `page` of `p` (0-based) as hayro draws it at 300 dpi, in grey.
+fn gray(p: &mut Pdf, page: usize) -> GrayImage {
+    let hp = render::load(p.snapshot().unwrap(), None).unwrap();
+    let b = render::Renderer::new(&hp)
+        .render(page, 300.0 / 72.0)
+        .unwrap();
+    luma(&b)
+}
+
+fn luma(b: &render::Bitmap) -> GrayImage {
+    GrayImage::from_fn(b.width as u32, b.height as u32, |x, y| {
+        Luma([b.rgba[(y as usize * b.width + x as usize) * 4]])
+    })
+}
+
+/// How a scan's picture is stored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Flate,
+    Jpeg,
+    /// Black and white, darker than 128 black: CCITT group 4.
+    Ccitt,
+    /// Black and white, darker than 128 black: JBIG2, a generic region coded MMR.
+    Jbig2,
+}
+
+/// [`sheet_page`] scanned at 300 dpi as a picture of `kind`.
+fn sheet_scan(kind: Kind) -> Pdf {
+    let mut sheet = sheet_page();
+    scan_of(&gray(&mut sheet, 0), kind)
+}
+
+/// `img` scanned at 300 dpi: a page drawing it alone, as a picture of `kind`.
+fn scan_of(img: &GrayImage, kind: Kind) -> Pdf {
+    let (w, h) = img.dimensions();
+    let mut dict = dictionary! {
+        "Type" => "XObject", "Subtype" => "Image", "Width" => w as i64, "Height" => h as i64,
+        "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+    };
+    let black = |p: &Luma<u8>| p[0] < 128;
+    let data = match kind {
+        Kind::Flate => {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+            z.write_all(img.as_raw()).unwrap();
+            dict.set("Filter", "FlateDecode");
+            z.finish().unwrap()
+        }
+        Kind::Jpeg => {
+            let mut out = Vec::new();
+            JpegEncoder::new_with_quality(&mut out, 75)
+                .encode(img.as_raw(), w, h, ExtendedColorType::L8)
+                .unwrap();
+            dict.set("Filter", "DCTDecode");
+            out
+        }
+        Kind::Ccitt => {
+            dict.set("BitsPerComponent", 1);
+            dict.set("Filter", "CCITTFaxDecode");
+            let parms = dictionary! { "K" => -1, "Columns" => w as i64, "Rows" => h as i64 };
+            dict.set("DecodeParms", parms);
+            mmr(img, black)
+        }
+        Kind::Jbig2 => {
+            dict.set("BitsPerComponent", 1);
+            dict.set("Filter", "JBIG2Decode");
+            jbig2(w, h, &mmr(img, black))
+        }
+    };
+    picture_page(w, h, Stream::new(dict, data))
+}
+
+/// A page drawing `picture`, `w` x `h` pixels, alone at 300 dpi, named Im1 in its resources.
+fn picture_page(w: u32, h: u32, picture: Stream) -> Pdf {
+    let (pw, ph) = (w as f32 * 72.0 / 300.0, h as f32 * 72.0 / 300.0);
+    let mut p = Pdf::new();
+    p.insert_blank(0, pw, ph).unwrap();
+    let pic = p.doc.add_object(picture);
+    let content = format!("q {pw} 0 0 {ph} 0 0 cm /Im1 Do Q");
+    let cs = (p.doc).add_object(Stream::new(Dictionary::new(), content.into_bytes()));
+    let page = p.page_ids()[0];
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    d.set("Contents", cs);
+    d.set(
+        "Resources",
+        dictionary! { "XObject" => dictionary! { "Im1" => pic } },
+    );
+    p
+}
+
+/// `img` coded MMR (CCITT group 4), black where `black` says.
+fn mmr(img: &GrayImage, black: impl Fn(&Luma<u8>) -> bool) -> Vec<u8> {
+    let mut enc = fax::encoder::Encoder::new(fax::VecWriter::new());
+    for y in 0..img.height() {
+        let pels = (0..img.width()).map(|x| match black(img.get_pixel(x, y)) {
+            true => fax::Color::Black,
+            false => fax::Color::White,
+        });
+        enc.encode_line(pels, img.width()).unwrap();
+    }
+    enc.finish().unwrap().finish()
+}
+
+/// A JBIG2 page as PDF holds one, with no file header: its page information and one
+/// immediate generic region, `w` x `h`, of `mmr`.
+fn jbig2(w: u32, h: u32, mmr: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Page information: size, no resolution, flags, not striped.
+    let mut info = [w.to_be_bytes(), h.to_be_bytes(), [0; 4], [0; 4]].concat();
+    info.extend([0, 0, 0]);
+    segment(&mut out, 0, 48, &info);
+    // The region: size, at 0,0, drawn over the page with OR; coded MMR.
+    let mut region = [w.to_be_bytes(), h.to_be_bytes(), [0; 4], [0; 4]].concat();
+    region.extend([0, 1]);
+    region.extend(mmr);
+    segment(&mut out, 1, 38, &region);
+    out
+}
+
+/// A JBIG2 segment, number `n`, of type `kind`, on page 1, referring to none.
+fn segment(out: &mut Vec<u8>, n: u32, kind: u8, data: &[u8]) {
+    out.extend(n.to_be_bytes());
+    out.extend([kind, 0, 1]);
+    out.extend((data.len() as u32).to_be_bytes());
+    out.extend(data);
+}
+
+/// The objects of the pictures page `page` (0-based) names in its resources.
+fn pictures(p: &Pdf, page: usize) -> Vec<ObjectId> {
+    let id = p.page_ids()[page];
+    let dict = |o: &Object| p.doc.dereference(o).unwrap().1.as_dict().unwrap().clone();
+    let res = dict(p.doc.get_dictionary(id).unwrap().get(b"Resources").unwrap());
+    let xobjects = dict(res.get(b"XObject").unwrap());
+    (xobjects.iter())
+        .filter_map(|(_, o)| o.as_reference().ok())
+        .collect()
+}
+
+/// How page 1's one picture is stored: its filter.
+fn filter(p: &Pdf) -> String {
+    let pics = pictures(p, 0);
+    assert_eq!(pics.len(), 1, "{pics:?}");
+    let s = p.doc.get_object(pics[0]).unwrap().as_stream().unwrap();
+    let f = s.dict.get(b"Filter").unwrap();
+    let f = match f {
+        Object::Array(a) => &a[0],
+        f => f,
+    };
+    String::from_utf8_lossy(f.as_name().unwrap()).into_owned()
+}
+
+/// Page 1's picture at its own pixels, as it shows.
+fn picture(p: &Pdf) -> GrayImage {
+    let objs = p.page_objects(0).unwrap();
+    let pic = objs.iter().find(|o| o.kind == ObjectKind::Image);
+    luma(&p.picture_pixels(0, pic.expect("the scan").id).unwrap())
+}
+
+/// Page 1's lines of text, seen and not.
+fn lines(p: &Pdf) -> Vec<PageObject> {
+    let objs = p.page_objects(0).unwrap();
+    objs.into_iter()
+        .filter(|o| o.kind == ObjectKind::Text)
+        .collect()
+}
+
+/// The text seen in `lines` across baseline `y` (from the page's top), of print `size`.
+fn row(lines: &[PageObject], y: f32, size: f32) -> Vec<&PageObject> {
+    let mid = y - 0.3 * size;
+    (lines.iter())
+        .filter(|o| !o.hidden && o.bbox[1] < mid && o.bbox[3] > mid)
+        .collect()
+}
+
+/// A font's family, as one of the standard ones its face is metric-compatible with, and
+/// whether it is bold and italic, from its name: standard or Liberation's.
+fn style(name: &str) -> (&'static str, bool, bool) {
+    let family = match name {
+        n if n.contains("Times") || n.contains("Serif") => "Times",
+        n if n.contains("Courier") || n.contains("Mono") => "Courier",
+        n if n.contains("Helvetica") || n.contains("Sans") => "Helvetica",
+        _ => "another",
+    };
+    let italic = name.contains("Italic") || name.contains("Oblique");
+    (family, name.contains("Bold"), italic)
+}
+
+/// Share of the words in `lines` found in `text`, ignoring end punctuation.
+fn recall_of(lines: &[&str], text: &str) -> f32 {
+    let strip = |w: &str| w.trim_matches(|c: char| ".,;:".contains(c)).to_string();
+    let got: Vec<String> = text.split_whitespace().map(strip).collect();
+    let want: Vec<String> = (lines.iter().flat_map(|l| l.split_whitespace()))
+        .map(strip)
+        .collect();
+    let hits = want.iter().filter(|w| got.contains(w)).count();
+    hits as f32 / want.len() as f32
+}
+
+/// Whether `r` is page 1's alone, `lines` made editable and none left.
+fn all_converted(r: &[(usize, OcrResult)], lines: usize) -> bool {
+    matches!(r, [(0, OcrResult::Converted { lines: l, left })] if *l == lines && left.is_empty())
+}
+
+/// The boxes of line `o`'s characters but its spaces, in points.
+fn glyph_boxes(o: &PageObject) -> Vec<[f32; 4]> {
+    let (x, b) = (o.baseline.unwrap().0, o.bbox);
+    let chars = o
+        .text
+        .as_deref()
+        .unwrap_or("")
+        .chars()
+        .zip(o.stops.windows(2));
+    (chars.filter(|(c, _)| !c.is_whitespace()))
+        .map(|(_, s)| [x + s[0], b[1], x + s[1], b[3]])
+        .collect()
+}
+
+/// That page 1's picture, which was `before`, has no ink (darker than 128) left under its text
+/// seen, in the box of any character but a space (ink between words, which recognition left
+/// out, is kept), and is as it was elsewhere: away from the lines' boxes by 2 points, exactly
+/// when `exact` (a picture stored without loss), else within JPEG's error.
+fn print_gone(p: &Pdf, before: &GrayImage, exact: bool) {
+    let now = picture(p);
+    assert_eq!(now.dimensions(), before.dimensions());
+    let seen: Vec<PageObject> = lines(p).into_iter().filter(|o| !o.hidden).collect();
+    let glyphs: Vec<[f32; 4]> = seen.iter().flat_map(glyph_boxes).collect();
+    let k = 300.0 / 72.0;
+    let inside = |boxes: &[[f32; 4]], x: u32, y: u32, grow: f32| {
+        let (x, y) = (x as f32 / k, y as f32 / k);
+        (boxes.iter())
+            .any(|b| x >= b[0] - grow && x <= b[2] + grow && y >= b[1] - grow && y <= b[3] + grow)
+    };
+    let lines: Vec<[f32; 4]> = seen.iter().map(|o| o.bbox).collect();
+    let (mut ink, mut away, mut off, mut most) = (0, 0u64, 0u64, 0u8);
+    for (x, y, px) in now.enumerate_pixels() {
+        if px[0] < 128 && inside(&glyphs, x, y, 0.0) {
+            ink += 1;
+        }
+        if !inside(&lines, x, y, 2.0) {
+            let d = px[0].abs_diff(before.get_pixel(x, y)[0]);
+            away += 1;
+            off += d as u64;
+            most = most.max(d);
+        }
+    }
+    assert_eq!(ink, 0, "ink left in the lines' boxes");
+    match exact {
+        true => assert_eq!(most, 0, "the picture changed away from the lines"),
+        false => {
+            let mean = off as f64 / away as f64;
+            assert!(
+                mean <= 2.0,
+                "the picture changed away from the lines: {mean} a pixel"
+            );
+        }
+    }
+}
+
+/// Share of `a`'s ink (darker than 128) with ink of `b` within 2 pixels: 0.5 points at 300
+/// dpi.
+fn near(a: &GrayImage, b: &GrayImage) -> f32 {
+    let dark = |x: i64, y: i64| {
+        let inside = x >= 0 && y >= 0 && x < b.width() as i64 && y < b.height() as i64;
+        inside && b.get_pixel(x as u32, y as u32)[0] < 128
+    };
+    let (mut ink, mut met) = (0, 0);
+    for (x, y, _) in a.enumerate_pixels().filter(|(_, _, px)| px[0] < 128) {
+        ink += 1;
+        let (x, y) = (x as i64, y as i64);
+        if (-2..=2).any(|dy| (-2..=2).any(|dx| dark(x + dx, y + dy))) {
+            met += 1;
+        }
+    }
+    met as f32 / ink as f32
+}
+
+/// A scan's lines, read first, are written as ordinary text in the font they were printed in
+/// (family and weight), within 5% of its size, in black, each line one line of text where it
+/// was printed, so that the page looks as the scan did; a paragraph's lines at one size, as
+/// editing it as one needs. Their print is gone from the picture, the rest of it (a rule, a
+/// logo, the paper) exactly as it was; no recognised text is left; a line can be edited.
+#[test]
+fn a_scans_lines_are_written_in_their_font_where_they_were_printed() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = sheet_scan(Kind::Flate);
+    let scan = gray(&mut p, 0);
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    let all = lines(&p);
+    assert!(!all.iter().any(|o| o.hidden), "recognised text left");
+    let mut paragraph = Vec::new();
+    for (font, size, y, text) in SHEET {
+        let row = row(&all, y, size);
+        assert_eq!(row.len(), 1, "{text:?} isn't one line: {row:?}");
+        let o = row[0];
+        let read = o.text.as_deref().unwrap_or("");
+        assert!(recall_of(&[text], read) >= 0.8, "{text:?} read {read:?}");
+        let name = o.font_name.as_deref().unwrap_or("");
+        assert_eq!(style(name), style(font), "{text:?} in {name}");
+        let got = o.font_size.unwrap();
+        assert!(
+            (got - size).abs() <= 0.05 * size,
+            "{text:?} at {got}, not {size}"
+        );
+        let fill = o.fill.unwrap();
+        assert!(fill.iter().all(|&c| c < 0.15), "{text:?} in {fill:?}");
+        if font == "Times-Roman" {
+            paragraph.push(got);
+        }
+    }
+    assert!(paragraph.windows(2).all(|w| w[0] == w[1]), "{paragraph:?}");
+    print_gone(&p, &before, true);
+    let now = gray(&mut p, 0);
+    let (was_kept, is_was) = (near(&scan, &now), near(&now, &scan));
+    assert!(was_kept >= 0.85, "{was_kept} of the scan's print is drawn");
+    assert!(
+        is_was >= 0.85,
+        "{is_was} of what is drawn is the scan's print"
+    );
+
+    let line = row(&all, 64.0, 12.0)[0].clone();
+    let edit = TextEdit {
+        text: "The harbour office opens at six every morning,".into(),
+        font: None,
+        size: None,
+        color: None,
+        parts: Vec::new(),
+    };
+    p.edit_text(0, line.id, &edit).unwrap();
+    let edited = lines(&p)
+        .into_iter()
+        .find(|o| o.text.as_deref() == Some(&edit.text));
+    assert!(edited.is_some_and(|o| !o.hidden), "{:?}", lines(&p));
+}
+
+/// The strings the first page of `saved`, one page, shows in its content while it draws text
+/// invisibly (`3 Tr`), as lopdf reads the content.
+fn shown_invisibly(saved: &Saved) -> Vec<Vec<u8>> {
+    let doc = &saved.doc;
+    let pages = doc.catalog().unwrap().get(b"Pages").unwrap();
+    let pages = doc.get_dictionary(pages.as_reference().unwrap()).unwrap();
+    let kids = pages.get(b"Kids").unwrap().as_array().unwrap();
+    let content = doc.get_page_content(kids[0].as_reference().unwrap());
+    let ops = lopdf::content::Content::decode(&content)
+        .unwrap()
+        .operations;
+    let (mut mode, mut stack, mut out) = (0.0, Vec::new(), Vec::new());
+    for op in ops {
+        match op.operator.as_str() {
+            "q" => stack.push(mode),
+            "Q" => mode = stack.pop().unwrap_or(0.0),
+            "Tr" => mode = op.operands[0].as_float().unwrap(),
+            "Tj" | "TJ" | "'" | "\"" if mode == 3.0 => {
+                for o in &op.operands {
+                    match o {
+                        Object::String(s, _) => out.push(s.clone()),
+                        Object::Array(a) => out.extend(a.iter().filter_map(|o| match o {
+                            Object::String(s, _) => Some(s.clone()),
+                            _ => None,
+                        })),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Saved and read again, a page made editable shows none of its recognised text (drawn
+/// invisibly, which it did before) and holds one picture, the one the page shows, its print
+/// taken out: the picture as it was isn't left in the file, reachable or not.
+#[test]
+fn the_saved_file_keeps_neither_recognised_text_nor_the_print() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = sheet_scan(Kind::Flate);
+    let before = picture(&p);
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let old = pictures(&p, 0)[0];
+    let was = p.doc.get_object(old).unwrap().as_stream().unwrap();
+    let was = was.content.clone();
+    let holds = |s: &Saved| s.bytes.windows(was.len()).any(|w| w == was);
+    let saved = Saved::of(&mut p);
+    assert!(!shown_invisibly(&saved).is_empty(), "no recognised text");
+    assert!(holds(&saved), "the scan isn't saved as it was stored");
+
+    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    print_gone(&p, &before, true);
+    let saved = Saved::of(&mut p);
+    let left = shown_invisibly(&saved);
+    assert!(left.is_empty(), "recognised text left: {left:?}");
+    assert_eq!(saved.unreachable(), []);
+    assert!(!holds(&saved), "the scan as it was is still in the file");
+    let image = |s: &&Stream| {
+        let kind = s.dict.get(b"Subtype").and_then(Object::as_name);
+        matches!(kind, Ok(b"Image"))
+    };
+    let pics: Vec<&Stream> = (saved.doc.objects.values())
+        .filter_map(|o| o.as_stream().ok())
+        .filter(image)
+        .collect();
+    assert_eq!(pics.len(), 1, "pictures in the file");
+    let samples = pics[0].decompressed_content().unwrap();
+    assert!(
+        samples == picture(&p).into_raw(),
+        "the saved picture isn't the one shown"
+    );
+}
+
+/// Two columns of 11-point Helvetica, an em and a half apart, stay apart, a line each a row:
+/// recognition's pieces of a row are joined into one line only where no column starts
+/// between them, as the sheet's Courier line is.
+#[test]
+fn columns_close_together_stay_apart() {
+    const LEFT: [&str; 5] = [
+        "The ferry runs daily from",
+        "the harbour to the island",
+        "and back again at noon on",
+        "weekdays, and twice a day",
+        "in the summer months too.",
+    ];
+    const RIGHT: [&str; 5] = [
+        "Tickets are sold on board",
+        "or at the office by the",
+        "quay, which opens at seven",
+        "every morning of the week",
+        "but not on public holidays.",
+    ];
+    let size = 11.0;
+    let widest = LEFT.iter().map(|t| text_width(t, size)).fold(0.0, f32::max);
+    let right = 24.0 + widest + 1.5 * size;
+    let mut content = String::new();
+    for (i, (l, r)) in LEFT.iter().zip(RIGHT).enumerate() {
+        let y = 180.0 - (40.0 + 16.0 * i as f32);
+        content.push_str(&format!("BT /Helvetica {size} Tf 24 {y} Td ({l}) Tj ET\n"));
+        content.push_str(&format!(
+            "BT /Helvetica {size} Tf {right} {y} Td ({r}) Tj ET\n"
+        ));
+    }
+    let mut page = page_in(360.0, 180.0, &["Helvetica"], content);
+    let mut p = scan_of(&gray(&mut page, 0), Kind::Flate);
+    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(all_converted(&r, 10), "{r:?}");
+    let all = lines(&p);
+    for i in 0..5 {
+        let row = row(&all, 40.0 + 16.0 * i as f32, size);
+        assert_eq!(row.len(), 2, "{row:?}");
+    }
+}
+
+/// Rows of 12-point Courier recognised in pieces, split at a space where a piece of another row
+/// three lines down starts too, as a fixed-width face's letters line up: each row is one line
+/// all the same. Only a gap wider than words leave is a column's gutter.
+#[test]
+fn a_fixed_width_rows_pieces_are_joined_where_others_line_up() {
+    fixed_width_rows(0.0);
+}
+
+/// The same rows printed tilted a degree, up or down to the right: a piece's words lie higher
+/// or lower than the one before's, though not where they meet. Each row is one line.
+#[test]
+fn a_tilted_rows_pieces_are_joined() {
+    fixed_width_rows(1.0);
+    fixed_width_rows(-1.0);
+}
+
+/// Rows of 12-point Courier, printed tilted `tilt` degrees up to the right, and the long ones
+/// recognised in two pieces, as LimarePDF's OCR writes a tilted page's lines.
+fn fixed_width_rows(tilt: f32) {
+    const ROWS: [&str; 4] = [
+        "Please wipe your boots before coming inside.",
+        "Tickets are sold on board.",
+        "Lost keys are kept.",
+        "Several gulls argued over the drying nets.",
+    ];
+    let (s, c) = tilt.to_radians().sin_cos();
+    let y = |i: usize| 40.0 + 14.0 * i as f32;
+    let mut content = String::new();
+    for (i, text) in ROWS.iter().enumerate() {
+        content.push_str(&format!(
+            "BT /Courier 12 Tf {c} {s} {} {c} 16 {} Tm ({text}) Tj ET\n",
+            -s,
+            144.0 - y(i)
+        ));
+    }
+    let mut p = scan_of(
+        &gray(&mut page_in(360.0, 144.0, &["Courier"], content), 0),
+        Kind::Flate,
+    );
+    // The long rows recognised in two pieces, the second from the 38th letter, each row level
+    // where it crosses the text's middle.
+    let middle = 7.2 * ROWS[0].len() as f32 / 2.0;
+    let mut layer = String::new();
+    for (i, text) in ROWS.iter().enumerate() {
+        let pieces = match text.len() > 37 {
+            true => vec![(0, &text[..36]), (37, &text[37..])],
+            false => vec![(0, *text)],
+        };
+        for (at, piece) in pieces {
+            let x = 16.0 + 7.2 * at as f32 * c;
+            layer.push_str(&format!(
+                "BT 3 Tr /R 12 Tf {x} {} Td ({piece}) Tj ET\n",
+                144.0 - y(i) + middle * s / c
+            ));
+        }
+    }
+    let font = standard(&mut p, "Courier");
+    recognised(&mut p, &layer, &[("R", font)]);
+    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(all_converted(&r, 4), "{tilt}°: {r:?}");
+    let all = lines(&p);
+    for (i, text) in ROWS.iter().enumerate() {
+        let row = row(&all, y(i), 12.0);
+        assert!(
+            matches!(&row[..], [o] if o.text.as_deref() == Some(*text)),
+            "{tilt}°, {text:?}: {row:?}"
+        );
+    }
+}
+
+/// The test font `name`, added to the computer's own as tests/text_pipeline.rs adds them.
+fn installed(name: &str) -> Family {
+    static NUMBERS: OnceLock<Vec<u16>> = OnceLock::new();
+    let numbers = NUMBERS.get_or_init(|| {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/fonts/");
+        let files = [
+            format!("{dir}SourceSerif4-Regular.otf"),
+            format!("{dir}Cantarell-VF.otf"),
+        ];
+        let paths: Vec<&std::path::Path> = files.iter().map(std::path::Path::new).collect();
+        add_font_files(&paths)
+    });
+    let n = (numbers.iter().copied())
+        .find(|&n| typeface(n).unwrap().name == name)
+        .unwrap_or_else(|| panic!("{name} among the test fonts"));
+    Family::Installed(n)
+}
+
+/// Lines printed in fonts that aren't Liberation's look-alikes (Source Serif 4, Cantarell,
+/// regular and bold), 12 points: each written in the nearest family, in its print's own
+/// weight, never a bolder or lighter one (a bold face, filling out another font's strokes, can
+/// match its print best); most of them written.
+#[test]
+fn print_in_another_font_keeps_its_weight() {
+    const OTHER: [(&str, bool, f32, &str); 4] = [
+        (
+            "Source Serif 4",
+            false,
+            40.0,
+            "The harbour office opens at seven every morning,",
+        ),
+        (
+            "Source Serif 4",
+            false,
+            58.0,
+            "and the first ferry leaves for the island at eight.",
+        ),
+        (
+            "Cantarell",
+            false,
+            90.0,
+            "Tickets bought on board cost two euros more.",
+        ),
+        (
+            "Cantarell",
+            true,
+            120.0,
+            "Lost property is kept for a month.",
+        ),
+    ];
+    let mut page = Pdf::new();
+    page.insert_blank(0, 360.0, 180.0).unwrap();
+    for (name, bold, y, text) in OTHER {
+        let font = FontChoice {
+            family: installed(name),
+            bold,
+            italic: false,
+        };
+        page.add_text(0, (24.0, y), text, font, 12.0, [0.0; 3])
+            .unwrap();
+    }
+    let mut p = scan_of(&gray(&mut page, 0), Kind::Flate);
+    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap()).unwrap();
+    let all = lines(&p);
+    let mut written = 0;
+    for (name, bold, y, text) in OTHER {
+        let family = if name == "Cantarell" {
+            "Helvetica"
+        } else {
+            "Times"
+        };
+        for o in row(&all, y, 12.0) {
+            let font = o.font_name.as_deref().unwrap_or("");
+            assert_eq!(
+                style(font),
+                (family, bold, false),
+                "{text:?} in {name} written in {font}"
+            );
+            written += 1;
+        }
+    }
+    assert!(written >= 3, "{written} of 4 written: {r:?}");
+}
+
+/// A scan of `kind` read and made editable: all its lines, its print gone, the rest of its
+/// picture as it was, the picture written as `written`.
+fn converts(kind: Kind, written: &str) {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = sheet_scan(kind);
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    assert!(all_converted(&r, 6), "{kind:?}: {r:?}");
+    print_gone(&p, &before, kind != Kind::Jpeg);
+    assert_eq!(filter(&p), written, "{kind:?}");
+}
+
+#[test]
+fn a_jpeg_scan_is_written_back_as_jpeg() {
+    converts(Kind::Jpeg, "DCTDecode");
+}
+
+#[test]
+fn a_ccitt_scan_is_written_back_as_ccitt() {
+    converts(Kind::Ccitt, "CCITTFaxDecode");
+}
+
+/// JBIG2, which LimarePDF reads but doesn't write, is written as CCITT group 4, without loss.
+#[test]
+fn a_jbig2_scan_is_written_back_as_ccitt() {
+    converts(Kind::Jbig2, "CCITTFaxDecode");
+}
+
+/// JPEG 2000, which LimarePDF reads but doesn't write, is written as JPEG: tests/data/images'
+/// serif-lines.jp2, two lines of 12-point Liberation Serif.
+#[test]
+fn a_jpeg_2000_scan_is_written_back_as_jpeg() {
+    let ocr = Ocr::bundled().unwrap();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/images/serif-lines.jp2"
+    );
+    let dict = dictionary! {
+        "Type" => "XObject", "Subtype" => "Image", "Width" => 1200, "Height" => 300,
+        "Filter" => "JPXDecode",
+    };
+    let mut p = picture_page(1200, 300, Stream::new(dict, std::fs::read(path).unwrap()));
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    assert!(all_converted(&r, 2), "{r:?}");
+    print_gone(&p, &before, false);
+    assert_eq!(filter(&p), "DCTDecode");
+    for o in lines(&p) {
+        let name = o.font_name.unwrap_or_default();
+        assert_eq!(
+            style(&name),
+            ("Times", false, false),
+            "{:?} in {name}",
+            o.text
+        );
+    }
+}
+
+/// A picture page 2 draws too, through the same resources and content, is kept for page 2:
+/// page 1 draws a picture of its own, without the print, and page 2 shows as it did.
+#[test]
+fn a_picture_another_page_draws_too_is_kept_there() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = sheet_scan(Kind::Flate);
+    let first = p.page_ids()[0];
+    let d = p.doc.get_dictionary(first).unwrap().clone();
+    let res = p.doc.add_object(d.get(b"Resources").unwrap().clone());
+    p.doc
+        .get_dictionary_mut(first)
+        .unwrap()
+        .set("Resources", res);
+    p.insert_blank(1, 360.0, 180.0).unwrap();
+    let second = p.page_ids()[1];
+    let s = p.doc.get_dictionary_mut(second).unwrap();
+    s.set("Resources", res);
+    s.set("Contents", d.get(b"Contents").unwrap().clone());
+    let pic = pictures(&p, 1)[0];
+    let data = p
+        .doc
+        .get_object(pic)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .content
+        .clone();
+    let shown = gray(&mut p, 1);
+
+    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    assert_eq!(pictures(&p, 1), [pic]);
+    assert_ne!(pictures(&p, 0), [pic]);
+    let kept = p.doc.get_object(pic).unwrap().as_stream().unwrap();
+    assert!(kept.content == data, "the picture changed");
+    assert_eq!(gray(&mut p, 1).as_raw(), shown.as_raw(), "page 2 changed");
+    let again = Pdf::from_bytes(&p.to_bytes().unwrap(), None).unwrap();
+    assert_eq!(again.page_text(1), "", "page 2 has text");
+}
+
+/// The lines of [`two_lines`]: on baselines 40 and 100 from the page's top, from x 16.
+const TWO: [&str; 2] = [
+    "The parcel left Ottawa on Friday.",
+    "It weighs 12 kilograms.",
+];
+
+/// A 4 x 2 inch page of TWO in 12-point Helvetica, at 300 dpi; with `photo`, the second line
+/// printed over a photo (squares of greys at random, 30 to 225, from 8 to 280 points across
+/// and 70 to 130 down).
+fn two_lines(photo: bool) -> GrayImage {
+    let content = format!(
+        "BT /Helvetica 12 Tf 16 104 Td ({}) Tj ET BT /Helvetica 12 Tf 16 44 Td ({}) Tj ET",
+        TWO[0], TWO[1]
+    );
+    let mut img = gray(&mut page_in(288.0, 144.0, &["Helvetica"], content), 0);
+    if photo {
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            if PHOTO_X.contains(&x) && PHOTO_Y.contains(&y) {
+                let h = (x / 8).wrapping_mul(73856093) ^ (y / 8).wrapping_mul(19349663);
+                let grey = 30 + h.wrapping_mul(2654435761) % 196;
+                px[0] = (px[0] as u32 * grey / 255) as u8;
+            }
+        }
+    }
+    img
+}
+
+/// Where [`two_lines`]' photo is, in pixels.
+const PHOTO_X: std::ops::Range<u32> = 33..1167;
+const PHOTO_Y: std::ops::Range<u32> = 292..542;
+
+/// `content`, which names `fonts` by their names, drawn over page 1: recognised text, as
+/// another app's OCR writes it.
+fn recognised(p: &mut Pdf, content: &str, fonts: &[(&str, ObjectId)]) {
+    let page = p.page_ids()[0];
+    let more = Stream::new(Dictionary::new(), content.as_bytes().to_vec());
+    let more = p.doc.add_object(more);
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    let mut contents = match d.get(b"Contents").unwrap().clone() {
+        Object::Array(a) => a,
+        one => vec![one],
+    };
+    contents.push(more.into());
+    d.set("Contents", contents);
+    let res = d.get_mut(b"Resources").unwrap().as_dict_mut().unwrap();
+    let mut named = Dictionary::new();
+    for &(name, font) in fonts {
+        named.set(name, font);
+    }
+    res.set("Font", named);
+}
+
+/// Line `i` of TWO, recognised as `text` in `font` (12 points) where it is printed.
+fn recognised_line(i: usize, font: &str, text: &str) -> String {
+    let y = [104, 44][i];
+    format!("BT 3 Tr /{font} 12 Tf 16 {y} Td ({text}) Tj ET\n")
+}
+
+/// The text of page 1's recognised lines.
+fn still_recognised(p: &Pdf) -> Vec<String> {
+    (lines(p).into_iter())
+        .filter(|o| o.hidden)
+        .filter_map(|o| o.text)
+        .collect()
+}
+
+/// Whether `img`'s pixels are `was`'s in `[x0, x1) x [y0, y1)`.
+fn kept(
+    img: &GrayImage,
+    was: &GrayImage,
+    xs: std::ops::Range<u32>,
+    ys: std::ops::Range<u32>,
+) -> bool {
+    (ys.clone()).all(|y| {
+        xs.clone()
+            .all(|x| img.get_pixel(x, y) == was.get_pixel(x, y))
+    })
+}
+
+/// Words printed over a photo have no plain paper around them to fill their print with: their
+/// line is left, recognised, with why, its pixels kept; the line on plain paper is converted.
+#[test]
+fn a_line_over_a_photo_is_left_recognised() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scan_of(&two_lines(true), Kind::Flate);
+    let font = standard(&mut p, "Helvetica");
+    let layer = [
+        recognised_line(0, "R", TWO[0]),
+        recognised_line(1, "R", TWO[1]),
+    ]
+    .concat();
+    recognised(&mut p, &layer, &[("R", font)]);
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    let [(0, OcrResult::Converted { lines: 1, left })] = &r[..] else {
+        panic!("{r:?}");
+    };
+    assert!(
+        matches!(&left[..], [(text, why)] if text == TWO[1] && why.contains("plain paper")),
+        "{left:?}"
+    );
+    assert_eq!(still_recognised(&p), [TWO[1]]);
+    let seen = lines(&p).into_iter().filter(|o| !o.hidden);
+    let seen: Vec<String> = seen.filter_map(|o| o.text).collect();
+    assert_eq!(seen, [TWO[0]]);
+    assert!(
+        kept(&picture(&p), &before, PHOTO_X, PHOTO_Y),
+        "the photo changed"
+    );
+}
+
+/// A font that reads as Arabic: Helvetica, its codes a to f read as م ر ح ب ا ك.
+fn reads_arabic(p: &mut Pdf) -> ObjectId {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+                /CMapName /Adobe-Identity-UCS def /CMapType 2 def\n\
+                1 begincodespacerange <00> <FF> endcodespacerange\n\
+                7 beginbfchar <20> <0020> <61> <0645> <62> <0631> <63> <062D> <64> <0628>\n\
+                <65> <0627> <66> <0643> endbfchar\n\
+                endcmap CMapName currentdict /CMap defineresource pop end end";
+    let cmap = (p.doc).add_object(Stream::new(Dictionary::new(), cmap.as_bytes().to_vec()));
+    p.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding", "ToUnicode" => cmap,
+    })
+}
+
+/// A recognised line of Arabic, a script written right to left, which LimarePDF can't write
+/// seen, is left, recognised, with why, the print under it kept; the line of Latin letters
+/// is converted.
+#[test]
+fn a_right_to_left_line_is_left_recognised() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scan_of(&two_lines(false), Kind::Flate);
+    let (latin, arabic) = (standard(&mut p, "Helvetica"), reads_arabic(&mut p));
+    // "مرحبا بكم", in the codes that read as it, over the second line's print.
+    let layer = [
+        recognised_line(0, "L", TWO[0]),
+        recognised_line(1, "R", "abcde dfa"),
+    ]
+    .concat();
+    recognised(&mut p, &layer, &[("L", latin), ("R", arabic)]);
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    let [(0, OcrResult::Converted { lines: 1, left })] = &r[..] else {
+        panic!("{r:?}");
+    };
+    assert!(
+        matches!(&left[..], [(text, why)] if text.contains('م') && why.contains("right-to-left")),
+        "{left:?}"
+    );
+    let kept_text = still_recognised(&p);
+    assert!(
+        matches!(&kept_text[..], [t] if t.contains('م')),
+        "{kept_text:?}"
+    );
+    // The second line's print, 70 to 105 points down.
+    assert!(
+        kept(&picture(&p), &before, 0..1200, 292..438),
+        "its print changed"
+    );
+}
+
+/// Poppler reads the converted text once, no recognised copy under it, and finds no print
+/// in the lines' boxes in the picture.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_converted_text_with_poppler() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = sheet_scan(Kind::Flate);
+    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    let bytes = p.to_bytes().unwrap();
+    let text = tools::pdftotext(&bytes);
+    for word in ["Harbour", "ferry", "seven", "property"] {
+        assert_eq!(text.matches(word).count(), 1, "{word}: {text}");
+    }
+    let pics = tools::pdfimages(&bytes, 1);
+    assert_eq!(pics.len(), 1, "pictures");
+    let img = image::load_from_memory(&pics[0]).unwrap().to_luma8();
+    let k = 300.0 / 72.0;
+    for o in lines(&p) {
+        for b in glyph_boxes(&o) {
+            let b = b.map(|v| (v * k) as u32);
+            let ink = (b[1]..b[3]).flat_map(|y| (b[0]..b[2]).map(move |x| (x, y)));
+            let ink = ink.filter(|&(x, y)| img.get_pixel(x, y)[0] < 128).count();
+            assert_eq!(ink, 0, "{:?}", o.text);
+        }
+    }
+}

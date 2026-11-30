@@ -230,6 +230,22 @@ enum Cmd {
         #[command(subcommand)]
         cmd: OcrLanguageCmd,
     },
+    /// Make recognised text ordinary text that can be edited: a line whose print matches one of
+    /// LimarePDF's fonts closely is written in it, at its size and colour, where it was
+    /// printed, and its print is taken out of the scan. Pages not read yet are read first; the
+    /// lines left recognised are listed, with why
+    OcrToText {
+        #[command(flatten)]
+        io: Io,
+        #[arg(long, default_value = "all")]
+        pages: String,
+        /// The language pages not read yet are read in, as for `ocr`
+        #[arg(long, default_value = "latin", value_parser = lang_arg(), ignore_case = true)]
+        lang: OcrLanguage,
+        /// Use the language files in this folder instead of LimarePDF's own
+        #[arg(long, value_name = "DIR")]
+        language_folder: Option<PathBuf>,
+    },
     /// Remove recognised text (an invisible OCR layer) from pages; they look the same
     RemoveOcr {
         #[command(flatten)]
@@ -1712,6 +1728,12 @@ fn print_ocr(done: &[(usize, OcrResult)], areas: &[String]) -> Result<()> {
                 out!("page {page}: {turned}{tilt}{lines} lines, {words} words")
             }
             OcrResult::Removed { lines } => out!("page {page}: {lines} lines removed"),
+            OcrResult::Converted { lines, left } => {
+                out!("page {page}: {lines} lines made editable");
+                for (text, why) in left {
+                    out!("page {page}: left recognised: {text:?}: {why}");
+                }
+            }
             OcrResult::Skipped(why) => out!("page {page}: skipped: {why}"),
         }
     }
@@ -2891,6 +2913,15 @@ fn trust_path(explicit: &Option<PathBuf>) -> Result<PathBuf> {
     )
 }
 
+/// OCR for `lang`: from its language file in `folder` (or LimarePDF's own), or the model built
+/// in, which needs no settings folder.
+fn ocr_in(lang: OcrLanguage, folder: &Option<PathBuf>) -> Result<Ocr> {
+    match lang.file() {
+        Some(_) => Ocr::for_language(lang, &language_files(folder)?),
+        None => Ocr::for_language(lang, &LanguageFiles::new(PathBuf::new())),
+    }
+}
+
 fn language_files(explicit: &Option<PathBuf>) -> Result<LanguageFiles> {
     (explicit.clone().or_else(LanguageFiles::default_dir))
         .map(LanguageFiles::new)
@@ -3559,11 +3590,7 @@ fn run(cmd: Cmd) -> Result<()> {
             lang,
             language_folder,
         } => run_edit(&io, |p| {
-            let ocr = match lang.file() {
-                Some(_) => Ocr::for_language(lang, &language_files(&language_folder)?)?,
-                // The model built in, which needs no settings folder.
-                None => Ocr::for_language(lang, &LanguageFiles::new(PathBuf::new()))?,
-            };
+            let ocr = ocr_in(lang, &language_folder)?;
             if !areas.is_empty() {
                 let boxes = areas
                     .iter()
@@ -3577,6 +3604,16 @@ fn run(cmd: Cmd) -> Result<()> {
                 false => p.ocr_pages(&idx, &ocr)?,
             };
             print_ocr(&done, &[])
+        })?,
+        Cmd::OcrToText {
+            io,
+            pages,
+            lang,
+            language_folder,
+        } => run_edit(&io, |p| {
+            let ocr = ocr_in(lang, &language_folder)?;
+            let idx = parse_page_range(&pages, p.page_count())?;
+            print_ocr(&p.ocr_to_text(&idx, &ocr)?, &[])
         })?,
         Cmd::RemoveOcr { io, pages } => run_edit(&io, |p| {
             let idx = parse_page_range(&pages, p.page_count())?;

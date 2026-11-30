@@ -35,6 +35,7 @@ mod many_fields;
 mod merge;
 mod mesh_fills;
 mod ocr;
+mod ocr_editable;
 mod outline;
 mod own_encoding;
 mod own_font;

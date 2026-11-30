@@ -1070,7 +1070,25 @@ impl Pen {
     /// [`Pen::ops`] as content stream text, not raised: every code in `<…>`, so the text is
     /// ASCII.
     pub(crate) fn content(&self, line: usize, size: f32, names: &[String]) -> String {
+        self.content_then(line, size, names, 0.0)
+    }
+
+    /// [`Pen::content`], the pen moved on `then` thousandths of an em after the line's last
+    /// glyph, inside its last `TJ`: a move a reader takes as part of the line.
+    pub(crate) fn content_then(
+        &self,
+        line: usize,
+        size: f32,
+        names: &[String],
+        then: f32,
+    ) -> String {
         let mut ops = self.ops(line, size, 0.0, names);
+        let last = ops.iter_mut().rev().find(|o| o.operator == "TJ");
+        if let Some(items) = last.and_then(|o| o.operands.first_mut()?.as_array_mut().ok()) {
+            if then != 0.0 {
+                items.push(number(-then));
+            }
+        }
         for o in &mut ops {
             for items in o.operands.iter_mut().filter_map(|a| a.as_array_mut().ok()) {
                 for item in items {

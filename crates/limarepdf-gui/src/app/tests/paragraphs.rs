@@ -51,7 +51,7 @@ pub(super) fn prose_tab_with(
 }
 
 /// `text` typed, in a frame of the window.
-fn type_in(app: &mut App, ctx: &egui::Context, text: &str) {
+pub(super) fn type_in(app: &mut App, ctx: &egui::Context, text: &str) {
     window(app, ctx, 1400.0, vec![egui::Event::Text(text.into())]);
 }
 
@@ -115,7 +115,7 @@ pub(super) fn content(pdf: &Pdf) -> Vec<u8> {
     pdf.doc.get_page_content(pdf.page_ids()[0])
 }
 
-fn key(key: Key) -> egui::Event {
+pub(super) fn key(key: Key) -> egui::Event {
     key_with(key, egui::Modifiers::NONE)
 }
 

@@ -94,6 +94,9 @@ pub enum Apply {
     Ocr,
     /// Remove the recognised text from the OCR form's pages.
     RemoveOcr,
+    /// Make the recognised text of the OCR form's pages ordinary text, reading them first
+    /// where it isn't there (#229).
+    OcrToText,
     /// OCR reads this language from now on, in every document (#228).
     OcrLanguage(OcrLanguage),
     /// Add a language file for OCR, chosen in the system's chooser.
@@ -129,6 +132,7 @@ impl Apply {
             } => "Watermark",
             Apply::Ocr
             | Apply::RemoveOcr
+            | Apply::OcrToText
             | Apply::OcrLanguage(_)
             | Apply::AddOcrLanguage
             | Apply::RemoveOcrLanguage => "Recognise text (OCR)",
@@ -874,10 +878,19 @@ fn tool_ui(ui: &mut Ui, s: Section, f: &mut Forms, p: &Parts) -> Option<Apply> {
             let mut apply = ocr_language_ui(ui, p);
             range_row(ui, &mut f.ocr);
             ui.checkbox(&mut f.ocr_again, "Read recognised pages again");
-            let run = egui::Button::new("Recognise");
-            if ui.add_enabled(!p.busy && p.ocr_ready, run).clicked() {
-                apply = Some(Apply::Ocr);
-            }
+            ui.horizontal(|ui| {
+                let run = egui::Button::new("Recognise");
+                if ui.add_enabled(!p.busy && p.ocr_ready, run).clicked() {
+                    apply = Some(Apply::Ocr);
+                }
+                let editable = egui::Button::new("Make text editable");
+                let hint = "Write recognised lines as text that is seen and can be edited, \
+                            in the font their print matches, and take the print out of the scan";
+                let editable = ui.add_enabled(!p.busy && p.ocr_ready, editable);
+                if editable.on_hover_text(hint).clicked() {
+                    apply = Some(Apply::OcrToText);
+                }
+            });
             let remove = egui::Button::new("Remove recognised text");
             if ui.add_enabled(!p.busy, remove).clicked() {
                 apply = Some(Apply::RemoveOcr);
