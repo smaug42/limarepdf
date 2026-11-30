@@ -7,8 +7,8 @@ use common::saved::{tools, Saved};
 use image::{DynamicImage, GrayImage, Luma};
 use limarepdf_core::print::{Orientation, PageSetup, Paper, PerSheet, Scale};
 use limarepdf_core::{
-    add_font_files, render, FontChoice, ImageImport, LanguageFiles, ObjectKind, Ocr, OcrLanguage,
-    OcrResult, PageObject, Pdf, TextEdit,
+    add_font_files, render, text_width, FontChoice, ImageImport, LanguageFiles, ObjectKind, Ocr,
+    OcrLanguage, OcrResult, PageObject, Pdf, TextEdit,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Cursor;
@@ -620,6 +620,98 @@ fn tilted_short_lines_and_tables_keep_their_order() {
         let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
         assert!(words_in_order(&copied, &rows()), "{deg}°: {copied}");
     }
+}
+
+/// A heading over two columns, as a gazette prints them.
+const HEADING: &str = "Harbour Board Reports for July";
+/// The columns' lines. Four have no letters reaching below the line.
+const LEFT: [&str; 8] = [
+    "The harbour board met on the first Monday of the",
+    "month to hear the reports from the ferry office and",
+    "the warden who looks after the moorings in the west",
+    "basin. All the berths there were taken in the last",
+    "season and the waiting list now runs to sixty names",
+    "so the board will ask the town to fund a new pontoon",
+    "at the north end where the water is still and deep.",
+    "The harbour master wrote to the council last week",
+];
+const RIGHT: [&str; 8] = [
+    "Repairs to the old slipway are due to start in April",
+    "and should be done before the summer visitors come",
+    "The cost is shared between the board and the fishing",
+    "cooperative which has also offered to lend its crane",
+    "for the heavy work on the old stone ramp at the end",
+    "of the quay. Members are asked to move their boats",
+    "from the inner basin while the work is carried out",
+    "and to check the notices on the board at the gate.",
+];
+/// The columns' width, in points.
+const COLUMN: f32 = 240.0;
+
+/// The space between the words of `line` set justified COLUMN points wide in 10-point Helvetica.
+fn spacing(line: &str) -> f32 {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let inked: f32 = words.iter().map(|w| text_width(w, 10.0)).sum();
+    (COLUMN - inked) / (words.len() - 1) as f32
+}
+
+/// The gap between the columns `spaces` of their lines' middle space wide, in points.
+fn gutter(spaces: f32) -> f32 {
+    let mut gaps: Vec<f32> = LEFT.iter().chain(&RIGHT).map(|l| spacing(l)).collect();
+    gaps.sort_by(f32::total_cmp);
+    spaces * gaps[gaps.len() / 2]
+}
+
+/// HEADING in 16-point Helvetica over LEFT and RIGHT in 10-point on 13, each column justified
+/// COLUMN points wide and [`gutter`] `spaces` apart, on an 8.5 x 3 inch page, as a greyscale
+/// image at 300 dpi.
+fn columns_image(spaces: f32) -> GrayImage {
+    let mut p = Pdf::new();
+    p.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    (p.add_text(0, (50.0, 44.0), HEADING, font, 16.0, [0.0; 3])).unwrap();
+    let right = 50.0 + COLUMN + gutter(spaces);
+    for (i, (l, r)) in LEFT.iter().zip(RIGHT).enumerate() {
+        let y = 76.0 + 13.0 * i as f32;
+        for (line, mut x) in [(*l, 50.0), (r, right)] {
+            for w in line.split_whitespace() {
+                (p.add_text(0, (x, y), w, font, 10.0, [0.0; 3])).unwrap();
+                x += text_width(w, 10.0) + spacing(line);
+            }
+        }
+    }
+    gray(&mut p, 300.0 / 72.0)
+}
+
+/// HEADING, then LEFT, then RIGHT: the columns' lines in reading order.
+fn columns() -> Vec<String> {
+    let all = [HEADING].iter().chain(&LEFT).chain(&RIGHT);
+    all.map(|l| l.to_string()).collect()
+}
+
+/// The two columns read, a heading and a line for each column's rows.
+fn read_columns(spaces: f32) -> Pdf {
+    let mut p = scanned(columns_image(spaces));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 17), "{spaces} spaces: {r:?}");
+    p
+}
+
+/// The lines of two columns are written at one size, and the heading over them at its own:
+/// each line's size was taken from its own height, smaller without letters below the line,
+/// and Poppler read lines of sizes apart out of order (#338).
+#[test]
+fn columns_are_written_at_one_size() {
+    let p = read_columns(6.0);
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &columns()), "{text}");
+    let sizes: Vec<f32> = hidden_lines(&p)
+        .iter()
+        .map(|l| l.font_size.unwrap())
+        .collect();
+    let (heading, body) = sizes.split_first().unwrap();
+    let one = body.iter().all(|s| (s - body[0]).abs() < 0.01);
+    assert!(one && *heading > 1.3 * body[0], "{sizes:?}");
 }
 
 /// Text another app wrote sloping with a tilted scan's lines, as Tesseract does, is read line

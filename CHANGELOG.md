@@ -78,6 +78,12 @@
   from 4.0% of its characters wrong to 1.0%.
 - OCR no longer takes grain a pixel or two big, as on photocopies, for the dot of a letter below it. Joined to that
   word, it could stretch the word up to the line above, and the two lines were read as one.
+- Apps that read text with Poppler, such as Evince, Okular and `pdftotext`, read the recognised text of a page in
+  two columns a column at a time: lines printed at one size are written at one size, and a heading or fine print at
+  its own. Before, each line was written at a size from its own height, and those apps took lines of the columns
+  out of order: two pages of the Greek Government Gazette went from 29.8% and 43.9% of their characters wrong to
+  1.9% and 1.1%. A file recognised before keeps its text until it is read again
+  ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 - Text written right to left, as Arabic and Hebrew are, is read in its order in search, copying and export text: a
   row mostly of it from the right, its numbers and Latin words still left to right, and columns of it from the
   right one. Before, it was read left to right, as it is drawn

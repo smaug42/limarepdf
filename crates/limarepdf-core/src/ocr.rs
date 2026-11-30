@@ -1560,9 +1560,10 @@ impl Pdf {
     /// height it crosses the middle of the page's text, each word over where it shows across
     /// it: Poppler (Evince, Okular, `pdftotext`) reads text written sloping in pieces, and
     /// each line across its own middle, a short line after a long one among the long one's
-    /// words and a table's rows a word to a line. `font` is the page's name for the pen's
-    /// first font, and `word(text, size)` is how wide a word is at `size` and what shows it
-    /// (the pen's next line).
+    /// words and a table's rows a word to a line. Lines of one size of print are written at
+    /// one size ([`shared_sizes`]): Poppler reads lines of sizes apart out of order. `font` is
+    /// the page's name for the pen's first font, and `word(text, size)` is how wide a word is
+    /// at `size` and what shows it (the pen's next line).
     fn text_layer(
         &self,
         page: ObjectId,
@@ -1580,7 +1581,27 @@ impl Pdf {
                 (l.min(w.bbox[0]), r.max(w.bbox[2]))
             });
         let middle = (left + right) / 2.0;
-        for line in lines {
+        // Each line's size from its box, which runs from ascender to descender: about
+        // 1.15 em in Helvetica. Each is weighted by how long the line is.
+        let own: Vec<(f32, f32)> = (lines.iter())
+            .map(|l| {
+                let edge = |i: usize| l.words.iter().map(move |w| w.bbox[i]);
+                let (top, bottom) = (
+                    edge(1).fold(f32::MAX, f32::min),
+                    edge(3).fold(f32::MIN, f32::max),
+                );
+                let (left, right) = (
+                    edge(0).fold(f32::MAX, f32::min),
+                    edge(2).fold(f32::MIN, f32::max),
+                );
+                (
+                    ((bottom - top) / scale / 1.15).max(1.0),
+                    (right - left).max(1.0),
+                )
+            })
+            .collect();
+        let sizes = shared_sizes(&own);
+        for ((line, &(own, _)), &size) in lines.iter().zip(&own).zip(&sizes) {
             if line.words.is_empty() {
                 continue;
             }
@@ -1594,9 +1615,13 @@ impl Pdf {
                 .iter()
                 .map(|w| w.bbox[3])
                 .fold(f32::MIN, f32::max);
-            // The line box runs from ascender to descender: about 1.15 em in Helvetica.
-            let size = ((bottom - top) / scale / 1.15).max(1.0);
-            let baseline = bottom - 0.21 * size * scale;
+            // A line clearly shorter than its size, with tall letters and none below the line,
+            // sits where its size puts it from its top: from its bottom, it sat as high as a
+            // descender is long, and a table's rows close together read as one block.
+            let baseline = match own < 0.9 * size && tall_and_level(&line.text()) {
+                true => top + (1.15 - 0.21) * size * scale,
+                false => bottom - 0.21 * own * scale,
+            };
             let (_, y) = mx::apply(to_page, middle, baseline);
             let y = vh - y / scale;
             let _ = writeln!(s, "BT 3 Tr /{font} {size:.2} Tf");
@@ -1606,7 +1631,7 @@ impl Pdf {
                 // no gap shows in the ink (a rule under a form's line), and words without a
                 // gap between them read back as one. Boxes overlapping further are of lines
                 // grouped wrongly, which giving up most of a word doesn't mend.
-                let before = (line.words.get(i + 1)).map(|n| n.bbox[0] - 0.25 * size * scale);
+                let before = (line.words.get(i + 1)).map(|n| n.bbox[0] - 0.25 * own * scale);
                 let end = match before {
                     Some(e) if e >= (w.bbox[0] + w.bbox[2]) / 2.0 => w.bbox[2].min(e),
                     _ => w.bbox[2],
@@ -1623,6 +1648,51 @@ impl Pdf {
         s.push_str("Q\n");
         s.into_bytes()
     }
+}
+
+/// The size each line is written at, from its own size and weight, (size, weight): lines
+/// within a quarter or so of the middle size of those left, each counted by its weight, are
+/// taken for one size of print and written at the middle of theirs, and so on until none are
+/// left. A line's own size is about a fifth smaller without letters below the line, and
+/// varies a tenth or so with the scan. Headings and fine print are further apart and keep
+/// sizes of their own, but those closer join the text's (#338).
+fn shared_sizes(own: &[(f32, f32)]) -> Vec<f32> {
+    let mut sizes = vec![0.0; own.len()];
+    let mut left: Vec<usize> = (0..own.len()).collect();
+    while !left.is_empty() {
+        let seed = middle_size(own, &left);
+        // The seed is one of the lines', so each turn takes at least that line.
+        let (near, far): (Vec<usize>, Vec<usize>) =
+            (left.iter()).partition(|&&i| (0.75 * seed..=1.33 * seed).contains(&own[i].0));
+        let size = middle_size(own, &near);
+        for i in near {
+            sizes[i] = size;
+        }
+        left = far;
+    }
+    sizes
+}
+
+/// Whether `text` has tall letters, capitals, digits or Latin ones with ascenders, and no
+/// Latin letters reaching below the line: other scripts' small letters aren't told apart.
+fn tall_and_level(text: &str) -> bool {
+    let tall = |c: char| c.is_uppercase() || c.is_ascii_digit() || "bdfhklt".contains(c);
+    text.chars().any(tall) && !text.chars().any(|c| "gjpqy()[]{}|".contains(c))
+}
+
+/// The middle size of lines `of` those of `own` (size, weight), each counted by its weight.
+fn middle_size(own: &[(f32, f32)], of: &[usize]) -> f32 {
+    let mut lines: Vec<(f32, f32)> = of.iter().map(|&i| own[i]).collect();
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = lines.iter().map(|l| l.1).sum::<f32>() / 2.0;
+    let mut sum = 0.0;
+    for &(size, weight) in &lines {
+        sum += weight;
+        if sum >= half {
+            return size;
+        }
+    }
+    lines.last().map_or(1.0, |l| l.0)
 }
 
 /// Bounding box of a group of black pixels, right and bottom exclusive.
