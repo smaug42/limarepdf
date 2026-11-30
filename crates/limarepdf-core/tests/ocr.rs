@@ -883,6 +883,71 @@ fn cross_check_one_letter_words_with_poppler() {
     assert!(words_in_order(&poppler, &sizes()), "{poppler}");
 }
 
+/// A table's rows, a cell to a column.
+const PLOTS: [[&str; 5]; 5] = [
+    ["Plot", "Holder", "Size", "Fee", "Paid"],
+    ["A-12", "J. Okafor", "3 x 6 m", "$45.00", "Feb 11"],
+    ["B-07", "M. Lindqvist", "3 x 3 m", "$25.00", "Mar 2"],
+    ["C-03", "R. Thibodeau", "4 x 6 m", "$55.00", "no"],
+    ["D-15", "S. Patel & K. Wong", "3 x 6 m", "$45.00", "Jan 28"],
+];
+
+/// LEFT's first four lines in 11-point Helvetica, PLOTS in 9-point, then LEFT's last four,
+/// read.
+fn read_plots() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 300.0).unwrap();
+    let font = FontChoice::default();
+    let mut y = 44.0;
+    for l in &LEFT[..4] {
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    for row in PLOTS {
+        y += 18.0;
+        for (cell, x) in row.iter().zip([50.0, 110.0, 230.0, 300.0, 370.0]) {
+            (page.add_text(0, (x, y), cell, font, 9.0, [0.0; 3])).unwrap();
+        }
+    }
+    y += 14.0;
+    for l in &LEFT[4..] {
+        y += 14.0;
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// LEFT's lines, PLOTS' rows between them.
+fn plots() -> Vec<String> {
+    let (above, below) = (LEFT[..4].iter(), LEFT[4..].iter());
+    let rows = PLOTS.map(|r| r.join(" "));
+    let lines = above.map(|l| l.to_string()).chain(rows);
+    lines.chain(below.map(|l| l.to_string())).collect()
+}
+
+/// A table in print a little smaller than the text around it is read a row at a time: its
+/// cells, written at the text's size, stood taller than their print, and its rows read as one
+/// block, cut a column at a time (#338).
+#[test]
+fn a_table_in_smaller_print_is_read_a_row_at_a_time() {
+    let p = read_plots();
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &plots()), "{text}");
+    let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
+    assert!(words_in_order(&copied, &plots()), "{copied}");
+}
+
+/// Poppler reads the table a row at a time.
+#[test]
+#[ignore]
+fn cross_check_a_table_in_smaller_print_with_poppler() {
+    let mut p = read_plots();
+    let poppler = tools::pdftotext(&p.to_bytes().unwrap());
+    assert!(words_in_order(&poppler, &plots()), "{poppler}");
+}
+
 /// Text another app wrote sloping with a tilted scan's lines, as Tesseract does, is read line
 /// by line: tilted, the end of each line drops past the start of the next (#320).
 #[test]

@@ -1726,9 +1726,10 @@ impl Pdf {
     /// it: Poppler (Evince, Okular, `pdftotext`) reads text written sloping in pieces, and
     /// each line across its own middle, a short line after a long one among the long one's
     /// words and a table's rows a word to a line. Lines of one size of print are written at
-    /// one size ([`shared_sizes`]): Poppler reads lines of sizes apart out of order. `font` is
-    /// the page's name for the pen's first font, and `word(text, size)` is how wide a word is
-    /// at `size` and what shows it (the pen's next line).
+    /// one size ([`shared_sizes`]), as Poppler reads lines of sizes apart out of order, and a
+    /// table's cells each at its own. `font` is the page's name for the pen's first font, and
+    /// `word(text, size)` is how wide a word is at `size` and what shows it (the pen's next
+    /// line).
     fn text_layer(
         &self,
         page: ObjectId,
@@ -1746,40 +1747,52 @@ impl Pdf {
                 (l.min(w.bbox[0]), r.max(w.bbox[2]))
             });
         let middle = (left + right) / 2.0;
-        // Each line's size from its box, which runs from ascender to descender: about
-        // 1.15 em in Helvetica. Each is weighted by how long the line is.
-        let own: Vec<(f32, f32)> = (lines.iter())
+        // Each line's box, (left, top, right, bottom).
+        let boxes: Vec<[f32; 4]> = (lines.iter())
             .map(|l| {
                 let edge = |i: usize| l.words.iter().map(move |w| w.bbox[i]);
-                let (top, bottom) = (
-                    edge(1).fold(f32::MAX, f32::min),
-                    edge(3).fold(f32::MIN, f32::max),
-                );
-                let (left, right) = (
+                [
                     edge(0).fold(f32::MAX, f32::min),
+                    edge(1).fold(f32::MAX, f32::min),
                     edge(2).fold(f32::MIN, f32::max),
-                );
-                (
-                    ((bottom - top) / scale / 1.15).max(1.0),
-                    (right - left).max(1.0),
-                )
+                    edge(3).fold(f32::MIN, f32::max),
+                ]
             })
             .collect();
-        let sizes = shared_sizes(&own);
-        for ((line, &(own, _)), &size) in lines.iter().zip(&own).zip(&sizes) {
+        // Each line's size from its box, which runs from ascender to descender: about
+        // 1.15 em in Helvetica. Each is weighted by how long the line is.
+        let own: Vec<(f32, f32)> = (boxes.iter())
+            .map(|b| {
+                let (height, width) = (b[3] - b[1], b[2] - b[0]);
+                ((height / scale / 1.15).max(1.0), width.max(1.0))
+            })
+            .collect();
+        // A table's cells, lines much shorter than the text's with one such beside them, keep
+        // their own sizes: written at the text's, cells in print a little smaller stood taller
+        // than it, and rows close together read as one block, cut a column at a time.
+        // Poppler reads them apart either way. The text's width is the middle of the lines',
+        // each counted by its width.
+        let widths: Vec<(f32, f32)> = own.iter().map(|&(_, w)| (w, w)).collect();
+        let text_width = middle_size(&widths, &(0..own.len()).collect::<Vec<_>>());
+        let short = |i: usize| own[i].1 < 0.5 * text_width;
+        let beside = |i: usize, j: usize| {
+            let (a, b) = (boxes[i], boxes[j]);
+            let level = a[3].min(b[3]) - a[1].max(b[1]) > 0.5 * (a[3] - a[1]).min(b[3] - b[1]);
+            level && (a[2] < b[0] || b[2] < a[0])
+        };
+        let text: Vec<usize> = (0..lines.len())
+            .filter(|&i| !short(i) || !(0..lines.len()).any(|j| short(j) && beside(i, j)))
+            .collect();
+        let mut sizes: Vec<f32> = own.iter().map(|&(size, _)| size).collect();
+        let shared = shared_sizes(&text.iter().map(|&i| own[i]).collect::<Vec<_>>());
+        for (&i, size) in text.iter().zip(shared) {
+            sizes[i] = size;
+        }
+        for (((line, &(own, _)), &size), b) in lines.iter().zip(&own).zip(&sizes).zip(&boxes) {
             if line.words.is_empty() {
                 continue;
             }
-            let top = line
-                .words
-                .iter()
-                .map(|w| w.bbox[1])
-                .fold(f32::MAX, f32::min);
-            let bottom = line
-                .words
-                .iter()
-                .map(|w| w.bbox[3])
-                .fold(f32::MIN, f32::max);
+            let (top, bottom) = (b[1], b[3]);
             // A line clearly shorter than its size, with tall letters and none below the line,
             // sits where its size puts it from its top: from its bottom, it sat as high as a
             // descender is long, and a table's rows close together read as one block.

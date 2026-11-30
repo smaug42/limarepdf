@@ -79,10 +79,10 @@
 - OCR no longer takes grain a pixel or two big, as on photocopies, for the dot of a letter below it. Joined to that
   word, it could stretch the word up to the line above, and the two lines were read as one.
 - Apps that read text with Poppler, such as Evince, Okular and `pdftotext`, read the recognised text of a page in
-  two columns a column at a time: lines printed at one size are written at one size, and a heading or fine print at
-  its own. Before, each line was written at a size from its own height, and those apps took lines of the columns
-  out of order: two pages of the Greek Government Gazette went from 29.8% and 43.9% of their characters wrong to
-  1.9% and 1.1%. A file recognised before keeps its text until it is read again
+  two columns a column at a time: lines printed at one size are written at one size, and a heading, fine print or a
+  table's cells at their own. Before, each line was written at a size from its own height, and those apps took
+  lines of the columns out of order: two pages of the Greek Government Gazette went from 29.8% and 43.9% of their
+  characters wrong to 1.9% and 1.1%. A file recognised before keeps its text until it is read again
   ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 - OCR reads two columns whose gutter is only two or three spaces wide a column at a time. Before, each row was read
   as one line across both columns: a 1987 page of the Gazette went from 74.0% of its characters wrong to 9.1%.
