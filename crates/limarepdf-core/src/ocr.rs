@@ -35,9 +35,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 /// Resolution pages are rendered at for recognition.
-const OCR_DPI: f32 = 300.0;
+pub(crate) const OCR_DPI: f32 = 300.0;
 /// Longest side of a rendered page, in pixels, for very large pages.
-const MAX_SIDE: f32 = 7000.0;
+pub(crate) const MAX_SIDE: f32 = 7000.0;
 /// Height of the line pictures the recognition model reads, in pixels.
 const LINE_HEIGHT: u32 = 48;
 /// Pixels across a line picture per step of the model's output.
@@ -71,6 +71,14 @@ pub enum OcrResult {
     },
     /// Recognised text was removed: this many lines ([`Pdf::remove_recognised_text`]).
     Removed { lines: usize },
+    /// Recognised lines were made ordinary text ([`Pdf::ocr_to_text`]): `lines` of them,
+    /// written in the font, size and colour of their print, where it was, and the print
+    /// taken out of the scan under them. `left`: each line left recognised, its print kept,
+    /// as its text and why.
+    Converted {
+        lines: usize,
+        left: Vec<(String, String)>,
+    },
     /// The page was left as it was, for the reason given.
     Skipped(String),
 }
@@ -1170,7 +1178,7 @@ fn turned_area(turns: u8) -> String {
 }
 
 /// The picture `b` in grey.
-fn luma(b: render::Bitmap) -> Result<GrayImage> {
+pub(crate) fn luma(b: render::Bitmap) -> Result<GrayImage> {
     let luma: Vec<u8> = (b.rgba.as_chunks::<4>().0.iter())
         .map(|px| ((px[0] as u32 * 299 + px[1] as u32 * 587 + px[2] as u32 * 114) / 1000) as u8)
         .collect();
@@ -1415,7 +1423,7 @@ impl Pdf {
 
     /// The transform from the space of the page with object `page` to displayed-page points
     /// (y down).
-    fn to_shown(&self, page: ObjectId) -> std::result::Result<mx::M, String> {
+    pub(crate) fn to_shown(&self, page: ObjectId) -> std::result::Result<mx::M, String> {
         let (vd, _, _) = self.vis_down(page);
         mx::inv(vd).ok_or_else(|| "cannot read the page: degenerate page transform".into())
     }

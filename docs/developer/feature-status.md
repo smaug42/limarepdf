@@ -30,7 +30,7 @@ with Acrobat are still to be tested.
 - **Stamp pages:** headers, footers, page numbers, Bates numbers, and text or picture watermarks.
 - **Scans:** turn images into PDFs, shrink and straighten scanned pages, and add a searchable text layer with
   built-in OCR (languages written in Latin letters, accents included, Chinese and Japanese; Korean, Cyrillic, Greek
-  and Arabic with a language file the user downloads and adds).
+  and Arabic with a language file the user downloads and adds), then make its lines editable text.
 - **Redact:** mark text, areas or search results, then remove what is under them for good (text, the covered parts
   of pictures and scans, drawings), checked afterwards; and remove hidden information such as metadata, scripts,
   attachments and hidden layers.
@@ -237,7 +237,9 @@ this list once it works. The feature table below has the details.
   corrected (#342).
   A tilted page isn't straightened when it is read, and its recognised text is written level, so a word near the side
   of the page is highlighted a little off its print; the report names pages tilted 2° or more, and says how to
-  straighten them (#320).
+  straighten them (#320). Making recognised text editable writes only lines whose print matches Helvetica, Times
+  or Courier closely enough, level, in a picture that has no mask; others stay recognised, and so do more lines of
+  a photocopy, a fax or a page tilted 2° or more.
 - No autosave or custom shortcuts, and English only (unsaved work is kept in recovery copies).
 - Support for every system is provisional ([requirements](../install.md#requirements)): tested by hand mostly on
   Linux, Windows only partly, macOS not at all; printing on paper only on Linux. Dropping files onto the window

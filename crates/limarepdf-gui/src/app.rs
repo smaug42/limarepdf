@@ -333,8 +333,8 @@ fn ocr_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
                 };
                 lay.push(format!("Page {}: {how}.", p + 1));
             }
-            // Removing's, not recognising's.
-            OcrResult::Removed { .. } => {}
+            // Removing's and converting's, not recognising's.
+            OcrResult::Removed { .. } | OcrResult::Converted { .. } => {}
             OcrResult::Skipped(why) => skipped.push(format!("Page {}: {why}", p + 1)),
         }
     }
@@ -390,13 +390,62 @@ fn removal_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
                 pages += 1;
                 lines += l;
             }
-            OcrResult::Added { .. } => {}
+            OcrResult::Added { .. } | OcrResult::Converted { .. } => {}
             OcrResult::Skipped(why) => skipped.push(format!("Page {}: {why}", p + 1)),
         }
     }
     let mut text = format!("Recognised text removed from {pages} page(s): {lines} lines.");
     push_skipped(&mut text, &skipped);
     (pages > 0, text)
+}
+
+/// Summary of making recognised text editable (#229) for the user: the lines written, and
+/// each left recognised with why.
+fn editable_summary(report: &[(usize, OcrResult)]) -> String {
+    let (mut pages, mut lines) = (0, 0);
+    let (mut left, mut skipped) = (Vec::new(), Vec::new());
+    for (p, r) in report {
+        match r {
+            OcrResult::Converted {
+                lines: l,
+                left: kept,
+            } => {
+                pages += usize::from(*l > 0);
+                lines += l;
+                let kept = kept
+                    .iter()
+                    .map(|(t, why)| format!("Page {}: “{t}”: {why}.", p + 1));
+                left.extend(kept);
+            }
+            // Recognising's and removing's.
+            OcrResult::Added { .. } | OcrResult::Removed { .. } => {}
+            OcrResult::Skipped(why) => skipped.push(format!("Page {}: {why}", p + 1)),
+        }
+    }
+    let mut text = format!("Text made editable on {pages} page(s): {lines} lines.");
+    if lines > 0 {
+        text.push_str(&format!(
+            "\n\nEach line is edited as any page's: double-click a word, or {} for its paragraph. \
+             Look the pages over: {} takes them all back to the scan.",
+            menu::way(Act::EditParagraph),
+            menu::way(Act::Undo)
+        ));
+    }
+    if !left.is_empty() {
+        text.push_str(&format!(
+            "\n\n{} line(s) left recognised, invisible over the scan:",
+            left.len()
+        ));
+        for s in left.iter().take(12) {
+            text.push('\n');
+            text.push_str(s);
+        }
+        if left.len() > 12 {
+            text.push_str("\n…");
+        }
+    }
+    push_skipped(&mut text, &skipped);
+    text
 }
 
 fn push_skipped(text: &mut String, skipped: &[String]) {
@@ -857,6 +906,8 @@ impl Excerpt {
 
 /// Title of the OCR background job, also used to recognise its result.
 const OCR_JOB: &str = "Recognise text";
+/// Title of Make text editable's job (#229): a scan's text is there after it too.
+const OCR_TEXT_JOB: &str = "Make text editable";
 /// Title of an area's OCR job (#226), its own: the rest of a scan is still to recognise, so
 /// the scan banner stays.
 const OCR_AREA_JOB: &str = "Recognise text in an area";
@@ -2257,7 +2308,7 @@ impl App {
                             Ok(())
                         });
                         // Text was recognised: the scan banner has done its job.
-                        if title == OCR_JOB {
+                        if title == OCR_JOB || title == OCR_TEXT_JOB {
                             t.banners.retain(|b| b.kind != BannerKind::Scanned);
                         }
                     }
@@ -5210,6 +5261,26 @@ impl App {
                             false => p.ocr_pages(&idx, &ocr)?,
                         };
                         Ok(ocr_summary(&done))
+                    }),
+                    Err(e) => self.tabs[active].error = Some(e.to_string()),
+                }
+            }
+            Apply::OcrToText => {
+                let s = &self.settings;
+                let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
+                match parse_page_range(&self.tabs[active].forms.ocr, n) {
+                    Ok(idx) => self.spawn_job(ctx, OCR_TEXT_JOB, Vec::new(), move |p| {
+                        let ocr = ocr()?;
+                        // A page read first has changed even when none of its lines is written.
+                        let drawn = |p: &Pdf| {
+                            let ids = p.page_ids();
+                            idx.iter()
+                                .map(|&i| p.doc.get_page_content(ids[i]))
+                                .collect::<Vec<_>>()
+                        };
+                        let was = drawn(p);
+                        let text = editable_summary(&p.ocr_to_text(&idx, &ocr)?);
+                        Ok((drawn(p) != was, text))
                     }),
                     Err(e) => self.tabs[active].error = Some(e.to_string()),
                 }
@@ -9199,6 +9270,7 @@ mod tests {
     mod new_document;
     mod ocr_area;
     mod ocr_correct;
+    mod ocr_editable;
     mod ocr_languages;
     mod organise;
     mod overflow;

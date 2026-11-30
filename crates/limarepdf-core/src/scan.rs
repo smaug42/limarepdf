@@ -220,7 +220,7 @@ impl Pdf {
 
     /// Make page `page_index`, the object `page`, draw the image `to` under `name`, through
     /// resources of its own, so that no other page that shared them changes.
-    fn point_image(
+    pub(crate) fn point_image(
         &mut self,
         page_index: usize,
         page: ObjectId,

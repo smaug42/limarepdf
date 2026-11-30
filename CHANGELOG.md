@@ -42,6 +42,12 @@
   Arabic is read right to left, its numbers and Latin words left to right; a line of it read wrongly can be cleared,
   not yet corrected (#342). Chinese, Japanese, Korean and Arabic are written to the text layer in a font installed
   on the computer that has their characters ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
+- A scan's recognised text can be made editable: **Make text editable** in the Recognise text (OCR) tool, or
+  `limarepdf-cli ocr-to-text`, writes each recognised line whose print matches Helvetica, Times or Courier closely
+  as ordinary text in that font, in its weight and slant, at its size and colour, and takes its print out of the
+  scan. The rest of the page stays as scanned; lines left stay recognised, and the report says why. On clean scans
+  of a test page in those fonts, all 48 lines were made editable; in other common fonts, 41 to 44 of 48
+  ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
 
 ### Fixed
 

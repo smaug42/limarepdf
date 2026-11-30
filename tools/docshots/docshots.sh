@@ -5,13 +5,13 @@
 #   tools/docshots/docshots.sh OUT try FILE STEP...   one run, to find click points: OUT/try.png
 #
 # Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb
-# (xvfb-run), xdotool, ImageMagick 7 and the DejaVu Serif font. The made-up report and form (mkreport.py),
-# and the field notes scanned and recognised for the Recognised text picture, go into OUT/fix. Each
-# run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
-# removed after): the light theme, LimarePDF's teal, "Pat Example" as the name for comments, and Sam
-# Lee's typed signatures and initials saved. Only the Digital signatures picture has digital IDs
-# (made-up ones, in OUT/signed-cfg). The window is 1000 x 660 points at scale 2 (2000 x 1320 pixels);
-# the guide shows each picture at half its width, so it displays at scale 1's size.
+# (xvfb-run), xdotool, ImageMagick 7 and the DejaVu Serif, Liberation Serif and Liberation Sans fonts. The
+# made-up report and form (mkreport.py), and the field notes scanned for the Recognised text and Editable
+# text pictures, go into OUT/fix. Each run starts its own display, and the app with settings and recovery
+# folders of its own (OUT/cfg-*, removed after): the light theme, LimarePDF's teal, "Pat Example" as the
+# name for comments, and Sam Lee's typed signatures and initials saved. Only the Digital signatures
+# picture has digital IDs (made-up ones, in OUT/signed-cfg). The window is 1000 x 660 points at scale 2
+# (2000 x 1320 pixels); the guide shows each picture at half its width, so it displays at scale 1's size.
 #
 # Look at each picture before copying it into docs/images: when a control moves, so does its click point
 # (find the new one with `try` and s: steps). The dates the app writes are the computer's.
@@ -104,6 +104,29 @@ scanned() {
   "$C" ocr "$OUT/fix/field-notes-scan.pdf" -o "$OUT/fix/field-notes.pdf" >/dev/null
 }
 
+# printed: the field notes printed in Liberation Serif, their heading in Liberation Sans Bold, drawn as a
+# 300 dpi scan (its specks seeded), made a PDF and made editable, as OUT/fix/field-notes-editable.pdf.
+printed() {
+  local lines=(
+    "Visited on 12 November 2026 with four visitors from the"
+    "Riverside Field Studies Centre. The river was high and"
+    "brown after two days of rain, and the gauge read 1.42 m."
+    "Samples were taken at the bank and from the footbridge."
+  )
+  local args=(-font Liberation-Sans-Bold -pointsize 16 -annotate +300+480 "Northern Water Survey"
+    -font Liberation-Serif -pointsize 12 -annotate +300+600 "Field notes, Station 7 (below the weir)")
+  local l y=760
+  for l in "${lines[@]}"; do
+    args+=(-annotate +300+$y "$l")
+    y=$((y + 70))
+  done
+  magick -seed 2 -size 2550x3300 -units PixelsPerInch -density 300 xc:gray96 -fill gray15 "${args[@]}" \
+    -blur 0x0.8 -attenuate 0.3 +noise Gaussian -alpha off -colorspace Gray -depth 8 "$OUT/fix/field-notes-printed.png"
+  "$C" images "$OUT/fix/field-notes-printed.png" -o "$OUT/fix/field-notes-printed.pdf" >/dev/null
+  "$C" ocr-to-text "$OUT/fix/field-notes-printed.pdf" -o "$OUT/fix/field-notes-editable.pdf" --pages all \
+    >/dev/null
+}
+
 # shot PICTURE FILE STEP...: runs the app on FILE, takes the steps, and saves the window as PICTURE. The
 # app's settings are a copy of SETTINGS (default OUT/cfg).
 shot() {
@@ -189,6 +212,13 @@ take() {
         "t:Done: it now says Results." p:0.5 c:270,1120 p:0.5 k:End p:0.5 k:Up p:0.4 k:Up p:0.4 k:Up p:0.4 \
         k:Up p:0.6 c:270,520 p:0.5 u:1000,800,2 p:0.5 h:1000,40 p:0.5
       crop comments 2000x966+0+282 ;;
+    # The field notes printed and made editable, zoomed in twice and scrolled a notch; a double-click on the
+    # third line's "gauge", which opens the line in Times with the word selected.
+    editable-text)
+      printed
+      shot "$OUT/raw/editable-text.png" "$OUT/fix/field-notes-editable.pdf" p:2 c:1803,1290 p:0.8 c:1803,1290 \
+        p:2 w:960,700,1 p:1.5 2:1090,708 p:1 h:1000,40 p:0.6
+      crop editable-text 1514x690+486+150 ;;
     # Forms and sign > Fill and sign, the tool pinned, the first saved signature put down, then Date and
     # Tick from the Fill and sign menu (the notice above the page pushes the page down after the first
     # item), then the compact ribbon so the pane shows down to Marks.
@@ -238,7 +268,7 @@ take() {
   esac
 }
 
-ALL="comments fill-and-sign forms inspector organise recognised-text redaction signatures-panel"
+ALL="comments editable-text fill-and-sign forms inspector organise recognised-text redaction signatures-panel"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"

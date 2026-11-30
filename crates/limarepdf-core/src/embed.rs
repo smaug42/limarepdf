@@ -603,7 +603,7 @@ pub(crate) fn cant_write(missing: &str) -> String {
 /// The characters `missing` as a message names them (PB-72): those that show in quotes,
 /// with the marks they join (an emoji's joiner), and each that doesn't ([`hidden`]) by its
 /// number, "the character U+F8E8"; joined with "or".
-fn named(missing: &str) -> String {
+pub(crate) fn named(missing: &str) -> String {
     let (mut shown, mut numbers) = (String::new(), Vec::new());
     for g in missing.graphemes(true) {
         if g.chars().all(hidden) {

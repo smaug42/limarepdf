@@ -75,6 +75,32 @@ impl Samples {
         }
     }
 
+    /// Sample `c` of pixel (`x`, `y`).
+    pub(crate) fn sample(&self, x: usize, y: usize, c: usize) -> u16 {
+        let bit = (x * self.n + c) * self.bpc;
+        let at = y * self.stride() + bit / 8;
+        match self.bpc {
+            8 => self.data[at] as u16,
+            16 => u16::from_be_bytes([self.data[at], self.data[at + 1]]),
+            b => ((self.data[at] >> (8 - b - bit % 8)) & ((1 << b) - 1) as u8) as u16,
+        }
+    }
+
+    /// Sample `c` of pixel (`x`, `y`) made `v`.
+    pub(crate) fn set_sample(&mut self, x: usize, y: usize, c: usize, v: u16) {
+        let bit = (x * self.n + c) * self.bpc;
+        let at = y * self.stride() + bit / 8;
+        match self.bpc {
+            8 => self.data[at] = v as u8,
+            16 => self.data[at..at + 2].copy_from_slice(&v.to_be_bytes()),
+            b => {
+                let shift = 8 - b - bit % 8;
+                let mask = (((1u16 << b) - 1) << shift) as u8;
+                self.data[at] = (self.data[at] & !mask) | (((v << shift) as u8) & mask);
+            }
+        }
+    }
+
     /// Whether the pixels in `r` are all zero (for JPEG pictures: dark enough).
     fn is_clear(&self, r: [usize; 4]) -> bool {
         let (s, e) = self.bits(r[0], r[2]);
@@ -345,6 +371,165 @@ pub(crate) fn encode(s: &Stream, px: Samples) -> Res<Stream> {
             Ok(out)
         }
     }
+}
+
+/// JPEG quality a JPEG 2000 picture is written at.
+const JPX_QUALITY: u8 = 90;
+
+/// A scan's samples, as [`decode`] reads a picture, JBIG2 and JPEG 2000 pictures too, which
+/// only taking a scan's print out under text made editable reads (`ocr_editable.rs`): JBIG2
+/// at 1 bit a pixel, 0 black as PDF shows it, written back as CCITT group 4; JPEG 2000 in
+/// 8-bit grey or RGB, written back as JPEG ([`encode_scan`]).
+pub(crate) fn decode_scan(doc: &Document, s: &Stream, spaces: &Dictionary) -> Res<Samples> {
+    let filters: Vec<&[u8]> = s.filters().unwrap_or_default();
+    let d = &s.dict;
+    let size = match (int(d, b"Width"), int(d, b"Height")) {
+        (Some(w), Some(h)) if w > 0 && h > 0 && w <= 1 << 16 && h <= 1 << 16 => {
+            (w as usize, h as usize)
+        }
+        _ => return Err("the picture has no usable size".into()),
+    };
+    match filters.as_slice() {
+        [b"JBIG2Decode"] => jbig2(doc, s, size),
+        [b"JPXDecode"] => jpx(doc, s, spaces, size),
+        _ => decode(doc, s, spaces, false),
+    }
+}
+
+/// The JBIG2 picture `s`, `size` pixels, with its `/JBIG2Globals`.
+fn jbig2(doc: &Document, s: &Stream, (w, h): (usize, usize)) -> Res<Samples> {
+    use hayro_jbig2::{DecodeSettings, Globals, Page};
+    let settings = DecodeSettings::default();
+    let parms = (s.dict.get(b"DecodeParms").ok())
+        .and_then(|o| doc.dereference(o).ok())
+        .and_then(|(_, o)| o.as_dict().ok());
+    let globals = (parms.and_then(|p| p.get(b"JBIG2Globals").ok()))
+        .and_then(|o| doc.dereference(o).ok())
+        .and_then(|(_, o)| o.as_stream().ok());
+    let globals = match globals {
+        Some(g) if g.dict.has(b"Filter") => Some(
+            g.decompressed_content_with_limit(MAX_SAMPLES)
+                .map_err(|e| format!("cannot decompress the JBIG2 globals: {e}"))?,
+        ),
+        Some(g) => Some(g.content.clone()),
+        None => None,
+    };
+    let globals = match &globals {
+        Some(g) => Some(Globals::new(g, &settings).map_err(|e| format!("JBIG2: {e}"))?),
+        None => None,
+    };
+    let page = Page::new_embedded(&s.content, globals.as_ref(), &settings)
+        .map_err(|e| format!("JBIG2: {e}"))?;
+    if (page.width() as usize, page.height() as usize) != (w, h) {
+        return Err("the JBIG2 picture's size doesn't match the picture's".into());
+    }
+    /// The pixels pushed, 1 white.
+    struct Bits {
+        w: usize,
+        h: usize,
+        data: Vec<u8>,
+        x: usize,
+        y: usize,
+    }
+    impl Bits {
+        fn white(&mut self, n: usize) {
+            let stride = self.w.div_ceil(8);
+            if self.y < self.h {
+                for x in self.x..(self.x + n).min(self.w) {
+                    self.data[self.y * stride + x / 8] |= 0x80 >> (x % 8);
+                }
+            }
+        }
+    }
+    impl hayro_jbig2::Decoder for Bits {
+        fn push_pixel(&mut self, black: bool) {
+            if !black {
+                self.white(1);
+            }
+            self.x += 1;
+        }
+        fn push_pixel_chunk(&mut self, black: bool, chunk_count: u32) {
+            let n = 8 * chunk_count as usize;
+            if !black {
+                self.white(n);
+            }
+            self.x += n;
+        }
+        fn next_line(&mut self) {
+            (self.x, self.y) = (0, self.y + 1);
+        }
+    }
+    let mut bits = Bits {
+        w,
+        h,
+        data: vec![0; w.div_ceil(8) * h],
+        x: 0,
+        y: 0,
+    };
+    page.decode(&mut bits).map_err(|e| format!("JBIG2: {e}"))?;
+    Ok(Samples {
+        w,
+        h,
+        n: 1,
+        bpc: 1,
+        data: bits.data,
+        codec: Codec::Ccitt { black_is_1: false },
+    })
+}
+
+/// The JPEG 2000 picture `s`, `size` pixels: grey or RGB, without transparency.
+fn jpx(doc: &Document, s: &Stream, spaces: &Dictionary, (w, h): (usize, usize)) -> Res<Samples> {
+    use hayro_jpeg2000::{DecodeSettings, DecoderContext, Image};
+    let img = Image::new(&s.content, &DecodeSettings::default())
+        .map_err(|e| format!("cannot decode the JPEG 2000 picture: {e}"))?;
+    if img.has_alpha() {
+        return Err("the JPEG 2000 picture has transparency".into());
+    }
+    if (img.width() as usize, img.height() as usize) != (w, h) {
+        return Err("the JPEG 2000 picture's size doesn't match the picture's".into());
+    }
+    let channels = img.color_space().num_channels() as usize;
+    // A colour space the picture names stands for the codestream's own.
+    let n = match s.dict.get(b"ColorSpace") {
+        Ok(cs) => components(doc, cs, spaces, 0).ok_or("unknown colour space")?,
+        Err(_) => channels,
+    };
+    if n != channels || !matches!(n, 1 | 3) {
+        return Err("the JPEG 2000 picture isn't in grey or RGB".into());
+    }
+    let mut ctx = DecoderContext::default();
+    let data = (img.decode(&mut ctx))
+        .map_err(|e| format!("cannot decode the JPEG 2000 picture: {e}"))?
+        .data_u8();
+    if data.len() != w * h * n {
+        return Err("the JPEG 2000 picture's data doesn't match its size".into());
+    }
+    Ok(Samples {
+        w,
+        h,
+        n,
+        bpc: 8,
+        data,
+        codec: Codec::Jpeg(JPX_QUALITY),
+    })
+}
+
+/// The scan `s` with its samples `px` ([`decode_scan`]) replaced: a JPEG 2000 picture written
+/// as JPEG names its colour space.
+pub(crate) fn encode_scan(s: &Stream, px: Samples) -> Res<Stream> {
+    let n = px.n;
+    let mut out = encode(s, px)?;
+    out.dict.remove(b"SMaskInData");
+    if !out.dict.has(b"ColorSpace") {
+        out.dict.set(
+            "ColorSpace",
+            if n == 1 { "DeviceGray" } else { "DeviceRGB" },
+        );
+    }
+    if !out.dict.has(b"BitsPerComponent") {
+        out.dict.set("BitsPerComponent", 8);
+    }
+    Ok(out)
 }
 
 /// Black out the part of picture `s`, drawn with `ctm`, under `areas` (page user

@@ -431,9 +431,9 @@ impl OutlinePen for Segments {
 /// An embedded font program, as hayro reads it to draw (`program/mod.rs` in its hayro-font
 /// crate): by what it turns out to be, TrueType, OpenType, bare CFF or Type 1, whatever key
 /// holds it.
-struct Program {
+pub(crate) struct Program {
     /// The program as drawn: OpenType without a `maxp` table as its `CFF ` table.
-    font: Font,
+    pub(crate) font: Font,
     /// The program as the file holds it.
     file: Font,
 }
@@ -442,7 +442,7 @@ impl Program {
     /// The program in `data`, unless hayro would pass over it: one it can't read, or a
     /// TrueType or OpenType one whose `post` table has a version it doesn't know (pdf.js
     /// issue 9462).
-    fn new(data: Vec<u8>) -> Option<Self> {
+    pub(crate) fn new(data: Vec<u8>) -> Option<Self> {
         let file = Font::new(data, 0)?;
         let mut font = file.clone();
         if matches!(font.kind(), Kind::Sfnt(..)) && font.num_glyphs() == 0 {
@@ -502,7 +502,7 @@ impl Program {
     }
 
     /// Glyph `gid` drawn with `pen` at 1000 units to the em; its advance width.
-    fn trace(&self, gid: GlyphId, pen: &mut impl OutlinePen) -> Option<f32> {
+    pub(crate) fn trace(&self, gid: GlyphId, pen: &mut impl OutlinePen) -> Option<f32> {
         match self.font.kind() {
             Kind::Sfnt(..) => {
                 let font = self.font()?;

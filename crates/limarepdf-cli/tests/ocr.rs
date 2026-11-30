@@ -2,6 +2,7 @@
 //! `--again`; recognised text taken out, the page's own text kept. Turned scans turned
 //! upright and reported (#225), tilted ones reported (#320). Areas read with `--area`
 //! (#226). Languages chosen with `--lang`, their files added with `ocr-language` (#228).
+//! `ocr-to-text` makes the text editable, read first where it wasn't (#229).
 
 use limarepdf_core::render::{self, encode, ImageFormat, Renderer};
 use limarepdf_core::{FontChoice, ImageImport, Pdf};
@@ -101,6 +102,28 @@ fn recognised_text_is_read_again_and_removed() {
     let out = ok(&dir, "remove-ocr removed.pdf -o none.pdf --pages 1");
     let none = "page 1: skipped: the page has no recognised text";
     assert!(out.contains(none), "{out}");
+}
+
+/// A scan not read yet is read, then its lines written as text that is seen; none is left
+/// recognised, the page's own text kept.
+#[test]
+fn recognised_text_is_made_editable() {
+    let dir = folder("to-text");
+    scan_pdf(&dir);
+    let out = ok(&dir, "ocr-to-text in.pdf -o text.pdf");
+    assert!(out.contains("page 1: 2 lines made editable"), "{out}");
+    assert!(!out.contains("left recognised"), "{out}");
+    let p = Pdf::open(dir.join("text.pdf"), None).unwrap();
+    let objs = p.page_objects(0).unwrap();
+    let seen = |word: &str| {
+        let has = |o: &&limarepdf_core::PageObject| o.text.as_deref().unwrap_or("").contains(word);
+        objs.iter().filter(has).all(|o| !o.hidden) && objs.iter().any(|o| has(&o))
+    };
+    assert!(
+        seen("Ottawa") && seen("kilograms") && seen("LIM-000123"),
+        "{objs:?}"
+    );
+    assert!(!objs.iter().any(|o| o.hidden), "{objs:?}");
 }
 
 /// `--area` reads a box, and read again in a larger box its line is replaced, not doubled;
