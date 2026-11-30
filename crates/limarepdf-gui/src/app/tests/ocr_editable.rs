@@ -16,9 +16,14 @@ const PROSE: [&str; 4] = [
     "was in a hurry that day.",
 ];
 
-/// A 612 x 216 point page scanned at 300 dpi: "Harbour notes" in 14-point bold Helvetica on
-/// baseline 40, then PROSE in 12-point Helvetica on 70 to 115, all from x 72.
+/// [`prose_page`] scanned at 300 dpi.
 fn prose_scan() -> Pdf {
+    scanned(&prose_page(), 1)
+}
+
+/// A 612 x 216 point page: "Harbour notes" in 14-point bold Helvetica on baseline 40, then
+/// PROSE in 12-point Helvetica on 70 to 115, all from x 72.
+pub(super) fn prose_page() -> Pdf {
     let mut p = Pdf::new();
     p.insert_blank(0, 612.0, 216.0).unwrap();
     let bold = FontChoice {
@@ -32,14 +37,19 @@ fn prose_scan() -> Pdf {
         p.add_text(0, (72.0, y), l, FontChoice::default(), 12.0, [0.0; 3])
             .unwrap();
     }
-    let hp = render::load(p.snapshot().unwrap(), None).unwrap();
+    p
+}
+
+/// `p`'s first page scanned at 300 dpi, `pages` times over: a picture a page, no text.
+pub(super) fn scanned(p: &Pdf, pages: usize) -> Pdf {
+    let hp = render::load(p.clone().snapshot().unwrap(), None).unwrap();
     let b = Renderer::new(&hp).render(0, 300.0 / 72.0).unwrap();
     let png = encode(&b, ImageFormat::Png, 300.0).unwrap();
     let opts = ImageImport {
         dpi: Some(300.0),
         ..Default::default()
     };
-    Pdf::from_images(&[png], &opts).unwrap()
+    Pdf::from_images(&vec![png; pages], &opts).unwrap()
 }
 
 fn steps(app: &App) -> usize {

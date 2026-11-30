@@ -271,6 +271,9 @@ pub enum Act {
     MovePages(PageMove),
     Scans,
     Ocr,
+    /// Make the document's scanned text editable, as the OCR section's Make text editable
+    /// does for every page (#347). Offered by the scan notice, so not in [`ACTIONS`].
+    OcrToText,
     Merge,
     Split,
     /// Open the inspector's page labels for the selected pages, or the current page.
@@ -358,6 +361,7 @@ impl Act {
             | Act::InsertImages
             | Act::InsertPdf
             | Act::MovePages(_)
+            | Act::OcrToText
             | Act::Merge => true,
             Act::Open
             | Act::OpenRecent(_)

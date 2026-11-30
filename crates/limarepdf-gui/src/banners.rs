@@ -1,5 +1,5 @@
 //! Document banners: short notices above the pages about something LimarePDF noticed when the
-//! document was opened, each with at most one action and a way to dismiss it.
+//! document was opened, each with its actions, at most two, and a way to dismiss it.
 
 use crate::actions::Act;
 use crate::icon;
@@ -99,20 +99,24 @@ impl Banner {
         }
     }
 
-    /// The button the banner offers: its label and command.
-    pub fn action(&self) -> Option<(&'static str, Act)> {
+    /// The buttons the banner offers, in order: each one's label and command.
+    pub fn actions(&self) -> &'static [(&'static str, Act)] {
         match self.kind {
-            Kind::Signatures => Some(("Signatures", Act::Signatures)),
-            Kind::ChangedOnDisk => Some(("Reload", Act::Reload)),
-            Kind::Protected => Some(("Password security", Act::Security)),
-            Kind::Redactions => Some(("Apply redactions…", Act::ApplyRedactions)),
-            Kind::Signing => Some(("Finish signing…", Act::FinishSigning)),
-            Kind::Scanned => Some(("Recognise text", Act::Ocr)),
-            Kind::Forms => Some(("Highlight fields", Act::ToggleFields)),
-            Kind::Repaired | Kind::Recovered | Kind::OtherApps => Some(("Save as…", Act::SaveAs)),
-            Kind::NoCopies => Some(("Save", Act::Save)),
-            Kind::LeftoverCopy => Some(("Show file", Act::ShowRecoveryFile)),
-            Kind::Xfa | Kind::ManyAnnotations | Kind::Missing | Kind::Fonts | Kind::Large => None,
+            Kind::Signatures => &[("Signatures", Act::Signatures)],
+            Kind::ChangedOnDisk => &[("Reload", Act::Reload)],
+            Kind::Protected => &[("Password security", Act::Security)],
+            Kind::Redactions => &[("Apply redactions…", Act::ApplyRedactions)],
+            Kind::Signing => &[("Finish signing…", Act::FinishSigning)],
+            // Searchable, or editable as well (#347).
+            Kind::Scanned => &[
+                ("Recognise text", Act::Ocr),
+                ("Make text editable", Act::OcrToText),
+            ],
+            Kind::Forms => &[("Highlight fields", Act::ToggleFields)],
+            Kind::Repaired | Kind::Recovered | Kind::OtherApps => &[("Save as…", Act::SaveAs)],
+            Kind::NoCopies => &[("Save", Act::Save)],
+            Kind::LeftoverCopy => &[("Show file", Act::ShowRecoveryFile)],
+            Kind::Xfa | Kind::ManyAnnotations | Kind::Missing | Kind::Fonts | Kind::Large => &[],
         }
     }
 }
@@ -302,18 +306,7 @@ pub fn detect(pdf: &Pdf, bytes: Option<u64>) -> Vec<Banner> {
             ),
         ));
     }
-    let scans = scanned_pages(pdf);
-    if scans > 0 {
-        let what = if scans == pdf.page_count() {
-            "Its pages are"
-        } else {
-            "Some of its pages are"
-        };
-        v.push(Banner::plain(
-            Kind::Scanned,
-            format!("{what} scans without text, so they cannot be searched or copied."),
-        ));
-    }
+    v.extend(scanned(pdf));
     if !xfa && has_form_fields(pdf) {
         v.push(Banner::plain(
             Kind::Forms,
@@ -332,6 +325,24 @@ pub fn detect(pdf: &Pdf, bytes: Option<u64>) -> Vec<Banner> {
         ));
     }
     v
+}
+
+/// The banner for a document with pages that are scans without text, if it has any: as it
+/// opens, and as a page's text is made editable (#347).
+pub fn scanned(pdf: &Pdf) -> Option<Banner> {
+    let scans = scanned_pages(pdf);
+    if scans == 0 {
+        return None;
+    }
+    let what = if scans == pdf.page_count() {
+        "Its pages are"
+    } else {
+        "Some of its pages are"
+    };
+    Some(Banner::plain(
+        Kind::Scanned,
+        format!("{what} scans without text, so they cannot be searched or copied."),
+    ))
 }
 
 /// How many of the first pages are scans: no text (visible or recognised) and an image
@@ -398,7 +409,7 @@ mod tests {
         assert_eq!(kinds(&p, None), [Kind::Repaired]);
         let b = &detect(&p, None)[0];
         assert!(b.text.contains("repaired"));
-        assert_eq!(b.action().map(|a| a.1), Some(Act::SaveAs));
+        assert_eq!(b.actions(), [("Save as…", Act::SaveAs)]);
     }
 
     /// Data after the end-of-file marker, which apps find the newest revision past in
@@ -420,19 +431,21 @@ mod tests {
             "{}",
             b.text
         );
-        assert_eq!(b.action().map(|a| a.1), Some(Act::SaveAs));
+        assert_eq!(b.actions(), [("Save as…", Act::SaveAs)]);
         // Once saved, nothing is left that other apps may read differently.
         let saved = Pdf::from_bytes(&p.clone().to_bytes().unwrap(), None).unwrap();
         assert!(kinds(&saved, None).is_empty());
     }
 
+    /// A scan's banner offers to make its text searchable, or editable as well (#347).
     #[test]
     fn image_pages_are_scans() {
         let p = Pdf::from_images(&[PNG.to_vec()], &ImageImport::default()).unwrap();
         assert_eq!(kinds(&p, None), [Kind::Scanned]);
         let b = &detect(&p, None)[0];
         assert!(b.text.starts_with("Its pages are"), "{}", b.text);
-        assert_eq!(b.action().map(|a| a.1), Some(Act::Ocr));
+        let acts: Vec<Act> = b.actions().iter().map(|a| a.1).collect();
+        assert_eq!(acts, [Act::Ocr, Act::OcrToText]);
     }
 
     #[test]
@@ -553,7 +566,7 @@ mod tests {
             "{}",
             b.text
         );
-        assert_eq!(b.action(), None);
+        assert!(b.actions().is_empty());
     }
 
     #[test]
@@ -570,7 +583,7 @@ mod tests {
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].kind, Kind::Missing);
         assert!(b[0].text.contains("(a font, a picture)"), "{}", b[0].text);
-        assert_eq!(b[0].action(), None);
+        assert!(b[0].actions().is_empty());
         assert!(missing(&BTreeSet::new()).is_empty());
     }
 

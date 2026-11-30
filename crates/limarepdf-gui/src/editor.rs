@@ -392,6 +392,16 @@ fn writable(a: &Annot) -> bool {
 /// line, by object, its edit, and its underlines and strike-throughs over its new text.
 pub type LineChange = (usize, TextEdit, Vec<Decorated>);
 
+/// A click on a scan's print that started editing there (#347): its page, its point (page
+/// points), and whether it was a double-click, which selects the word there once the line
+/// opens; else the caret goes where it was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScanClick {
+    pub page: usize,
+    pub at: Pos2,
+    pub word: bool,
+}
+
 /// A change requested by the interface, applied by the tab after the frame is drawn.
 pub enum Action {
     /// Objects of a page moved or resized: each to the box given.
@@ -458,6 +468,9 @@ pub enum Action {
     /// Recognise the text in an area (displayed-page points), a box dragged with the area
     /// tool or a selected picture's (#226): the app reads it in the background.
     RecogniseArea(usize, [f32; 4]),
+    /// Make a scan's page text editable, editing having started on its print (#347): the app
+    /// does it in the background, then opens the line clicked ([`Editor::open_scan_line`]).
+    MakeEditable(ScanClick),
     /// A box dragged with the Link tool (displayed-page points): a link there, once the
     /// Insert link window says where it goes (ENH-17).
     NewLink(usize, [f32; 4]),
@@ -1843,6 +1856,13 @@ pub struct Editor {
     lang: Option<String>,
     /// Outline invisible (OCR) text and let it be selected and corrected.
     pub show_hidden: bool,
+    /// The answer in this document to whether a scan's text is made editable as editing
+    /// starts on its print (#347): asked the first time; true for Make editable.
+    scan_answer: Option<bool>,
+    /// That question showing, by the click that asked it, and whether it was put this frame.
+    scan_ask: Option<(ScanClick, bool)>,
+    /// The line to open on its page's next draw, the page's text made editable: the click's.
+    scan_line: Option<ScanClick>,
     words: HashMap<usize, Vec<PageWord>>,
     /// A word selection is being dragged out.
     text_drag: bool,
@@ -2002,6 +2022,9 @@ impl Default for Editor {
             align_note: None,
             lang: None,
             show_hidden: false,
+            scan_answer: None,
+            scan_ask: None,
+            scan_line: None,
             words: HashMap::new(),
             text_drag: false,
             links: HashMap::new(),
@@ -3614,6 +3637,8 @@ impl Editor {
         self.draw = None;
         self.marquee = None;
         self.pen_stroke = None;
+        self.scan_ask = None;
+        self.scan_line = None;
         if t == Tool::Read {
             self.selection.clear_object();
             self.insp = None;
@@ -3663,6 +3688,8 @@ impl Editor {
         self.link_insp = None;
         self.digital_place = None;
         self.digital_error = None;
+        self.scan_ask = None;
+        self.scan_line = None;
         self.actions.clear();
         self.later.clear();
         self.not_kept = None;
@@ -3680,6 +3707,91 @@ impl Editor {
     /// it. Insert > Text's tool alone doesn't press it.
     pub fn edit_text_on(&self) -> bool {
         self.editing_line() || (self.tool == Tool::Text && self.by_edit_text)
+    }
+
+    /// `c`'s page text made editable (#347): its line opens on the page's next draw, as the
+    /// click would have opened it there.
+    pub fn open_scan_line(&mut self, c: ScanClick) {
+        self.scan_line = Some(c);
+    }
+
+    /// Whether a click at `p` on `page` is on a scan's print, which editing there makes
+    /// editable (#347): a page with a picture over most of it, its recognised text unshown.
+    /// On a page whose text was recognised, only a click on a recognised line is; on one
+    /// with no text, any click is.
+    fn on_scan(&self, pdf: &limarepdf_core::Pdf, page: usize, p: Pos2, tol: f32) -> bool {
+        let Some(objs) = self.objs.get(&page) else {
+            return false;
+        };
+        if self.show_hidden || !pdf.page_has_large_picture(page) {
+            return false;
+        }
+        let mut text = objs
+            .iter()
+            .filter(|o| o.kind == ObjectKind::Text)
+            .peekable();
+        let on = |b: [f32; 4]| {
+            p.x >= b[0] - tol && p.x <= b[2] + tol && p.y >= b[1] - tol && p.y <= b[3] + tol
+        };
+        text.peek().is_none() || text.any(|o| o.hidden && on(o.bbox))
+    }
+
+    /// Editing started on a scan's print with `c` (#347): its text is made editable, asked
+    /// first the first time in the document. False when the answer was Not now: the click
+    /// does what it did before.
+    fn scan_edit(&mut self, c: ScanClick) -> bool {
+        match self.scan_answer {
+            Some(true) => self.actions.push(Action::MakeEditable(c)),
+            Some(false) => return false,
+            None => self.scan_ask = Some((c, true)),
+        }
+        true
+    }
+
+    /// The question by the click on a scan's print (#347), on its page: Make editable makes
+    /// the page's text editable, and every other page's at once as editing starts on it; Not
+    /// now changes nothing, and it isn't asked again in the document: a click there does what
+    /// it did before. Esc or a click elsewhere puts it away, to be asked next time.
+    fn scan_question(&mut self, ctx: &egui::Context, page: usize, at: Pos2) {
+        let Some((c, fresh)) = self.scan_ask.as_mut().filter(|a| a.0.page == page) else {
+            return;
+        };
+        let (c, first) = (*c, std::mem::take(fresh));
+        let mut answer = None;
+        let area = egui::Area::new(self.scope.with("scan-question"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at + egui::vec2(0.0, 12.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(320.0);
+                    ui.label(
+                        "This page is a scan. Make its text editable? Its print will be \
+                         replaced by text in a similar font.",
+                    );
+                    ui.horizontal(|ui| {
+                        let yes = ui.button("Make editable");
+                        if first {
+                            yes.request_focus();
+                        }
+                        if yes.clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button("Not now").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            });
+        let esc = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if answer.is_some() || (!first && (area.response.clicked_elsewhere() || esc())) {
+            self.scan_ask = None;
+        }
+        if let Some(yes) = answer {
+            self.scan_answer = Some(yes);
+            if yes {
+                self.actions.push(Action::MakeEditable(c));
+            }
+        }
     }
 
     pub fn set_tool_keep_sel(&mut self, t: Tool) {
@@ -4648,6 +4760,22 @@ impl Editor {
                 ed.start_marquee(page, p, false);
             }
         };
+        // A scan's text just made editable (#347): the line clicked opens, as the click opens
+        // one on any page.
+        let opening = self.scan_line.take_if(|c| c.page == page);
+        if let Some(c) = opening.filter(|_| !self.typing_on_page()) {
+            if let Some(i) = self.text_hit(page, c.at, tol) {
+                let words = self.words(pdf, page).to_vec();
+                let pick = match c.word {
+                    true => self.word_pick(page, i, c.at, &words),
+                    false => Pick::At(c.at, false),
+                };
+                self.start_text_edit(pdf, page, i, pick);
+            }
+        }
+        if let Some((c, _)) = self.scan_ask {
+            self.scan_question(ui.ctx(), page, to_screen(c.at.x, c.at.y));
+        }
         // Typing new text, a note or text box, or a line of page text: it takes the
         // keyboard and the pointer, drawn in the fonts core sets it in for the document's
         // language.
@@ -4855,8 +4983,10 @@ impl Editor {
                     }
                 } else if resp.double_clicked() {
                     // On a note or text box, open it for typing; on page text, edit its
-                    // line there; else select a word.
+                    // line there; on a scan's print, make its text editable (#347); else
+                    // select a word.
                     let line = click_at().and_then(|p| Some((p, self.text_hit(page, p, tol)?)));
+                    let scan = click_at().filter(|&p| self.on_scan(pdf, page, p, tol));
                     let annot = click_at().and_then(|p| self.annot_at(pdf, page, p));
                     if let Some(id) = annot.filter(|a| writable(a)).map(|a| a.id) {
                         self.selection = Selection::Annot { page, id };
@@ -4869,6 +4999,14 @@ impl Editor {
                     } else if let Some((p, i)) = line {
                         let pick = self.word_pick(page, i, p, &words);
                         self.start_text_edit(pdf, page, i, pick);
+                    } else if scan.is_some_and(|at| {
+                        self.scan_edit(ScanClick {
+                            page,
+                            at,
+                            word: true,
+                        })
+                    }) {
+                        // Its text being made editable, or asked first.
                     } else if let Some(i) = on_line(click_at()) {
                         self.selection = Selection::word((page, i));
                     }
@@ -4928,6 +5066,16 @@ impl Editor {
                         // On page text: edit its line (or paragraph), the caret where clicked.
                         self.adding = None;
                         self.start_text_edit(pdf, page, i, Pick::At(p, false));
+                    } else if self.by_edit_text
+                        && self.on_scan(pdf, page, p, tol)
+                        && self.scan_edit(ScanClick {
+                            page,
+                            at: p,
+                            word: false,
+                        })
+                    {
+                        // Edit text on a scan's print: its text made editable (#347).
+                        self.adding = None;
                     } else {
                         // New text there; with nothing typed yet, it moves there.
                         let look = self.new_look();
