@@ -507,7 +507,7 @@ impl Ocr {
         let none = ImageSource::from_bytes(&[255], (1, 1))
             .map_err(|e| anyhow!("cannot prepare the image: {e}"))?;
         let input = self.layout.prepare_input(none)?;
-        let rects: Vec<RotatedRect> = (words.iter())
+        let mut rects: Vec<RotatedRect> = (words.iter())
             .map(|b| RotatedRect::from_rect(RectF::from_tlbr(b[1], b[0], b[3], b[2])))
             .collect();
         // ocrs joins columns' lines across a narrow gutter (#339): its lines are split there,
@@ -519,6 +519,7 @@ impl Ocr {
         let sides: HashMap<[u32; 4], (usize, Vec<u8>)> = (rects.iter().zip(sides))
             .filter_map(|(r, s)| Some((key(r), s?)))
             .collect();
+        median_in_middle(&mut rects);
         let mut pieces: Vec<(Vec<[f32; 4]>, Side)> = Vec::new();
         let mut split = HashSet::new();
         for line in self.layout.find_text_lines(&input, &rects) {
@@ -788,6 +789,19 @@ fn joined(mut found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
         if found.len() == n {
             return found;
         }
+    }
+}
+
+/// Puts the one of `rects` of median height in the middle place, swapping it with the one
+/// there. ocrs takes the height of the word in the middle of the list it is given for the
+/// words' median height, and finds a gutter between blocks only three times that tall or
+/// more: the gutters it found moved with the order the words were found in.
+fn median_in_middle(rects: &mut [RotatedRect]) {
+    let mut by: Vec<usize> = (0..rects.len()).collect();
+    by.sort_by(|&a, &b| rects[a].height().total_cmp(&rects[b].height()));
+    let mid = rects.len() / 2;
+    if let Some(&median) = by.get(mid) {
+        rects.swap(mid, median);
     }
 }
 
@@ -3008,6 +3022,21 @@ mod tests {
         let end = |p: &LinePicture| p.at(p.image.width() as usize / STEP as usize);
         let (a, l) = (end(&arabic), end(&latin));
         assert!((a - l).abs() < STEP as f32, "{a} for {l}");
+    }
+
+    /// ocrs is given the words with one of their median height in the middle place, where it
+    /// takes the median from, and the others as they were.
+    #[test]
+    fn ocrs_is_given_the_median_height_in_the_middle() {
+        let rect = |h: f32| RotatedRect::from_rect(RectF::from_tlbr(0.0, 0.0, h, 10.0));
+        let heights = |rects: &[RotatedRect]| rects.iter().map(|r| r.height()).collect::<Vec<_>>();
+        let mut rects: Vec<RotatedRect> = [30.0, 50.0, 40.0, 10.0, 20.0].map(rect).into();
+        median_in_middle(&mut rects);
+        assert_eq!(heights(&rects), [40.0, 50.0, 30.0, 10.0, 20.0]);
+        // Already there, it stays.
+        let mut rects: Vec<RotatedRect> = [50.0, 10.0, 40.0, 30.0].map(rect).into();
+        median_in_middle(&mut rects);
+        assert_eq!(heights(&rects), [50.0, 10.0, 40.0, 30.0]);
     }
 
     /// Lines found along one printed line are made one, not those above or below it, nor
