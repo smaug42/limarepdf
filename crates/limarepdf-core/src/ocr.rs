@@ -2676,9 +2676,17 @@ fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, f32) {
     // neighbour if they come near enough. So does a dash, a space or so away: dropped, it
     // was missing from the start of a line, and the gap it left in one split the line in two.
     // A dash is at the middle of the word's height, where a piece of an underline or of a
-    // form's rule, at its foot, isn't.
-    let marks = (small.iter().filter(|_| square).map(|s| (s, 0.6, false)))
-        .chain(dashes.iter().map(|s| (s, 1.0, true)));
+    // form's rule, at its foot, isn't. A dash opening a line, as dialogue's, with no word
+    // before it on its row within 3 `th`, reaches half again as far: a justified line can
+    // set the space after it wider.
+    let before = |s: &Comp, wd: &Comp| {
+        s.y1 > wd.y0 && s.y0 < wd.y1 && wd.x1 <= s.x0 && (s.x0 - wd.x1) as f32 <= 3.0 * th
+    };
+    let opens = |s: &Comp| !words.iter().any(|wd| before(s, wd));
+    let dash_marks: Vec<(&Comp, f32, bool)> = (dashes.iter())
+        .map(|s| (s, if opens(s) { 1.5 } else { 1.0 }, true))
+        .collect();
+    let marks = (small.iter().filter(|_| square).map(|s| (s, 0.6, false))).chain(dash_marks);
     for (s, reach, dash) in marks {
         let gap = |wd: &Comp| (s.x0.saturating_sub(wd.x1)).max(wd.x0.saturating_sub(s.x1));
         let middle = |wd: &Comp| {
@@ -3123,6 +3131,22 @@ mod tests {
         assert!(holds(136.0, 172.0, 50.0), "{boxes:?}");
         let rule = |b: &[f32; 4]| b[1] > 90.0 && b[2] > 200.0;
         assert!(!boxes.iter().any(rule), "{boxes:?}");
+    }
+
+    /// A dash opening a line, as dialogue's in Ukrainian, joins the word after it when a
+    /// justified line sets the space between them wider than a letter height: it was dropped.
+    #[test]
+    fn a_dash_opening_a_line_joins_the_word_a_wide_space_after() {
+        let mut img = GrayImage::from_pixel(400, 200, image::Luma([255]));
+        // — word, letters 12 by 20 pixels, 4 apart, and the space 26 wide.
+        ink(&mut img, 20, 49, 56, 52);
+        for x in [82, 98, 114, 130] {
+            ink(&mut img, x, 40, x + 12, 60);
+        }
+        let (boxes, th) = find_words(&img, OcrLanguage::Cyrillic);
+        assert_eq!(th, 20.0);
+        assert_eq!(boxes.len(), 1, "{boxes:?}");
+        assert!(boxes[0][0] <= 20.0 && boxes[0][2] >= 142.0, "{boxes:?}");
     }
 
     /// A flat piece a space from a word is no dash when it sits at the word's foot, as a piece
