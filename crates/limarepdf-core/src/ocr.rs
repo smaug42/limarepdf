@@ -2505,12 +2505,15 @@ fn letter_height(comps: &[Comp], fits: impl Fn(&Comp) -> bool) -> Option<f32> {
 
 /// The row to cut `c`, a group of black pixels in `bits`, at: a waist between two bands of
 /// ink, as where two lines' letters touch (#340). Only a group over two letter heights `th`
-/// tall has one. Its rows 0.6 `th` from its top and bottom or more are tried, those with the
-/// least ink first: the first with a band of ink above it and below is the waist, a band
-/// being 0.4 `th` of rows or more with half the most ink on that side, the most four times
-/// the row's or more. A letter of large print or a picture narrows less, or along fewer rows.
+/// tall and two or more wide has one: a letter alone is no two lines. Its rows 0.6 `th` from
+/// its top and bottom or more are tried, those with the least ink first: the first with a
+/// band of ink above it and below is the waist, a band being 0.4 `th` of rows or more with
+/// half the most ink on that side, the most four times the row's or more and half the group's
+/// width or more. A row of words, its letters joined, fills most of its width along it; the
+/// accents over a word and the tops of its tall letters, as polytonic Greek's, fill little of
+/// it. A letter of large print or a picture narrows less, or along fewer rows.
 fn waist(bits: &GrayImage, c: &Comp, th: f32) -> Option<u32> {
-    if c.h() as f32 <= 2.0 * th {
+    if c.h() as f32 <= 2.0 * th || (c.w() as f32) < 2.0 * th {
         return None;
     }
     let w = bits.width() as usize;
@@ -2523,7 +2526,9 @@ fn waist(bits: &GrayImage, c: &Comp, th: f32) -> Option<u32> {
         .collect();
     let band = |rows: &[u32], low: u32| {
         let most = rows.iter().copied().max().unwrap_or(0);
-        low * 4 <= most && rows.iter().filter(|&&p| 2 * p >= most).count() as f32 >= 0.4 * th
+        low * 4 <= most
+            && 2 * most >= c.w()
+            && rows.iter().filter(|&&p| 2 * p >= most).count() as f32 >= 0.4 * th
     };
     let edge = (0.6 * th) as usize;
     let mut rows: Vec<usize> = (edge..ink.len() - edge).collect();
@@ -3087,6 +3092,42 @@ mod tests {
         let (boxes, _, th) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 14, "{boxes:?}");
+        let tall = boxes.iter().filter(|b| b[3] - b[1] > 2.0 * th);
+        assert_eq!(tall.count(), 2, "{boxes:?}");
+    }
+
+    /// A word with accents over it and a letter rising and falling through them, as polytonic
+    /// Greek's, and a letter alone two letter heights tall keep their boxes whole: what is
+    /// over the waist is no row of words. The accents cut off were a line of their own, and
+    /// the word's print, under them in the word's line, was read in both.
+    #[test]
+    fn marks_over_a_word_or_a_letter_alone_are_not_cut_off() {
+        let mut img = GrayImage::from_pixel(400, 600, image::Luma([255]));
+        let n = |img: &mut GrayImage, x: u32, top: u32| {
+            ink(img, x, top, x + 12, top + 3);
+            ink(img, x, top, x + 3, top + 20);
+            ink(img, x + 9, top, x + 12, top + 20);
+        };
+        // Letters like n, 12 by 20: a six-letter word, and a line of four-letter words.
+        for x in (20..116).step_by(16) {
+            n(&mut img, x, 100);
+        }
+        for start in [20, 100, 200, 280] {
+            for x in (start..start + 64).step_by(16) {
+                n(&mut img, x, 200);
+            }
+        }
+        // The word's third letter rises and falls through its line, an accent on each side.
+        ink(&mut img, 56, 78, 59, 134);
+        ink(&mut img, 44, 83, 50, 91);
+        ink(&mut img, 66, 83, 72, 91);
+        // A letter alone like an f, a hook and a bar wide on its stem.
+        ink(&mut img, 300, 78, 312, 86);
+        ink(&mut img, 303, 78, 306, 134);
+        ink(&mut img, 299, 100, 313, 108);
+        let (boxes, _, th) = find_words(&img, OcrLanguage::Latin);
+        assert_eq!(th, 20.0);
+        assert_eq!(boxes.len(), 6, "{boxes:?}");
         let tall = boxes.iter().filter(|b| b[3] - b[1] > 2.0 * th);
         assert_eq!(tall.count(), 2, "{boxes:?}");
     }
