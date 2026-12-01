@@ -46,8 +46,8 @@
   `limarepdf-cli ocr-to-text`, writes each recognised line whose print matches Helvetica, Times or Courier closely
   as ordinary text in that font, in its weight and slant, at its size and colour, and takes its print out of the
   scan. The rest of the page stays as scanned; lines left stay recognised, and the report says why. On clean scans
-  of a test page in those fonts, all 48 lines were made editable; in other common fonts, 41 to 44 of 48
-  ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
+  of a test page in those fonts, all 48 lines were made editable; in other common fonts, 44 to 46 of 48; of the
+  page photocopied, 45 to 48 ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
 - A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
   makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
   in a document a question asks first; after **Make editable**, each page is made editable at once as editing
@@ -82,10 +82,11 @@
   two columns a column at a time: lines printed at one size are written at one size, and a heading, fine print or a
   table's cells at their own. Before, each line was written at a size from its own height, and those apps took
   lines of the columns out of order: two pages of the Greek Government Gazette went from 29.8% and 43.9% of their
-  characters wrong to 1.9% and 1.1%. A file recognised before keeps its text until it is read again
+  characters wrong to 2.2% and 1.1%, and the test sheet's letter, with a table and a receipt, from 4.8% to 1.7%. A
+  file recognised before keeps its text until it is read again
   ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 - OCR reads two columns whose gutter is only two or three spaces wide a column at a time. Before, each row was read
-  as one line across both columns: a 1987 page of the Gazette went from 74.0% of its characters wrong to 9.1%.
+  as one line across both columns: a 1987 page of the Gazette went from 74.0% of its characters wrong to 9.2%.
 - Text written right to left, as Arabic and Hebrew are, is read in its order in search, copying and export text: a
   row mostly of it from the right, its numbers and Latin words still left to right, and columns of it from the
   right one. Before, it was read left to right, as it is drawn

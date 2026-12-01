@@ -114,6 +114,11 @@ copied. The page looks the same.
   Arabic, embedded: when none has them, LimarePDF says so before reading a page. Arabic is written as it shows, left
   to right, its letters unjoined, as no one sees them; search, copying and other apps read it right to left
   ([How text is read](reading-and-finding.md#how-text-is-read)).
+- **Sizes:** lines printed at one size are written at one size, and a heading, fine print or a table's cells at
+  their own, so apps that read text with Poppler keep a page's lines in order. Before, each line was written at a
+  size from its own height, smaller without letters below the line, and those apps took lines of two columns out of
+  order. A file recognised by an earlier version keeps the text it was given: read it again (**Read recognised
+  pages again**, or `limarepdf-cli ocr --again`) to write it as now.
 - **Turned pages:** a page scanned on its side or upside down is turned upright, as **Pages > Rotate** turns it,
   and read. The report says which pages were turned; the turn and the text are one undo step. A page with only a
   few words is left as it is: they don't show which way up it is.
@@ -131,10 +136,9 @@ copied. The page looks the same.
   an area.
 - **Reading order:** a table with wide gaps, or a form whose fields are far apart, can come out column by column, so
   copied text may not keep its rows together. Each word is still where it shows, so searching and selecting work.
-  A page in two columns is read column by column, unless the gutter between them is only a few spaces wide
-  ([#339](https://github.com/smaug42/limarepdf/issues/339)); apps that read text with Poppler, such as Evince,
-  Okular and `pdftotext`, can take its lines out of order
-  ([#338](https://github.com/smaug42/limarepdf/issues/338)).
+  A page in two columns is read a column at a time, also with a gutter only two or three spaces wide, and so do
+  apps that read text with Poppler, such as Evince, Okular and `pdftotext`. A gutter no wider than the spaces
+  between words isn't told from them: such columns are read a row at a time.
 
 Where: **Pages > Recognise text**, which opens the Recognise text (OCR) tool in the inspector, for the selected
 pages or all. It runs in the background and can be undone. On the command line: `limarepdf-cli ocr`.
@@ -273,11 +277,11 @@ are read first. Correct misread words before or after: before with
   be edited as a paragraph ([Edit a paragraph](content-editing.md#edit-a-paragraph)).
 - **Print in Helvetica, Times or Courier,** or in Arial, Times New Roman or Courier New, matches closely: on a
   test page of 48 lines in the three, scanned clean at 300 or 150 dpi, all 48 were made editable, 46 to 48 in
-  their own weight and slant, and all 47 of a printed notice scanned at 300 dpi.
+  their own weight and slant, and all 48 of a printed notice scanned at 300 dpi.
 - **Print in other fonts** is written in the nearest of the three, in its own weight and slant, at a size that
-  takes the line's width, or is left recognised when none comes close enough: 41 to 44 of 48 lines in other
-  common fonts were written, 38 to 42 in their own weight and slant. Old book type varies: from a quarter of a
-  page's lines written, in a book of 1884, to nine tenths, in one of 1895.
+  takes the line's width, or is left recognised when none comes close enough: 44 to 46 of 48 lines in other
+  common fonts were written, 41 to 44 in their own weight and slant. Old book type varies: from a quarter of a
+  page's lines written, in a book of 1884, to all of them, in a magazine of 1849.
 - **The scan:** each written line's print is filled with the colour of the paper around it, and the picture is
   stored again as it was (JPEG as JPEG, black and white as CCITT G4), or JBIG2 as CCITT G4 and JPEG 2000 as JPEG.
   The rest of the page stays as it was scanned: pictures, signatures, stamps, rules, and the lines left. A
@@ -291,9 +295,9 @@ are read first. Correct misread words before or after: before with
   other marks, running down the page or not straight across it, in a script written right to left or with joined
   letters, such as Arabic, with characters Liberation's fonts don't have, or printed in a picture LimarePDF can't
   change, such as one inside a group (a form XObject).
-- **Photocopies, faxes and tilted pages** leave more lines. Written were 25 to 31 of the test page's 48
-  photocopied, from 2 of a fax's 26 lines to 41 of 70, and from a third to nine tenths of a page's lines tilted
-  2.5°, all of them tilted 1°. Lines are written level, so on a page tilted 2° or more
+- **Faxes and tilted pages** leave more lines. Written were from 2 of a fax's 26 lines to 41 of 69, and from two
+  fifths to nearly nine tenths of a page's lines tilted 2.5°, all of them tilted 1°; of the test page's 48
+  photocopied, 45 to 48. Lines are written level, so on a page tilted 2° or more
   ([Tilted pages](#tilted-pages)), straighten it first: remove its recognised text, optimise it with
   **Straighten tilted pages** on, then make its text editable.
 - **Look the pages over afterwards:** a word written where its print was misread, or in the nearest font, shows
@@ -348,23 +352,24 @@ printer and scanned with a phone's scanning app (at 244 dpi).
 
 | Page | Character errors | Scanned | Tesseract, rendered |
 | --- | --- | --- | --- |
-| English: a letter with a table, a receipt, an email and a web address | 5.1% | 4.2% | 0.7% |
+| English: a letter with a table, a receipt, an email and a web address | 1.7% | 1.6% | 0.7% |
 | French, Spanish, German, Polish, Czech and Hungarian, and signs such as € and ° | 0.7% | 0.9% | 1.9% |
 
-On the English page, 99% of the words were found; most of the character errors are two lines read out of place.
-The rest are small slips: x read as X in "3 x 6 m", a space added in "45.00", a letter left out of a word. On the
-other page, ¡ was missed and ť and ď were read as t and d'.
+On the English page, 99% of the words were found; most of the character errors are the receipt's total read before
+the rest of its row. The rest are small slips: a space added in "45.00", x read as × in "[x]", a letter left out of a
+word. On the other page, ¡ was missed and ť and ď were read as t and d'.
 
 **Old books:** ten scanned pages from Wikisource, against their proofread text.
 
 | Pages | Character errors | Tesseract |
 | --- | --- | --- |
-| Three pages of an 1884 French book | 1.8–3.8% | 1.0–1.5% |
-| A page of an 1849 French magazine | 1.1% | 0.8% |
-| Three pages of two old Spanish books | 0.9–4.0% | 0.2–1.6% |
-| Three pages of an 1895 German journal | 1.1–2.2% | 0.5–0.8% |
+| Three pages of an 1884 French book | 1.8–3.1% | 1.0–1.5% |
+| A page of an 1849 French magazine | 1.2% | 0.8% |
+| Three pages of two old Spanish books | 0.9–3.3% | 0.2–1.6% |
+| Three pages of an 1895 German journal | 1.0–2.3% | 0.5–0.8% |
 
-Optimising first changed them by a point and a half at most, either way.
+Optimising first changed them by a point at most, either way. On one of the French pages a word is read twice
+([#360](https://github.com/smaug42/limarepdf/issues/360)).
 
 **Faxes:** five faxed forms from the FUNSD dataset, greyscale at about 90 dpi, with their fax headers.
 
@@ -422,19 +427,19 @@ pictures: 18–32% of the words found, Tesseract 7–12%.
 
 **Tilted and turned pages:** the English page of the test sheet, rendered at 300 dpi and tilted, or turned on its
 side or upside down. Its text was read back by LimarePDF, and by Poppler's `pdftotext` as the tables above were,
-and scored in character errors. Poppler reads the upright page's text with 5.1%, most of them two lines out of
-place, where LimarePDF reads it with 0.5%.
+and scored in character errors. Poppler reads the upright page's text with 1.7%, most of them the receipt's total
+out of place, where LimarePDF reads it with 0.3%.
 
 | Page | Read by LimarePDF | Read by Poppler | Optimised first, read by Poppler |
 | --- | --- | --- | --- |
-| Tilted 0.5° or −0.5° | 0.5% | 3.2–5.3% | 0.2–3.6% |
-| Tilted 1° | 0.6% | 3.2% | 0.2% |
-| Tilted −1° | 0.5% | 4.8% | 3.5% |
-| Tilted 2.5° | 0.5% | 2.1% | 4.8% |
-| Tilted 4° | 0.4% | 4.7% | 2.4% |
-| Tilted 5° | 0.7% | 5.0% | 2.3% |
-| On its side or upside down | 0.5% | 5.1% | 4.4% |
-| On its side or upside down, and tilted 2.5° | 0.5–0.6% | 2.2–3.2% | 2.4–4.8% |
+| Tilted 0.5° or −0.5° | 0.1–0.3% | 1.6–3.4% | 0.2–3.4% |
+| Tilted 1° | 0.2% | 3.2% | 0.1% |
+| Tilted −1° | 0.3% | 3.4% | 3.4% |
+| Tilted 2.5° | 0.3% | 2.0% | 3.5% |
+| Tilted 4° | 0.2% | 1.9% | 1.6% |
+| Tilted 5° | 0.3% | 3.4% | 1.7% |
+| On its side or upside down | 0.3% | 1.7% | 1.7% |
+| On its side or upside down, and tilted 2.5° | 0.2–0.4% | 1.7–2.0% | 1.7–3.5% |
 
 Each way, 99% of the words or more were found.
 
@@ -443,19 +448,21 @@ Each way, 99% of the words or more were found.
 
 | Scan | Read by LimarePDF | Read by Poppler | Optimised first, read by Poppler |
 | --- | --- | --- | --- |
-| English page, straight | 0.4% | 3.4% | 3.5% |
-| English page, tilted 0.6° | 0.5% | 3.5% | 3.8% |
-| English page, tilted 3.3° or −3.5° | 0.2% | 2.9% | 2.6–2.7% |
-| English page, on its side or upside down | 0.2–0.4% | 2.4–2.9% | 2.3–3.0% |
-| English page, upside down and tilted 2.9° | 0.3% | 2.6% | 2.6% |
-| Other page, straight or upside down | 1.1–1.2% | 1.1–1.2% | 0.7–0.9% |
-| Other page, tilted 2.7° | 1.3% | 1.2% | 0.7% |
+| English page, straight | 0.3% | 1.7% | 1.7% |
+| English page, tilted 0.6° | 1.6% | 4.9% | 1.9% |
+| English page, tilted 3.3° or −3.5° | 0.2% | 0.2% | 1.6–1.9% |
+| English page, on its side or upside down | 0.2–1.1% | 1.1–1.8% | 1.7–1.8% |
+| English page, upside down and tilted 2.9° | 0.2% | 1.7% | 1.7% |
+| Other page, straight or upside down | 1.1–1.2% | 1.1–1.2% | 0.8–0.9% |
+| Other page, tilted 2.7° | 1.3% | 1.2% | 0.6% |
 
-Each way, 98% of the words or more were found.
+Each way, 98% of the words or more were found. Tilted 0.6° and upside down, a row of the table was read a second
+time in part, as a smaller line under it ([#360](https://github.com/smaug42/limarepdf/issues/360)); optimised first,
+neither page has it. Tilted 0.6°, Poppler also reads the receipt and the line under it a column at a time.
 
 The old book pages and the faxes, turned on their side either way or upside down, were turned upright and read as
-they were upright: the book pages within 0.6 points of their character errors, the faxes within 2.3 points of their
-words found.
+they were upright: as they were scanned, the book pages within 0.4 points of their character errors and the faxes
+within 3.6 points of their words found; optimised first, within 1.1 and 9.4 points.
 
 **Other languages, a test page:** a page of a story, a constitution or a law in each language, set in a Noto font at
 12 pt, rendered at 300 and 150 dpi, tilted 2.5°, and made to look like a photocopy (tilted a little, blurred, with
@@ -484,34 +491,33 @@ published text. Text was read back by Poppler, as above.
 
 | Pages | Character errors | Tesseract |
 | --- | --- | --- |
-| Russian: eight pages of four books of 1922–1927 | 0.7–10.3% | 1.3–19.6% |
-| Ukrainian: seven pages of three books of 1923–1929 and a 1930 magazine | 0.6–15.9% | 1.1–12.5% |
-| Serbian: two pages of two old books | 2.3–4.4% | 3.8–4.1% |
-| Greek: four pages of the Government Gazette, 1987–1999, in two columns | see below | 4.6–35.0% |
+| Russian: eight pages of four books of 1922–1927 | 0.7–11.8% | 1.3–19.6% |
+| Ukrainian: seven pages of three books of 1923–1929 and a 1930 magazine | 0.6–15.8% | 1.1–12.5% |
+| Serbian: two pages of two old books | 2.5–4.4% | 3.8–4.1% |
+| Greek: four pages of the Government Gazette, 1987–1999, in two columns | 1.1–9.3% | 4.6–35.0% |
 | Greek, polytonic: two pages of books of 1881 and 1924 | 13.7–16.0% | 6.4–7.8% |
 | Chinese, simplified: five government documents of 1977–2019 | 0.7–3.1% | 6.1–22.2% |
-| Chinese, traditional: a page of a 1990 law and of a 1992 court judgement | 2.9–16.4% | 31.3–99.1% |
+| Chinese, traditional: a page of a 1990 law and of a 1992 court judgement | 2.9–15.6% | 31.3–99.1% |
 | Japanese: five city notices of 2008–2024 | 10.9–31.8% | 18.4–81.6% |
-| Korean: five pages of a 1990s leaflet, a 2001 booklet and a 2024 decree | 3.0–27.0% | 63.3–100.2% |
-| Arabic: eight pages of five books of 1908–1926 | 5.1–24.0% | 10.9–51.3% |
+| Korean: five pages of a 1990s leaflet, a 2001 booklet and a 2024 decree | 3.0–27.2% | 63.3–100.2% |
+| Arabic: eight pages of five books of 1908–1926 | 5.2–23.3% | 10.9–51.3% |
 
 - **The Japanese notices'** published text gives their digits full-width (１２３), where they were read as
   ordinary ones (123), which counts here as an error: with that set aside, 2.9–18.5%, Tesseract 4.4–75.3%.
 - **Polytonic Greek** isn't supported: its letters are read, but not its accents. With accents set aside, 4.2–5.5%,
   Tesseract 5.4–6.1%; only 24–33% of the words were found with their accents.
-- **The Greek Gazette's two columns:** read back by LimarePDF, three of the pages had 1–2% character errors. Apps
-  that read text with Poppler took some of the two columns' lines out of order: 1.2–43.9%
-  ([#338](https://github.com/smaug42/limarepdf/issues/338)). On the fourth page, from 1987, the gutter between the
-  columns is only a few spaces wide, and lines were run across it: about 70% or more in either reader
-  ([#339](https://github.com/smaug42/limarepdf/issues/339)).
+- **The Greek Gazette's two columns** are read a column at a time, by LimarePDF and by Poppler alike. Three of the
+  pages have 1–2% character errors; the fourth, from 1987, whose gutter is only two or three spaces wide, 9.3%, most
+  of them letters of its worn print read as others. Before, Poppler took lines of the columns out of order
+  (1.2–43.9%), and the 1987 page's lines were run across its gutter (about 70% in either reader).
 - **The Arabic pages'** full stops and commas count against them as on the test page, but most of their errors are
-  letters of the old type read as others or left out: 44–85% of the words were found, Tesseract 26–64%. One page of
+  letters of the old type read as others or left out: 44–83% of the words were found, Tesseract 26–64%. One page of
   the 1926 history of Kuwait is a small picture, about 160 dpi; optimising made it black and white, which wore away
-  its strokes: 47.9% optimised, against 13.9% as it was.
-- **The worst pages:** a 1929 Ukrainian textbook (12.7–15.9%), whose italic block has lines touching and was read as
+  its strokes: 47.0% optimised, against 13.9% as it was.
+- **The worst pages:** a 1929 Ukrainian textbook (13.5–15.8%), whose italic block has lines touching and was read as
   one ([#340](https://github.com/smaug42/limarepdf/issues/340)), and whose letter-spaced words were read letter by
-  letter; a poorly printed 2001 Korean booklet (20.8–27.0%), many of its words read with spaces between their
-  syllables; the Taipei judgement (16.4%), whose margin line numbers aren't in its published text.
+  letter; a poorly printed 2001 Korean booklet (20.8–27.2%), many of its words read with spaces between their
+  syllables; the Taipei judgement (15.6%), whose margin line numbers aren't in its published text.
 - **The 2024 Korean decree** is a small picture, 606 × 710 pixels. Optimising made it black and white, which wore
   away the letters' thin strokes: 50.6% optimised, against 17.1% as it was.
 
