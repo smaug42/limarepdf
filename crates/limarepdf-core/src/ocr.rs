@@ -2417,6 +2417,64 @@ fn letter_height(comps: &[Comp], fits: impl Fn(&Comp) -> bool) -> Option<f32> {
     )
 }
 
+/// The row to cut `c`, a group of black pixels in `bits`, at: a waist between two bands of
+/// ink, as where two lines' letters touch (#340). Only a group over two letter heights `th`
+/// tall has one. Its rows 0.6 `th` from its top and bottom or more are tried, those with the
+/// least ink first: the first with a band of ink above it and below is the waist, a band
+/// being 0.4 `th` of rows or more with half the most ink on that side, the most four times
+/// the row's or more. A letter of large print or a picture narrows less, or along fewer rows.
+fn waist(bits: &GrayImage, c: &Comp, th: f32) -> Option<u32> {
+    if c.h() as f32 <= 2.0 * th {
+        return None;
+    }
+    let w = bits.width() as usize;
+    let raw = bits.as_raw();
+    let ink: Vec<u32> = (c.y0..c.y1)
+        .map(|y| {
+            let row = &raw[y as usize * w..][c.x0 as usize..c.x1 as usize];
+            row.iter().filter(|&&p| p == 0).count() as u32
+        })
+        .collect();
+    let band = |rows: &[u32], low: u32| {
+        let most = rows.iter().copied().max().unwrap_or(0);
+        low * 4 <= most && rows.iter().filter(|&&p| 2 * p >= most).count() as f32 >= 0.4 * th
+    };
+    let edge = (0.6 * th) as usize;
+    let mut rows: Vec<usize> = (edge..ink.len() - edge).collect();
+    rows.sort_by_key(|&r| ink[r]);
+    let r = (rows.into_iter()).find(|&r| band(&ink[..r], ink[r]) && band(&ink[r + 1..], ink[r]))?;
+    Some(c.y0 + r as u32)
+}
+
+/// The parts of `c`, a group of black pixels in `bits` on the grey page `g`, above row `r`
+/// and below it, the row itself in neither.
+fn split_rows(bits: &GrayImage, g: &GrayImage, c: &Comp, r: u32) -> Vec<Comp> {
+    let part = |y0: u32, y1: u32| {
+        let mut part: Option<Comp> = None;
+        for y in y0..y1 {
+            for x in (c.x0..c.x1).filter(|&x| bits.get_pixel(x, y).0[0] == 0) {
+                let p = part.get_or_insert(Comp {
+                    x0: x,
+                    y0: y,
+                    x1: x + 1,
+                    y1: y + 1,
+                    pixels: 0,
+                    dark: 0,
+                    seed: (y * bits.width() + x) as usize,
+                });
+                p.x0 = p.x0.min(x);
+                p.x1 = p.x1.max(x + 1);
+                p.y1 = y + 1;
+                p.pixels += 1;
+                p.dark += 255 - g.get_pixel(x, y).0[0] as u64;
+            }
+        }
+        part
+    };
+    let parts = [part(c.y0, r), part(r + 1, c.y1)];
+    parts.into_iter().flatten().collect()
+}
+
 /// Word boxes (left, top, right, bottom, in pixels), padded for recognition, and the
 /// typical letter height (about the x-height) they were found with, in text in `language`.
 fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, f32) {
@@ -2578,6 +2636,23 @@ fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, f32) {
             wd.x1 = wd.x1.max(s.x1);
         }
     }
+    // Where two lines' letters touch, they are one group two lines tall, which the joining
+    // below gathered both lines' words into, and line grouping chained the lines into one
+    // (#340): each group is cut at its waist, and each part at its own, until none has one.
+    // Not square characters, a line high in pieces stacked.
+    if !square {
+        let mut cut = Vec::with_capacity(words.len());
+        for wd in words {
+            let mut todo = vec![wd];
+            while let Some(c) = todo.pop() {
+                match waist(&bits, &c, th) {
+                    Some(r) => todo.extend(split_rows(&bits, g, &c, r)),
+                    None => cut.push(c),
+                }
+            }
+        }
+        words = cut;
+    }
     // Join boxes of about the same height that touch or overlap on the same row (widely
     // spaced letters, as in logos). Measuring the overlap against the taller box keeps a
     // group spanning several lines (blurred letters that touch) from swallowing words.
@@ -2738,6 +2813,65 @@ mod tests {
         assert!(flat.is_some_and(|b| b[3] - b[1] < 34.0), "{arabic:?}");
         let (latin, _) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(latin.len(), 5, "{latin:?}");
+    }
+
+    /// Two lines whose letters touch are cut apart, each word to a box of its own line: as
+    /// one group two lines tall, they made one box, and line grouping chained the lines into
+    /// one (#340).
+    #[test]
+    fn lines_whose_letters_touch_are_cut_apart() {
+        let mut img = GrayImage::from_pixel(400, 400, image::Luma([255]));
+        // Two lines of four-letter words, letters 12 by 20 pixels, 4 apart; a stroke down
+        // from a letter of the first meets one of the second.
+        for top in [100, 124] {
+            for start in [20, 100, 200, 280] {
+                for x in (start..start + 64).step_by(16) {
+                    ink(&mut img, x, top, x + 12, top + 20);
+                }
+            }
+        }
+        ink(&mut img, 104, 120, 107, 124);
+        let (boxes, th) = find_words(&img, OcrLanguage::Latin);
+        assert_eq!(th, 20.0);
+        assert_eq!(boxes.len(), 8, "{boxes:?}");
+        assert!(boxes.iter().all(|b| b[3] - b[1] < 1.5 * th), "{boxes:?}");
+    }
+
+    /// A word of large print, its letters over two letter heights tall, and a picture keep
+    /// their boxes whole: neither has a waist between two bands of ink.
+    #[test]
+    fn a_tall_word_or_a_picture_is_not_cut() {
+        let mut img = GrayImage::from_pixel(500, 700, image::Luma([255]));
+        // Three lines of four-letter words, letters like n, 12 by 20: solid ones would be
+        // left out of the letter height while there are others.
+        for top in [300, 340, 380] {
+            for start in [20, 100, 200, 280] {
+                for x in (start..start + 64).step_by(16) {
+                    ink(&mut img, x, top, x + 12, top + 3);
+                    ink(&mut img, x, top, x + 3, top + 20);
+                    ink(&mut img, x + 9, top, x + 12, top + 20);
+                }
+            }
+        }
+        // HHHH, 50 high, its stems narrow beside its bars.
+        for x in (20..164).step_by(36) {
+            ink(&mut img, x, 100, x + 5, 150);
+            ink(&mut img, x + 25, 100, x + 30, 150);
+            ink(&mut img, x, 122, x + 30, 127);
+        }
+        // A disc 80 across, narrowing to its top and bottom.
+        for y in 85..165 {
+            for x in 360..440 {
+                if (x as f32 - 399.5).hypot(y as f32 - 124.5) < 40.0 {
+                    img.put_pixel(x, y, image::Luma([0]));
+                }
+            }
+        }
+        let (boxes, th) = find_words(&img, OcrLanguage::Latin);
+        assert_eq!(th, 20.0);
+        assert_eq!(boxes.len(), 14, "{boxes:?}");
+        let tall = boxes.iter().filter(|b| b[3] - b[1] > 2.0 * th);
+        assert_eq!(tall.count(), 2, "{boxes:?}");
     }
 
     /// Ink `img` from `x0`, `y0` to before `x1`, `y1`.
