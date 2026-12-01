@@ -1169,6 +1169,57 @@ fn the_rows_of_a_form_are_written_at_one_size() {
     assert!(sizes.iter().all(|&s| s == sizes[0]), "{sizes:?}");
 }
 
+/// A row of text cut in two by a wide gap, as a redaction leaves.
+const CUT: [&str; 2] = ["The deed for", "was then filed"];
+
+/// LEFT's first four lines in 11-point Helvetica, CUT's two pieces 100 points apart in the same
+/// print, then LEFT's last four, read.
+fn read_cut_row() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let mut y = 44.0;
+    for l in &LEFT[..4] {
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    (page.add_text(0, (50.0, y), CUT[0], font, 11.0, [0.0; 3])).unwrap();
+    let x = 50.0 + text_width(CUT[0], 11.0) + 100.0;
+    (page.add_text(0, (x, y), CUT[1], font, 11.0, [0.0; 3])).unwrap();
+    for l in &LEFT[4..] {
+        y += 14.0;
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// A row of text cut in two by a wide gap is written at the text's size, as a table has two
+/// rows or more: its pieces, each short with the other beside it, were taken for a table's
+/// cells and written at a size of their own, without letters below the line a fifth smaller,
+/// and Poppler read a court judgement's paragraph out of order (#338).
+#[test]
+fn a_row_cut_by_a_gap_is_written_at_the_texts_size() {
+    let p = read_cut_row();
+    let text = p.page_text(0);
+    let (above, below) = (LEFT[..4].iter(), LEFT[4..].iter());
+    let lines: Vec<String> = (above.chain(&CUT).chain(below))
+        .map(|l| l.to_string())
+        .collect();
+    assert!(words_in_order(&text, &lines), "{text}");
+    let hidden = hidden_lines(&p);
+    let size = |word: &str| {
+        let mut all = hidden.iter();
+        let line = all.find(|l| l.text.as_deref().unwrap_or("").contains(word));
+        line.and_then(|l| l.font_size).unwrap()
+    };
+    let text = size("harbour");
+    for word in ["deed", "filed"] {
+        assert_eq!(size(word), text, "{word}");
+    }
+}
+
 /// Text another app wrote sloping with a tilted scan's lines, as Tesseract does, is read line
 /// by line: tilted, the end of each line drops past the start of the next (#320).
 #[test]

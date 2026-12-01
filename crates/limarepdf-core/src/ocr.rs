@@ -1875,7 +1875,10 @@ impl Pdf {
         // cut a column at a time. The text's width is the middle of the lines', each counted
         // by its width. A row read as one line is its cells an em and a half or more apart,
         // each short: written at the text's size, Poppler read a receipt's rows apart, and
-        // each at its own, a form's rows out of order.
+        // each at its own, a form's rows out of order. A table has two rows or more: the next
+        // line above or below a cell, across from it, is a cell too. A row of the text cut by
+        // a wide gap, as a redaction leaves, is two short lines side by side, but between the
+        // text's: taken for a table's, Poppler read it out of its paragraph.
         let widths: Vec<(f32, f32)> = own.iter().map(|&(_, w)| (w, w)).collect();
         let text_width = middle_size(&widths, &(0..own.len()).collect::<Vec<_>>());
         let cells: Vec<(f32, usize)> = (lines.iter().zip(&own))
@@ -1894,8 +1897,18 @@ impl Pdf {
             level && (a[2] < b[0] || b[2] < a[0])
         };
         let table = |i: usize| cells[i].1 > 1 || (0..lines.len()).any(|j| short(j) && beside(i, j));
+        let cell: Vec<bool> = (0..lines.len()).map(|i| short(i) && table(i)).collect();
+        // Whether the next line above or below line `i`, across from it, is a cell.
+        let cell_next = |i: usize, below: bool| {
+            let y = |k: usize| boxes[k][1] + boxes[k][3];
+            let across = |j: usize| boxes[i][0] < boxes[j][2] && boxes[j][0] < boxes[i][2];
+            (0..lines.len())
+                .filter(|&j| across(j) && y(j) != y(i) && (y(j) > y(i)) == below)
+                .min_by(|&a, &b| (y(a) - y(i)).abs().total_cmp(&(y(b) - y(i)).abs()))
+                .is_some_and(|j| cell[j])
+        };
         let (in_tables, text): (Vec<usize>, Vec<usize>) =
-            (0..lines.len()).partition(|&i| short(i) && table(i));
+            (0..lines.len()).partition(|&i| cell[i] && (cell_next(i, false) || cell_next(i, true)));
         let mut sizes = vec![0.0; lines.len()];
         for group in [text, in_tables] {
             let shared = shared_sizes(&group.iter().map(|&i| own[i]).collect::<Vec<_>>());
