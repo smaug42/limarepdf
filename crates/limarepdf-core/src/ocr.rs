@@ -559,8 +559,14 @@ impl Ocr {
             }
         }
         let mut lines: Vec<Vec<[f32; 4]>> = pieces.into_iter().map(|p| p.0).collect();
+        // ocrs chains words whose boxes overlap down into one line, and those of lines set so
+        // tight that their letters touch do (#340). Not square characters, whose full stops
+        // sit low, a row of their own.
+        if !square {
+            lines = rows_of(lines, slope);
+        }
         if joins_lines(self.language) {
-            lines = joined(lines, slope);
+            lines = joined(lines, slope, f32::min);
         }
         let boxes: Vec<[f32; 4]> = (lines.iter())
             .map(|l| {
@@ -764,10 +770,15 @@ fn level_box(words: &[[f32; 4]], slope: f32) -> [f32; 4] {
 }
 
 /// The lines `found`, their words' boxes, with those that overlap made one: across, and down
-/// by at least half the less tall one's height, level along them, sloping by `slope`. Each
-/// takes the place of the first of them, its words those of all. Made one, lines can overlap
-/// one passed over before, so they are joined again until none do.
-fn joined(mut found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
+/// by at least half of `by` their heights, the less tall one's ([`f32::min`]) or the taller
+/// one's ([`f32::max`]), level along them, sloping by `slope`. Each takes the place of the
+/// first of them, its words those of all. Made one, lines can overlap one passed over before,
+/// so they are joined again until none do.
+fn joined(
+    mut found: Vec<Vec<[f32; 4]>>,
+    slope: f32,
+    by: fn(f32, f32) -> f32,
+) -> Vec<Vec<[f32; 4]>> {
     loop {
         let n = found.len();
         let mut lines: Vec<(Vec<[f32; 4]>, [f32; 4])> = Vec::new();
@@ -775,7 +786,7 @@ fn joined(mut found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
             let b = level_box(&words, slope);
             let over = |a: &[f32; 4]| {
                 let down = a[3].min(b[3]) - a[1].max(b[1]);
-                a[2].min(b[2]) > a[0].max(b[0]) && down >= 0.5 * (a[3] - a[1]).min(b[3] - b[1])
+                a[2].min(b[2]) > a[0].max(b[0]) && down >= 0.5 * by(a[3] - a[1], b[3] - b[1])
             };
             match lines.iter_mut().find(|(_, a)| over(a)) {
                 Some((line, a)) => {
@@ -790,6 +801,52 @@ fn joined(mut found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
             return found;
         }
     }
+}
+
+/// The lines `found`, their words' boxes, each split into the rows its words lie in, sloping
+/// by `slope` ([`in_rows`]). A row can lie along a line ocrs made of the rest of its words:
+/// if any line was split, lines that overlap by half the taller one's height are made one,
+/// not by half the less tall one's, which chained the lines beside a letterhead's tall
+/// heading into one.
+fn rows_of(found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
+    let n = found.len();
+    let rows: Vec<Vec<[f32; 4]>> = found.into_iter().flat_map(|l| in_rows(l, slope)).collect();
+    if rows.len() > n {
+        joined(rows, slope, f32::max)
+    } else {
+        rows
+    }
+}
+
+/// The rows the words of `line`, their boxes, lie in, sloping by `slope`, top to bottom and
+/// each in order across: a word is in the row of the one above it when its middle is half
+/// the line's middle word height below that one's or less. A line in one row is as it was.
+fn in_rows(line: Vec<[f32; 4]>, slope: f32) -> Vec<Vec<[f32; 4]>> {
+    let level = |b: &[f32; 4]| (b[1] + b[3]) / 2.0 - slope * (b[0] + b[2]) / 2.0;
+    let mut heights: Vec<f32> = line.iter().map(|b| b[3] - b[1]).collect();
+    heights.sort_by(f32::total_cmp);
+    let Some(&middle) = heights.get(heights.len() / 2) else {
+        return vec![line];
+    };
+    let mut down = line.clone();
+    down.sort_by(|a, b| level(a).total_cmp(&level(b)));
+    let mut rows: Vec<Vec<[f32; 4]>> = Vec::new();
+    let mut above = f32::NEG_INFINITY;
+    for b in down {
+        let at = level(&b);
+        match rows.last_mut() {
+            Some(row) if at - above <= 0.5 * middle => row.push(b),
+            _ => rows.push(vec![b]),
+        }
+        above = at;
+    }
+    if rows.len() == 1 {
+        return vec![line];
+    }
+    for row in &mut rows {
+        row.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    }
+    rows
 }
 
 /// Puts the one of `rects` of median height in the middle place, swapping it with the one
@@ -3190,7 +3247,7 @@ mod tests {
             a_little.clone(),
             beside.clone(),
         ];
-        let lines = joined(found, 0.0);
+        let lines = joined(found, 0.0, f32::min);
         assert_eq!(lines, [[printed, over].concat(), below, a_little, beside]);
         // Made one, two lines can overlap a third passed over before, beside the first: it
         // is joined to them too.
@@ -3199,7 +3256,8 @@ mod tests {
             vec![[50.0, 100.0, 150.0, 150.0]],
         );
         let low = vec![[100.0, 130.0, 140.0, 160.0]];
-        let lines = joined(vec![first.clone(), low.clone(), third.clone()], 0.0);
+        let found = vec![first.clone(), low.clone(), third.clone()];
+        let lines = joined(found, 0.0, f32::min);
         assert_eq!(lines, [[first, third, low].concat()]);
         // Two long lines sloping, one below the other: their boxes overlap by most of their
         // height, but level along their slope they don't, and they are kept apart.
@@ -3209,7 +3267,121 @@ mod tests {
                 .map(|x| [x, y0 + 0.1 * x, x + 90.0, y0 + 50.0 + 0.1 * (x + 90.0)])
                 .collect()
         };
-        assert_eq!(joined(vec![sloping(100.0), sloping(160.0)], 0.1).len(), 2);
+        let sloping = vec![sloping(100.0), sloping(160.0)];
+        assert_eq!(joined(sloping, 0.1, f32::min).len(), 2);
+        // A short line beside a tall heading, down half its height, is one with it by the less
+        // tall one's height, and kept apart by the taller one's.
+        let heading = vec![[10.0, 100.0, 300.0, 200.0]];
+        let short = vec![[250.0, 160.0, 400.0, 200.0]];
+        let found = vec![heading.clone(), short.clone()];
+        assert_eq!(joined(found.clone(), 0.0, f32::min).len(), 1);
+        assert_eq!(joined(found, 0.0, f32::max), [heading, short]);
+    }
+
+    /// The words of two lines ocrs chained into one, as those of lines whose letters touch,
+    /// are split into the rows they lie in, each in order across; a sloping line's words, and
+    /// a word sitting a little high, stay in one row (#340).
+    #[test]
+    fn words_of_lines_chained_into_one_are_split_into_rows() {
+        let word = |x: f32, y: f32| [x, y, x + 50.0, y + 20.0];
+        let line = vec![
+            word(10.0, 100.0),
+            word(70.0, 124.0),
+            word(130.0, 100.0),
+            word(10.0, 124.0),
+            word(70.0, 96.0),
+        ];
+        let high = vec![word(10.0, 100.0), word(70.0, 96.0), word(130.0, 100.0)];
+        let low = vec![word(10.0, 124.0), word(70.0, 124.0)];
+        assert_eq!(in_rows(line, 0.0), [high, low]);
+        // Sloping by 0.2, a long line's words lie 12 lower each, more than its height.
+        let at = |i: usize| word(60.0 * i as f32, 100.0 + 12.0 * i as f32);
+        let sloping: Vec<[f32; 4]> = (0..5).map(at).collect();
+        assert_eq!(in_rows(sloping.clone(), 0.2), [sloping]);
+    }
+
+    /// The lines of an address beside a letterhead's heading two lines tall, which ocrs
+    /// chained with the heading's words, are read each as one: split into rows, a row of
+    /// the heading's words and the address's overlapped the address line below it by half
+    /// that line's height, and was made one with it.
+    #[test]
+    fn address_lines_beside_a_tall_heading_stay_apart() {
+        // ocrs's lines across the letterhead of a fax at 200 dpi (FUNSD 83772145): the
+        // heading at the left and the right, the address between them.
+        let found: Vec<Vec<[f32; 4]>> = [
+            &[
+                [118, 158, 162, 186],
+                [168, 158, 202, 186],
+                [210, 156, 262, 186],
+                [278, 156, 288, 172],
+                [292, 156, 302, 184],
+                [318, 152, 372, 182],
+                [1058, 134, 1092, 162],
+                [1104, 136, 1112, 162],
+                [1116, 134, 1156, 160],
+                [1196, 132, 1214, 158],
+                [1238, 130, 1278, 158],
+            ][..],
+            &[
+                [114, 204, 236, 244],
+                [236, 194, 310, 216],
+                [460, 174, 532, 220],
+                [688, 186, 724, 206],
+                [726, 186, 818, 206],
+                [924, 162, 968, 206],
+            ],
+            &[
+                [168, 220, 254, 268],
+                [482, 206, 622, 258],
+                [626, 218, 760, 254],
+                [766, 224, 794, 254],
+                [800, 218, 930, 254],
+                [938, 230, 1008, 254],
+                [1130, 210, 1142, 266],
+                [1186, 234, 1272, 272],
+                [1320, 246, 1328, 266],
+            ],
+            &[
+                [304, 276, 310, 296],
+                [612, 266, 664, 294],
+                [668, 266, 756, 294],
+                [760, 268, 814, 300],
+                [818, 268, 884, 294],
+            ],
+            &[
+                [140, 274, 286, 320],
+                [304, 308, 310, 330],
+                [646, 302, 704, 328],
+                [706, 302, 772, 328],
+                [776, 304, 850, 328],
+                [1158, 286, 1300, 322],
+                [1320, 272, 1328, 298],
+            ],
+            &[
+                [546, 336, 698, 368],
+                [702, 338, 810, 362],
+                [812, 336, 950, 362],
+                [1130, 332, 1318, 348],
+            ],
+            &[[40, 160, 70, 280]],
+            &[[1140, 208, 1328, 248]],
+            &[[114, 244, 120, 260]],
+            &[[114, 276, 120, 292]],
+        ]
+        .iter()
+        .map(|l| l.iter().map(|w| w.map(|v| v as f32)).collect())
+        .collect();
+        // The address line a word is of, if it is one: between the heading's.
+        let address = |w: &[f32; 4]| {
+            let between = w[0] > 440.0 && w[2] < 1020.0;
+            (1..6).find(|&i| between && found[i].contains(w))
+        };
+        let lines = rows_of(found.clone(), 0.0);
+        for l in &lines {
+            let mut of: Vec<usize> = l.iter().filter_map(address).collect();
+            of.dedup();
+            assert!(of.len() <= 1, "{of:?}: {lines:?}");
+        }
     }
 
     /// Words found that no letter was read in, nothing or digits, are told apart, to be read

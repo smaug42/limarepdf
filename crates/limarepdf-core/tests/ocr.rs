@@ -1386,6 +1386,48 @@ fn spaced_dashes_are_read_in_their_lines() {
     }
 }
 
+/// Lines full of ascenders and descenders.
+const TOUCHING: [&str; 8] = [
+    "The pilgrims kept a quiet journey through the hilly lands of the north.",
+    "Kind people helped the ploughmen gather apples, plums and juniper berries.",
+    "High in the valley the shepherd kept his flock beside the old pump house.",
+    "Bright lights played upon the ledge while the gypsy band played lively jigs.",
+    "Polished hulls of sloops glided past the lighthouse by the quayside.",
+    "Hopeful pupils thought the play was full of gloomy yet playful delights.",
+    "The lady kept a ledger of every apple, pear and quince picked by hand.",
+    "Bold knights helped the people gather hay below the hills of Pembroke.",
+];
+
+/// Lines set so tight that their letters touch, a descender the ascender below, are read
+/// line by line, upright or slanted as Helvetica-Oblique is: they were read as a few lines
+/// of words from two, or not at all (#340). A line can be read in pieces side by side, as
+/// ocrs chained them, each piece one row: the text has the lines as printed.
+#[test]
+fn lines_whose_letters_touch_are_read_line_by_line() {
+    let ocr = Ocr::bundled().unwrap();
+    for slant in [0.0, 0.2126] {
+        // TOUCHING, 12 pt on 10.5 pt, on a letter-size page.
+        let mut content = String::from("BT /F1 12 Tf\n");
+        for (i, l) in TOUCHING.iter().enumerate() {
+            let y = 700.0 - 10.5 * i as f32;
+            content.push_str(&format!("1 0 {slant} 1 60 {y} Tm ({l}) Tj\n"));
+        }
+        content.push_str("ET");
+        let mut page = helvetica_page(612.0, 792.0, content);
+        let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+        let r = p.ocr_pages(&[0], &ocr).unwrap();
+        let text = p.page_text(0);
+        let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(read.len(), TOUCHING.len(), "{slant}: {r:?}\n{text}");
+        for (want, got) in TOUCHING.iter().zip(&read) {
+            let recall = recall_of(&[want], got);
+            assert!(recall >= 0.9, "{slant}: {want}: recall {recall}\n{text}");
+        }
+        let recall = recall_of(&TOUCHING, &text);
+        assert!(recall >= 0.95, "{slant}: recall {recall}\n{text}");
+    }
+}
+
 /// Words in `text` that LINES hasn't, ignoring end punctuation and words read in two
 /// pieces: marks read as text.
 fn junk(text: &str) -> Vec<String> {
