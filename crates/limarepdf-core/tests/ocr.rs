@@ -7,8 +7,8 @@ use common::saved::{tools, Saved};
 use image::{DynamicImage, GrayImage, Luma};
 use limarepdf_core::print::{Orientation, PageSetup, Paper, PerSheet, Scale};
 use limarepdf_core::{
-    add_font_files, render, FontChoice, ImageImport, LanguageFiles, ObjectKind, Ocr, OcrLanguage,
-    OcrResult, PageObject, Pdf, TextEdit,
+    add_font_files, render, text_width, Family, FontChoice, ImageImport, LanguageFiles, ObjectKind,
+    Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Cursor;
@@ -619,6 +619,604 @@ fn tilted_short_lines_and_tables_keep_their_order() {
         assert!(words_in_order(&text, &rows()), "{deg}°: {text}");
         let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
         assert!(words_in_order(&copied, &rows()), "{deg}°: {copied}");
+    }
+}
+
+/// A heading over two columns, as a gazette prints them.
+const HEADING: &str = "Harbour Board Reports for July";
+/// The columns' lines. Four have no letters reaching below the line.
+const LEFT: [&str; 8] = [
+    "The harbour board met on the first Monday of the",
+    "month to hear the reports from the ferry office and",
+    "the warden who looks after the moorings in the west",
+    "basin. All the berths there were taken in the last",
+    "season and the waiting list now runs to sixty names",
+    "so the board will ask the town to fund a new pontoon",
+    "at the north end where the water is still and deep.",
+    "The harbour master wrote to the council last week",
+];
+const RIGHT: [&str; 8] = [
+    "Repairs to the old slipway are due to start in April",
+    "and should be done before the summer visitors come",
+    "The cost is shared between the board and the fishing",
+    "cooperative which has also offered to lend its crane",
+    "for the heavy work on the old stone ramp at the end",
+    "of the quay. Members are asked to move their boats",
+    "from the inner basin while the work is carried out",
+    "and to check the notices on the board at the gate.",
+];
+/// The columns' width, in points.
+const COLUMN: f32 = 240.0;
+
+/// The space between the words of `line` set justified COLUMN points wide in 10-point Helvetica.
+fn spacing(line: &str) -> f32 {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let inked: f32 = words.iter().map(|w| text_width(w, 10.0)).sum();
+    (COLUMN - inked) / (words.len() - 1) as f32
+}
+
+/// The gap between the columns `spaces` of their lines' middle space wide, in points.
+fn gutter(spaces: f32) -> f32 {
+    let mut gaps: Vec<f32> = LEFT.iter().chain(&RIGHT).map(|l| spacing(l)).collect();
+    gaps.sort_by(f32::total_cmp);
+    spaces * gaps[gaps.len() / 2]
+}
+
+/// HEADING in 16-point Helvetica over LEFT and RIGHT in 10-point on 13, each column justified
+/// COLUMN points wide and [`gutter`] `spaces` apart, on an 8.5 x 3 inch page, as a greyscale
+/// image at 300 dpi.
+fn columns_image(spaces: f32) -> GrayImage {
+    columns_page(spaces, &[])
+}
+
+/// [`columns_image`] with the lines of a paragraph `below` it across the page, the page a line
+/// taller for each.
+fn columns_page(spaces: f32, below: &[&str]) -> GrayImage {
+    let mut p = Pdf::new();
+    let height = 216.0 + 13.0 * below.len() as f32;
+    p.insert_blank(0, 612.0, height).unwrap();
+    let font = FontChoice::default();
+    (p.add_text(0, (50.0, 44.0), HEADING, font, 16.0, [0.0; 3])).unwrap();
+    let right = 50.0 + COLUMN + gutter(spaces);
+    for (i, (l, r)) in LEFT.iter().zip(RIGHT).enumerate() {
+        let y = 76.0 + 13.0 * i as f32;
+        for (line, mut x) in [(*l, 50.0), (r, right)] {
+            for w in line.split_whitespace() {
+                (p.add_text(0, (x, y), w, font, 10.0, [0.0; 3])).unwrap();
+                x += text_width(w, 10.0) + spacing(line);
+            }
+        }
+    }
+    for (i, l) in below.iter().enumerate() {
+        let y = 76.0 + 13.0 * (LEFT.len() + i) as f32 + 6.0;
+        (p.add_text(0, (50.0, y), l, font, 10.0, [0.0; 3])).unwrap();
+    }
+    gray(&mut p, 300.0 / 72.0)
+}
+
+/// HEADING, then LEFT, then RIGHT: the columns' lines in reading order.
+fn columns() -> Vec<String> {
+    let all = [HEADING].iter().chain(&LEFT).chain(&RIGHT);
+    all.map(|l| l.to_string()).collect()
+}
+
+/// The two columns read, a heading and a line for each column's rows.
+fn read_columns(spaces: f32) -> Pdf {
+    let mut p = scanned(columns_image(spaces));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 17), "{spaces} spaces: {r:?}");
+    p
+}
+
+/// The lines of two columns are written at one size, and the heading over them at its own:
+/// each line's size was taken from its own height, smaller without letters below the line,
+/// and Poppler read lines of sizes apart out of order (#338).
+#[test]
+fn columns_are_written_at_one_size() {
+    let p = read_columns(6.0);
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &columns()), "{text}");
+    let sizes: Vec<f32> = hidden_lines(&p)
+        .iter()
+        .map(|l| l.font_size.unwrap())
+        .collect();
+    let (heading, body) = sizes.split_first().unwrap();
+    let one = body.iter().all(|s| (s - body[0]).abs() < 0.01);
+    assert!(one && *heading > 1.3 * body[0], "{sizes:?}");
+}
+
+/// Columns two of their spaces apart, as a gazette's narrow gutter, are read a column at a time:
+/// too close for recognition to find, each row was read as one line across both (#339).
+#[test]
+fn columns_close_together_are_read_a_column_at_a_time() {
+    let p = read_columns(2.0);
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &columns()), "{text}");
+    let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
+    assert!(words_in_order(&copied, &columns()), "{copied}");
+    let middle = 50.0 + COLUMN + gutter(2.0) / 2.0;
+    for l in hidden_lines(&p) {
+        let one_side = l.bbox[2] < middle || l.bbox[0] > middle;
+        assert!(one_side, "across the gutter at {middle}: {l:?}");
+    }
+}
+
+/// A paragraph across the page under columns close together is written after both. Moved apart
+/// while recognition grouped their lines, the right column was written after the paragraph,
+/// which ran on from the left column's lines (#339); LimarePDF read them in order either way.
+#[test]
+fn a_paragraph_under_columns_close_together_is_read_after_them() {
+    const BELOW: [&str; 2] = [
+        "Notices for the autumn meeting are posted at the gate and in the ferry office, and all",
+        "members who wish to speak are asked to give their names to the clerk by the end of June.",
+    ];
+    let mut p = scanned(columns_page(2.0, &BELOW));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 19), "{r:?}");
+    let mut lines = columns();
+    lines.extend(BELOW.map(String::from));
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &lines), "{text}");
+    let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
+    assert!(words_in_order(&copied, &lines), "{copied}");
+    let written: Vec<String> = (p.page_objects(0).unwrap().into_iter())
+        .filter(|o| o.kind == ObjectKind::Text)
+        .filter_map(|o| o.text)
+        .collect();
+    assert!(words_in_order(&written.join("\n"), &lines), "{written:?}");
+}
+
+/// Two columns of their own in part of the right column, close together, are written in their
+/// place in it. Counted a gutter further right than the rest of the right column, the second
+/// was written after the right column's lines under them (#339). Poppler and LimarePDF read
+/// the two a row at a time, as they do printed text so close (LimarePDF's reading: #358).
+#[test]
+fn columns_within_a_column_are_written_in_their_place() {
+    const INNER_LEFT: [&str; 4] = [
+        "Moorings in the west basin",
+        "are let for the whole year",
+        "and the fee is paid to the",
+        "harbour office in January",
+    ];
+    const INNER_RIGHT: [&str; 4] = [
+        "Visitors at the north quay",
+        "pay for each night they stay",
+        "at the box beside the gate or",
+        "to the warden in the evening",
+    ];
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    (page.add_text(0, (50.0, 44.0), HEADING, font, 16.0, [0.0; 3])).unwrap();
+    let right = 50.0 + COLUMN + gutter(2.0);
+    let widest = INNER_LEFT
+        .map(|l| text_width(l, 10.0))
+        .into_iter()
+        .fold(0.0, f32::max);
+    let inner = right + widest + gutter(2.0);
+    for i in 0..LEFT.len() {
+        let y = 76.0 + 13.0 * i as f32;
+        let mut justified = vec![(LEFT[i], 50.0)];
+        match i.checked_sub(2).filter(|&k| k < INNER_LEFT.len()) {
+            Some(k) => {
+                (page.add_text(0, (right, y), INNER_LEFT[k], font, 10.0, [0.0; 3])).unwrap();
+                (page.add_text(0, (inner, y), INNER_RIGHT[k], font, 10.0, [0.0; 3])).unwrap();
+            }
+            None => justified.push((RIGHT[i], right)),
+        }
+        for (line, mut x) in justified {
+            for w in line.split_whitespace() {
+                (page.add_text(0, (x, y), w, font, 10.0, [0.0; 3])).unwrap();
+                x += text_width(w, 10.0) + spacing(line);
+            }
+        }
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 21), "{r:?}");
+    let right_column = RIGHT[..2]
+        .iter()
+        .chain(&INNER_LEFT)
+        .chain(&INNER_RIGHT)
+        .chain(&RIGHT[6..]);
+    let all = [HEADING].iter().chain(&LEFT).chain(right_column);
+    let lines: Vec<String> = all.map(|l| l.to_string()).collect();
+    let written: Vec<String> = (p.page_objects(0).unwrap().into_iter())
+        .filter(|o| o.kind == ObjectKind::Text)
+        .filter_map(|o| o.text)
+        .collect();
+    assert!(words_in_order(&written.join("\n"), &lines), "{written:?}");
+}
+
+/// Poppler reads the columns a column at a time, as LimarePDF does, far apart and close.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_columns_with_poppler() {
+    for spaces in [6.0, 2.0] {
+        let mut p = read_columns(spaces);
+        let poppler = tools::pdftotext(&p.to_bytes().unwrap());
+        assert!(words_in_order(&poppler, &columns()), "{spaces}: {poppler}");
+    }
+}
+
+/// Rows whose halves are a space of theirs apart, as a river running down a justified column,
+/// are read a row at a time: a gutter is wider than the spaces between words (a guard).
+#[test]
+fn a_river_down_a_column_is_not_a_gutter() {
+    let mut p = scanned(columns_image(1.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 9), "{r:?}");
+    let rows = LEFT.iter().zip(RIGHT).map(|(l, r)| format!("{l} {r}"));
+    let rows: Vec<String> = [HEADING.to_string()].into_iter().chain(rows).collect();
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &rows), "{text}");
+}
+
+/// Typewritten rows, a space in each at the same place as the letters of a fixed-width face
+/// line up, are read a row at a time (a guard).
+#[test]
+fn typewritten_rows_whose_spaces_line_up_are_read_whole() {
+    const TYPED: [&str; 6] = [
+        "The ferry leaves at seven from the quay and the first bus",
+        "Boats moored in the west basin pay the summer rate",
+        "Tickets for the bus are sold at the office by the gate",
+        "Lost keys are taken to the office and kept for a month",
+        "Nets left on a wall are moved to the store each evening",
+        "Fuel is sold at the pump beside the slipway until six",
+    ];
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let courier = FontChoice {
+        family: Family::Courier,
+        ..Default::default()
+    };
+    for (i, l) in TYPED.iter().enumerate() {
+        let at = (40.0, 50.0 + 20.0 * i as f32);
+        (page.add_text(0, at, l, courier, 12.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(six_lines(&r), "{r:?}");
+    let text = p.page_text(0);
+    let typed = TYPED.map(String::from);
+    assert!(words_in_order(&text, &typed), "{text}");
+}
+
+/// A form's table, a label and four cells to a row, each two spaces from the next, is read a
+/// line to a row, as recognition finds them: its cells line up down the rows like narrow
+/// gutters, and a label with the cells beside it was taken for a column, each row read as
+/// four lines (a guard).
+#[test]
+fn a_form_table_with_cells_close_together_is_read_a_row_at_a_time() {
+    const LABELS: [&str; 5] = [
+        "Mooring in the west basin",
+        "Berth at the north quay",
+        "Winter storage ashore",
+        "Use of the slipway crane",
+        "Visitors at the pontoon",
+    ];
+    const CELLS: [&str; 4] = ["Raise", "Lower", "For good", "For one season"];
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let width = |s: &str| text_width(s, 10.0);
+    let y = |i: usize| 50.0 + 22.0 * i as f32;
+    // The labels set against the cells.
+    let mut x = 40.0 + LABELS.map(width).into_iter().fold(0.0, f32::max);
+    for (i, l) in LABELS.iter().enumerate() {
+        (page.add_text(0, (x - width(l), y(i)), l, font, 10.0, [0.0; 3])).unwrap();
+    }
+    for cell in CELLS {
+        x += 2.0 * width(" ");
+        for i in 0..LABELS.len() {
+            (page.add_text(0, (x, y(i)), cell, font, 10.0, [0.0; 3])).unwrap();
+        }
+        x += width(cell);
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 5), "{r:?}");
+    let rows = LABELS.map(|l| format!("{l} {}", CELLS.join(" ")));
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &rows), "{text}");
+    let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
+    assert!(words_in_order(&copied, &rows), "{copied}");
+}
+
+/// A table's sizes, each word a letter or a digit.
+const SIZES: [&str; 3] = ["4 x 6 m", "3 x 6 m", "2 x 4 m"];
+
+/// Five of LEFT's lines over SIZES, a row to a line, all in 10-point Helvetica, read.
+fn read_sizes() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let lines = LEFT[..5].iter().chain(&SIZES);
+    for (i, l) in lines.enumerate() {
+        let y = 44.0 + 14.0 * i as f32;
+        (page.add_text(0, (50.0, y), l, font, 10.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    assert!(lines_read(&r, 8), "{r:?}");
+    p
+}
+
+/// LEFT's five lines, then SIZES.
+fn sizes() -> Vec<String> {
+    let lines = LEFT[..5].iter().chain(&SIZES);
+    lines.map(|l| l.to_string()).collect()
+}
+
+/// A line of one-letter words, a table's sizes written at the size of the text beside it, has
+/// its words 0.4 em or more apart: Poppler takes such a line for letter-spaced text and runs
+/// its words together where they are closer, and the sizes read "4x6 m" (#338).
+#[test]
+fn one_letter_words_are_written_apart() {
+    let p = read_sizes();
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &sizes()), "{text}");
+    let objects = p.page_objects(0).unwrap();
+    let words = p.page_words(0).unwrap();
+    let mut apart = 0;
+    for pair in words.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if a.object == b.object && [a, b].iter().all(|w| w.text.chars().count() == 1) {
+            let size = objects[a.object.unwrap()].font_size.unwrap();
+            let gap = b.bbox[0] - a.bbox[2];
+            assert!(gap >= 0.4 * size, "{gap} at {size}: {a:?} {b:?}");
+            apart += 1;
+        }
+    }
+    assert_eq!(apart, 9);
+}
+
+/// Poppler reads the sizes with their spaces.
+#[test]
+#[ignore]
+fn cross_check_one_letter_words_with_poppler() {
+    let mut p = read_sizes();
+    let poppler = tools::pdftotext(&p.to_bytes().unwrap());
+    assert!(words_in_order(&poppler, &sizes()), "{poppler}");
+}
+
+/// A table's rows, a cell to a column.
+const PLOTS: [[&str; 5]; 5] = [
+    ["Plot", "Holder", "Size", "Fee", "Paid"],
+    ["A-12", "J. Okafor", "3 x 6 m", "$45.00", "Feb 11"],
+    ["B-07", "M. Lindqvist", "3 x 3 m", "$25.00", "Mar 2"],
+    ["C-03", "R. Thibodeau", "4 x 6 m", "$55.00", "no"],
+    ["D-15", "S. Patel & K. Wong", "3 x 6 m", "$45.00", "Jan 28"],
+];
+
+/// LEFT's first four lines in 11-point Helvetica, PLOTS in 9-point, then LEFT's last four,
+/// read.
+fn read_plots() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 300.0).unwrap();
+    let font = FontChoice::default();
+    let mut y = 44.0;
+    for l in &LEFT[..4] {
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    for row in PLOTS {
+        y += 18.0;
+        for (cell, x) in row.iter().zip([50.0, 110.0, 230.0, 300.0, 370.0]) {
+            (page.add_text(0, (x, y), cell, font, 9.0, [0.0; 3])).unwrap();
+        }
+    }
+    y += 14.0;
+    for l in &LEFT[4..] {
+        y += 14.0;
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// LEFT's lines, PLOTS' rows between them.
+fn plots() -> Vec<String> {
+    let (above, below) = (LEFT[..4].iter(), LEFT[4..].iter());
+    let rows = PLOTS.map(|r| r.join(" "));
+    let lines = above.map(|l| l.to_string()).chain(rows);
+    lines.chain(below.map(|l| l.to_string())).collect()
+}
+
+/// A table in print a little smaller than the text around it is read a row at a time: its
+/// cells, written at the text's size, stood taller than their print, and its rows read as one
+/// block, cut a column at a time (#338).
+#[test]
+fn a_table_in_smaller_print_is_read_a_row_at_a_time() {
+    let p = read_plots();
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &plots()), "{text}");
+    let copied = limarepdf_core::words_text(&p.page_words(0).unwrap());
+    assert!(words_in_order(&copied, &plots()), "{copied}");
+}
+
+/// Poppler reads the table a row at a time.
+#[test]
+#[ignore]
+fn cross_check_a_table_in_smaller_print_with_poppler() {
+    let mut p = read_plots();
+    let poppler = tools::pdftotext(&p.to_bytes().unwrap());
+    assert!(words_in_order(&poppler, &plots()), "{poppler}");
+}
+
+/// A receipt's rows, a field to a column.
+const RECEIPT: [[&str; 3]; 2] = [
+    ["Receipt 20417", "Qty 12", "Total 45.00"],
+    ["Ref: HSG/2026/A-12", "Date: 2026-02-11", "Paid in cash"],
+];
+
+/// LEFT's first four lines in 11-point Helvetica, RECEIPT in 9-point, its fields 18 points
+/// apart, then LEFT's last four, read.
+fn read_receipt() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let mut y = 44.0;
+    for l in &LEFT[..4] {
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    for row in RECEIPT {
+        let mut x = 50.0;
+        for field in row {
+            (page.add_text(0, (x, y), field, font, 9.0, [0.0; 3])).unwrap();
+            x += text_width(field, 9.0) + 18.0;
+        }
+        y += 12.0;
+    }
+    for l in &LEFT[4..] {
+        y += 14.0;
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// LEFT's lines, RECEIPT's rows between them.
+fn receipt() -> Vec<String> {
+    let (above, below) = (LEFT[..4].iter(), LEFT[4..].iter());
+    let rows = RECEIPT.map(|r| r.join(" "));
+    let lines = above.map(|l| l.to_string()).chain(rows);
+    lines.chain(below.map(|l| l.to_string())).collect()
+}
+
+/// A table's row read as one line, its cells far apart, keeps its own size, as a row read a
+/// line to a cell does: as long as half the text's lines, it was taken for the text and
+/// written at its size, and on the test sheet Poppler read its cells apart from the row above,
+/// written at its own (#338).
+#[test]
+fn a_row_read_as_one_line_keeps_its_size() {
+    let p = read_receipt();
+    let text = p.page_text(0);
+    assert!(words_in_order(&text, &receipt()), "{text}");
+    let lines = hidden_lines(&p);
+    let size = |word: &str| {
+        let mut all = lines.iter();
+        let line = all.find(|l| l.text.as_deref().unwrap_or("").contains(word));
+        line.and_then(|l| l.font_size).unwrap()
+    };
+    let text = size("harbour");
+    for word in ["Receipt", "Ref:"] {
+        let size = size(word);
+        assert!(size < 0.9 * text, "{word} at {size} by {text}");
+    }
+}
+
+/// Poppler reads the receipt a row at a time.
+#[test]
+#[ignore]
+fn cross_check_a_row_read_as_one_line_with_poppler() {
+    let mut p = read_receipt();
+    let poppler = tools::pdftotext(&p.to_bytes().unwrap());
+    assert!(words_in_order(&poppler, &receipt()), "{poppler}");
+}
+
+/// A form's rows, a label and its value, half with letters below the line.
+const FORM: [[&str; 2]; 4] = [
+    ["Holder", "R. Thibodeau"],
+    ["Paying by", "cheque"],
+    ["Plot", "C-03"],
+    ["Signed", "yes"],
+];
+
+/// LEFT's first four lines in 11-point Helvetica, then FORM in the same print, each value two
+/// ems after its label, read.
+fn read_form() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let mut y = 44.0;
+    for l in &LEFT[..4] {
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    for [label, value] in FORM {
+        (page.add_text(0, (50.0, y), label, font, 11.0, [0.0; 3])).unwrap();
+        let x = 50.0 + text_width(label, 11.0) + 22.0;
+        (page.add_text(0, (x, y), value, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// A form's rows, each a label and a value far apart, are written at one size, as the text
+/// is: each at its own, those without letters below the line were a fifth smaller than the
+/// rest, and on a scanned form Poppler read the rows out of order (#338).
+#[test]
+fn the_rows_of_a_form_are_written_at_one_size() {
+    let p = read_form();
+    let text = p.page_text(0);
+    let (above, form) = (LEFT[..4].iter(), FORM.map(|r| r.join(" ")));
+    let lines: Vec<String> = above.map(|l| l.to_string()).chain(form).collect();
+    assert!(words_in_order(&text, &lines), "{text}");
+    let hidden = hidden_lines(&p);
+    let size = |label: &str| {
+        let mut all = hidden.iter();
+        let line = all.find(|l| l.text.as_deref().unwrap_or("").starts_with(label));
+        line.and_then(|l| l.font_size).unwrap()
+    };
+    let sizes = FORM.map(|[label, _]| size(label));
+    assert!(sizes.iter().all(|&s| s == sizes[0]), "{sizes:?}");
+}
+
+/// A row of text cut in two by a wide gap, as a redaction leaves.
+const CUT: [&str; 2] = ["The deed for", "was then filed"];
+
+/// LEFT's first four lines in 11-point Helvetica, CUT's two pieces 100 points apart in the same
+/// print, then LEFT's last four, read.
+fn read_cut_row() -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 612.0, 216.0).unwrap();
+    let font = FontChoice::default();
+    let mut y = 44.0;
+    for l in &LEFT[..4] {
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+        y += 14.0;
+    }
+    (page.add_text(0, (50.0, y), CUT[0], font, 11.0, [0.0; 3])).unwrap();
+    let x = 50.0 + text_width(CUT[0], 11.0) + 100.0;
+    (page.add_text(0, (x, y), CUT[1], font, 11.0, [0.0; 3])).unwrap();
+    for l in &LEFT[4..] {
+        y += 14.0;
+        (page.add_text(0, (50.0, y), l, font, 11.0, [0.0; 3])).unwrap();
+    }
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// A row of text cut in two by a wide gap is written at the text's size, as a table has two
+/// rows or more: its pieces, each short with the other beside it, were taken for a table's
+/// cells and written at a size of their own, without letters below the line a fifth smaller,
+/// and Poppler read a court judgement's paragraph out of order (#338).
+#[test]
+fn a_row_cut_by_a_gap_is_written_at_the_texts_size() {
+    let p = read_cut_row();
+    let text = p.page_text(0);
+    let (above, below) = (LEFT[..4].iter(), LEFT[4..].iter());
+    let lines: Vec<String> = (above.chain(&CUT).chain(below))
+        .map(|l| l.to_string())
+        .collect();
+    assert!(words_in_order(&text, &lines), "{text}");
+    let hidden = hidden_lines(&p);
+    let size = |word: &str| {
+        let mut all = hidden.iter();
+        let line = all.find(|l| l.text.as_deref().unwrap_or("").contains(word));
+        line.and_then(|l| l.font_size).unwrap()
+    };
+    let text = size("harbour");
+    for word in ["deed", "filed"] {
+        assert_eq!(size(word), text, "{word}");
     }
 }
 

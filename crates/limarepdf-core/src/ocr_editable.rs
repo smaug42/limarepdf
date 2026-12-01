@@ -4,10 +4,11 @@
 //! its print kept.
 //!
 //! The page is drawn as recognition draws it. A line's print is found under its words: the
-//! pieces of ink, black after [`binarise`], whose middles are in a word's box. It is matched
-//! against Liberation's twelve faces, each word's glyphs set at the size its print is wide
-//! and filled into pixels ([`fill`]) over it; the face sharing the most ink wins. Its print
-//! is then filled with the paper round it, in the picture's own samples.
+//! pieces of ink, black after [`binarise`], whose middles are in a word's box, its letters,
+//! with the marks near them, as an i's dot or a stop; a stray mark or speck is left. It is
+//! matched against Liberation's twelve faces, each word's glyphs set at the size its print is
+//! wide and filled into pixels ([`fill`]) over it; the face sharing the most ink wins. Its
+//! print is then filled with the paper round it, in the picture's own samples.
 
 use crate::embed::{box_refusal, named, unwritten_script, Face};
 use crate::fonts::winansi_byte;
@@ -984,8 +985,9 @@ impl Page {
         let region = self.clamp([u[0] - t, u[1] - t - r, u[2] + t, u[3] + t + r]);
         let (paper, paper_at) = self.paper(region)?;
 
-        // Each word's print: the pieces of ink whose middles are in its box, moved up or down
-        // as far as a third of its height to where most ink is, the least when that ties.
+        // Each word's print: its letters, the pieces of ink whose middles are in its box, moved
+        // up or down as far as a third of its height to where most of their ink is, the least
+        // when that ties. A word without letters, as a dash, is found by its marks.
         let crop = self.clamp([
             u[0] - 0.3 * h,
             u[1] - 0.8 * h,
@@ -996,6 +998,19 @@ impl Page {
         let usable: Vec<bool> = (pieces.iter())
             .map(|c| !c.edge && (c.bbox[3] - c.bbox[1]) as f32 <= 1.6 * h)
             .collect();
+        // A piece no wider or taller than 0.4 of the height is a mark, as an i's dot, a stop or
+        // toner, the rest letters. A speck, fewer pixels than a square a twentieth of the height
+        // across, a quarter of a stop, is part of a word only within its print: in its box, the
+        // box of a line written taller than its print, it would move the print matched.
+        let small =
+            |c: &Piece| (c.bbox[2] - c.bbox[0]).max(c.bbox[3] - c.bbox[1]) as f32 <= 0.4 * h;
+        let speck: Vec<bool> = (pieces.iter())
+            .map(|c| (c.pixels.len() as f32) < (h / 20.0).powi(2))
+            .collect();
+        let found: Vec<bool> = (0..pieces.len()).map(|k| usable[k] && !speck[k]).collect();
+        let letter: Vec<bool> = (0..pieces.len())
+            .map(|k| found[k] && !small(&pieces[k]))
+            .collect();
         let inside = |c: &Piece, b: [f32; 4], dy: i32| {
             let (x, y) = c.middle();
             let y = y - dy as f32;
@@ -1004,22 +1019,30 @@ impl Page {
         let mut taken = vec![false; pieces.len()];
         let mut words: Vec<Vec<usize>> = Vec::with_capacity(boxes.len());
         for &b in &boxes {
-            let ink_at = |dy: i32| -> usize {
-                (pieces.iter().zip(&usable))
-                    .filter(|(c, &u)| u && inside(c, b, dy))
+            let ink_at = |of: &[bool], dy: i32| -> usize {
+                (pieces.iter().zip(of))
+                    .filter(|(c, &o)| o && inside(c, b, dy))
                     .map(|(c, _)| c.pixels.len())
                     .sum()
             };
-            let at: Vec<(i32, usize)> = (-reach..=reach).map(|dy| (dy, ink_at(dy))).collect();
-            let most = at.iter().map(|a| a.1).max().unwrap_or(0);
-            let Some(&(dy, _)) = (at.iter())
+            let at = |of: &[bool]| -> Vec<(i32, usize)> {
+                (-reach..=reach).map(|dy| (dy, ink_at(of, dy))).collect()
+            };
+            // A mark a little under a word, a stray one or the dot of an i below, would draw
+            // its box down to it.
+            let (mut of, mut at_dy) = (&letter, at(&letter));
+            if at_dy.iter().all(|a| a.1 == 0) {
+                (of, at_dy) = (&found, at(&found));
+            }
+            let most = at_dy.iter().map(|a| a.1).max().unwrap_or(0);
+            let Some(&(dy, _)) = (at_dy.iter())
                 .filter(|a| most > 0 && a.1 as f32 >= 0.98 * most as f32)
                 .min_by_key(|a| a.0.abs())
             else {
                 return Err(NOT_FOUND.into());
             };
             let mine: Vec<usize> = (0..pieces.len())
-                .filter(|&k| !taken[k] && usable[k] && inside(&pieces[k], b, dy))
+                .filter(|&k| !taken[k] && of[k] && inside(&pieces[k], b, dy))
                 .collect();
             if mine.is_empty() {
                 return Err(NOT_FOUND.into());
@@ -1040,18 +1063,22 @@ impl Page {
                 ]
             })
         };
-        // A mark over or under a word whose middle is outside its box, as an i's dot or an
-        // accent: a small piece across the word's print, near it up and down. Ink between
-        // words, which recognition left out, is kept.
-        let near: Vec<[f32; 4]> = (words.iter())
-            .map(|mine| {
+        // A mark of a word's, as an i's dot, an accent or a stop: across its print or in its
+        // box, near its letters up and down. Ink between words, which recognition left out,
+        // is kept.
+        let near: Vec<[f32; 4]> = (words.iter().zip(&boxes))
+            .map(|(mine, w)| {
                 let b = ink_box(mine).map(|v| v as f32);
-                [b[0], b[1] - 0.4 * h, b[2], b[3] + 0.25 * h]
+                [
+                    b[0].min(w[0]),
+                    b[1] - 0.4 * h,
+                    b[2].max(w[2]),
+                    b[3] + 0.25 * h,
+                ]
             })
             .collect();
         for (k, c) in pieces.iter().enumerate() {
-            let small = (c.bbox[2] - c.bbox[0]).max(c.bbox[3] - c.bbox[1]) as f32 <= 0.4 * h;
-            if taken[k] || !usable[k] || !small {
+            if taken[k] || !found[k] || letter[k] {
                 continue;
             }
             let (x, [y0, y1]) = (c.middle().0, [c.bbox[1] as f32, c.bbox[3] as f32]);
@@ -1061,6 +1088,19 @@ impl Page {
             {
                 words[j].push(k);
                 taken[k] = true;
+            }
+        }
+        // A speck within a word's print, as a piece of a broken stroke.
+        let within: Vec<[usize; 4]> = words.iter().map(|mine| ink_box(mine)).collect();
+        for (k, c) in pieces.iter().enumerate() {
+            if taken[k] || !usable[k] || !speck[k] {
+                continue;
+            }
+            let b = c.bbox;
+            if let Some(j) = (within.iter())
+                .position(|w| b[0] >= w[0] && b[1] >= w[1] && b[2] <= w[2] && b[3] <= w[3])
+            {
+                words[j].push(k);
             }
         }
         // Ink that goes on past where it was looked for, or is too tall to be a letter, in a

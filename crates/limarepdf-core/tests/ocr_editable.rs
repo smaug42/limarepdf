@@ -899,6 +899,57 @@ fn a_line_over_a_photo_is_left_recognised() {
     );
 }
 
+/// [`two_lines`] with `marks` drawn black, each as x and y ranges in pixels, recognised by
+/// another app at 15 points, as wide as its 12-point print and taller: a line at the size its
+/// page's text shares, as LimarePDF writes it (#338). Made editable: what it did, and the
+/// picture before and after.
+fn marked(
+    marks: &[(std::ops::Range<u32>, std::ops::Range<u32>)],
+) -> (Vec<(usize, OcrResult)>, GrayImage, GrayImage) {
+    let ocr = Ocr::bundled().unwrap();
+    let mut img = two_lines(false);
+    for (xs, ys) in marks {
+        for y in ys.clone() {
+            for x in xs.clone() {
+                img.put_pixel(x, y, Luma([0]));
+            }
+        }
+    }
+    let mut p = scan_of(&img, Kind::Flate);
+    let font = standard(&mut p, "Helvetica");
+    let layer: String = (TWO.iter().zip([104, 44]))
+        .map(|(text, y)| format!("BT 3 Tr /R 15 Tf 80 Tz 16 {y} Td ({text}) Tj ET\n"))
+        .collect();
+    recognised(&mut p, &layer, &[("R", font)]);
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    (r, before, picture(&p))
+}
+
+/// Marks of toner a little larger than a full stop, 5 to 6 points under the first line's words
+/// (within a third of their recognised height): each word's print is found without them, and
+/// the marks are kept.
+#[test]
+fn marks_under_a_line_are_not_taken_for_its_print() {
+    // Under "The", "left", "Ottawa" and "on", whose baseline is 167 pixels down.
+    let marks = [100..106, 345..351, 470..476, 595..601].map(|xs| (xs, 188..194));
+    let (r, before, after) = marked(&marks);
+    assert!(all_converted(&r, 2), "{r:?}");
+    for (xs, ys) in marks {
+        assert!(kept(&after, &before, xs, ys), "a mark was taken out");
+    }
+}
+
+/// Single specks of toner in the first line's words' boxes, under the start of their print:
+/// each word's print is matched without them.
+#[test]
+fn specks_in_a_words_box_are_left_out_of_its_print() {
+    // Under the start of "The", "left", "Ottawa" and "on", 3 points under their baseline.
+    let marks = [67..68, 317..318, 397..398, 570..571].map(|xs| (xs, 179..180));
+    let (r, _, _) = marked(&marks);
+    assert!(all_converted(&r, 2), "{r:?}");
+}
+
 /// A font that reads as Arabic: Helvetica, its codes a to f read as م ر ح ب ا ك.
 fn reads_arabic(p: &mut Pdf) -> ObjectId {
     let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
