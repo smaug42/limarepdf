@@ -47,7 +47,7 @@
   as ordinary text in that font, in its weight and slant, at its size and colour, and takes its print out of the
   scan. The rest of the page stays as scanned; lines left stay recognised, and the report says why. On clean scans
   of a test page in those fonts, all 48 lines were made editable; in other common fonts, 44 to 46 of 48; of the
-  page photocopied, 45 to 48 ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
+  page photocopied, 46 to 48 ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
 - A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
   makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
   in a document a question asks first; after **Make editable**, each page is made editable at once as editing
@@ -78,6 +78,14 @@
   from 4.0% of its characters wrong to 1.0%.
 - OCR no longer takes grain a pixel or two big, as on photocopies, for the dot of a letter below it. Joined to that
   word, it could stretch the word up to the line above, and the two lines were read as one.
+- OCR reads two lines set so close that their letters touch, as in closely set italic, as two lines. Before, they
+  were read as one, their words mixed: a page of a 1929 Ukrainian textbook went from 15.8% of its characters wrong
+  to 2.3%, and the Russian and Ukrainian pages measured from 4.8% and 7.8% on average to 3.4% and 4.6%. Slanted
+  print set closer still can have two lines read as one (#363)
+  ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
+- OCR reads a line of small print beside larger text, such as a footer or a fax's notice, at its own size, in Latin
+  letters, Cyrillic and Greek. Before, it was left out or read as a few letters: of lines of 4 to 7 points under
+  12-point text, 13–73% of the words were found, and now all are; on faxes, 57% of the words were found, from 53%.
 - Apps that read text with Poppler, such as Evince, Okular and `pdftotext`, read the recognised text of a page in
   two columns a column at a time: lines printed at one size are written at one size, and a heading, fine print or a
   table's cells at their own. Before, each line was written at a size from its own height, and those apps took
