@@ -2832,8 +2832,6 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
     // Words, without page-sized things. `th` is effectively the x-height (most letters are
     // lower case), so any word is at least about that tall; flatter groups are dotted rules
     // and specks.
-    // Very wide groups are texture or rules, not words: even long words are well under 15
-    // x-heights across.
     let joined_up = components(&bits, g);
     // Small marks left after joining: dots and accents to join to the word below. Among
     // square characters, also flat ones, as ー or 一.
