@@ -46,6 +46,21 @@ const STEP: u32 = 8;
 const MAX_WIDTH: u32 = 120 * LINE_HEIGHT;
 /// Lines read at once.
 const BATCH: usize = 8;
+
+/// How wide a line picture `w` pixels across is read, padded: the first of 320 pixels, then
+/// a tenth wider each time, that it fits, in whole steps. The model reads a line a little
+/// differently with more padding after it, so a line read beside a much longer one, padded to
+/// that one's width, came out differently from the same line read alone (#362). Some padding
+/// helps: read with none, Arabic lost letters. Padded a fifth, a short line lost its spaces.
+fn padded(w: u32) -> u32 {
+    let steps = |wide: f32| (wide.ceil() as u32).div_ceil(STEP) * STEP;
+    let mut wide = 320.0;
+    while steps(wide) < w {
+        wide *= 1.1;
+    }
+    steps(wide)
+}
+
 /// Least height of a line picture, in letter heights: about a line from the top of its
 /// capitals to the bottom of its descenders, so a line without them isn't read too large.
 const LINE_MIN: f32 = 2.2;
@@ -372,29 +387,30 @@ impl Ocr {
 
     /// What the model reads in each line picture: [`Ocr::decode`].
     fn read_pictures(&self, pictures: &[&GrayImage]) -> Result<Vec<Read>> {
-        // Lines of about the same width read together, so little of each batch is padding.
+        // Pictures padded alike read together.
+        let wide = |i: usize| padded(pictures[i].width());
         let mut order: Vec<usize> = (0..pictures.len()).collect();
-        order.sort_by_key(|&i| pictures[i].width());
+        order.sort_by_key(|&i| wide(i));
         let mut read = vec![(Vec::new(), 0.0); pictures.len()];
-        for batch in order.chunks(BATCH) {
-            let widest = batch.iter().map(|&i| pictures[i].width()).max();
-            let wide = widest.unwrap_or(STEP).div_ceil(STEP) * STEP;
-            // Grey, 0, beyond each line's end, as the models were taught with: padded white,
-            // a line much shorter than the batch's widest was read as other letters.
-            let shape = [batch.len(), 3, LINE_HEIGHT as usize, wide as usize];
-            let mut t = NdTensor::full(shape, 0.0);
-            for (k, &i) in batch.iter().enumerate() {
-                for (x, y, px) in pictures[i].enumerate_pixels() {
-                    let v = px.0[0] as f32 / 127.5 - 1.0;
-                    for c in 0..3 {
-                        t[[k, c, y as usize, x as usize]] = v;
+        for alike in order.chunk_by(|&a, &b| wide(a) == wide(b)) {
+            for batch in alike.chunks(BATCH) {
+                // Grey, 0, beyond each line's end, as the models were taught with: padded
+                // white, a line much shorter than the batch's widest was read as other letters.
+                let width = wide(batch[0]) as usize;
+                let mut t = NdTensor::full([batch.len(), 3, LINE_HEIGHT as usize, width], 0.0);
+                for (k, &i) in batch.iter().enumerate() {
+                    for (x, y, px) in pictures[i].enumerate_pixels() {
+                        let v = px.0[0] as f32 / 127.5 - 1.0;
+                        for c in 0..3 {
+                            t[[k, c, y as usize, x as usize]] = v;
+                        }
                     }
                 }
-            }
-            let out = self.run(t)?;
-            for (k, &i) in batch.iter().enumerate() {
-                let steps = pictures[i].width().div_ceil(STEP) as usize;
-                read[i] = self.decode(out.slice(k), steps);
+                let out = self.run(t)?;
+                for (k, &i) in batch.iter().enumerate() {
+                    let steps = pictures[i].width().div_ceil(STEP) as usize;
+                    read[i] = self.decode(out.slice(k), steps);
+                }
             }
         }
         Ok(read)
@@ -3497,6 +3513,42 @@ mod tests {
         let pic = &found.pictures[0];
         let filled = 40.0 / pic.crop.height() as f32;
         assert!(filled > 0.65, "{} of {}", 40, pic.crop.height());
+    }
+
+    /// A line is read the same whatever lines it is read with: each batch was padded to its
+    /// widest picture and the model reads the padding too, so a line read beside a much
+    /// longer one came out differently from the same line read alone (#362).
+    #[test]
+    fn a_line_is_read_the_same_whatever_it_is_read_with() {
+        let mut p = Pdf::new();
+        p.insert_blank(0, 600.0, 100.0).unwrap();
+        let lines = [
+            "via the U. S. Postal Service.",
+            "The quick brown fox jumps over the lazy dog, then over the fence and far away.",
+        ];
+        for (i, l) in lines.iter().enumerate() {
+            let y = 30.0 + 40.0 * i as f32;
+            p.add_text(0, (16.0, y), l, FontChoice::default(), 10.0, [0.0; 3])
+                .unwrap();
+        }
+        let hp = render::load(p.drawing_snapshot().unwrap(), None).unwrap();
+        let page = render::Renderer::new(&hp)
+            .render(0, OCR_DPI / 72.0)
+            .unwrap();
+        let ocr = Ocr::bundled().unwrap();
+        let found = ocr.find_lines(&luma(page).unwrap(), 0.0).unwrap();
+        let mut pictures = found.pictures();
+        pictures.sort_by_key(|p| p.width());
+        let [short, long] = pictures[..] else {
+            panic!("{} lines found", pictures.len());
+        };
+        assert!(long.width() > 2 * short.width());
+        let alone = ocr.read_pictures(&[short]).unwrap().remove(0);
+        for with in [[short, long], [short, short]] {
+            let (chars, sure) = ocr.read_pictures(&with).unwrap().remove(0);
+            assert_eq!(chars, alone.0);
+            assert!((sure - alone.1).abs() < 1e-5, "{sure} for {}", alone.1);
+        }
     }
 
     /// Arabic is read half as wide again as its height makes it, and its steps still land
