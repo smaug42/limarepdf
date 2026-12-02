@@ -588,8 +588,9 @@ impl Ocr {
         }
         let mut lines: Vec<Vec<[f32; 4]>> = pieces.into_iter().map(|p| p.0).collect();
         // ocrs chains words whose boxes overlap down into one line, and those of lines set so
-        // tight that their letters touch do (#340). Not square characters, whose full stops
-        // sit low, a row of their own.
+        // tight that their letters touch do (#340); it can find a piece of a line again as a
+        // line of its own (#360). Not square characters, whose full stops sit low, a row of
+        // their own.
         if !square {
             lines = rows_of(lines, slope);
         }
@@ -844,18 +845,13 @@ fn joined(
 }
 
 /// The lines `found`, their words' boxes, each split into the rows its words lie in, sloping
-/// by `slope` ([`in_rows`]). A row can lie along a line ocrs made of the rest of its words:
-/// if any line was split, lines that overlap by half the taller one's height are made one,
-/// not by half the less tall one's, which chained the lines beside a letterhead's tall
-/// heading into one.
+/// by `slope` ([`in_rows`]), and those that overlap by half the taller one's height made one:
+/// a row can lie along a line ocrs made of the rest of its words, and ocrs can find a piece of
+/// a line again as a line of its own, in its row (#360). Not by half the less tall one's,
+/// which chained the lines beside a letterhead's tall heading into one.
 fn rows_of(found: Vec<Vec<[f32; 4]>>, slope: f32) -> Vec<Vec<[f32; 4]>> {
-    let n = found.len();
-    let rows: Vec<Vec<[f32; 4]>> = found.into_iter().flat_map(|l| in_rows(l, slope)).collect();
-    if rows.len() > n {
-        joined(rows, slope, f32::max)
-    } else {
-        rows
-    }
+    let rows = found.into_iter().flat_map(|l| in_rows(l, slope)).collect();
+    joined(rows, slope, f32::max)
 }
 
 /// The rows the words of `line`, their boxes, lie in, sloping by `slope`, top to bottom and
@@ -3744,6 +3740,24 @@ mod tests {
             of.dedup();
             assert!(of.len() <= 1, "{of:?}: {lines:?}");
         }
+    }
+
+    /// A piece of a line that ocrs found again as a line of its own, in that line's row, is
+    /// made one with it, so it is read once: on Buies 1884, p. 373, "quatre genr es" was read
+    /// with "genres" over it (#360). The line set close under it stays apart.
+    #[test]
+    fn a_piece_of_a_line_found_again_is_one_with_it() {
+        // Words 66 high, the piece a little less tall, and the line under 56 lower.
+        let row = |y: f32| -> Vec<[f32; 4]> {
+            (0..11)
+                .map(|i| 130.0 + 176.0 * i as f32)
+                .map(|x| [x, y, x + 160.0, y + 66.0])
+                .collect()
+        };
+        let (line, under) = (row(685.0), row(741.0));
+        let piece = vec![[786.3, 684.2, 1027.7, 743.8]];
+        let lines = rows_of(vec![line.clone(), piece.clone(), under.clone()], 0.0);
+        assert_eq!(lines, [[line, piece].concat(), under]);
     }
 
     /// Words found that no letter was read in, nothing or digits, are told apart, to be read
