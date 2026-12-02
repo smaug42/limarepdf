@@ -1386,11 +1386,93 @@ fn spaced_dashes_are_read_in_their_lines() {
     }
 }
 
-/// Words in `text` that LINES hasn't, ignoring end punctuation and words read in two
+/// Lines full of ascenders and descenders.
+const TOUCHING: [&str; 8] = [
+    "The pilgrims kept a quiet journey through the hilly lands of the north.",
+    "Kind people helped the ploughmen gather apples, plums and juniper berries.",
+    "High in the valley the shepherd kept his flock beside the old pump house.",
+    "Bright lights played upon the ledge while the gypsy band played lively jigs.",
+    "Polished hulls of sloops glided past the lighthouse by the quayside.",
+    "Hopeful pupils thought the play was full of gloomy yet playful delights.",
+    "The lady kept a ledger of every apple, pear and quince picked by hand.",
+    "Bold knights helped the people gather hay below the hills of Pembroke.",
+];
+
+/// Lines set so tight that their letters touch, a descender the ascender below, are read
+/// line by line, upright or slanted as Helvetica-Oblique is: they were read as a few lines
+/// of words from two, or not at all (#340). A line can be read in pieces side by side, as
+/// ocrs chained them, each piece one row: the text has the lines as printed.
+#[test]
+fn lines_whose_letters_touch_are_read_line_by_line() {
+    let ocr = Ocr::bundled().unwrap();
+    for slant in [0.0, 0.2126] {
+        // TOUCHING, 12 pt on 10.5 pt, on a letter-size page.
+        let mut content = String::from("BT /F1 12 Tf\n");
+        for (i, l) in TOUCHING.iter().enumerate() {
+            let y = 700.0 - 10.5 * i as f32;
+            content.push_str(&format!("1 0 {slant} 1 60 {y} Tm ({l}) Tj\n"));
+        }
+        content.push_str("ET");
+        let mut page = helvetica_page(612.0, 792.0, content);
+        let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+        let r = p.ocr_pages(&[0], &ocr).unwrap();
+        let text = p.page_text(0);
+        let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(read.len(), TOUCHING.len(), "{slant}: {r:?}\n{text}");
+        for (want, got) in TOUCHING.iter().zip(&read) {
+            let recall = recall_of(&[want], got);
+            assert!(recall >= 0.9, "{slant}: {want}: recall {recall}\n{text}");
+        }
+        let recall = recall_of(&TOUCHING, &text);
+        assert!(recall >= 0.95, "{slant}: recall {recall}\n{text}");
+    }
+}
+
+/// A committee's minutes.
+const MINUTES: [&str; 6] = [
+    "The committee met on Tuesday to review the budget for the coming year.",
+    "Members raised concerns about rising costs for heating and repairs.",
+    "A motion to delay the vote until the March meeting was carried.",
+    "The treasurer will circulate a revised estimate before that date.",
+    "Questions about the parking survey should go to the secretary.",
+    "The meeting closed at nine o'clock with thanks to the volunteers.",
+];
+
+/// A printer's line under MINUTES, in small print.
+const IMPRINT: &str =
+    "Printed by the Riverside Press. Figures are subject to audit and may change without notice.";
+
+/// A line of small print under the text, as a printer's imprint or a footnote, 6 or 7 pt
+/// under 12 pt, is read word for word: every size was judged against the text's letters, and
+/// the small line's letters were dropped as specks or its words run together (#345).
+#[test]
+fn small_print_under_the_text_is_read() {
+    let ocr = Ocr::bundled().unwrap();
+    for pt in [6, 7] {
+        // MINUTES in 12 pt on a letter-size page, 16 pt apart, and IMPRINT under them.
+        let mut content = String::from("BT /F1 12 Tf\n");
+        for (i, l) in MINUTES.iter().enumerate() {
+            content.push_str(&format!("1 0 0 1 72 {} Tm ({l}) Tj\n", 700 - 16 * i));
+        }
+        content.push_str(&format!("/F1 {pt} Tf 1 0 0 1 72 598 Tm ({IMPRINT}) Tj ET"));
+        let mut page = helvetica_page(612.0, 792.0, content);
+        let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+        let r = p.ocr_pages(&[0], &ocr).unwrap();
+        let text = p.page_text(0);
+        assert!(lines_read(&r, 7), "{pt}: {r:?}\n{text}");
+        let recall = recall_of(&MINUTES, &text);
+        assert!(recall >= 0.95, "{pt}: recall {recall}\n{text}");
+        let imprint = text.lines().find(|l| l.contains("Riverside"));
+        let recall = recall_of(&[IMPRINT], imprint.unwrap_or_default());
+        assert!(recall >= 0.9, "{pt}: imprint recall {recall}\n{text}");
+    }
+}
+
+/// Words in `text` that `lines` haven't, ignoring end punctuation and words read in two
 /// pieces: marks read as text.
-fn junk(text: &str) -> Vec<String> {
+fn junk(lines: &[&str], text: &str) -> Vec<String> {
     let strip = |w: &str| w.trim_matches(|c: char| ".,;:".contains(c)).to_string();
-    let want: Vec<String> = (LINES.iter())
+    let want: Vec<String> = (lines.iter())
         .flat_map(|l| l.split_whitespace())
         .map(strip)
         .collect();
@@ -1432,15 +1514,12 @@ fn read_over(background: &str) {
     let text = p.page_text(0);
     assert!(six_lines(&r), "{r:?}: {text}");
     assert!(recall(&text) > 0.9, "recall {}: {text}", recall(&text));
-    let junk = junk(&text);
+    let junk = junk(&LINES, &text);
     assert!(junk.len() <= 1, "junk {junk:?}: {text}");
 }
 
-/// Text printed over crossing grey waves, a guilloche lattice, is read: joined to the
-/// letters, the waves made one group the size of the page, dropped with every letter in it
-/// (#322).
-#[test]
-fn text_over_a_wave_lattice_is_read() {
+/// Crossing grey waves, a guilloche lattice, across a 288 x 216 point page.
+fn wave_lattice() -> String {
     let mut waves = String::from("0.55 G 0.5 w\n");
     for sign in [1.0, -1.0] {
         for k in -2..76 {
@@ -1454,7 +1533,32 @@ fn text_over_a_wave_lattice_is_read() {
             waves.push_str("S\n");
         }
     }
-    read_over(&waves);
+    waves
+}
+
+/// Text printed over crossing grey waves, a guilloche lattice, is read: joined to the
+/// letters, the waves made one group the size of the page, dropped with every letter in it
+/// (#322).
+#[test]
+fn text_over_a_wave_lattice_is_read() {
+    read_over(&wave_lattice());
+}
+
+/// Small print over a wave lattice, as a cheque's terms under its text, is read, and the
+/// waves around it aren't read as small print (#345).
+#[test]
+fn small_print_over_a_wave_lattice_is_read() {
+    let ocr = Ocr::bundled().unwrap();
+    let terms = format!("BT /F1 6 Tf 16 60 Td ({}) Tj ET", TERMS[1]);
+    let mut p = scanned(over_background(&format!("{} {terms}", wave_lattice())));
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(lines_read(&r, 7), "{r:?}: {text}");
+    assert!(recall(&text) > 0.9, "recall {}: {text}", recall(&text));
+    let recall = recall_of(&TERMS[1..2], &text);
+    assert!(recall > 0.9, "terms recall {recall}: {text}");
+    let junk = junk(&[&LINES[..], &TERMS[1..2]].concat(), &text);
+    assert!(junk.len() <= 1, "junk {junk:?}: {text}");
 }
 
 /// Text printed over a grey dot screen is read: filling the gaps along rows joined the dots

@@ -121,7 +121,8 @@ copied. The page looks the same.
   pages again**, or `limarepdf-cli ocr --again`) to write it as now.
 - **Turned pages:** a page scanned on its side or upside down is turned upright, as **Pages > Rotate** turns it,
   and read. The report says which pages were turned; the turn and the text are one undo step. A page with only a
-  few words is left as it is: they don't show which way up it is.
+  few words is left as it is: they don't show which way up it is. Only lines read surely one way or the other tell
+  which way up a page is, so an ornate border or a pattern doesn't turn it.
 - **Tilted pages:** a page scanned tilted by up to 5° is read as it is, as well as a straight one, and stays
   tilted. From 2°, the report says so; see [Tilted pages](#tilted-pages).
 - **Grey fine print:** tiny grey text repeated in rows under the whole page, as on some security-printed forms, is
@@ -129,9 +130,13 @@ copied. The page looks the same.
   and as pale as it goes with it; larger grey print, such as a heading or a caption, stays. A band of fine print
   under only part of the text is read with it, as rows of words that aren't the page's text; blurred a little, as in
   a phone scan, neither is read.
-- **Small print beside larger text:** a line well under the page's size, such as a 7-point footer under 12-point
-  text, is left out or read as a few letters ([#345](https://github.com/smaug42/limarepdf/issues/345)). From 8
-  points it is read, and a page all in small print is read at 5.
+- **Lines whose letters touch:** two lines set so close that one's letters below the line meet the next one's
+  above it, as in closely set italic, are read as two lines. Slanted print set closer still, 12-point lines 10
+  points apart, can have two of its lines read as one ([#363](https://github.com/smaug42/limarepdf/issues/363)).
+- **Small print beside larger text:** a line well under the page's size, such as a 6-point footer under 12-point
+  text or a fax's notice, is read at its own size, in Latin letters, Cyrillic and Greek: on pages rendered at
+  300 dpi, lines of 4 to 7 points under 12-point text were read whole. In other scripts it is left out or read as a
+  few letters. A page all in small print is read at 5 points.
 - **Not handled:** handwriting, vertical text. Text in a picture on a page with text of its own is read only as
   an area.
 - **Reading order:** a table with wide gaps, or a form whose fields are far apart, can come out column by column, so
@@ -280,7 +285,7 @@ are read first. Correct misread words before or after: before with
   their own weight and slant, and all 48 of a printed notice scanned at 300 dpi.
 - **Print in other fonts** is written in the nearest of the three, in its own weight and slant, at a size that
   takes the line's width, or is left recognised when none comes close enough: 44 to 46 of 48 lines in other
-  common fonts were written, 41 to 44 in their own weight and slant. Old book type varies: from a quarter of a
+  common fonts were written, 40 to 44 in their own weight and slant. Old book type varies: from a quarter of a
   page's lines written, in a book of 1884, to all of them, in a magazine of 1849.
 - **The scan:** each written line's print is filled with the colour of the paper around it, and the picture is
   stored again as it was (JPEG as JPEG, black and white as CCITT G4), or JBIG2 as CCITT G4 and JPEG 2000 as JPEG.
@@ -295,9 +300,9 @@ are read first. Correct misread words before or after: before with
   other marks, running down the page or not straight across it, in a script written right to left or with joined
   letters, such as Arabic, with characters Liberation's fonts don't have, or printed in a picture LimarePDF can't
   change, such as one inside a group (a form XObject).
-- **Faxes and tilted pages** leave more lines. Written were from 2 of a fax's 26 lines to 41 of 69, and from two
-  fifths to nearly nine tenths of a page's lines tilted 2.5°, all of them tilted 1°; of the test page's 48
-  photocopied, 45 to 48. Lines are written level, so on a page tilted 2° or more
+- **Faxes and tilted pages** leave more lines. Written were from 4 of a fax's 29 lines to 41 of 73, and from two
+  fifths to five sixths of a page's lines tilted 2.5°, all of them tilted 1°; of the test page's 48
+  photocopied, 46 to 48. Lines are written level, so on a page tilted 2° or more
   ([Tilted pages](#tilted-pages)), straighten it first: remove its recognised text, optimise it with
   **Straighten tilted pages** on, then make its text editable.
 - **Look the pages over afterwards:** a word written where its print was misread, or in the nearest font, shows
@@ -375,9 +380,9 @@ Optimising first changed them by a point at most, either way. On one of the Fren
 
 | | Words found |
 | --- | --- |
-| Recognised as they are | 51–69% |
-| Optimised first, Automatic | 28–57% |
-| Optimised first, Greyscale | 52–67% |
+| Recognised as they are | 57–74% |
+| Optimised first, Automatic | 36–57% |
+| Optimised first, Greyscale | 57–71% |
 | Tesseract | 56–76% |
 
 **Scanners and phones:** letters, bills and forms scanned by their owner. Their true text isn't known, so they were
@@ -413,11 +418,11 @@ pushed), and recognised as it was.
 | Dark waves | 99% | 94–99% | 99% | 0% |
 | Grey fine print | 99% | 99% | 98–99% | 87–95% |
 | Darker grey fine print | 99% | 99% | 99% | 22–25% |
-| A band of grey fine print | 84–88% | 99% | 99% | 86–95% |
+| A band of grey fine print | 85–89% | 99% | 99% | 86–95% |
 
 Optimised first, the dark waves read 97–100% as phone scans and with the document look. Words read that aren't on
 the page stayed at two in a hundred or fewer, one on the plain page, except with the band of fine print: rendered
-sharp, it is read as text, one and a half to three times as many words again as the page has, up to five times
+sharp, it is read as text, two to three times as many words again as the page has, up to five and a half times
 optimised first. Blurred a little, as in a phone scan, it isn't. Fine print under the whole page is painted out
 before the page is read ([#335](https://github.com/smaug42/limarepdf/issues/335)).
 
@@ -491,33 +496,33 @@ published text. Text was read back by Poppler, as above.
 
 | Pages | Character errors | Tesseract |
 | --- | --- | --- |
-| Russian: eight pages of four books of 1922–1927 | 0.7–11.8% | 1.3–19.6% |
-| Ukrainian: seven pages of three books of 1923–1929 and a 1930 magazine | 0.6–15.8% | 1.1–12.5% |
+| Russian: eight pages of four books of 1922–1927 | 0.7–9.0% | 1.3–19.6% |
+| Ukrainian: seven pages of three books of 1923–1929 and a 1930 magazine | 0.6–11.3% | 1.1–12.5% |
 | Serbian: two pages of two old books | 2.5–4.4% | 3.8–4.1% |
-| Greek: four pages of the Government Gazette, 1987–1999, in two columns | 1.1–9.3% | 4.6–35.0% |
+| Greek: four pages of the Government Gazette, 1987–1999, in two columns | 1.1–9.1% | 4.6–35.0% |
 | Greek, polytonic: two pages of books of 1881 and 1924 | 13.7–16.0% | 6.4–7.8% |
 | Chinese, simplified: five government documents of 1977–2019 | 0.7–3.1% | 6.1–22.2% |
 | Chinese, traditional: a page of a 1990 law and of a 1992 court judgement | 2.9–15.6% | 31.3–99.1% |
 | Japanese: five city notices of 2008–2024 | 10.9–31.8% | 18.4–81.6% |
 | Korean: five pages of a 1990s leaflet, a 2001 booklet and a 2024 decree | 3.0–27.2% | 63.3–100.2% |
-| Arabic: eight pages of five books of 1908–1926 | 5.2–23.3% | 10.9–51.3% |
+| Arabic: eight pages of five books of 1908–1926 | 5.2–21.5% | 10.9–51.3% |
 
 - **The Japanese notices'** published text gives their digits full-width (１２３), where they were read as
   ordinary ones (123), which counts here as an error: with that set aside, 2.9–18.5%, Tesseract 4.4–75.3%.
 - **Polytonic Greek** isn't supported: its letters are read, but not its accents. With accents set aside, 4.2–5.5%,
   Tesseract 5.4–6.1%; only 24–33% of the words were found with their accents.
 - **The Greek Gazette's two columns** are read a column at a time, by LimarePDF and by Poppler alike. Three of the
-  pages have 1–2% character errors; the fourth, from 1987, whose gutter is only two or three spaces wide, 9.3%, most
+  pages have 1–2% character errors; the fourth, from 1987, whose gutter is only two or three spaces wide, 9.1%, most
   of them letters of its worn print read as others. Before, Poppler took lines of the columns out of order
   (1.2–43.9%), and the 1987 page's lines were run across its gutter (about 70% in either reader).
 - **The Arabic pages'** full stops and commas count against them as on the test page, but most of their errors are
   letters of the old type read as others or left out: 44–83% of the words were found, Tesseract 26–64%. One page of
   the 1926 history of Kuwait is a small picture, about 160 dpi; optimising made it black and white, which wore away
-  its strokes: 47.0% optimised, against 13.9% as it was.
-- **The worst pages:** a 1929 Ukrainian textbook (13.5–15.8%), whose italic block has lines touching and was read as
-  one ([#340](https://github.com/smaug42/limarepdf/issues/340)), and whose letter-spaced words were read letter by
-  letter; a poorly printed 2001 Korean booklet (20.8–27.2%), many of its words read with spaces between their
-  syllables; the Taipei judgement (15.6%), whose margin line numbers aren't in its published text.
+  its strokes: 46.6% optimised, against 14.6% as it was.
+- **The worst pages:** a poorly printed 2001 Korean booklet (20.8–27.2%), many of its words read with spaces between
+  their syllables; the Taipei judgement (15.6%), whose margin line numbers aren't in its published text.
+- **A 1929 Ukrainian textbook's** italic block, whose lines touch, is read line by line: 2.3–6.7%, where it was read
+  as one line (13.5–15.8%). Its letter-spaced words are still read letter by letter.
 - **The 2024 Korean decree** is a small picture, 606 × 710 pixels. Optimising made it black and white, which wore
   away the letters' thin strokes: 50.6% optimised, against 17.1% as it was.
 
