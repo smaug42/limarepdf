@@ -480,8 +480,8 @@ impl Ocr {
     }
 
     /// Whether the lines `found` are upside down, `Err` if they are: the model is surer of
-    /// the widest of them turned round than as they are. Otherwise what it read in those, by
-    /// index. Pictures it reads next to nothing in, either way, such as rules, don't count.
+    /// the widest of them turned round than as they are ([`turned_round`]). Otherwise what it
+    /// read in those, by index.
     fn upside_down(&self, found: &Found) -> Result<std::result::Result<Vec<(usize, Read)>, ()>> {
         let mut widest: Vec<usize> = (0..found.pictures.len()).collect();
         widest.sort_by_key(|&i| std::cmp::Reverse(found.pictures[i].image.width()));
@@ -495,15 +495,7 @@ impl Ocr {
             .collect();
         let mut read = self.read_pictures(&pictures)?;
         let round = read.split_off(widest.len());
-        let text = |r: &Read| r.0.iter().filter(|c| c.0.is_alphanumeric()).count() >= 2;
-        let counted: Vec<(f32, f32)> = (read.iter().zip(&round))
-            .filter(|(a, b)| text(a) || text(b))
-            .map(|(a, b)| (a.1, b.1))
-            .collect();
-        let n = counted.len().max(1) as f32;
-        let as_read = counted.iter().map(|c| c.0).sum::<f32>() / n;
-        let turned = counted.iter().map(|c| c.1).sum::<f32>() / n;
-        match turned > as_read + UPSIDE_DOWN {
+        match turned_round(&read, &round) {
             true => Ok(Err(())),
             false => Ok(Ok(widest.into_iter().zip(read).collect())),
         }
@@ -1141,6 +1133,30 @@ const SHOWN_TILT: f32 = 0.0349;
 /// How much surer of the longest lines turned round than as they are the model must be for
 /// a page to be read upside down.
 const UPSIDE_DOWN: f32 = 0.1;
+/// How sure of what it reads in a line the model must be, one way round or the other, for the
+/// line to count towards whether its page is upside down, when it is so sure of any. Print,
+/// even a fax's, it reads surer of one way; borders, patterns and print too poor to tell it
+/// reads at 0.3 to 0.6 either way, and those outweighed the lines it was sure of.
+const SURE_OF_A_LINE: f32 = 0.6;
+/// Whether the pictures `read` as they are are upside down, `round` what was read in them
+/// turned round: the model is surer of them that way. Pictures it reads next to nothing in,
+/// either way, such as rules, don't count, nor, when it is sure of some, those it is unsure
+/// of either way ([`SURE_OF_A_LINE`]).
+fn turned_round(read: &[Read], round: &[Read]) -> bool {
+    let text = |r: &Read| r.0.iter().filter(|c| c.0.is_alphanumeric()).count() >= 2;
+    let counted: Vec<(f32, f32)> = (read.iter().zip(round))
+        .filter(|(a, b)| text(a) || text(b))
+        .map(|(a, b)| (a.1, b.1))
+        .collect();
+    let sure: Vec<(f32, f32)> = (counted.iter().copied())
+        .filter(|c| c.0.max(c.1) >= SURE_OF_A_LINE)
+        .collect();
+    let counted = if sure.is_empty() { counted } else { sure };
+    let n = counted.len().max(1) as f32;
+    let as_read = counted.iter().map(|c| c.0).sum::<f32>() / n;
+    let turned = counted.iter().map(|c| c.1).sum::<f32>() / n;
+    turned > as_read + UPSIDE_DOWN
+}
 /// The groups of ink of the page `g`, with any fine print painted out of it first
 /// ([`without_fine_print`]).
 fn ink_groups(g: &mut GrayImage) -> Vec<Comp> {
@@ -3987,6 +4003,49 @@ mod tests {
         assert!(!down && (slope - 0.05f32.atan()).abs() < 0.002, "{slope}");
         assert_eq!(lies(imageops::rotate90(&page(0.0, 180))), Some((true, 0.0)));
         assert_eq!(lies(page(0.0, 12)), None);
+    }
+
+    /// A page is turned round when the model is surer of its widest lines that way, counting
+    /// only those it is fairly sure of one way or the other, if it is of any. A certificate's
+    /// border, read turned round as ten letters at 0.37, outweighed its heading, read at 0.85
+    /// as it was, and the page was read upside down. A fax's two lines read at 0.83 and 0.93
+    /// turned round were outweighed by four read at about 0.5 either way, and it was read
+    /// upside down.
+    #[test]
+    fn pages_are_turned_round_for_their_lines_not_their_borders() {
+        // So many letters read in each picture, so surely, as it is and turned round.
+        let turned = |pictures: &[(usize, f32, usize, f32)]| {
+            let read = |n, sure| (vec![('M', 0, 0); n], sure);
+            let as_is: Vec<Read> = (pictures.iter()).map(|p| read(p.0, p.1)).collect();
+            let round: Vec<Read> = (pictures.iter()).map(|p| read(p.2, p.3)).collect();
+            turned_round(&as_is, &round)
+        };
+        // A certificate: a border, four more read as nothing, and its heading.
+        let none = (0, 0.0, 0, 0.0);
+        assert!(!turned(&[
+            (0, 0.0, 10, 0.371),
+            none,
+            none,
+            none,
+            none,
+            (30, 0.852, 25, 0.683),
+        ]));
+        // A fax on its side, turned the wrong way first: four lines read unsure, and two.
+        assert!(turned(&[
+            (0, 0.561, 64, 0.549),
+            (0, 0.475, 7, 0.479),
+            (4, 0.694, 14, 0.829),
+            (0, 0.46, 3, 0.432),
+            (0, 0.0, 0, 0.384),
+            (2, 0.727, 78, 0.929),
+        ]));
+        // A scan whose widest lines it is sure of none of: those unsure lines still tell.
+        assert!(turned(&[
+            (0, 0.0, 20, 0.52),
+            (2, 0.45, 3, 0.55),
+            (1, 0.15, 0, 0.0),
+            none,
+        ]));
     }
 
     /// Grey fine print in rows under the page's letters is painted out with the paper's grey,
