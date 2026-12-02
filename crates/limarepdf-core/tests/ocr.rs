@@ -1468,6 +1468,46 @@ fn small_print_under_the_text_is_read() {
     }
 }
 
+/// A notice in small print under MINUTES, set close.
+const NOTICE: [&str; 4] = [
+    "This notice is sent to every member of the association with the yearly accounts.",
+    "Members who wish to object to any figure must write to the secretary.",
+    "Objections received after that date will be held over until the following meeting.",
+    "Copies of the full report may be had from the office on any weekday morning.",
+];
+
+/// A notice of several lines of small print, set close under the text, with a clause number
+/// before one line, is read line by line: the number, its figures as tall as the text's letters,
+/// made its line be read as tall as the text's lines, taking in the lines above and below it
+/// (#348).
+#[test]
+fn small_print_set_close_with_a_number_is_read() {
+    let ocr = Ocr::bundled().unwrap();
+    // MINUTES in 12 pt, 16 pt apart, and NOTICE under them in 6 pt, 7 pt apart, its second line
+    // numbered.
+    let mut content = String::from("BT /F1 12 Tf\n");
+    for (i, l) in MINUTES.iter().enumerate() {
+        content.push_str(&format!("1 0 0 1 72 {} Tm ({l}) Tj\n", 700 - 16 * i));
+    }
+    content.push_str("/F1 6 Tf\n1 0 0 1 72 591 Tm (2027-02) Tj\n");
+    for (i, l) in NOTICE.iter().enumerate() {
+        let x = if i == 1 { 112 } else { 72 };
+        content.push_str(&format!("1 0 0 1 {x} {} Tm ({l}) Tj\n", 598 - 7 * i));
+    }
+    content.push_str("ET");
+    let mut page = helvetica_page(612.0, 792.0, content);
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(lines_read(&r, 10), "{r:?}\n{text}");
+    let recall = recall_of(&MINUTES, &text);
+    assert!(recall >= 0.95, "recall {recall}\n{text}");
+    for l in NOTICE {
+        let recall = (text.lines()).fold(0.0, |r, t| recall_of(&[l], t).max(r));
+        assert!(recall >= 0.9, "recall {recall} of {l}\n{text}");
+    }
+}
+
 /// Words in `text` that `lines` haven't, ignoring end punctuation and words read in two
 /// pieces: marks read as text.
 fn junk(lines: &[&str], text: &str) -> Vec<String> {

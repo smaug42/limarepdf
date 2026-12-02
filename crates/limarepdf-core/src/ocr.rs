@@ -609,15 +609,18 @@ impl Ocr {
                     })
             })
             .collect();
-        // Square characters are a line high themselves. Other lines are as tall as their
-        // largest letters need: small print's less than the page's (#345).
+        // Square characters are a line high themselves. Other lines are as tall as most of
+        // their words' letters need: small print's less than the page's (#345), even with a
+        // word in capitals or figures in it, found at the page's (#348).
         let size = |b: &[f32; 4]| size_of.get(&b.map(f32::to_bits)).copied().unwrap_or(th);
         let least: Vec<f32> = (lines.iter())
             .map(|l| {
                 if square {
                     th
                 } else {
-                    LINE_MIN * l.iter().map(size).fold(0.0, f32::max)
+                    let mut sizes: Vec<f32> = l.iter().map(size).collect();
+                    sizes.sort_by(f32::total_cmp);
+                    LINE_MIN * sizes[sizes.len() / 2]
                 }
             })
             .collect();
