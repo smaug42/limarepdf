@@ -2265,20 +2265,20 @@ const APART: f32 = 64.0;
 /// joins up with the pattern into groups: these of `groups`, in `b`. Where a group's greys
 /// in `g` fall into two clearly different groups, the text is the darker: whiten the
 /// lighter pixels, and in the group's box any others as pale as the pattern, pieces of it
-/// left alone or touching a letter. Whether any group was lifted.
+/// left alone or touching a letter. The groups lifted.
 fn lift_patterns<'a>(
     g: &GrayImage,
     b: &mut GrayImage,
     groups: impl Iterator<Item = &'a Comp>,
     stack: &mut Vec<usize>,
-) -> bool {
+) -> Vec<Comp> {
     let w = b.width() as usize;
     let in_box = move |c: &Comp| {
         let (x0, x1) = (c.x0 as usize, c.x1 as usize);
         (c.y0 as usize..c.y1 as usize).flat_map(move |y| (y * w + x0)..(y * w + x1))
     };
     let grey: &[u8] = g;
-    let mut lifted = false;
+    let mut lifted = Vec::new();
     let mut boxes = Vec::new();
     for c in groups {
         // Marked 1 to tell the group's pixels from other groups' in its box.
@@ -2305,7 +2305,9 @@ fn lift_patterns<'a>(
                 _ => {}
             }
         }
-        lifted |= apart;
+        if apart {
+            lifted.push(*c);
+        }
         // The others in the box as pale as the pattern go too, unless they're over three
         // quarters of them: then the page's own print is that pale, as engraved certificates'
         // is, and the group's darker pixels something else, such as a scan's black edge.
@@ -2751,7 +2753,8 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
     // pattern printed under the letters out of them first (#322).
     let mut stack = Vec::new();
     let page_sized = comps.iter().filter(|c| !not_page_sized(c));
-    if lift_patterns(g, &mut bits, page_sized, &mut stack) {
+    let mut patterns = lift_patterns(g, &mut bits, page_sized, &mut stack);
+    if !patterns.is_empty() {
         comps = components(&bits, g);
     }
     let mut th = letter_height(&comps, not_page_sized)?;
@@ -2760,9 +2763,11 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
     let lines_tall = comps
         .iter()
         .filter(|c| not_page_sized(c) && c.h() as f32 > 3.0 * th);
-    if lift_patterns(g, &mut bits, lines_tall, &mut stack) {
+    let tall = lift_patterns(g, &mut bits, lines_tall, &mut stack);
+    if !tall.is_empty() {
         comps = components(&bits, g);
         th = letter_height(&comps, not_page_sized)?;
+        patterns.extend(tall);
     }
     let lifted = bits.clone();
     // Erase frames and outlines: groups whose box is nearly empty. Size alone is not a
@@ -2770,8 +2775,24 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
     // Small marks stay: they are punctuation, dots, accents and pieces of broken letters.
     let mut letters = 0;
     let speck = |c: &Comp| (c.h() as f32) < 0.4 * th && (c.w() as f32) < 0.6 * th;
+    // A scanned table's rules are dark with grey edges, and lifted as a pattern: where a
+    // tilted rule fades between rows of pixels, its dark middle is left in pieces, and one
+    // joined up was read as a line over its row's words (#360). In a lifted group's box,
+    // erase pieces longer than any dash with as little ink for their length as a rule's,
+    // flat ones too.
+    let in_pattern = |c: &Comp| {
+        (patterns.iter()).any(|p| p.x0 <= c.x0 && p.y0 <= c.y0 && c.x1 <= p.x1 && c.y1 <= p.y1)
+    };
+    let rule = |c: &Comp| {
+        let (cw, ch) = (c.w() as f32, c.h() as f32);
+        cw.max(ch) > 3.0 * th && c.pixels as f32 <= 0.15 * th * (cw + ch) && in_pattern(c)
+    };
     for c in &comps {
         let (cw, ch) = (c.w() as f32, c.h() as f32);
+        if rule(c) {
+            paint(&mut bits, c.seed, 255, &mut stack);
+            continue;
+        }
         if ch < 0.4 * th {
             continue;
         }
@@ -3473,6 +3494,52 @@ mod tests {
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 2, "{boxes:?}");
         assert!(boxes.iter().all(|b| b[2] < 90.0), "{boxes:?}");
+    }
+
+    /// A scanned table's rules are dark with grey edges: lifted as a pattern, they leave their
+    /// dark middles, in pieces where a tilted rule fades between rows of pixels. Joined up, a
+    /// piece was read as a line of its own over its row's words (#360).
+    #[test]
+    fn pieces_of_a_lifted_tables_rules_are_no_words() {
+        let mut img = GrayImage::from_pixel(400, 200, image::Luma([255]));
+        let shade = |img: &mut GrayImage, x0: u32, y0: u32, x1: u32, y1: u32, v: u8| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    img.put_pixel(x, y, image::Luma([v]));
+                }
+            }
+        };
+        // Rules 4 pixels wide, grey at the edges and dark in the middle two: across at 30, 80
+        // and 140, and down at 10, 200 and 390.
+        let across = [30, 80, 140].map(|y| [10, y, 394, y + 4]);
+        let down = [10, 200, 390].map(|x| [x, 30, x + 4, 144]);
+        for (grey, edge) in [(140, 0), (60, 1)] {
+            for [x0, y0, x1, y1] in across.into_iter().chain(down) {
+                shade(&mut img, x0 + edge, y0 + edge, x1 - edge, y1 - edge, grey);
+            }
+        }
+        // The middles fade to grey twice along the bottom rule, each time wider than a gap
+        // between letters, and once down the middle one: a piece of each is left between,
+        // joined where they cross.
+        shade(&mut img, 144, 141, 156, 143, 140);
+        shade(&mut img, 250, 141, 262, 143, 140);
+        shade(&mut img, 201, 115, 203, 121, 140);
+        // A word of four o's 12 by 20 pixels, 4 apart, in each cell: solid letters wouldn't
+        // count for the letter height beside the piece.
+        for top in [40, 100] {
+            for start in [30, 220] {
+                for x in (start..start + 64).step_by(16) {
+                    ink(&mut img, x, top, x + 12, top + 3);
+                    ink(&mut img, x, top + 17, x + 12, top + 20);
+                    ink(&mut img, x, top, x + 3, top + 20);
+                    ink(&mut img, x + 9, top, x + 12, top + 20);
+                }
+            }
+        }
+        let (boxes, _, th) = find_words(&img, OcrLanguage::Latin);
+        assert_eq!(th, 20.0);
+        assert_eq!(boxes.len(), 4, "{boxes:?}");
+        assert!(boxes.iter().all(|b| b[3] < 130.0), "{boxes:?}");
     }
 
     /// Grain a pixel big between lines, as a photocopy's, is no dot: joined to the word below,
