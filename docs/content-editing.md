@@ -300,8 +300,8 @@ edits that line instead, with the caret where you clicked (Edit > Font and the i
 look), and a drag selects text, as with the read tool.
 
 **Fonts:** the font list in **Edit > Font** has Helvetica, Times and Courier first, then the fonts installed on the
-computer whose licence allows embedding them, each name drawn in its own font. Type in its search field to narrow
-it; Enter picks the first. Bold and Italic are off for a family that has no such face.
+computer whose licence allows embedding them and three that come with LimarePDF (Old Standard TT, Crimson Pro and
+Archivo Narrow), each name drawn in its own font. Type in its search field to narrow it; Enter picks the first. Bold and Italic are off for a family that has no such face.
 
 Some fonts are installed under code names, such as the URW fonts many Linux systems have. The list shows these by
 the typeface they stand in for, with the font's own name after it: "Palatino (P052)", "New Century Schoolbook
@@ -528,8 +528,8 @@ the page itself.
   Japanese characters, never before closing punctuation). While you type, it is drawn in the fonts and on the
   lines it will be written in.
 - **Installed fonts** (the font list in **Edit > Font**, after the three standard ones) are the families whose
-  licence allows embedding, with up to four styles each. Text in one is always embedded in the file, cut down to the
-  characters used, so it looks the same on any computer.
+  licence allows embedding, with up to four styles each, and the three that come with LimarePDF. Text in one is
+  always embedded in the file, cut down to the characters used, so it looks the same on any computer.
 - **Recognised (OCR) text** stays invisible and in place when edited, and text after a changed line stays where
   it was.
 

@@ -21,6 +21,14 @@ LimarePDF is dual-licensed under MIT or Apache-2.0, at your option. See [LICENSE
   write; the licence allows embedding in documents, whole or as a subset. The programs store them compressed and
   unpack them, unchanged byte for byte, when first used (a test checks each against its released checksum).
   Release archives include the licence as `FONT-LICENSE-Liberation.txt`.
+- **Fonts for recognised text made editable:** Old Standard TT 3.000 by The Old Standard Project Authors (Regular,
+  Bold and Italic), Crimson Pro 1.003 by The Crimson Pro Project Authors and Archivo Narrow 3.002 by The Archivo
+  Narrow Project Authors (each roman and italic, variable in weight), SIL Open Font License 1.1, included
+  unmodified from the Google Fonts repository; see `crates/limarepdf-core/assets/fonts/`. A line of a scan
+  printed in a typeface one of them matches is written in it, embedded in the PDF and cut down to the characters
+  used, and the font lists offer them beside the installed fonts. They are stored and checked as the Liberation
+  fonts are. Release archives include the licences as `FONT-LICENSE-OldStandardTT.txt`,
+  `FONT-LICENSE-CrimsonPro.txt` and `FONT-LICENSE-ArchivoNarrow.txt`.
 - **Handwriting fonts** for typed signatures, included unmodified; see `crates/limarepdf-core/assets/fonts/`: Caveat by
   The Caveat Project Authors, Cedarville Cursive and Zeyada by Kimberly Geswein (SIL Open Font License 1.1), and
   Homemade Apple by Font Diner (Apache License 2.0). They are drawn as shapes and never embedded in PDFs. Release

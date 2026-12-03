@@ -704,7 +704,10 @@ menus and the command band where they were.
 
 The app uses the Inter font and Phosphor icons. It also includes the Liberation fonts, which have the widths of
 Helvetica, Times and Courier, to show text in its own look while it is typed on the page and to write characters
-Helvetica, Times and Courier lack; they don't add to the fonts you can choose.
+Helvetica, Times and Courier lack; they don't add to the fonts you can choose. Three more, Old Standard TT, Crimson
+Pro and Archivo Narrow, are for recognised text made editable
+([Scans and OCR](scanning-and-ocr.md#making-recognised-text-editable)); the font list offers them with the
+installed fonts.
 
 The window opens at the size it had when the app last closed, and maximised if it was; a maximised window keeps
 the size it had before, for when you restore it. A size kept on a larger monitor is shrunk to fit a smaller one.
