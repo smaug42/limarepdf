@@ -2682,6 +2682,9 @@ struct Words {
     lifted: GrayImage,
 }
 
+/// A word's box and the right edge it reaches with the dots after it ([`Words::ends`]).
+type Ended = (Comp, u32);
+
 /// Small print among the words found on a `page` of `language` ([`sizes_print`]), as a
 /// printer's line under a letter or the terms under a form (#345): which of the page's words
 /// stay, small print's words found again at its own letter height with their ends
@@ -2692,7 +2695,7 @@ fn small_print(
     g: &GrayImage,
     language: OcrLanguage,
     page: &Words,
-) -> Option<(Vec<bool>, Vec<(Comp, u32)>, f32)> {
+) -> Option<(Vec<bool>, Vec<Ended>, f32)> {
     if !sizes_print(language) {
         return None;
     }
@@ -2751,10 +2754,10 @@ fn small_print(
     }
     let again = words_at(g, language, Some(rest))?;
     let ts = again.th;
-    let wide: Vec<(Comp, u32)> = (again.words.into_iter().zip(again.ends))
+    let wide: Vec<Ended> = (again.words.into_iter().zip(again.ends))
         .filter(|(c, _)| c.w() as f32 >= 2.0 * ts)
         .collect();
-    let more: Vec<(Comp, u32)> = (wide.iter())
+    let more: Vec<Ended> = (wide.iter())
         .filter(|(a, _)| {
             (wide.iter()).any(|(b, _)| !std::ptr::eq(a, b) && level(a, b) && gap(a, b) < 3.0 * ts)
         })
