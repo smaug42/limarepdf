@@ -1391,6 +1391,39 @@ fn spaced_dashes_are_read_in_their_lines() {
     }
 }
 
+/// Lines of dialogue, each to open with a heavy dash.
+const SAID: [&str; 4] = [
+    "Where are you going, sir?",
+    "Home, before the rain comes down.",
+    "Wait for me, then. I have an umbrella.",
+    "You are very kind to me.",
+];
+
+/// A heavy dash opening a line, as old books print dialogue's, is read: joined to the word
+/// after it, the model read nothing in it, and it was dropped (#348).
+#[test]
+fn heavy_dashes_opening_lines_are_read() {
+    // A bar a quarter of the capitals' height thick and more than one and a half as wide, at
+    // the middle of the small letters, as an old Spanish book sets it.
+    let mut content = String::new();
+    for (i, l) in SAID.iter().enumerate() {
+        let base = 190.0 - 18.0 * i as f32;
+        content.push_str(&format!("16 {} 14 2.3 re f\n", base + 1.95));
+        content.push_str(&format!("BT /F1 12 Tf 34.7 {base} Td ({l}) Tj ET\n"));
+    }
+    let mut page = helvetica_page(432.0, 216.0, content);
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(read.len(), SAID.len(), "{text}");
+    for (want, got) in SAID.iter().zip(&read) {
+        assert!(got.starts_with('—'), "{got}");
+        assert!(recall_of(&[want], got) >= 0.9, "{got}");
+    }
+}
+
 /// Lines full of ascenders and descenders.
 const TOUCHING: [&str; 8] = [
     "The pilgrims kept a quiet journey through the hilly lands of the north.",

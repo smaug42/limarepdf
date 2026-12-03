@@ -525,6 +525,7 @@ impl Ocr {
             boxes: words,
             sizes,
             ends,
+            dashes,
             th,
         } = find_words(img, self.language);
         if words.is_empty() {
@@ -644,11 +645,24 @@ impl Ocr {
         let pictures: Vec<LinePicture> = (boxes.iter().zip(&least))
             .map(|(&b, &least)| LinePicture::new(img, b, slope, least, wide))
             .collect();
+        // A line's dashes are in its words' boxes, as each joined the word after it.
+        let inside = |d: &[f32; 4], b: &[f32; 4]| {
+            b[0] <= d[0] && d[2] <= b[2] && b[1] <= d[1] && d[3] <= b[3]
+        };
+        let dashes = (lines.iter())
+            .map(|l| {
+                (dashes.iter())
+                    .filter(|d| l.iter().any(|b| inside(d, b)))
+                    .copied()
+                    .collect()
+            })
+            .collect();
         Ok(Found {
             lines,
             pictures,
             slope,
             least,
+            dashes,
         })
     }
 
@@ -659,6 +673,24 @@ impl Ocr {
     fn lines(&self, img: &GrayImage, found: &Found, mut read: Vec<Read>) -> Result<Vec<OcrLine>> {
         if rereads(self.language) {
             self.reread(img, found, &mut read)?;
+        }
+        // A dash opening a line, joined to the word after it, that nothing was read in and no
+        // dash beside is put in where it is: the model read nothing in a heavy one, set a
+        // space before the word, and it was dropped (#348).
+        let dashlike = |c: char| matches!(c, '-' | '‒' | '–' | '—' | '―' | '−' | '_' | '~');
+        for ((pic, (chars, _)), dashes) in (found.pictures.iter().zip(&mut read)).zip(&found.dashes)
+        {
+            for d in dashes {
+                let w = d[2] - d[0];
+                let on = |c: &(char, usize, usize)| (d[0]..=d[2]).contains(&pic.middle(c));
+                let near = |c: &(char, usize, usize)| {
+                    (d[0] - w..=d[2] + w).contains(&pic.middle(c)) && dashlike(c.0)
+                };
+                if !chars.iter().any(|c| (c.0 != ' ' && on(c)) || near(c)) {
+                    let (t0, t1) = (pic.step(d[0]), pic.step(d[2]));
+                    chars.insert(chars.partition_point(|c| c.1 < t0), ('—', t0, t1));
+                }
+            }
         }
         Ok((found.pictures.iter().zip(&read).zip(&found.lines))
             .map(|((pic, (chars, _)), words)| {
@@ -718,6 +750,8 @@ struct Found {
     slope: f32,
     /// How tall each line's picture is at least, without its margin.
     least: Vec<f32>,
+    /// The boxes of the dashes opening each line ([`Words::dashes`]).
+    dashes: Vec<Vec<[f32; 4]>>,
 }
 
 impl Found {
@@ -2647,10 +2681,14 @@ fn find_words(g: &GrayImage, language: OcrLanguage) -> WordBoxes {
         .chain(small.iter().map(|(c, end)| (c, *end, ts)))
         .map(|(c, end, t)| ((pad(c, t), pad(&Comp { x1: end, ..*c }, t)[2]), t))
         .unzip();
+    let dashes = (page.dashes.iter())
+        .map(|c| [c.x0, c.y0, c.x1, c.y1].map(|v| v as f32))
+        .collect();
     WordBoxes {
         boxes,
         sizes,
         ends,
+        dashes,
         th,
     }
 }
@@ -2664,6 +2702,8 @@ struct WordBoxes {
     sizes: Vec<f32>,
     /// The right edge each reaches with the dots after it, padded alike ([`Words::ends`]).
     ends: Vec<f32>,
+    /// The boxes of the dashes opening a line in them, not padded ([`Words::dashes`]).
+    dashes: Vec<[f32; 4]>,
     /// The page's letter height: the typical one (about the x-height).
     th: f32,
 }
@@ -2674,6 +2714,8 @@ struct Words {
     words: Vec<Comp>,
     /// The right edge each reaches with the dots after it ([`words_at`]).
     ends: Vec<u32>,
+    /// The dashes opening a line that joined the word after them ([`words_at`]).
+    dashes: Vec<Comp>,
     /// The typical letter height (about the x-height) they were found with.
     th: f32,
     /// The groups of black pixels they were joined from.
@@ -2944,16 +2986,19 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
     // form's rule, at its foot, isn't, or near the top of an opening ¿'s hook, a word of its
     // own until its dot joins it (#348). A dash opening a line, as dialogue's, with no word
     // before it on its row within 3 `th`, reaches half again as far: a justified line can
-    // set the space after it wider.
+    // set the space after it wider. Those that join the word after them are kept
+    // ([`Words::dashes`]).
     let before = |s: &Comp, wd: &Comp| {
         s.y1 > wd.y0 && s.y0 < wd.y1 && wd.x1 <= s.x0 && (s.x0 - wd.x1) as f32 <= 3.0 * th
     };
     let opens = |s: &Comp| !words.iter().any(|wd| before(s, wd));
-    let dash_marks: Vec<(&Comp, f32, bool)> = (dashes.iter())
-        .map(|s| (s, if opens(s) { 1.5 } else { 1.0 }, true))
+    let dash_marks: Vec<(&Comp, f32, bool, bool)> = (dashes.iter())
+        .map(|s| (s, if opens(s) { 1.5 } else { 1.0 }, true, opens(s)))
         .collect();
-    let marks = (small.iter().filter(|_| square).map(|s| (s, 0.6, false))).chain(dash_marks);
-    for (s, reach, dash) in marks {
+    let stops = small.iter().filter(|_| square);
+    let marks = stops.map(|s| (s, 0.6, false, false)).chain(dash_marks);
+    let mut opened = Vec::new();
+    for (s, reach, dash, opening) in marks {
         let gap = |wd: &Comp| (s.x0.saturating_sub(wd.x1)).max(wd.x0.saturating_sub(s.x1));
         let middle = |wd: &Comp| {
             let mid = (s.y0 + s.y1) as f32 / 2.0 - wd.y0 as f32;
@@ -2963,6 +3008,9 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
             .filter(|wd| s.y1 > wd.y0 && s.y0 < wd.y1 && gap(wd) as f32 <= reach * th && middle(wd))
             .min_by_key(|wd| (gap(wd), wd.x0 > s.x0));
         if let Some(wd) = beside {
+            if opening && s.x1 <= wd.x0 {
+                opened.push(*s);
+            }
             wd.x0 = wd.x0.min(s.x0);
             wd.x1 = wd.x1.max(s.x1);
         }
@@ -3091,6 +3139,7 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
     Some(Words {
         words,
         ends,
+        dashes: opened,
         th,
         groups: comps,
         lifted,
