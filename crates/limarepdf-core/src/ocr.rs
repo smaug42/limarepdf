@@ -1398,10 +1398,17 @@ fn line_words(
     // from the words either side: a gap beside one parts no words. Greek's ano teleia, the
     // same character, takes a space after it.
     let hangul = chars.iter().any(|c| matches!(c.0 as u32, 0xAC00..=0xD7A3));
+    // Nor does one beside a hyphen read between letters or digits: monospaced print sets it
+    // nearly a space from a narrow one beside it, as 1, and a date's 2026-02-11 was read
+    // 2026-02 -11.
+    let hyphen = |k: usize| {
+        let letter = |k: usize| chars.get(k).is_some_and(|c| c.0.is_alphanumeric());
+        chars[k].0 == '-' && k > 0 && letter(k - 1) && letter(k + 1)
+    };
     let mut apart = vec![false; chars.len()];
     for (i, wide, space) in beside {
         let dot = hangul && (chars[i - 1].0 == '·' || chars[i].0 == '·');
-        apart[i] = !space && wide >= least && !dot;
+        apart[i] = !space && wide >= least && !dot && !hyphen(i - 1) && !hyphen(i);
     }
     let tall = b[3] - b[1];
     for (i, &(c, t0, t1)) in chars.iter().enumerate() {
@@ -4021,6 +4028,36 @@ mod tests {
             ('α', 11, 11),
         ];
         assert_eq!(text(&greek), ["λο·", "κα"]);
+    }
+
+    /// Monospaced print sets a hyphen nearly a space from a narrow letter or figure beside it,
+    /// as 1: the gap beside one read between letters or digits parted them, a date's
+    /// 2026-02-11 read 2026-02 -11.
+    #[test]
+    fn hyphens_between_letters_part_no_words() {
+        let mut page = GrayImage::from_pixel(120, 40, image::Luma([255]));
+        for x in (10..54).chain(66..100) {
+            for y in 10..30 {
+                page.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+        let pic = LinePicture {
+            image: GrayImage::new(1, 1),
+            crop: page.clone(),
+            rows: 5..35,
+            x0: 0.0,
+            scale: 1.0,
+        };
+        let text = |chars: &[(char, usize, usize)]| -> Vec<String> {
+            let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, chars, &[(60.0, 12.0)]);
+            words.into_iter().map(|w| w.text).collect()
+        };
+        let before = [('0', 2, 2), ('2', 6, 6), ('-', 9, 9), ('1', 11, 11)];
+        assert_eq!(text(&before), ["02-1"]);
+        let after = [('2', 2, 2), ('-', 6, 6), ('1', 9, 9), ('1', 11, 11)];
+        assert_eq!(text(&after), ["2-11"]);
+        let none = [('0', 2, 2), ('2', 6, 6), ('1', 9, 9), ('1', 11, 11)];
+        assert_eq!(text(&none), ["02", "11"]);
     }
 
     /// Each language reads Latin letters and its own script's, and no other: a Latin letter
