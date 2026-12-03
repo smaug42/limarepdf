@@ -521,7 +521,7 @@ impl Ocr {
     /// sloping by `slope` straightened in its picture.
     fn find_lines(&self, img: &GrayImage, slope: f32) -> Result<Found> {
         let square = square(self.language);
-        let (words, sizes, th) = find_words(img, self.language);
+        let (words, sizes, ends, th) = find_words(img, self.language);
         if words.is_empty() {
             return Ok(Found::default());
         }
@@ -543,6 +543,9 @@ impl Ocr {
         };
         let size_of: HashMap<[u32; 4], f32> = (rects.iter().zip(sizes))
             .map(|(r, t)| (corners(r).map(f32::to_bits), t))
+            .collect();
+        let end_of: HashMap<[u32; 4], f32> = (rects.iter().zip(ends))
+            .map(|(r, end)| (corners(r).map(f32::to_bits), end))
             .collect();
         let sides = column_sides(&words, th, slope);
         let sides: HashMap<[u32; 4], (usize, Vec<u8>)> = (rects.iter().zip(sides))
@@ -597,19 +600,6 @@ impl Ocr {
         if joins_lines(self.language) {
             lines = joined(lines, slope, f32::min);
         }
-        let boxes: Vec<[f32; 4]> = (lines.iter())
-            .map(|l| {
-                l.iter()
-                    .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, r| {
-                        [
-                            b[0].min(r[0]),
-                            b[1].min(r[1]),
-                            b[2].max(r[2]),
-                            b[3].max(r[3]),
-                        ]
-                    })
-            })
-            .collect();
         // Square characters are a line high themselves. Other lines are as tall as most of
         // their words' letters need: small print's less than the page's (#345), even with a
         // word in capitals or figures in it, found at the page's (#348).
@@ -623,6 +613,26 @@ impl Ocr {
                     sizes.sort_by(f32::total_cmp);
                     LINE_MIN * sizes[sizes.len() / 2]
                 }
+            })
+            .collect();
+        // Words reach as far as the dots after them ([`Words::ends`]), and so do their lines'
+        // pictures (#348): only now, as sizes are looked up by the boxes found. The gap after
+        // a word, which can part words where it is, is then after its dots: in the middle of
+        // them, an ellipsis was read answered. ..not.
+        for b in lines.iter_mut().flatten() {
+            b[2] = end_of.get(&b.map(f32::to_bits)).copied().unwrap_or(b[2]);
+        }
+        let boxes: Vec<[f32; 4]> = (lines.iter())
+            .map(|l| {
+                l.iter()
+                    .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, r| {
+                        [
+                            b[0].min(r[0]),
+                            b[1].min(r[1]),
+                            b[2].max(r[2]),
+                            b[3].max(r[3]),
+                        ]
+                    })
             })
             .collect();
         let wide = widened(self.language);
@@ -2607,11 +2617,12 @@ fn split_rows(bits: &GrayImage, g: &GrayImage, c: &Comp, r: u32) -> Vec<Comp> {
 }
 
 /// Word boxes (left, top, right, bottom, in pixels), padded for recognition, the letter
-/// height each was found with, and the page's: the typical letter height (about the
+/// height each was found with, the right edge each reaches with the dots after it, padded
+/// alike ([`Words::ends`]), and the page's letter height: the typical one (about the
 /// x-height), in text in `language`. Small print's words have their own ([`small_print`]).
-fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, Vec<f32>, f32) {
+fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, Vec<f32>, Vec<f32>, f32) {
     let Some(page) = words_at(g, language, None) else {
-        return (Vec::new(), Vec::new(), 0.0);
+        return (Vec::new(), Vec::new(), Vec::new(), 0.0);
     };
     let th = page.th;
     let (stay, small, ts) = small_print(g, language, &page)
@@ -2628,18 +2639,20 @@ fn find_words(g: &GrayImage, language: OcrLanguage) -> (Vec<[f32; 4]>, Vec<f32>,
             (c.y1 as f32 + pad_y).min(h as f32),
         ]
     };
-    let words = (page.words.iter().zip(stay)).filter(|(_, s)| *s);
-    let (boxes, sizes) = (words.map(|(c, _)| (c, th)))
-        .chain(small.iter().map(|c| (c, ts)))
-        .map(|(c, t)| (pad(c, t), t))
+    let words = (page.words.iter().zip(&page.ends).zip(stay)).filter(|(_, s)| *s);
+    let ((boxes, ends), sizes) = (words.map(|((c, &end), _)| (c, end, th)))
+        .chain(small.iter().map(|(c, end)| (c, *end, ts)))
+        .map(|(c, end, t)| ((pad(c, t), pad(&Comp { x1: end, ..*c }, t)[2]), t))
         .unzip();
-    (boxes, sizes, th)
+    (boxes, sizes, ends, th)
 }
 
 /// Words found on a page ([`words_at`]), not yet padded.
 struct Words {
     /// Their boxes.
     words: Vec<Comp>,
+    /// The right edge each reaches with the dots after it ([`words_at`]).
+    ends: Vec<u32>,
     /// The typical letter height (about the x-height) they were found with.
     th: f32,
     /// The groups of black pixels they were joined from.
@@ -2650,15 +2663,15 @@ struct Words {
 
 /// Small print among the words found on a `page` of `language` ([`sizes_print`]), as a
 /// printer's line under a letter or the terms under a form (#345): which of the page's words
-/// stay, small print's words found again at its own letter height, and that height. None
-/// where there is no print of its own size. Found at the page's letter height, small print's
-/// spaces were filled as letter gaps and its letters lost as specks, and its lines were read
-/// at the page's height: little of it was read.
+/// stay, small print's words found again at its own letter height with their ends
+/// ([`Words::ends`]), and that height. None where there is no print of its own size. Found at
+/// the page's letter height, small print's spaces were filled as letter gaps and its letters
+/// lost as specks, and its lines were read at the page's height: little of it was read.
 fn small_print(
     g: &GrayImage,
     language: OcrLanguage,
     page: &Words,
-) -> Option<(Vec<bool>, Vec<Comp>, f32)> {
+) -> Option<(Vec<bool>, Vec<(Comp, u32)>, f32)> {
     if !sizes_print(language) {
         return None;
     }
@@ -2717,19 +2730,19 @@ fn small_print(
     }
     let again = words_at(g, language, Some(rest))?;
     let ts = again.th;
-    let wide: Vec<Comp> = (again.words.into_iter())
-        .filter(|c| c.w() as f32 >= 2.0 * ts)
+    let wide: Vec<(Comp, u32)> = (again.words.into_iter().zip(again.ends))
+        .filter(|(c, _)| c.w() as f32 >= 2.0 * ts)
         .collect();
-    let more: Vec<Comp> = (wide.iter())
-        .filter(|a| {
-            (wide.iter()).any(|b| !std::ptr::eq(*a, b) && level(a, b) && gap(a, b) < 3.0 * ts)
+    let more: Vec<(Comp, u32)> = (wide.iter())
+        .filter(|(a, _)| {
+            (wide.iter()).any(|(b, _)| !std::ptr::eq(a, b) && level(a, b) && gap(a, b) < 3.0 * ts)
         })
         .copied()
         .collect();
     // Print of its own size: two words or more, letters 7 pixels high or more and 0.7 `th` or
     // less. Most words reach above or below their letters, so their heights run from about 1.1
     // to 2.2 letter heights, where scraps of a pattern, all of a height, measure about one.
-    let mut tall: Vec<f32> = more.iter().map(|c| c.h() as f32 / ts).collect();
+    let mut tall: Vec<f32> = more.iter().map(|(c, _)| c.h() as f32 / ts).collect();
     tall.sort_by(f32::total_cmp);
     let like_print = more.len() >= 2 && tall[tall.len() / 4] >= 1.1 && tall[tall.len() / 2] <= 2.2;
     if !like_print || ts < 7.0 || ts > 0.7 * th {
@@ -2738,7 +2751,7 @@ fn small_print(
     // Small words found again in pieces give way to those.
     let meets = |a: &Comp, b: &Comp| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
     let stay = (words.iter().zip(small))
-        .map(|(c, s)| !s || !more.iter().any(|m| meets(m, c)))
+        .map(|(c, s)| !s || !more.iter().any(|(m, _)| meets(m, c)))
         .collect();
     Some((stay, more, ts))
 }
@@ -2816,22 +2829,27 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
     // Join the letters of a word: fill gaps along each row up to this width. Letter gaps
     // are around a fifth of the median letter height, word spaces about half of it. Not
     // between two specks, marked 1 meanwhile: a dot screen printed under the text would
-    // join into rules that tie its letters together (#322).
+    // join into rules that tie its letters together (#322). Nor from a speck reached from
+    // another, in a row of them, on to a letter: the last dot of an ellipsis set close
+    // joined the word after it, read after a space (#348).
     for c in comps.iter().filter(|c| speck(c)) {
         paint(&mut bits, c.seed, 1, &mut stack);
     }
     let gap = (0.4 * th).round().max(1.0) as usize;
     for row in bits.chunks_mut(w as usize) {
-        let mut last_black: Option<(usize, bool)> = None;
+        let mut last_black: Option<(usize, bool, bool)> = None;
         for x in 0..row.len() {
             if row[x] <= 1 {
                 let on_speck = row[x] == 1;
-                if let Some((l, after_speck)) = last_black {
-                    if x - l > 1 && x - l <= gap + 1 && !(on_speck && after_speck) {
+                let mut in_row = false;
+                if let Some((l, after_speck, after_row)) = last_black {
+                    let near = x - l > 1 && x - l <= gap + 1;
+                    if near && !(on_speck && after_speck) && !(after_row && !on_speck) {
                         row[l + 1..x].fill(0);
                     }
+                    in_row = on_speck && ((x - l == 1 && after_row) || (near && after_speck));
                 }
-                last_black = Some((x, on_speck));
+                last_black = Some((x, on_speck, in_row));
             }
         }
     }
@@ -3018,8 +3036,36 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
             wd.y0 = wd.y0.min(s.y0);
         }
     }
+    // Dots after a word, as an ellipsis's or a full stop set wide in old print, are read with
+    // it: left specks, they were outside its line's picture at the end of a line, and read
+    // as nothing. Up to three, each about as wide as tall, on the word's lower half and no
+    // further below it than a comma reaches, 0.6 `th` or less after the word or the dot
+    // before. Its box stays as it is: ocrs finds columns by the spaces between boxes, and a
+    // page of old print with dots joined to its words had its lines cut in pieces.
+    let stop = |s: &&Comp| s.w() <= 2 * s.h() && s.h() <= 2 * s.w() && s.h() as f32 >= 0.1 * th;
+    let mut stops: Vec<&Comp> = small.iter().filter(|_| !square).filter(stop).collect();
+    stops.sort_unstable_by_key(|s| s.x0);
+    let ends = (words.iter())
+        .map(|wd| {
+            let mut end = wd.x1;
+            for _ in 0..3 {
+                let after = stops.partition_point(|s| s.x0 < end);
+                let next = (stops[after..].iter())
+                    .take_while(|s| (s.x0 - end) as f32 <= 0.6 * th)
+                    .find(|s| {
+                        s.y0 + s.y1 >= wd.y0 + wd.y1 && s.y1 as f32 <= wd.y1 as f32 + 0.2 * th
+                    });
+                match next {
+                    Some(s) => end = s.x1,
+                    None => break,
+                }
+            }
+            end
+        })
+        .collect();
     Some(Words {
         words,
+        ends,
         th,
         groups: comps,
         lifted,
@@ -3060,7 +3106,7 @@ mod tests {
         // Facing sides that share no row: the gap between them is not filled.
         ink(148, 140, 160, 150);
         ink(163, 151, 175, 166);
-        let (boxes, _, _) = find_words(&img, OcrLanguage::Latin);
+        let (boxes, _, _, _) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(boxes.len(), 12, "{boxes:?}");
         for (i, a) in boxes.iter().enumerate() {
             for b in &boxes[i + 1..] {
@@ -3085,12 +3131,12 @@ mod tests {
             }
         }
         ink(&mut img, 237, 88, 243, 94);
-        let (arabic, _, th) = find_words(&img, OcrLanguage::Arabic);
+        let (arabic, _, _, th) = find_words(&img, OcrLanguage::Arabic);
         assert_eq!(th, 34.0);
         assert_eq!(arabic.len(), 6, "{arabic:?}");
         let flat = arabic.iter().find(|b| b[0] < 220.0 && b[2] > 260.0);
         assert!(flat.is_some_and(|b| b[3] - b[1] < 34.0), "{arabic:?}");
-        let (latin, _, _) = find_words(&img, OcrLanguage::Latin);
+        let (latin, _, _, _) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(latin.len(), 5, "{latin:?}");
     }
 
@@ -3110,7 +3156,7 @@ mod tests {
             }
         }
         ink(&mut img, 104, 120, 107, 124);
-        let (boxes, _, th) = find_words(&img, OcrLanguage::Latin);
+        let (boxes, _, _, th) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 8, "{boxes:?}");
         assert!(boxes.iter().all(|b| b[3] - b[1] < 1.5 * th), "{boxes:?}");
@@ -3146,7 +3192,7 @@ mod tests {
                 }
             }
         }
-        let (boxes, _, th) = find_words(&img, OcrLanguage::Latin);
+        let (boxes, _, _, th) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 14, "{boxes:?}");
         let tall = boxes.iter().filter(|b| b[3] - b[1] > 2.0 * th);
@@ -3182,7 +3228,7 @@ mod tests {
         ink(&mut img, 300, 78, 312, 86);
         ink(&mut img, 303, 78, 306, 134);
         ink(&mut img, 299, 100, 313, 108);
-        let (boxes, _, th) = find_words(&img, OcrLanguage::Latin);
+        let (boxes, _, _, th) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 6, "{boxes:?}");
         let tall = boxes.iter().filter(|b| b[3] - b[1] > 2.0 * th);
@@ -3230,10 +3276,10 @@ mod tests {
             ink(&mut img, x, 200, x + 12, 220);
             ink(&mut img, x + 16, 216, x + 20, 220);
         }
-        let (mut page, _, _) = find_words(&img, OcrLanguage::Latin);
+        let (mut page, _, _, _) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(page.len(), 18, "{page:?}");
         small_line(&mut img, 260);
-        let (boxes, sizes, th) = find_words(&img, OcrLanguage::Latin);
+        let (boxes, sizes, _, th) = find_words(&img, OcrLanguage::Latin);
         assert!(sizes.iter().any(|&t| t < th), "{sizes:?}");
         let mut found: Vec<[f32; 4]> = boxes.into_iter().filter(|b| b[3] < 240.0).collect();
         let by_place =
@@ -3255,7 +3301,7 @@ mod tests {
         for s in scraps {
             ink(&mut img, s[0] as u32, s[1] as u32, s[2] as u32, s[3] as u32);
         }
-        let (boxes, sizes, th) = find_words(&img, OcrLanguage::Latin);
+        let (boxes, sizes, _, th) = find_words(&img, OcrLanguage::Latin);
         assert!(sizes.iter().any(|&t| t < th), "{sizes:?}");
         let meets = |b: &[f32; 4]| {
             (scraps.iter()).any(|s| b[0] < s[2] && s[0] < b[2] && b[1] < s[3] && s[1] < b[3])
@@ -3310,7 +3356,7 @@ mod tests {
         square_box(&mut img, 134, 150);
         ink(&mut img, 30, 238, 60, 242);
         square_box(&mut img, 80, 220);
-        let (mut boxes, _, th) = find_words(&img, OcrLanguage::Chinese);
+        let (mut boxes, _, _, th) = find_words(&img, OcrLanguage::Chinese);
         assert_eq!(th, 40.0);
         boxes.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
         let want = [
@@ -3334,7 +3380,7 @@ mod tests {
         }
         ink(&mut img, 130, 50, 164, 68);
         ink(&mut img, 130, 69, 164, 90);
-        let (mut boxes, _, th) = find_words(&img, OcrLanguage::Chinese);
+        let (mut boxes, _, _, th) = find_words(&img, OcrLanguage::Chinese);
         assert_eq!(th, 40.0);
         boxes.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap());
         let want = [
@@ -3379,7 +3425,7 @@ mod tests {
         ink(&mut img, 286, 50, 320, 53);
         ink(&mut img, 317, 50, 320, 93);
         ink(&mut img, 286, 90, 320, 93);
-        let (mut boxes, _, th) = find_words(&img, OcrLanguage::Korean);
+        let (mut boxes, _, _, th) = find_words(&img, OcrLanguage::Korean);
         assert_eq!(th, 20.0);
         boxes.sort_by(|a, b| (a[0], a[1]).partial_cmp(&(b[0], b[1])).unwrap());
         let want = [
@@ -3420,7 +3466,7 @@ mod tests {
         ink(&mut img, 70, 92, 110, 96);
         ink(&mut img, 74, 52, 106, 55);
         ink(&mut img, 103, 52, 106, 78);
-        let (mut boxes, _, th) = find_words(&img, OcrLanguage::Korean);
+        let (mut boxes, _, _, th) = find_words(&img, OcrLanguage::Korean);
         assert_eq!(th, 20.0);
         boxes.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap());
         assert_eq!(
@@ -3445,7 +3491,7 @@ mod tests {
             ink(&mut img, x, 100, x + 12, 120);
         }
         ink(&mut img, 200, 109, 240, 112);
-        let (boxes, _, th) = find_words(&img, OcrLanguage::Cyrillic);
+        let (boxes, _, _, th) = find_words(&img, OcrLanguage::Cyrillic);
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 3, "{boxes:?}");
         let holds = |x0: f32, x1: f32, y: f32| {
@@ -3467,7 +3513,7 @@ mod tests {
         for x in [82, 98, 114, 130] {
             ink(&mut img, x, 40, x + 12, 60);
         }
-        let (boxes, _, th) = find_words(&img, OcrLanguage::Cyrillic);
+        let (boxes, _, _, th) = find_words(&img, OcrLanguage::Cyrillic);
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 1, "{boxes:?}");
         assert!(boxes[0][0] <= 20.0 && boxes[0][2] >= 142.0, "{boxes:?}");
@@ -3495,7 +3541,7 @@ mod tests {
         for i in 0..40 {
             ink(&mut img, 90 + i, 104 + i / 8, 91 + i, 106 + i / 8);
         }
-        let (boxes, _, th) = find_words(&img, OcrLanguage::Cyrillic);
+        let (boxes, _, _, th) = find_words(&img, OcrLanguage::Cyrillic);
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 2, "{boxes:?}");
         assert!(boxes.iter().all(|b| b[2] < 90.0), "{boxes:?}");
@@ -3541,7 +3587,7 @@ mod tests {
                 }
             }
         }
-        let (boxes, _, th) = find_words(&img, OcrLanguage::Latin);
+        let (boxes, _, _, th) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(th, 20.0);
         assert_eq!(boxes.len(), 4, "{boxes:?}");
         assert!(boxes.iter().all(|b| b[3] < 130.0), "{boxes:?}");
@@ -3566,7 +3612,7 @@ mod tests {
             ink(&mut img, x, 70, x + 1, 71);
         }
         ink(&mut img, 120, 70, 124, 74);
-        let (mut boxes, _, th) = find_words(&img, OcrLanguage::Latin);
+        let (mut boxes, _, _, th) = find_words(&img, OcrLanguage::Latin);
         assert_eq!(th, 20.0);
         boxes.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
         let tops: Vec<f32> = boxes.iter().map(|b| b[1]).collect();

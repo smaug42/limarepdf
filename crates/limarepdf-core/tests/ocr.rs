@@ -1508,6 +1508,39 @@ fn small_print_set_close_with_a_number_is_read() {
     }
 }
 
+/// Lines with dots in a row, at their end and set close between words.
+const PAUSES: [&str; 4] = [
+    "She stopped at the door and listened for a while...",
+    "Nobody answered...not even the old dog by the fire.",
+    "He said he would come back before dark, and then...",
+    "The road was long...the night was cold and wet.",
+];
+
+/// Dots in a row after a word are read with it: specks, too far apart to join up, the dots
+/// after the first were left out of a line's end and joined to the word after them, read
+/// after a space (#348).
+#[test]
+fn dots_in_a_row_are_read_with_their_word() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut content = String::from("BT /F1 12 Tf 16 190 Td 18 TL\n");
+    for l in PAUSES {
+        content.push_str(&format!("({l}) '\n"));
+    }
+    content.push_str("ET");
+    let page = gray(&mut helvetica_page(432.0, 216.0, content), 300.0 / 72.0);
+    let mut p = scanned(page);
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(lines_read(&r, 4), "{r:?}\n{text}");
+    // The model can read three dots this close as two.
+    let two = |w: &str| w.replace("...", "..");
+    let dotted = (PAUSES.iter()).flat_map(|l| l.split_whitespace().filter(|w| w.contains("...")));
+    for w in dotted {
+        let read = text.split_whitespace().any(|t| two(t) == two(w));
+        assert!(read, "{w}\n{text}");
+    }
+}
+
 /// Words in `text` that `lines` haven't, ignoring end punctuation and words read in two
 /// pieces: marks read as text.
 fn junk(lines: &[&str], text: &str) -> Vec<String> {
