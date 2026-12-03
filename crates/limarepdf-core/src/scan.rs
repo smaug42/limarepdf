@@ -33,7 +33,9 @@ fn pixel_size(w: i64, h: i64) -> Option<(u32, u32)> {
 /// How scanned pages are re-encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanMode {
-    /// Per page: black and white for text-like pages, else greyscale or colour.
+    /// Per page: black and white for text-like pages, else greyscale or colour. A text page
+    /// with letters too small for black and white, under 14 pixels tall (a fax, small
+    /// print), stays greyscale, at its resolution.
     Auto,
     BlackWhite,
     Gray,
@@ -44,7 +46,8 @@ pub enum ScanMode {
 pub struct ScanOptions {
     pub mode: ScanMode,
     /// Greyscale and colour images above this resolution (dots per inch) are downsampled
-    /// to it. Black-and-white images keep their resolution. One of [`crate::USABLE_DPI`].
+    /// to it. Black-and-white images keep their resolution, as do the pages of small letters
+    /// that [`ScanMode::Auto`] keeps greyscale. One of [`crate::USABLE_DPI`].
     pub max_dpi: f32,
     /// JPEG quality for greyscale and colour images, 1 to 100.
     pub jpeg_quality: u8,
@@ -313,10 +316,15 @@ fn process(
 ) -> std::result::Result<(Stream, ScanResult), String> {
     let Scan { img, shown } = decode(doc, s, spaces)?;
     let before = s.content.len();
+    let seen = shown.as_ref().map_or(&img, |(v, _)| v);
     let wanted = match o.mode {
-        ScanMode::Auto => auto_mode(shown.as_ref().map_or(&img, |(v, _)| v)),
+        ScanMode::Auto => auto_mode(seen),
         m => m,
     };
+    // A text page with letters too small for black and white stays grey, at its resolution:
+    // downsampling would take more from them.
+    let small = o.mode == ScanMode::Auto && wanted == ScanMode::BlackWhite && small_letters(seen);
+    let wanted = if small { ScanMode::Gray } else { wanted };
     // Colour cannot be made from grey, nor grey from black and white.
     let mode = match (&img, wanted) {
         (Img::Bits(_), _) => ScanMode::BlackWhite,
@@ -358,7 +366,7 @@ fn process(
             changed |= despeckle(b, max_area) > 0;
         }
     }
-    if dpi > o.max_dpi * 1.05 {
+    if dpi > o.max_dpi * 1.05 && !small {
         let f = o.max_dpi / dpi;
         let size = |w: u32, h: u32| {
             (
@@ -621,6 +629,26 @@ fn auto_mode(img: &Img) -> ScanMode {
     } else {
         ScanMode::Gray
     }
+}
+
+/// Letters fewer pixels tall than this lose their accents and the dots of their i's made
+/// black and white, and so their words: measured on faxes, their letters 8 to 10 pixels
+/// tall, and on small print at 300 dpi (#321).
+const SMALL_LETTERS: f32 = 14.0;
+
+/// Whether the letters of the grey or colour page `img` are under [`SMALL_LETTERS`] pixels
+/// tall.
+fn small_letters(img: &Img) -> bool {
+    let luma;
+    let g = match img {
+        Img::Bits(_) => return false,
+        Img::Gray(g) => g,
+        Img::Rgb(c) => {
+            luma = image::DynamicImage::ImageRgb8(c.clone()).to_luma8();
+            &luma
+        }
+    };
+    crate::ocr::letter_px(g).is_some_and(|t| t < SMALL_LETTERS)
 }
 
 /// Black and white by Sauvola's local threshold, so shadows and uneven lighting (phone

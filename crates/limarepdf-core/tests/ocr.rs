@@ -8,7 +8,7 @@ use image::{DynamicImage, GrayImage, Luma};
 use limarepdf_core::print::{Orientation, PageSetup, Paper, PerSheet, Scale};
 use limarepdf_core::{
     add_font_files, render, text_width, Family, FontChoice, ImageImport, LanguageFiles, ObjectKind,
-    Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit,
+    Ocr, OcrLanguage, OcrResult, PageObject, Pdf, ScanOptions, TextEdit,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Cursor;
@@ -136,8 +136,8 @@ const ACCENTED: [&str; 6] = [
     "Árvíztűrő tükörfúrógép és gyöngyös ősz.",
 ];
 
-/// A 6 x 3 inch page of ACCENTED in a font LimarePDF embeds, as a greyscale image at 300 dpi.
-fn accented_image() -> GrayImage {
+/// A 6 x 3 inch page of ACCENTED in a font LimarePDF embeds.
+fn accented_page() -> Pdf {
     let mut p = Pdf::new();
     p.insert_blank(0, 432.0, 216.0).unwrap();
     for (i, l) in ACCENTED.iter().enumerate() {
@@ -145,7 +145,12 @@ fn accented_image() -> GrayImage {
         p.add_text(0, (16.0, y), l, FontChoice::default(), 12.0, [0.0; 3])
             .unwrap();
     }
-    gray(&mut p, 300.0 / 72.0)
+    p
+}
+
+/// [`accented_page`] as a greyscale image at 300 dpi.
+fn accented_image() -> GrayImage {
+    gray(&mut accented_page(), 300.0 / 72.0)
 }
 
 /// The words of `text` with a letter outside ASCII, end punctuation stripped.
@@ -182,6 +187,11 @@ fn scanned(img: GrayImage) -> Pdf {
 
 /// Scanned pages, each image a page's only content.
 fn scans(imgs: Vec<GrayImage>) -> Pdf {
+    scans_at(imgs, 300.0)
+}
+
+/// Pages scanned at `dpi`, each image a page's only content.
+fn scans_at(imgs: Vec<GrayImage>, dpi: f32) -> Pdf {
     let pngs: Vec<Vec<u8>> = (imgs.into_iter())
         .map(|img| {
             let mut png = Cursor::new(Vec::new());
@@ -192,7 +202,7 @@ fn scans(imgs: Vec<GrayImage>) -> Pdf {
         })
         .collect();
     let opts = ImageImport {
-        dpi: Some(300.0),
+        dpi: Some(dpi),
         ..Default::default()
     };
     Pdf::from_images(&pngs, &opts).unwrap()
@@ -383,6 +393,25 @@ fn cross_check_accented_text_layer_with_poppler() {
     let theirs: Vec<&str> = poppler.split_whitespace().collect();
     assert_eq!(theirs, ours, "{poppler}");
     assert!(poppler.contains('Ł') && poppler.contains('ő'), "{poppler}");
+}
+
+/// A fax's letters are a few pixels tall. Optimised with the default settings, its page was
+/// made black and white, which took their accents and the dots of their i's, and so their
+/// words (#321): a text page with letters that small stays grey.
+#[test]
+fn a_fax_optimised_keeps_its_accents() {
+    let ocr = Ocr::bundled().unwrap();
+    // ACCENTED as a fax sends it: grey at 100 dpi, its letters about 9 pixels tall.
+    let fax = || scans_at(vec![gray(&mut accented_page(), 100.0 / 72.0)], 100.0);
+    let mut p = fax();
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(reads_accented(&text), "as scanned:\n{text}");
+    let mut p = fax();
+    let r = p.optimize_scans(&[0], &ScanOptions::default()).unwrap();
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(reads_accented(&text), "{r:?}\n{text}");
 }
 
 #[test]

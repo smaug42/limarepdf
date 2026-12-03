@@ -123,6 +123,11 @@
   near the side of a tilted page is highlighted a little off its print; the report names pages tilted 2° or more,
   where that shows, and says how to straighten them
   ([Scans and OCR](docs/scanning-and-ocr.md#tilted-pages)).
+- Optimise scanned pages, storing pages as Automatic chooses, keeps a page of text with letters too small for black
+  and white, under 14 pixels tall, such as a fax or small print, greyscale and at its resolution. Before, it was made
+  black and white, which took the letters' accents and the dots of their i's: faxes optimised lost about a third of
+  the words read, and up to more than half
+  ([Scans and OCR](docs/scanning-and-ocr.md#optimising-scanned-pages)).
 
 ## [0.14.1] - 2026-11-25
 

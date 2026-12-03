@@ -2681,6 +2681,32 @@ fn letter_height(comps: &[Comp], fits: impl Fn(&Comp) -> bool) -> Option<f32> {
     )
 }
 
+/// Whether `c` is too big to be a letter of a page `w` × `h`: a frame, a picture, or
+/// lines of letters tied together.
+fn page_sized(c: &Comp, w: u32, h: u32) -> bool {
+    c.h() as f32 >= 0.15 * h as f32 || c.w() as f32 >= 0.6 * w as f32
+}
+
+/// Typical height in pixels of the letters of the grey page `g`, across its lines when they
+/// run down it. None without letters.
+pub(crate) fn letter_px(g: &GrayImage) -> Option<f32> {
+    let (mut w, mut h) = g.dimensions();
+    let mut comps = components(&binarise(g), g);
+    if lie(g, &comps).is_some_and(|(down, _)| down) {
+        (w, h) = (h, w);
+        for c in &mut comps {
+            *c = Comp {
+                x0: c.y0,
+                y0: c.x0,
+                x1: c.y1,
+                y1: c.x1,
+                ..*c
+            };
+        }
+    }
+    letter_height(&comps, |c| !page_sized(c, w, h))
+}
+
 /// The row to cut `c`, a group of black pixels in `bits`, at: a waist between two bands of
 /// ink, as where two lines' letters touch (#340). Only a group over two letter heights `th`
 /// tall and two or more wide has one: a letter alone is no two lines. Its rows 0.6 `th` from
@@ -2922,8 +2948,7 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
     let (w, h) = g.dimensions();
     let mut bits = bits.unwrap_or_else(|| binarise(g));
     let mut comps: Vec<Comp> = components(&bits, g);
-    let not_page_sized =
-        |c: &Comp| (c.h() as f32) < 0.15 * h as f32 && (c.w() as f32) < 0.6 * w as f32;
+    let not_page_sized = |c: &Comp| !page_sized(c, w, h);
     // Groups the size of the page are dropped below with every letter in them: take any
     // pattern printed under the letters out of them first (#322).
     let mut stack = Vec::new();

@@ -49,7 +49,9 @@ Works on pages that are one image covering the page.
 
 - **Storage:** black and white is stored as CCITT G4; greyscale and colour as JPEG, downsampled to 200 dpi by
   default. The resolution is kept in both directions: the scan is made smaller only until it reaches that resolution
-  in whichever direction it has fewest pixels for its size on the page. "Automatic" chooses per page.
+  in whichever direction it has fewest pixels for its size on the page. "Automatic" chooses per page: black and
+  white for text, else greyscale or colour. Text with letters too small for black and white, under 14 pixels tall
+  (a fax, small print), stays greyscale, and keeps its resolution.
 - **Clean-up:** straightens tilts of up to 5° and removes specks.
 - **Supported images:** raw or Flate greyscale and RGB, greyscale and RGB JPEG, and CCITT G4, including those with a
   colour profile or a calibration (CalGray, CalRGB). CMYK images, JBIG2, JPEG 2000, masked images and pages with
@@ -339,9 +341,9 @@ text, a click anywhere on it.
 - **Small print:** scan at 300 dpi, and before optimising, set Optimise's **Image resolution** to 300 dpi
   (`--max-dpi 300` on the command line). At the 200 dpi default a page of small print lost about a tenth of its
   words.
-- **Faxes and other scans under 150 dpi:** in Optimise, set **Store as** to Greyscale (`--mode gray`), or don't
-  optimise them. Made black and white at that resolution, as Automatic does with text, they lost about a third of
-  the words read, and up to more than half.
+- **Faxes and other scans under 150 dpi:** optimise them with **Store as** Automatic or Greyscale, not Black and
+  white: Automatic keeps their pages greyscale, their letters too small for black and white. Made black and white,
+  they lost about a third of the words read, and up to more than half.
 - **Ordinary print:** 150 dpi is enough. A clean page read as well at 100 and 150 dpi as at 300.
 - **Forms on patterned backgrounds:** recognise them without optimising first. Optimised, twelve of fourteen such
   forms read the same, but the two from one phone's scanning app lost one and four points of words found.

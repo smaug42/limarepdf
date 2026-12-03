@@ -35,13 +35,18 @@ fn png(img: DynamicImage) -> Vec<u8> {
 /// A 4 x 3 inch page of text, tilted `deg` degrees anticlockwise, rendered as a
 /// greyscale scan at 300 dpi.
 fn text_scan(deg: f32) -> GrayImage {
+    print_scan(deg, 13.0, 16.0)
+}
+
+/// [`text_scan`] in `pt` point print, its lines `lead` points apart.
+fn print_scan(deg: f32, pt: f32, lead: f32) -> GrayImage {
     let mut p = Pdf::new();
     p.insert_blank(0, 288.0, 216.0).unwrap();
     let (s, c) = deg.to_radians().sin_cos();
     // Rotate about the page centre.
     let (cx, cy) = (144.0, 108.0);
     let mut content = format!(
-        "q {c} {s} {} {c} {} {} cm BT /F1 13 Tf 16 190 Td 16 TL\n",
+        "q {c} {s} {} {c} {} {} cm BT /F1 {pt} Tf 16 190 Td {lead} TL\n",
         -s,
         cx - c * cx + s * cy,
         cy - s * cx - c * cy
@@ -151,6 +156,27 @@ fn text_scan_becomes_black_and_white() {
     let now = gray_render(&mut p, 1.0);
     let f = differ(&looks, &now);
     assert!(f < 0.01, "{:.2}% of pixels changed", f * 100.0);
+}
+
+/// Small print's letters are too few pixels tall for black and white: it took their accents
+/// and the dots of their i's, and downsampling takes more (#321). Optimised with the default
+/// settings, a page of small print stays grey, at its resolution.
+#[test]
+fn small_print_stays_grey_at_its_resolution() {
+    // With paper grain, as a scan has. (A clean page compresses better with Flate than with
+    // JPEG and would be left alone.)
+    let mut g = print_scan(0.0, 5.0, 7.0);
+    let mut seed = 1u32;
+    for px in g.pixels_mut() {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        px.0[0] = px.0[0].saturating_sub(((seed >> 16) % 24) as u8);
+    }
+    let mut p = scanned(DynamicImage::ImageLuma8(g), 300.0);
+    let (mode, ..) = optimized(&optimize(&mut p, &opts()));
+    assert_eq!(mode, ScanMode::Gray);
+    let d = image_dict(&p);
+    assert_eq!(name(&d, b"Filter"), "DCTDecode");
+    assert_eq!(d.get(b"Width").unwrap().as_i64().unwrap(), 1200);
 }
 
 #[test]
