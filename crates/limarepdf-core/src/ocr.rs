@@ -88,10 +88,12 @@ pub enum OcrResult {
     Removed { lines: usize },
     /// Recognised lines were made ordinary text ([`Pdf::ocr_to_text`]): `lines` of them,
     /// written in the font, size and colour of their print, where it was, and the print
-    /// taken out of the scan under them. `left`: each line left recognised, its print kept,
-    /// as its text and why.
+    /// taken out of the scan under them. `fonts`: the families they are written in, as font
+    /// lists name them, those of the most lines first. `left`: each line left recognised, its
+    /// print kept, as its text and why.
     Converted {
         lines: usize,
+        fonts: Vec<String>,
         left: Vec<(String, String)>,
     },
     /// The page was left as it was, for the reason given.

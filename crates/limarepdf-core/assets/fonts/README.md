@@ -43,8 +43,27 @@ redistribution do not apply").
 | LiberationSerif-Italic.ttf | `0e3dea9f8d613e006ccfa62201f33e265d19167bd0907725c3e145368b04fc2e` |
 | LiberationSerif-Regular.ttf | `058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74` |
 
+## For editable text
+
+When recognised text is made editable, a line printed in another typeface than the standard
+fonts' can be written in one of these, embedded in the PDF cut down to the characters used
+(`src/ocr_fonts.rs`); font lists offer them as installed families, an installed family of the same
+name first. They were chosen by measure on old books and faxes (#349): Old Standard and Crimson Pro
+for book serifs, Archivo Narrow for narrow sans print. All are unmodified, from the Google Fonts
+repository, and licensed under the SIL Open Font License 1.1, with no Reserved Font Name.
+
+| File | Font | From | Licence | sha256 |
+| --- | --- | --- | --- | --- |
+| OldStandard-Regular.ttf | Old Standard by The Old Standard Project Authors | `ofl/oldstandardtt/OldStandard-Regular.ttf` at commit `a01f27e9` | `OFL-OldStandardTT.txt` | `42717a1280b523a506ca2b0285cca380e77fe214b1f6e3d75a8b925005f19eac` |
+| OldStandard-Bold.ttf | Old Standard Bold | `ofl/oldstandardtt/OldStandard-Bold.ttf` at commit `a01f27e9` | `OFL-OldStandardTT.txt` | `7d831e9d799ad23ee98e889381a9db2a283b2dac7f228dd5c06071decb9c54db` |
+| OldStandard-Italic.ttf | Old Standard Italic | `ofl/oldstandardtt/OldStandard-Italic.ttf` at commit `a01f27e9` | `OFL-OldStandardTT.txt` | `4b9522f4711317fc06e2413a58b4662c249cb707df193d682b9d640e365ef564` |
+| CrimsonPro.ttf | Crimson Pro (variable) by The Crimson Pro Project Authors | `ofl/crimsonpro/CrimsonPro[wght].ttf` at commit `b632a323` (renamed only) | `OFL-CrimsonPro.txt` | `16aa9fb7300a93637da51fac03a071b2ff08b6bbf65f99c794c25f040b58af6a` |
+| CrimsonPro-Italic.ttf | Crimson Pro Italic (variable) | `ofl/crimsonpro/CrimsonPro-Italic[wght].ttf` at commit `b632a323` (renamed only) | `OFL-CrimsonPro.txt` | `a74dc11dcf2fbb1452064e42395a40a907ca630b49cff86012223785e52b2559` |
+| ArchivoNarrow.ttf | Archivo Narrow (variable) by The Archivo Narrow Project Authors | `ofl/archivonarrow/ArchivoNarrow[wght].ttf` at commit `297d52b6` (renamed only) | `OFL-ArchivoNarrow.txt` | `adbe027f625c8393ae0f6e174e32e233dda485bc3eda5153ce428275394ef97f` |
+| ArchivoNarrow-Italic.ttf | Archivo Narrow Italic (variable) | `ofl/archivonarrow/ArchivoNarrow-Italic[wght].ttf` at commit `297d52b6` (renamed only) | `OFL-ArchivoNarrow.txt` | `147c09214be086bf1c70311ffb66f4f5a252e48f828f1d49e35ae56951016cc6` |
+
 All are embedded in `limarepdf-core` with `include_bytes!` (the handwriting fonts in `src/sign.rs`,
-Liberation in `src/embed.rs`). The Liberation files are stored compressed (about 2.4 MB instead of
-4.4 MB): `build.rs` packs each with zlib, and `src/embed.rs` unpacks it the first time it is used,
-byte for byte as it is here; a test checks each unpacked face against the checksum above. The files
-here stay as released.
+Liberation and the fonts for editable text in `src/embed.rs`). Liberation and the fonts for
+editable text are stored compressed: `build.rs` packs each with zlib, and `src/embed.rs` unpacks it
+the first time it is used, byte for byte as it is here; a test checks each unpacked face against
+the checksum above. The files here stay as released.

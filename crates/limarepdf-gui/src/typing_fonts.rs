@@ -22,11 +22,10 @@ use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::{self, FontData, FontFamily};
 use limarepdf_core::render::InstalledFonts;
 use limarepdf_core::{
-    bundled_face, liberation, FaceFile, FontChoice, InstalledQuery, LineFont, StandIn,
+    bundled_face, liberation, FaceFile, FontChoice, FontSource, InstalledQuery, LineFont, StandIn,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// The bundled face for a standard font: Helvetica is Liberation Sans, and so on. The faces
@@ -60,7 +59,7 @@ enum Candidate {
     /// renderer's question for it.
     Found(InstalledQuery),
     /// An installed family's font file, and the face's index in it.
-    File(PathBuf, u32),
+    File(FontSource, u32),
     /// A bundled Liberation face, a family of its own named as in core's `LIBERATION`.
     Bundled(&'static str),
     Inter,
@@ -85,7 +84,7 @@ fn candidates(w: Wanted) -> Vec<Candidate> {
             let file = f
                 .typeface()
                 .and_then(|t| t.face(f.bold, f.italic).cloned())
-                .map(|file| Candidate::File(file.path, file.index));
+                .map(|file| Candidate::File(file.source, file.index));
             (file.into_iter().collect(), f.standard())
         }
         Wanted::Kept(name, font) => match font.and_then(LineFont::stand_in) {
@@ -116,7 +115,7 @@ fn pick(w: Wanted, mut ready: impl FnMut(&Candidate) -> bool) -> FontFamily {
         Some(Candidate::Preview(own)) => named(&preview_key(own.0)),
         Some(Candidate::Installed(name)) => named(&installed_key(&name)),
         Some(Candidate::Found(q)) => named(&found_key(&q)),
-        Some(Candidate::File(path, index)) => named(&file_key(&path, index)),
+        Some(Candidate::File(source, index)) => named(&file_key(&source, index)),
         Some(Candidate::Bundled(name)) => named(name),
         Some(Candidate::Inter) | None => FontFamily::Proportional,
     }
@@ -147,7 +146,7 @@ pub fn family(ctx: &egui::Context, w: Wanted) -> FontFamily {
                 Some((Cow::Owned(f.data.as_ref().as_ref().to_vec()), f.index))
             }
         }),
-        Candidate::File(path, index) => file(ctx, path, *index, None),
+        Candidate::File(source, index) => file(ctx, source, *index, None),
         Candidate::Bundled(name) => bundled(ctx, name),
         Candidate::Inter => true,
     })
@@ -181,8 +180,8 @@ const MAX_PREVIEW: u64 = 4 << 20;
 /// `face`; `None` until it is loaded (the first question starts loading it), or when the
 /// font is too large to load only for that.
 pub fn preview(ctx: &egui::Context, face: &FaceFile) -> Option<FontFamily> {
-    file(ctx, &face.path, face.index, Some(MAX_PREVIEW))
-        .then(|| named(&file_key(&face.path, face.index)))
+    file(ctx, &face.source, face.index, Some(MAX_PREVIEW))
+        .then(|| named(&file_key(&face.source, face.index)))
 }
 
 fn has(ctx: &egui::Context, family: &FontFamily) -> bool {
@@ -206,19 +205,19 @@ fn preview_key(key: u64) -> String {
 }
 
 /// The egui name of a font file's face.
-fn file_key(path: &std::path::Path, index: u32) -> String {
-    format!("file {}#{index}", path.display())
+fn file_key(source: &FontSource, index: u32) -> String {
+    format!("file {source}#{index}")
 }
 
-/// Whether the face at `index` in the font file `path` is ready to draw with; the first
+/// Whether the face at `index` in the font file `source` is ready to draw with; the first
 /// question starts loading it. With `max`, a larger file isn't loaded.
-fn file(ctx: &egui::Context, path: &std::path::Path, index: u32, max: Option<u64>) -> bool {
-    let path = path.to_path_buf();
-    loaded(ctx, &file_key(&path, index), &[], max, move || {
-        if max.is_some_and(|max| std::fs::metadata(&path).map_or(true, |m| m.len() > max)) {
+fn file(ctx: &egui::Context, source: &FontSource, index: u32, max: Option<u64>) -> bool {
+    let source = source.clone();
+    loaded(ctx, &file_key(&source, index), &[], max, move || {
+        if max.is_some_and(|max| source.size().map_or(true, |size| size > max)) {
             return None;
         }
-        Some((Cow::Owned(std::fs::read(&path).ok()?), index))
+        Some((source.bytes().ok()?, index))
     })
 }
 
@@ -402,7 +401,7 @@ pub fn interface_fallback(ctx: &egui::Context) {
         let (loads, ctx) = (loads.clone(), ctx.clone());
         std::thread::spawn(move || {
             for face in limarepdf_core::fallback_faces(SAMPLES) {
-                let key = file_key(&face.path, face.index);
+                let key = file_key(&face.source, face.index);
                 {
                     // Already loaded for typing: the interface falls back to it too.
                     let mut l = loads.lock().unwrap_or_else(|e| e.into_inner());
@@ -414,13 +413,17 @@ pub fn interface_fallback(ctx: &egui::Context) {
                         continue;
                     }
                 }
-                let small = std::fs::metadata(&face.path).is_ok_and(|m| m.len() <= MAX_INTERFACE);
-                let Some(bytes) = small.then(|| std::fs::read(&face.path).ok()).flatten() else {
+                let small = (face.source.size()).is_ok_and(|size| size <= MAX_INTERFACE);
+                let Some(bytes) = small.then(|| face.source.bytes().ok()).flatten() else {
                     continue;
+                };
+                let data = match bytes {
+                    Cow::Borrowed(b) => FontData::from_static(b),
+                    Cow::Owned(v) => FontData::from_owned(v),
                 };
                 let data = FontData {
                     index: face.index,
-                    ..FontData::from_owned(bytes)
+                    ..data
                 };
                 let found = Load::Found {
                     data: Arc::new(data),
@@ -906,7 +909,7 @@ mod tests {
         let w = Wanted::Standard(bold);
         // The family's file first, then the Liberation face of its kind.
         let list = candidates(w);
-        assert_eq!(list[0], Candidate::File(face.path.clone(), face.index));
+        assert_eq!(list[0], Candidate::File(face.source.clone(), face.index));
         assert_eq!(list[1], Candidate::Bundled("Liberation Sans Bold"));
         // At the weight it will be written in; standard fonts have no settings.
         assert_eq!(coords(w), VariationCoords::new([(*b"wght", 700.0)]));
@@ -916,7 +919,7 @@ mod tests {
         // Drawn in a stand-in until the file is loaded, then in it; its name in the font
         // list too.
         let ctx = ctx();
-        let want = named(&file_key(&face.path, face.index));
+        let want = named(&file_key(&face.source, face.index));
         assert_ne!(family(&ctx, w), want);
         assert_eq!(settled(&ctx, w, &want), want);
         assert_eq!(preview(&ctx, &face), Some(want));

@@ -6,8 +6,10 @@
 //! The page is drawn as recognition draws it. A line's print is found under its words: the
 //! pieces of ink, black after [`binarise`], whose middles are in a word's box, its letters,
 //! with the marks near them, as an i's dot or a stop; a stray mark or speck is left. It is
-//! matched against Liberation's twelve faces, each word's glyphs set at the size its print is
-//! wide and filled into pixels ([`fill`]) over it; the face sharing the most ink wins. Its
+//! matched against Liberation's twelve faces, as the standard fonts, and the families
+//! LimarePDF can write nearest the page's print in proportion (`ocr_fonts.rs`, #349), each
+//! word's glyphs set at the size its print is wide and filled into pixels ([`fill`]) over it;
+//! the face sharing the most ink wins, a standard font where it matches about as well. Its
 //! print is then filled with the paper round it, in the picture's own samples.
 
 use crate::embed::{box_refusal, named, unwritten_script, Face};
@@ -17,6 +19,7 @@ use crate::layout::{Pen, SetIn, Setter};
 use crate::matrix::{self as mx, M};
 use crate::objects::{ordered_words, Obj, ObjectKind, Parsed, Reading, TextData};
 use crate::ocr::{luma, MAX_SIDE, OCR_DPI};
+use crate::ocr_fonts::{profiles, shortlist, Profiles};
 use crate::overlay::FONT_PREFIX;
 use crate::redact_img::{decode_scan, encode_scan, Samples};
 use crate::scan::binarise;
@@ -26,6 +29,7 @@ use hayro::hayro_syntax::Pdf as HPdf;
 use image::GrayImage;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use rayon::prelude::*;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
@@ -38,7 +42,7 @@ const CLOSE: f32 = 0.6;
 const INK: f32 = 1.25;
 /// How much better another face may match a line than the face most of the page's lines are
 /// written in, the line written in that one all the same: one face for a page's text, where
-/// its print allows.
+/// its print allows. And than a standard font, the line written in that: nothing embedded.
 const COMMON: f32 = 0.03;
 /// How far apart lines in one face may be in size, as a share, and be written at one size: a
 /// paragraph's lines.
@@ -78,7 +82,7 @@ const fn face(family: Family, bold: bool, italic: bool) -> FontChoice {
     }
 }
 
-/// The faces a line's print is matched against: Liberation's, as the standard fonts they
+/// The faces a line's print is matched against first: Liberation's, as the standard fonts they
 /// stand for, each family's regular face first.
 const FACES: [FontChoice; 12] = [
     face(Family::Helvetica, false, false),
@@ -94,6 +98,18 @@ const FACES: [FontChoice; 12] = [
     face(Family::Courier, false, true),
     face(Family::Courier, true, true),
 ];
+
+/// The fonts recognised text made editable may be written in ([`Pdf::ocr_to_text`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditableFonts {
+    /// The standard fonts, and the families LimarePDF can write, installed or its own, whose
+    /// print a line's is: embedded, as fonts the standard ones aren't are.
+    #[default]
+    Any,
+    /// The standard fonts only, nothing embedded: print in another typeface is written in the
+    /// nearest, or left recognised.
+    Standard,
+}
 
 /// A recognised line, found again by its text and where it starts.
 type Key = (String, (u32, u32));
@@ -149,12 +165,12 @@ struct Done {
 }
 
 /// A line written: which recognised lines it is (one, or a row's pieces, left to right), its
-/// face (in [`FACES`]), size and colour (an operator), its baseline from the page's top, in
-/// points, and its words, each with where it starts, in points, how wide it is written, in
-/// percent, and the move after its space to where the next starts, in thousandths of an em.
+/// face, size and colour (an operator), its baseline from the page's top, in points, and its
+/// words, each with where it starts, in points, how wide it is written, in percent, and the
+/// move after its space to where the next starts, in thousandths of an em.
 struct Written {
     lines: Vec<usize>,
-    face: usize,
+    face: FontChoice,
     size: f32,
     colour: String,
     baseline: f32,
@@ -164,22 +180,32 @@ struct Written {
 impl Pdf {
     /// The recognised text of pages (0-based) made ordinary text that can be edited, as one
     /// step to undo: a page without recognised text is read first ([`Pdf::ocr_pages`]). A
-    /// line whose print matches one of Liberation's faces closely is written in it, at the
-    /// print's size and in its colour, where it was printed, and its print is taken out of the
-    /// picture under it, filled with the paper round it; a picture another page draws too is
-    /// kept for that page. A line left recognised is given with why: its print isn't on
-    /// plain paper, say, or matches no face. One result a page, in the order asked.
-    pub fn ocr_to_text(&mut self, pages: &[usize], ocr: &Ocr) -> Result<Vec<(usize, OcrResult)>> {
+    /// line whose print matches one of `fonts`' faces closely is written in it, at the print's
+    /// size and in its colour, where it was printed, and its print is taken out of the picture
+    /// under it, filled with the paper round it; a picture another page draws too is kept for
+    /// that page. A line left recognised is given with why: its print isn't on plain paper,
+    /// say, or matches no face. One result a page, in the order asked.
+    pub fn ocr_to_text(
+        &mut self,
+        pages: &[usize],
+        ocr: &Ocr,
+        fonts: EditableFonts,
+    ) -> Result<Vec<(usize, OcrResult)>> {
         let count = self.page_ids().len();
         if let Some(&bad) = pages.iter().find(|&&p| p >= count) {
             bail!("no page {}", bad + 1);
         }
         let mut once = HashSet::new();
         let asked: Vec<usize> = pages.iter().copied().filter(|&p| once.insert(p)).collect();
-        self.atomically(|pdf| pdf.make_editable(&asked, ocr))
+        self.atomically(|pdf| pdf.make_editable(&asked, ocr, fonts))
     }
 
-    fn make_editable(&mut self, asked: &[usize], ocr: &Ocr) -> Result<Vec<(usize, OcrResult)>> {
+    fn make_editable(
+        &mut self,
+        asked: &[usize],
+        ocr: &Ocr,
+        fonts: EditableFonts,
+    ) -> Result<Vec<(usize, OcrResult)>> {
         let ids = self.page_ids();
         let mut out: HashMap<usize, OcrResult> = HashMap::new();
         let read = |pdf: &Pdf, id| {
@@ -212,8 +238,10 @@ impl Pdf {
         let lang = self.language();
         let hp = render::load(self.drawing_snapshot()?, None)?;
         let doc = &self.doc;
+        // Profiled here, not on the pages' threads: the first time takes every core.
+        let others = (fonts == EditableFonts::Any && !plans.is_empty()).then(|| profiles(&FACES));
         let done: Vec<std::result::Result<Done, String>> = (plans.par_iter())
-            .map(|plan| convert_page(doc, &hp, plan, lang.as_deref()))
+            .map(|plan| convert_page(doc, &hp, plan, lang.as_deref(), others.as_deref()))
             .collect();
 
         // The recognised lines written taken off and the pictures pointed at, page by page.
@@ -228,7 +256,7 @@ impl Pdf {
                 }
             };
             if done.written.is_empty() {
-                out.insert(plan.p, outcome(plan, 0, done.left));
+                out.insert(plan.p, outcome(plan, &[], done.left));
                 continue;
             }
             let keys: HashSet<&Key> = (done.written.iter())
@@ -256,36 +284,42 @@ impl Pdf {
 
         // One pen a face for every page's words: each word, with the space after it but the
         // line's last, written where its print starts.
-        let mut words: Vec<Vec<String>> = vec![Vec::new(); FACES.len()];
+        let mut faces: Vec<FontChoice> = Vec::new();
+        let mut words: Vec<Vec<String>> = Vec::new();
         for (_, done) in &kept {
             for w in &done.written {
+                let f = match faces.iter().position(|&f| f == w.face) {
+                    Some(f) => f,
+                    None => {
+                        faces.push(w.face);
+                        words.push(Vec::new());
+                        faces.len() - 1
+                    }
+                };
                 let last = w.words.len() - 1;
                 for (j, (text, ..)) in w.words.iter().enumerate() {
-                    words[w.face].push(match j == last {
+                    words[f].push(match j == last {
                         true => text.clone(),
                         false => format!("{text} "),
                     });
                 }
             }
         }
-        let mut pens: Vec<Option<Pen>> = Vec::with_capacity(FACES.len());
-        for (f, words) in FACES.iter().zip(&words) {
-            if words.is_empty() {
-                pens.push(None);
-                continue;
-            }
+        let mut pens: Vec<Pen> = Vec::with_capacity(faces.len());
+        for (f, words) in faces.iter().zip(&words) {
             let setter = self.setter(*f, &words.concat());
             let lines: Vec<&str> = words.iter().map(String::as_str).collect();
-            pens.push(Some(self.pen_with(&setter, &lines)?));
+            pens.push(self.pen_with(&setter, &lines)?);
         }
-        let mut next = [0; FACES.len()];
+        let pen_of = |f: FontChoice| (faces.iter().position(|&g| g == f)).unwrap_or_default();
+        let mut next = vec![0; faces.len()];
         for (plan, done) in &kept {
             let (m, _, vh) = self.visual_matrix(plan.id);
             let mut names: HashMap<usize, Vec<String>> = HashMap::new();
             for w in &done.written {
-                if let (None, Some(pen)) = (names.get(&w.face), &pens[w.face]) {
-                    let n = self.font_names(plan.id, FONT_PREFIX, pen.fonts())?;
-                    names.insert(w.face, n);
+                let f = pen_of(w.face);
+                if let Entry::Vacant(e) = names.entry(f) {
+                    e.insert(self.font_names(plan.id, FONT_PREFIX, pens[f].fonts())?);
                 }
             }
             let mut s = format!(
@@ -293,13 +327,14 @@ impl Pdf {
                 m[0], m[1], m[2], m[3], m[4], m[5]
             );
             for w in &done.written {
-                let (Some(pen), Some(names)) = (&pens[w.face], names.get(&w.face)) else {
+                let f = pen_of(w.face);
+                let (pen, Some(names)) = (&pens[f], names.get(&f)) else {
                     continue;
                 };
                 let _ = writeln!(s, "BT 0 Tr {} /{} {:.2} Tf", w.colour, names[0], w.size);
                 for (_, x, tz, then) in &w.words {
-                    let shows = pen.content_then(next[w.face], w.size, names, *then);
-                    next[w.face] += 1;
+                    let shows = pen.content_then(next[f], w.size, names, *then);
+                    next[f] += 1;
                     let y = vh - w.baseline;
                     let _ = writeln!(
                         s,
@@ -311,7 +346,7 @@ impl Pdf {
             }
             s.push_str("Q\n");
             self.wrap_contents(plan.id, None, Some(s.into_bytes()))?;
-            out.insert(plan.p, outcome(plan, done.written.len(), done.left.clone()));
+            out.insert(plan.p, outcome(plan, &done.written, done.left.clone()));
         }
 
         // A picture nothing draws now goes; one another page draws stays there.
@@ -469,7 +504,7 @@ fn refusal(t: &TextData, words: &[(String, [f32; 4])], to_shown: M) -> Option<St
     words.is_empty().then(|| NOT_FOUND.into())
 }
 
-/// A glyph a line's print is matched with: Liberation's, or the one LimarePDF draws a
+/// A glyph a line's print is matched with: its face's, or the one LimarePDF draws a
 /// character written in a standard font with ([`Edges::standard`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Glyph {
@@ -477,20 +512,22 @@ enum Glyph {
     Standard(char),
 }
 
-/// The outlines of glyphs, by face (in [`FACES`]) and glyph, as they are needed.
+/// The outlines of glyphs, by face (in [`Page::faces`]) and glyph, as they are needed.
 #[derive(Default)]
 struct Outlines(HashMap<(usize, Glyph), Edges>);
 
 impl Outlines {
-    fn get(&mut self, face: usize, g: Glyph) -> &Edges {
+    fn get(&mut self, faces: &[FontChoice], face: usize, g: Glyph) -> &Edges {
         (self.0.entry((face, g))).or_insert_with(|| {
-            let liberation = Face::liberation(FACES[face]);
+            let Ok(of) = Face::of(faces[face]) else {
+                return Edges::default();
+            };
             match g {
-                Glyph::Face(g) => Edges::of(liberation, g),
+                Glyph::Face(g) => Edges::of(of, g),
                 Glyph::Standard(c) => {
-                    let width = liberation.advance(liberation.glyph_of(c).unwrap_or(0));
+                    let width = of.advance(of.glyph_of(c).unwrap_or(0));
                     let code = winansi_byte(c).unwrap_or(0);
-                    Edges::standard(FACES[face], code, width)
+                    Edges::standard(faces[face], code, width)
                 }
             }
         })
@@ -498,13 +535,15 @@ impl Outlines {
 }
 
 /// A page as recognition draws it, in pixels: grey, black and white ([`binarise`]: 0 black)
-/// and in colour, at `scale` pixels a point, with a setter a face for its text.
+/// and in colour, at `scale` pixels a point, with the faces its print is matched against,
+/// Liberation's ([`FACES`]) first, and a setter each for its text.
 struct Page {
     grey: GrayImage,
     ink: GrayImage,
     rgba: Vec<u8>,
     scale: f32,
-    setters: [Setter; 12],
+    faces: Vec<FontChoice>,
+    setters: Vec<Setter>,
     outlines: Outlines,
 }
 
@@ -568,14 +607,19 @@ impl Found {
     }
 }
 
-/// The face (in [`FACES`]) of `fits` that matches best, the first of equals, when it matches
-/// closely enough ([`CLOSE`]).
+/// The face (in [`Page::faces`]) of `fits` that matches best, the first of equals, when it
+/// matches closely enough ([`CLOSE`]); a standard font's ([`FACES`], first) where it matches
+/// about as well ([`COMMON`]).
 fn closest(fits: &[Option<Fit>]) -> Option<usize> {
-    (0..fits.len())
-        .filter_map(|f| Some((f, fits[f].as_ref()?.score)))
-        .reduce(|a, b| if b.1 > a.1 { b } else { a })
-        .filter(|b| b.1 >= CLOSE)
-        .map(|b| b.0)
+    let best_of = |r: std::ops::Range<usize>| {
+        r.filter_map(|f| Some((f, fits[f].as_ref()?.score)))
+            .reduce(|a, b| if b.1 > a.1 { b } else { a })
+    };
+    let best = best_of(0..fits.len()).filter(|b| b.1 >= CLOSE)?;
+    match best_of(0..FACES.len().min(fits.len())) {
+        Some(s) if s.1 >= CLOSE && s.1 >= best.1 - COMMON => Some(s.0),
+        _ => Some(best.0),
+    }
 }
 
 /// The baseline of print `ink`, its words' glyphs' boxes `boxes` in thousandths of an em, at
@@ -599,12 +643,14 @@ fn colour(rgb: [f32; 3]) -> String {
 }
 
 /// Page `plan` made editable, as far as it can be, nothing put yet: each line's print found
-/// and matched, taken out of its picture, and the lines written at one size a paragraph.
+/// and matched, against Liberation's faces and those of `others` it is nearest, taken out of
+/// its picture, and the lines written at one size a paragraph.
 fn convert_page(
     doc: &Document,
     hp: &HPdf,
     plan: &Plan,
     lang: Option<&str>,
+    others: Option<&Profiles>,
 ) -> std::result::Result<Done, String> {
     let r = render::Renderer::new(hp);
     let unread = |e: anyhow::Error| format!("cannot draw the page: {e}");
@@ -618,18 +664,47 @@ fn convert_page(
         grey,
         rgba,
         scale,
-        setters: FACES.map(|f| Setter::new(f, &plan.text, lang)),
+        faces: FACES.to_vec(),
+        setters: FACES.map(|f| Setter::new(f, &plan.text, lang)).into(),
         outlines: Outlines::default(),
     };
     let mut left = Vec::new();
-    let mut found = Vec::new();
+    let mut prints = Vec::new();
     for (li, line) in plan.lines.iter().enumerate() {
         if line.why.is_some() {
             continue;
         }
         match page.find(plan, li) {
-            Ok(f) => found.push(f),
+            Ok(f) => prints.push(f),
             Err(why) => left.push((li, why)),
+        }
+    }
+    // The faces nearest the page's print matched too.
+    if let Some(others) = others {
+        let lines: Vec<Vec<(&str, [usize; 4])>> = (prints.iter())
+            .map(|f| {
+                let words = f.lines.iter().flat_map(|&l| &plan.lines[l].words);
+                let boxes = f.ink.iter().map(|i| i.bbox);
+                words.map(|w| w.0.as_str()).zip(boxes).collect()
+            })
+            .collect();
+        for f in shortlist(others, &lines) {
+            page.faces.push(f);
+            page.setters.push(Setter::new(f, &plan.text, lang));
+        }
+    }
+    let mut found = Vec::new();
+    for mut f in prints {
+        let line = &plan.lines[f.lines[0]];
+        f.fits = (0..page.faces.len())
+            .map(|k| page.fit(k, line, &f.ink))
+            .collect();
+        match closest(&f.fits) {
+            Some(best) => {
+                f.best = best;
+                found.push(f);
+            }
+            None => left.push((f.lines[0], UNMATCHED.into())),
         }
     }
     let found = page.joined(plan, found);
@@ -842,14 +917,27 @@ fn indexed(doc: &Document, s: &Stream, spaces: &Dictionary) -> bool {
 
 /// What became of page `plan`: `lines` of its lines written, the rest left, with why, in the
 /// order they are on it.
-fn outcome(plan: &Plan, lines: usize, mut left: Vec<(usize, String)>) -> OcrResult {
+fn outcome(plan: &Plan, written: &[Written], mut left: Vec<(usize, String)>) -> OcrResult {
     let refused = plan.lines.iter().enumerate();
     left.extend(refused.filter_map(|(li, l)| Some((li, l.why.clone()?))));
     left.sort_by_key(|l| l.0);
     let left = (left.into_iter())
         .map(|(li, why)| (plan.lines[li].text.clone(), why))
         .collect();
-    OcrResult::Converted { lines, left }
+    let mut fonts: Vec<(String, usize)> = Vec::new();
+    for w in written {
+        let name = w.face.family_name();
+        match fonts.iter_mut().find(|f| f.0 == name) {
+            Some(f) => f.1 += 1,
+            None => fonts.push((name, 1)),
+        }
+    }
+    fonts.sort_by_key(|f| std::cmp::Reverse(f.1));
+    OcrResult::Converted {
+        lines: written.len(),
+        fonts: fonts.into_iter().map(|f| f.0).collect(),
+        left,
+    }
 }
 
 /// The 8-connected pieces of black in `ink` (0 black) inside `r` (x0, y0, x1, y1).
@@ -938,7 +1026,7 @@ fn grown(mask: &[bool], w: usize, by: usize) -> Vec<bool> {
 }
 
 /// The middle of `v`, the upper of two; 0 when it is empty.
-fn median(mut v: Vec<f32>) -> f32 {
+pub(crate) fn median(mut v: Vec<f32>) -> f32 {
     if v.is_empty() {
         return 0.0;
     }
@@ -1164,10 +1252,7 @@ impl Page {
             });
         }
 
-        let fits: Vec<Option<Fit>> = (0..FACES.len())
-            .map(|f| self.fit(f, line, &word_ink))
-            .collect();
-        let best = closest(&fits).ok_or(UNMATCHED)?;
+        // Matched once the page's faces are chosen (`convert_page`).
         Ok(Found {
             lines: vec![li],
             pic: d,
@@ -1175,8 +1260,8 @@ impl Page {
             rgb,
             removal,
             ink: word_ink,
-            fits,
-            best,
+            fits: Vec::new(),
+            best: 0,
         })
     }
 
@@ -1281,7 +1366,9 @@ impl Page {
             why: None,
         };
         let ink: Vec<WordInk> = row.ink.iter().chain(&f.ink).cloned().collect();
-        let fits: Vec<Option<Fit>> = (0..FACES.len()).map(|k| self.fit(k, &line, &ink)).collect();
+        let fits: Vec<Option<Fit>> = (0..self.faces.len())
+            .map(|k| self.fit(k, &line, &ink))
+            .collect();
         let best = closest(&fits)?;
         let (m, n) = (row.weight(), f.weight());
         let rgb = [0, 1, 2].map(|c| (row.rgb[c] * m + f.rgb[c] * n) / (m + n));
@@ -1297,9 +1384,9 @@ impl Page {
         })
     }
 
-    /// How `line`'s print, its words' `ink`, matches face `f` (in [`FACES`]), the better of
-    /// its Liberation glyphs and those LimarePDF draws it with, of those that draw about as
-    /// much ink as the print ([`INK`]): `None` when the face can't write it or neither does.
+    /// How `line`'s print, its words' `ink`, matches face `f` (in [`Page::faces`]), the better
+    /// of its own glyphs and those LimarePDF draws it with, of those that draw about as much
+    /// ink as the print ([`INK`]): `None` when the face can't write it or neither does.
     fn fit(&mut self, f: usize, line: &Line, ink: &[WordInk]) -> Option<Fit> {
         let as_much = |x: &Fit| (1.0 / INK..=INK).contains(&x.heavy);
         let liberation = self.fit_with(f, line, ink, false).filter(as_much);
@@ -1311,12 +1398,16 @@ impl Page {
         }
     }
 
-    /// How `line`'s print matches face `f` in Liberation's glyphs, or, `drawn`, in those
-    /// LimarePDF draws: a standard font's own where it is written in one. `None` when the face
-    /// can't write it, and `drawn` when it isn't written in a standard font.
+    /// How `line`'s print matches face `f` in its own glyphs (Liberation's for a standard
+    /// font), or, `drawn`, in those LimarePDF draws: a standard font's own where it is written
+    /// in one. `None` when the face can't write it, and `drawn` when it isn't written in a
+    /// standard font.
     fn fit_with(&mut self, f: usize, line: &Line, ink: &[WordInk], drawn: bool) -> Option<Fit> {
-        let choice = FACES[f];
-        let face = Face::liberation(choice);
+        let choice = self.faces[f];
+        if drawn && !choice.is_standard() {
+            return None;
+        }
+        let face = Face::of(choice).ok()?;
         if !line
             .text
             .chars()
@@ -1351,7 +1442,7 @@ impl Page {
             }
             let b = (gs.iter())
                 .filter_map(|&(g, x, y)| {
-                    let b = self.outlines.get(f, g).bounds()?;
+                    let b = self.outlines.get(&self.faces, f, g).bounds()?;
                     Some([b[0] + x, b[1] + y, b[2] + x, b[3] + y])
                 })
                 .reduce(|a, b| {
@@ -1434,7 +1525,7 @@ impl Page {
         }
         let mut edges = Vec::new();
         for &(g, gx, gy) in glyphs {
-            for e in &self.outlines.get(f, g).0 {
+            for e in &self.outlines.get(&self.faces, f, g).0 {
                 let at = |x: f32, y: f32| (pen + (gx + x) * k - fx, base - (gy + y) * k - fy);
                 let ((x0, y0), (x1, y1)) = (at(e[0], e[1]), at(e[2], e[3]));
                 edges.push([x0, y0, x1, y1]);
@@ -1507,11 +1598,11 @@ impl Page {
     /// ([`SAME_SIZE`]), each word from where its print starts, narrowed to end before the
     /// next ([`NARROWEST`]), on the line's baseline.
     fn written(&self, plan: &Plan, found: &[Found]) -> Vec<Written> {
-        let mut count = [0; FACES.len()];
+        let mut count = vec![0; self.faces.len()];
         for f in found {
             count[f.best] += 1;
         }
-        let common = (0..FACES.len()).fold(0, |c, f| if count[f] > count[c] { f } else { c });
+        let common = (0..count.len()).fold(0, |c, f| if count[f] > count[c] { f } else { c });
         // Each line, its face and how its print fits it.
         let chosen: Vec<(&Found, usize, &Fit)> = (found.iter())
             .map(|f| {
@@ -1523,7 +1614,7 @@ impl Page {
             })
             .collect();
         let mut sizes = vec![0.0; chosen.len()];
-        for f in 0..FACES.len() {
+        for f in 0..self.faces.len() {
             let mut mine: Vec<(f32, usize)> = (0..chosen.len())
                 .filter(|&k| chosen[k].1 == f)
                 .map(|k| (chosen[k].2.size / self.scale, k))
@@ -1575,7 +1666,7 @@ impl Page {
                 .collect();
             out.push(Written {
                 lines: f.lines.clone(),
-                face,
+                face: self.faces[face],
                 size,
                 colour: colour(f.rgb),
                 baseline,

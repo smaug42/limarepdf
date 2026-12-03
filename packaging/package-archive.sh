@@ -27,9 +27,10 @@ cp crates/limarepdf-core/models/README.md "$dir/OCR-MODEL.md"
 # Licences for the Inter and Phosphor (icons) fonts built into limarepdf.
 cp crates/limarepdf-gui/assets/fonts/OFL.txt "$dir/FONT-LICENSE-Inter.txt"
 cp crates/limarepdf-gui/assets/fonts/LICENSE-Phosphor.txt "$dir/FONT-LICENSE-Phosphor.txt"
-# Licences for the fonts built into limarepdf-core: Liberation (text typed on the page, and embedded in PDFs) and
-# the handwriting fonts (typed signatures).
-for f in OFL-Liberation OFL-Caveat OFL-CedarvilleCursive LICENSE-HomemadeApple OFL-Zeyada; do
+# Licences for the fonts built into limarepdf-core: Liberation (text typed on the page, and embedded in PDFs), the
+# fonts for recognised text made editable (embedded) and the handwriting fonts (typed signatures).
+for f in OFL-Liberation OFL-OldStandardTT OFL-CrimsonPro OFL-ArchivoNarrow OFL-Caveat OFL-CedarvilleCursive \
+    LICENSE-HomemadeApple OFL-Zeyada; do
     cp "crates/limarepdf-core/assets/fonts/$f.txt" "$dir/FONT-LICENSE-${f#*-}.txt"
 done
 # Notices and licences for the spelling dictionaries built into limarepdf-core (SCOWL's English, Grammalecte's

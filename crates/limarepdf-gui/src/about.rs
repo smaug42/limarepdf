@@ -221,9 +221,10 @@ fn main_page(ui: &mut Ui, page: &mut Page) {
     ui.with_layout(Layout::top_down(Align::Min), credits);
 }
 
-/// The fonts credited: the ones the interface loads (`theme::fonts`), the ones typed on the page and the ones
-/// the libraries carry.
-const FONTS: &str = "Inter, Liberation, Caveat, Cedarville Cursive and Zeyada \
+/// The fonts credited: the ones the interface loads (`theme::fonts`), the ones typed on the page or written
+/// for recognised text and the ones the libraries carry.
+const FONTS: &str = "Inter, Liberation, Old Standard TT, Crimson Pro, Archivo Narrow, Caveat, \
+                     Cedarville Cursive and Zeyada \
                      (SIL Open Font License 1.1); \
                      Homemade Apple (Apache License 2.0); all included unmodified. \
                      From egui: Hack (MIT and the Bitstream Vera licence), Ubuntu Light \

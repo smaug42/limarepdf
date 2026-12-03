@@ -31,6 +31,7 @@
 // its lines would be reordered and its letters joined, which LimarePDF doesn't do yet (the
 // Unicode text design, section 6), so Liberation's Hebrew isn't offered.
 use crate::bidi::right_to_left;
+use crate::typefaces::FontSource;
 use crate::{Family, FontChoice, Pdf, Result};
 use anyhow::{anyhow, bail};
 use harfrust::{
@@ -42,10 +43,10 @@ use skrifa::instance::Location;
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::prelude::{FontRef, LocationRef, MetadataProvider, Size};
 use skrifa::{GlyphId, Tag};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Read;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use subsetter::GlyphRemapper;
 use unicode_normalization::UnicodeNormalization;
@@ -114,11 +115,52 @@ pub fn bundled_face(name: &str) -> Option<&'static [u8]> {
 
 /// The file of the `n`th bundled face, unpacked: byte for byte the file in `assets/fonts`.
 fn unpacked(n: usize) -> &'static [u8] {
-    UNPACKED[n].get_or_init(|| {
+    unpack(&UNPACKED[n], PACKED[n].1)
+}
+
+/// The fonts LimarePDF ships besides Liberation, by file name, for print in another typeface
+/// to be written in when recognised text is made editable (`ocr_editable.rs`), and offered in
+/// font lists as installed families are (`typefaces.rs`). Packed by `build.rs` as Liberation
+/// is. Chosen by measure on old books and faxes (#349): Old Standard and Crimson Pro for books'
+/// serifs, Archivo Narrow for narrow sans print.
+pub(crate) const SHIPPED: [&str; 7] = [
+    "OldStandard-Regular.ttf",
+    "OldStandard-Bold.ttf",
+    "OldStandard-Italic.ttf",
+    "CrimsonPro.ttf",
+    "CrimsonPro-Italic.ttf",
+    "ArchivoNarrow.ttf",
+    "ArchivoNarrow-Italic.ttf",
+];
+
+/// The files of [`SHIPPED`], in its order, as stored.
+static SHIPPED_PACKED: [(&str, &[u8]); 7] = [
+    packed!("OldStandard-Regular.ttf"),
+    packed!("OldStandard-Bold.ttf"),
+    packed!("OldStandard-Italic.ttf"),
+    packed!("CrimsonPro.ttf"),
+    packed!("CrimsonPro-Italic.ttf"),
+    packed!("ArchivoNarrow.ttf"),
+    packed!("ArchivoNarrow-Italic.ttf"),
+];
+
+/// [`SHIPPED`]'s files, each unpacked the first time it is used.
+static SHIPPED_UNPACKED: [OnceLock<Vec<u8>>; 7] = [const { OnceLock::new() }; 7];
+
+/// The file of the shipped font `name` (one of [`SHIPPED`]), unpacked the first time it is
+/// asked for and kept for the rest of the run; `None` for other names.
+pub(crate) fn shipped_font(name: &str) -> Option<&'static [u8]> {
+    let n = SHIPPED.iter().position(|s| *s == name)?;
+    Some(unpack(&SHIPPED_UNPACKED[n], SHIPPED_PACKED[n].1))
+}
+
+/// A file packed by `build.rs`, unpacked into `kept` the first time.
+fn unpack(kept: &'static OnceLock<Vec<u8>>, packed: &[u8]) -> &'static [u8] {
+    kept.get_or_init(|| {
         let mut data = Vec::new();
-        flate2::read::ZlibDecoder::new(PACKED[n].1)
+        flate2::read::ZlibDecoder::new(packed)
             .read_to_end(&mut data)
-            .expect("a bundled face unpacks");
+            .expect("a bundled font unpacks");
         data
     })
 }
@@ -212,7 +254,7 @@ const MAX_INSTALLED: u64 = 256 << 20;
 static FACES: [OnceLock<Face>; 12] = [const { OnceLock::new() }; 12];
 
 /// An installed face's font file, index in it and PostScript name.
-type FaceKey = (PathBuf, u32, String);
+type FaceKey = (FontSource, u32, String);
 
 /// The installed faces read: each is read once and kept for the rest of the run, as the
 /// bundled ones are.
@@ -245,17 +287,20 @@ impl Face {
             };
             anyhow!("{} has no {style} face", t.label())
         })?;
-        let key = (file.path.clone(), file.index, file.ps.clone());
+        let key = (file.source.clone(), file.index, file.ps.clone());
         let mut read = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, face)) = read.iter().find(|(k, _)| *k == key) {
             return Ok(face);
         }
         let cant = |e: &dyn std::fmt::Display| anyhow!("can't read the font {}: {e}", t.label());
-        let size = std::fs::metadata(&file.path).map_err(|e| cant(&e))?.len();
+        let size = file.source.size().map_err(|e| cant(&e))?;
         if size > MAX_INSTALLED {
             bail!("the font {} is too large to embed", t.label());
         }
-        let data: &'static [u8] = std::fs::read(&file.path).map_err(|e| cant(&e))?.leak();
+        let data: &'static [u8] = match file.source.bytes().map_err(|e| cant(&e))? {
+            Cow::Borrowed(shipped) => shipped,
+            Cow::Owned(read) => read.leak(),
+        };
         let face = Face::read(data, file.index, file.coords.clone(), Some(&file.ps))
             .map_err(|e| cant(&e))?;
         let face: &'static Face = Box::leak(Box::new(face));
@@ -337,6 +382,11 @@ impl Face {
     /// Its font file, and its index there.
     pub(crate) fn file(&self) -> (&'static [u8], u32) {
         (self.data, self.index)
+    }
+
+    /// Where on its variable font's axes it is set: the default, for a font that isn't one.
+    pub(crate) fn location(&self) -> LocationRef<'_> {
+        LocationRef::from(&self.location)
     }
 
     /// Its PostScript name, as PDF names it.
@@ -1388,19 +1438,23 @@ pub(crate) mod tests {
         // Stored compressed, but the Reserved Font Name needs the faces unmodified: each
         // unpacks to the file with the checksum the fonts README gives it.
         let readme = include_str!("../assets/fonts/README.md");
-        let (mut stored, mut whole) = (0, 0);
-        for (n, (file, packed)) in PACKED.iter().enumerate() {
-            let row = readme
-                .lines()
+        let row = |file: &str| {
+            (readme.lines())
                 .find(|l| l.starts_with(&format!("| {file} |")))
-                .unwrap_or_else(|| panic!("{file} isn't in the README"));
-            let want = row.split('`').nth(1).unwrap();
-            let data = bundled_face(LIBERATION[n / 4][n % 4]).unwrap();
+                .unwrap_or_else(|| panic!("{file} isn't in the README"))
+        };
+        let sha = |data: &[u8]| {
             let mut got = String::new();
             for b in Sha256::digest(data) {
                 write!(got, "{b:02x}").unwrap();
             }
-            assert_eq!(got, want, "{file}");
+            got
+        };
+        let (mut stored, mut whole) = (0, 0);
+        for (n, (file, packed)) in PACKED.iter().enumerate() {
+            let want = row(file).split('`').nth(1).unwrap();
+            let data = bundled_face(LIBERATION[n / 4][n % 4]).unwrap();
+            assert_eq!(sha(data), want, "{file}");
             // Named as the file is: "Liberation Serif Bold Italic" is
             // LiberationSerif-BoldItalic.ttf.
             let mut words = LIBERATION[n / 4][n % 4].split(' ');
@@ -1413,6 +1467,16 @@ pub(crate) mod tests {
             stored += packed.len();
             whole += data.len();
         }
+        // The fonts shipped for editable text (#349) likewise, the checksum last in their row.
+        for (n, (file, packed)) in SHIPPED_PACKED.iter().enumerate() {
+            assert_eq!(*file, SHIPPED[n]);
+            let want = row(file).split('`').rev().nth(1).unwrap();
+            let data = shipped_font(file).unwrap();
+            assert_eq!(sha(data), want, "{file}");
+            stored += packed.len();
+            whole += data.len();
+        }
+        assert!(shipped_font("Caveat.ttf").is_none());
         assert!(bundled_face("Helvetica").is_none());
         // About half the size as stored.
         assert!(stored * 10 < whole * 6, "{stored} of {whole} bytes");

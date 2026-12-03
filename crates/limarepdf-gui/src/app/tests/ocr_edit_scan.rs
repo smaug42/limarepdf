@@ -144,6 +144,7 @@ fn the_toast_says_what_was_made_editable_and_why_lines_were_left() {
     let says = |lines, whys: &[&str], changed| {
         let r = OcrResult::Converted {
             lines,
+            fonts: Vec::new(),
             left: left(whys),
         };
         page_editable_summary(&[(1, r)], changed)
@@ -162,6 +163,19 @@ fn the_toast_says_what_was_made_editable_and_why_lines_were_left() {
     assert_eq!(
         says(5, &[plain, font], true),
         "Page 2's text made editable: 5 lines; 2 left as scanned, for several reasons"
+    );
+    // The fonts written in, by most lines first (#349).
+    let r = OcrResult::Converted {
+        lines: 5,
+        fonts: vec!["Crimson Pro".into(), "Times".into()],
+        left: left(&[plain]),
+    };
+    assert_eq!(
+        page_editable_summary(&[(1, r)], true),
+        format!(
+            "Page 2's text made editable: 5 lines in Crimson Pro and Times; one left as \
+             scanned because {plain}"
+        )
     );
     assert_eq!(
         says(0, &[font], false),

@@ -527,6 +527,8 @@ pub struct Ctx {
     /// its language file has been added.
     pub ocr_language: limarepdf_core::OcrLanguage,
     pub ocr_ready: bool,
+    /// The fonts Make text editable writes in (#349).
+    pub ocr_fonts: limarepdf_core::EditableFonts,
     pub theme: ThemePreference,
     pub page_look: PageLook,
     pub pictures_too: bool,

@@ -4,25 +4,29 @@
 //! variable font set at a weight. LimarePDF embeds them cut down to the characters used
 //! (`embed.rs`), so a document set in one opens anywhere. Families without the Latin
 //! letters (emoji fonts, some fonts for one script) aren't offered, but characters a chosen
-//! font lacks may fall back to them (`layout.rs`).
+//! font lacks may fall back to them (`layout.rs`). The open fonts LimarePDF ships
+//! (`embed.rs`) are offered with them, as if installed, where no installed family has the
+//! name.
 //!
 //! The list is read the first time it is needed (every installed font is opened, which
 //! takes a moment) and kept for the rest of the run. It only grows, so the number in a
 //! [`Family::Installed`] keeps naming the same family.
 
 use crate::fonts::{Family, FontChoice};
+use crate::glyph_ink::Edges;
 use crate::installed_fonts::InstalledFonts;
 use fontdb::{Database, Source, Style};
 use rayon::prelude::*;
-use skrifa::prelude::{FontRef, LocationRef, MetadataProvider, Size};
+use skrifa::prelude::{FontRef, GlyphId, LocationRef, MetadataProvider, Size};
 use skrifa::raw::TableProvider;
 use skrifa::string::StringId;
 use skrifa::Tag;
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once, RwLock};
 
-/// A family of installed fonts LimarePDF can embed.
+/// A family of installed fonts LimarePDF can embed, or of those it ships.
 #[derive(Debug)]
 pub struct Typeface {
     /// Its own name, as the font gives it: "Source Serif 4", "C059". Font lists show its
@@ -35,13 +39,13 @@ pub struct Typeface {
     standard: Family,
     /// Whether font lists offer it: it has the Latin letters. Others are only fallbacks for
     /// characters a chosen font lacks.
-    listed: bool,
+    pub(crate) listed: bool,
 }
 
 /// Where a face of a [`Typeface`] is, to read or draw it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceFile {
-    pub path: PathBuf,
+    pub source: FontSource,
     /// Its index in the file (a collection holds several).
     pub index: u32,
     /// The variation settings of a variable font set at a weight (axis and value: "wght",
@@ -49,6 +53,43 @@ pub struct FaceFile {
     pub coords: Vec<([u8; 4], f32)>,
     /// Its PostScript name, as PDFs name it ("SourceSerif4-Regular", "Cantarell-Bold").
     pub ps: String,
+}
+
+/// A font file: an installed one, by its path, or one LimarePDF ships, by its name in
+/// `assets/fonts` (`embed.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FontSource {
+    Path(PathBuf),
+    Shipped(&'static str),
+}
+
+impl FontSource {
+    /// The file's size in bytes, without reading an installed one.
+    pub fn size(&self) -> std::io::Result<u64> {
+        match self {
+            FontSource::Path(p) => Ok(std::fs::metadata(p)?.len()),
+            FontSource::Shipped(_) => Ok(self.bytes()?.len() as u64),
+        }
+    }
+
+    /// The file: an installed one read, a shipped one as unpacked the first time it is used.
+    pub fn bytes(&self) -> std::io::Result<Cow<'static, [u8]>> {
+        match self {
+            FontSource::Path(p) => Ok(Cow::Owned(std::fs::read(p)?)),
+            FontSource::Shipped(name) => crate::embed::shipped_font(name)
+                .map(Cow::Borrowed)
+                .ok_or_else(|| std::io::Error::other(format!("no shipped font {name}"))),
+        }
+    }
+}
+
+impl std::fmt::Display for FontSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FontSource::Path(p) => write!(f, "{}", p.display()),
+            FontSource::Shipped(name) => write!(f, "LimarePDF's {name}"),
+        }
+    }
 }
 
 /// The typefaces fonts installed under code names stand in for, by the fonts' own names: the
@@ -152,9 +193,7 @@ pub fn typefaces() -> Vec<(u16, Arc<Typeface>)> {
 /// Every installed family LimarePDF can embed, by label: those [`typefaces`] offers, and
 /// those without the Latin letters, which characters a chosen font lacks may fall back to.
 pub(crate) fn every_typeface() -> Vec<(u16, Arc<Typeface>)> {
-    SYSTEM.call_once(|| {
-        append(scan(InstalledFonts::system().database()));
-    });
+    read_system();
     let list = LIST.read().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<(u16, Arc<Typeface>)> = list
         .iter()
@@ -175,9 +214,7 @@ pub(crate) fn typeface_count() -> usize {
 /// The number of the installed family named `name` (any case, spaces aside), offered or
 /// not.
 pub(crate) fn family_named(name: &str) -> Option<u16> {
-    SYSTEM.call_once(|| {
-        append(scan(InstalledFonts::system().database()));
-    });
+    read_system();
     let k = key(name);
     let list = LIST.read().unwrap_or_else(|e| e.into_inner());
     list.iter()
@@ -203,7 +240,43 @@ pub fn add_font_files(paths: &[&Path]) -> Vec<u16> {
     for p in paths {
         let _ = db.load_font_file(p);
     }
-    append(scan(&db))
+    append(scan(&db, file_of))
+}
+
+/// Reads the installed fonts into [`LIST`] the first time, then the families LimarePDF
+/// ships that none installed is named as (one installed may be newer).
+pub(crate) fn read_system() {
+    SYSTEM.call_once(|| {
+        let installed = scan(InstalledFonts::system().database(), file_of);
+        let names: HashSet<String> = installed.iter().map(|t| key(&t.name)).collect();
+        let mut shipped = shipped();
+        shipped.retain(|t| !names.contains(&key(&t.name)));
+        append(installed);
+        append(shipped);
+    });
+}
+
+/// The families of the fonts LimarePDF ships ([`crate::embed::SHIPPED`]).
+fn shipped() -> Vec<Typeface> {
+    let mut db = Database::new();
+    let mut names: HashMap<fontdb::ID, &'static str> = HashMap::new();
+    for name in crate::embed::SHIPPED {
+        let Some(data) = crate::embed::shipped_font(name) else {
+            continue;
+        };
+        for id in db.load_font_source(Source::Binary(Arc::new(data))) {
+            names.insert(id, name);
+        }
+    }
+    scan(&db, |f| names.get(&f.id).map(|&n| FontSource::Shipped(n)))
+}
+
+/// The installed file a face of the system's font list is in.
+fn file_of(f: &fontdb::FaceInfo) -> Option<FontSource> {
+    match &f.source {
+        Source::File(p) | Source::SharedFile(p, _) => Some(FontSource::Path(p.clone())),
+        Source::Binary(_) => None,
+    }
 }
 
 fn append(found: Vec<Typeface>) -> Vec<u16> {
@@ -332,7 +405,7 @@ type Instance = (Vec<([u8; 4], f32)>, String);
 /// A face of a font file, as found.
 struct Found {
     family: String,
-    path: PathBuf,
+    source: FontSource,
     index: u32,
     ps: String,
     italic: bool,
@@ -355,6 +428,8 @@ struct Found {
     ps_prefix: String,
     /// Whether it has the Latin letters, so font lists offer its family.
     latin: bool,
+    /// Whether its letters have serifs, by [`serifed`]; `None` without an H.
+    serif: Option<bool>,
 }
 
 /// Whether a font's `OS/2 fsType` forbids embedding it as LimarePDF does: a restricted
@@ -364,8 +439,12 @@ fn forbidden(fs_type: u16) -> bool {
     fs_type & 0x000E == 0x0002 || fs_type & 0x0300 != 0
 }
 
-/// The families in `db` LimarePDF can embed, by name.
-fn scan(db: &Database) -> Vec<Typeface> {
+/// The families in `db` LimarePDF can embed, by name, each face in the file `source` gives
+/// (skipped where it gives none).
+fn scan(
+    db: &Database,
+    source: impl Fn(&fontdb::FaceInfo) -> Option<FontSource> + Sync,
+) -> Vec<Typeface> {
     let faces: Vec<_> = db.faces().collect();
     let found: Vec<Found> = faces
         .par_iter()
@@ -374,13 +453,9 @@ fn scan(db: &Database) -> Vec<Typeface> {
             if family.starts_with('.') || AS_STANDARD.contains(&family.as_str()) {
                 return None;
             }
-            let path = match &f.source {
-                Source::File(p) | Source::SharedFile(p, _) => p.clone(),
-                Source::Binary(_) => return None,
-            };
             let base = Found {
                 family: family.clone(),
-                path,
+                source: source(f)?,
                 index: f.index,
                 ps: f.post_script_name.clone(),
                 italic: f.style != Style::Normal,
@@ -394,6 +469,7 @@ fn scan(db: &Database) -> Vec<Typeface> {
                 instances: Vec::new(),
                 ps_prefix: family.chars().filter(|c| !c.is_whitespace()).collect(),
                 latin: true,
+                serif: None,
             };
             db.with_face_data(f.id, |data, index| read(data, index, base))
                 .flatten()
@@ -407,11 +483,16 @@ fn scan(db: &Database) -> Vec<Typeface> {
         .into_iter()
         .filter_map(|(name, mut faces)| {
             // The same order whatever order the files were read in.
-            faces.sort_by(|a, b| (&a.path, a.index).cmp(&(&b.path, b.index)));
+            faces.sort_by(|a, b| (&a.source, a.index).cmp(&(&b.source, b.index)));
             let listed = faces.iter().any(|f| f.latin);
-            let standard = match FontChoice::from_name(&name).family {
-                _ if faces.iter().any(|f| f.mono) => Family::Courier,
-                f => f,
+            // By its letters where it has an H (fonts that declare a kind, OS/2's PANOSE or
+            // class, may not, or wrongly), else by its name.
+            let named = FontChoice::from_name(&name).family;
+            let standard = match faces.iter().find_map(|f| f.serif) {
+                _ if named == Family::Courier || faces.iter().any(|f| f.mono) => Family::Courier,
+                Some(true) => Family::Times,
+                Some(false) => Family::Helvetica,
+                None => named,
             };
             let faces = [(false, false), (true, false), (false, true), (true, true)]
                 .map(|(bold, italic)| pick(&faces, bold, italic));
@@ -447,6 +528,7 @@ fn read(data: &[u8], index: u32, mut f: Found) -> Option<Found> {
     f.mono |= font
         .metrics(Size::unscaled(), LocationRef::default())
         .is_monospace;
+    f.serif = charmap.map('H').and_then(|g| serifed(&font, g));
     let axes = font.axes();
     if axes.is_empty() {
         return Some(f);
@@ -485,6 +567,17 @@ fn read(data: &[u8], index: u32, mut f: Found) -> Option<Found> {
         })
         .collect();
     Some(f)
+}
+
+/// Whether `font`'s letters have serifs, by its H, `g`: inked half as far again across just
+/// above its foot as at a quarter of its height, where only its stems are. `None` when it
+/// draws none.
+fn serifed(font: &FontRef, g: GlyphId) -> Option<bool> {
+    let h = Edges::drawn(font, g, LocationRef::default());
+    let [_, y0, _, y1] = h.bounds()?;
+    let across = |part: f32| h.ink_across(y0 + part * (y1 - y0));
+    let stems = across(0.25);
+    (stems > 0.0).then(|| across(0.01) > 1.5 * stems)
 }
 
 /// The face of `faces` for a style, as a face file: the face nearest the weight (400, or
@@ -534,7 +627,7 @@ fn pick(faces: &[Found], bold: bool, italic: bool) -> Option<FaceFile> {
                 f.ps.clone()
             };
             let file = FaceFile {
-                path: f.path.clone(),
+                source: f.source.clone(),
                 index: f.index,
                 coords,
                 ps: ps
@@ -628,7 +721,7 @@ mod tests {
         assert_eq!(regular.coords, [(*b"wght", 400.0)]);
         let bold = cantarell.face(true, false).unwrap();
         assert_eq!(bold.coords, [(*b"wght", 700.0)]);
-        assert_eq!(bold.path, regular.path);
+        assert_eq!(bold.source, regular.source);
         assert_ne!(bold.ps, regular.ps);
         assert!(bold.ps.starts_with("Cantarell"), "{}", bold.ps);
         assert!(!cantarell.has(false, true), "no italic");
@@ -716,6 +809,35 @@ mod tests {
         assert_eq!(serif.standard().base_font(), "Times-Roman");
         assert!(FontChoice::default().is_standard());
         assert_eq!(FontChoice::default().family_name(), "Helvetica");
+    }
+
+    /// The fonts LimarePDF ships for editable text (#349) are families as installed ones are,
+    /// read from the files it holds, and font lists offer them.
+    #[test]
+    fn shipped_fonts_are_offered() {
+        let list = shipped();
+        let names: Vec<&str> = list.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Archivo Narrow", "Crimson Pro", "Old Standard TT"]);
+        for t in &list {
+            assert!(t.listed, "{}", t.name);
+            for (bold, italic) in [(false, false), (true, false), (false, true)] {
+                let face = t.face(bold, italic);
+                let face = face.unwrap_or_else(|| panic!("{} {bold} {italic}", t.name));
+                assert!(matches!(face.source, FontSource::Shipped(_)), "{face:?}");
+            }
+            let sans = t.name == "Archivo Narrow";
+            let standard = if sans {
+                Family::Helvetica
+            } else {
+                Family::Times
+            };
+            assert_eq!(t.standard, standard, "{}", t.name);
+        }
+        // Offered by their names, shipped or installed.
+        let offered: Vec<String> = typefaces().into_iter().map(|(_, t)| key(&t.name)).collect();
+        for name in names {
+            assert!(offered.contains(&key(name)), "{name}");
+        }
     }
 
     #[test]

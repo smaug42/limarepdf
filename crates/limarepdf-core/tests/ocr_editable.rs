@@ -7,11 +7,12 @@
 use crate::common;
 
 use common::saved::{tools, Saved};
+use common::tool::Scratch;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, GrayImage, Luma};
 use limarepdf_core::{
-    add_font_files, render, text_width, typeface, Family, FontChoice, ObjectKind, Ocr, OcrResult,
-    PageObject, Pdf, TextEdit,
+    add_font_files, render, text_width, typeface, EditableFonts, Family, FontChoice, ObjectKind,
+    Ocr, OcrResult, PageObject, Pdf, TextEdit,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Write;
@@ -283,7 +284,7 @@ fn recall_of(lines: &[&str], text: &str) -> f32 {
 
 /// Whether `r` is page 1's alone, `lines` made editable and none left.
 fn all_converted(r: &[(usize, OcrResult)], lines: usize) -> bool {
-    matches!(r, [(0, OcrResult::Converted { lines: l, left })] if *l == lines && left.is_empty())
+    matches!(r, [(0, OcrResult::Converted { lines: l, left, .. })] if *l == lines && left.is_empty())
 }
 
 /// The boxes of line `o`'s characters but its spaces, in points.
@@ -370,7 +371,7 @@ fn a_scans_lines_are_written_in_their_font_where_they_were_printed() {
     let mut p = sheet_scan(Kind::Flate);
     let scan = gray(&mut p, 0);
     let before = picture(&p);
-    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
     assert!(all_converted(&r, 6), "{r:?}");
     let all = lines(&p);
     assert!(!all.iter().any(|o| o.hidden), "recognised text left");
@@ -471,7 +472,7 @@ fn the_saved_file_keeps_neither_recognised_text_nor_the_print() {
     assert!(!shown_invisibly(&saved).is_empty(), "no recognised text");
     assert!(holds(&saved), "the scan isn't saved as it was stored");
 
-    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
     assert!(all_converted(&r, 6), "{r:?}");
     print_gone(&p, &before, true);
     let saved = Saved::of(&mut p);
@@ -527,7 +528,7 @@ fn columns_close_together_stay_apart() {
     }
     let mut page = page_in(360.0, 180.0, &["Helvetica"], content);
     let mut p = scan_of(&gray(&mut page, 0), Kind::Flate);
-    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap()).unwrap();
+    let r = (p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any)).unwrap();
     assert!(all_converted(&r, 10), "{r:?}");
     let all = lines(&p);
     for i in 0..5 {
@@ -594,7 +595,7 @@ fn fixed_width_rows(tilt: f32) {
     }
     let font = standard(&mut p, "Courier");
     recognised(&mut p, &layer, &[("R", font)]);
-    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap()).unwrap();
+    let r = (p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any)).unwrap();
     assert!(all_converted(&r, 4), "{tilt}°: {r:?}");
     let all = lines(&p);
     for (i, text) in ROWS.iter().enumerate() {
@@ -625,37 +626,36 @@ fn installed(name: &str) -> Family {
 }
 
 /// Lines printed in fonts that aren't Liberation's look-alikes (Source Serif 4, Cantarell,
-/// regular and bold), 12 points: each written in the nearest family, in its print's own
-/// weight, never a bolder or lighter one (a bold face, filling out another font's strokes, can
-/// match its print best); most of them written.
-#[test]
-fn print_in_another_font_keeps_its_weight() {
-    const OTHER: [(&str, bool, f32, &str); 4] = [
-        (
-            "Source Serif 4",
-            false,
-            40.0,
-            "The harbour office opens at seven every morning,",
-        ),
-        (
-            "Source Serif 4",
-            false,
-            58.0,
-            "and the first ferry leaves for the island at eight.",
-        ),
-        (
-            "Cantarell",
-            false,
-            90.0,
-            "Tickets bought on board cost two euros more.",
-        ),
-        (
-            "Cantarell",
-            true,
-            120.0,
-            "Lost property is kept for a month.",
-        ),
-    ];
+/// regular and bold), 12 points, each as its family, weight, line's top and text.
+const OTHER: [(&str, bool, f32, &str); 4] = [
+    (
+        "Source Serif 4",
+        false,
+        40.0,
+        "The harbour office opens at seven every morning,",
+    ),
+    (
+        "Source Serif 4",
+        false,
+        58.0,
+        "and the first ferry leaves for the island at eight.",
+    ),
+    (
+        "Cantarell",
+        false,
+        90.0,
+        "Tickets bought on board cost two euros more.",
+    ),
+    (
+        "Cantarell",
+        true,
+        120.0,
+        "Lost property is kept for a month.",
+    ),
+];
+
+/// [`OTHER`] scanned and made editable in `fonts`, and the report.
+fn other_print(fonts: EditableFonts) -> (Pdf, Vec<(usize, OcrResult)>) {
     let mut page = Pdf::new();
     page.insert_blank(0, 360.0, 180.0).unwrap();
     for (name, bold, y, text) in OTHER {
@@ -668,7 +668,16 @@ fn print_in_another_font_keeps_its_weight() {
             .unwrap();
     }
     let mut p = scan_of(&gray(&mut page, 0), Kind::Flate);
-    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap()).unwrap();
+    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), fonts);
+    (p, r.unwrap())
+}
+
+/// [`OTHER`] in the standard fonts only: each line written in the nearest family, in its
+/// print's own weight, never a bolder or lighter one (a bold face, filling out another font's
+/// strokes, can match its print best); most of them written.
+#[test]
+fn print_in_another_font_keeps_its_weight() {
+    let (p, r) = other_print(EditableFonts::Standard);
     let all = lines(&p);
     let mut written = 0;
     for (name, bold, y, text) in OTHER {
@@ -690,13 +699,91 @@ fn print_in_another_font_keeps_its_weight() {
     assert!(written >= 3, "{written} of 4 written: {r:?}");
 }
 
+/// [`OTHER`] in any font (#349): each line written in the family it was printed in, in its
+/// weight, embedded; most of them written, and the report names the families.
+#[test]
+fn print_in_another_font_is_written_in_it() {
+    let (mut p, r) = other_print(EditableFonts::Any);
+    let all = lines(&p);
+    let mut written = 0;
+    for (name, bold, y, text) in OTHER {
+        for o in row(&all, y, 12.0) {
+            let font = o.font_name.as_deref().unwrap_or("");
+            assert!(
+                font.contains(&name.replace(' ', "")) && font.contains("Bold") == bold,
+                "{text:?} in {name} written in {font}"
+            );
+            written += 1;
+        }
+    }
+    assert!(written >= 3, "{written} of 4 written: {r:?}");
+    let [(0, OcrResult::Converted { fonts, .. })] = &r[..] else {
+        panic!("{r:?}");
+    };
+    let mut fonts = fonts.clone();
+    fonts.sort();
+    assert_eq!(fonts, ["Cantarell", "Source Serif 4"]);
+    // Saved, each font is in the file.
+    let saved = Saved::of(&mut p);
+    let files = (saved.doc.objects.values())
+        .filter_map(|o| o.as_dict().ok())
+        .filter(|d| d.has(b"FontFile2") || d.has(b"FontFile3"))
+        .count();
+    assert!(files >= 2, "{files} fonts embedded");
+}
+
+/// [`OTHER`] made editable in any font, read by poppler: each family embedded as a subset,
+/// with no message, and the words read.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_embedded_fonts_with_poppler() {
+    let (mut p, _) = other_print(EditableFonts::Any);
+    let bytes = p.to_bytes().unwrap();
+    let fonts = tools::run("pdffonts", &["{}"], &bytes);
+    for name in ["SourceSerif4", "Cantarell"] {
+        let row = (fonts.lines()).find(|r| r.contains(name));
+        let row = row.unwrap_or_else(|| panic!("{name} in {fonts}"));
+        let flags: Vec<&str> = row.split_whitespace().rev().skip(2).take(3).collect();
+        assert_eq!(flags, ["yes", "yes", "yes"], "{row}");
+    }
+    let text = tools::pdftotext(&bytes);
+    for word in ["harbour", "ferry", "Tickets", "property"] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+}
+
+/// A font whose licence forbids embedding it (`OS/2 fsType` 2, restricted) isn't offered, so
+/// no line is ever written in it: Source Serif 4 so marked adds no family.
+#[test]
+fn a_font_forbidding_embedding_is_never_offered() {
+    let dir = Scratch::new("forbidden-font");
+    let file = dir.join("SourceSerif4-Restricted.otf");
+    let mut data = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/fonts/SourceSerif4-Regular.otf"
+    ))
+    .unwrap();
+    let tables = u16::from_be_bytes([data[4], data[5]]) as usize;
+    let os2 = (0..tables)
+        .map(|i| 12 + 16 * i)
+        .find(|&r| &data[r..r + 4] == b"OS/2")
+        .map(|r| u32::from_be_bytes(data[r + 8..r + 12].try_into().unwrap()) as usize)
+        .unwrap();
+    data[os2 + 8..os2 + 10].copy_from_slice(&2u16.to_be_bytes());
+    std::fs::write(&file, &data).unwrap();
+    assert_eq!(add_font_files(&[file.as_path()]), Vec::<u16>::new());
+    // As it was, it is.
+    assert!(matches!(installed("Source Serif 4"), Family::Installed(_)));
+}
+
 /// A scan of `kind` read and made editable: all its lines, its print gone, the rest of its
 /// picture as it was, the picture written as `written`.
 fn converts(kind: Kind, written: &str) {
     let ocr = Ocr::bundled().unwrap();
     let mut p = sheet_scan(kind);
     let before = picture(&p);
-    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
     assert!(all_converted(&r, 6), "{kind:?}: {r:?}");
     print_gone(&p, &before, kind != Kind::Jpeg);
     assert_eq!(filter(&p), written, "{kind:?}");
@@ -733,7 +820,7 @@ fn a_jpeg_2000_scan_is_written_back_as_jpeg() {
     };
     let mut p = picture_page(1200, 300, Stream::new(dict, std::fs::read(path).unwrap()));
     let before = picture(&p);
-    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
     assert!(all_converted(&r, 2), "{r:?}");
     print_gone(&p, &before, false);
     assert_eq!(filter(&p), "DCTDecode");
@@ -777,7 +864,7 @@ fn a_picture_another_page_draws_too_is_kept_there() {
         .clone();
     let shown = gray(&mut p, 1);
 
-    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
     assert!(all_converted(&r, 6), "{r:?}");
     assert_eq!(pictures(&p, 1), [pic]);
     assert_ne!(pictures(&p, 0), [pic]);
@@ -881,8 +968,8 @@ fn a_line_over_a_photo_is_left_recognised() {
     .concat();
     recognised(&mut p, &layer, &[("R", font)]);
     let before = picture(&p);
-    let r = p.ocr_to_text(&[0], &ocr).unwrap();
-    let [(0, OcrResult::Converted { lines: 1, left })] = &r[..] else {
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    let [(0, OcrResult::Converted { lines: 1, left, .. })] = &r[..] else {
         panic!("{r:?}");
     };
     assert!(
@@ -922,7 +1009,7 @@ fn marked(
         .collect();
     recognised(&mut p, &layer, &[("R", font)]);
     let before = picture(&p);
-    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
     (r, before, picture(&p))
 }
 
@@ -982,8 +1069,8 @@ fn a_right_to_left_line_is_left_recognised() {
     .concat();
     recognised(&mut p, &layer, &[("L", latin), ("R", arabic)]);
     let before = picture(&p);
-    let r = p.ocr_to_text(&[0], &ocr).unwrap();
-    let [(0, OcrResult::Converted { lines: 1, left })] = &r[..] else {
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    let [(0, OcrResult::Converted { lines: 1, left, .. })] = &r[..] else {
         panic!("{r:?}");
     };
     assert!(
@@ -1010,7 +1097,7 @@ fn a_right_to_left_line_is_left_recognised() {
 fn cross_check_converted_text_with_poppler() {
     let ocr = Ocr::bundled().unwrap();
     let mut p = sheet_scan(Kind::Flate);
-    let r = p.ocr_to_text(&[0], &ocr).unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
     assert!(all_converted(&r, 6), "{r:?}");
     let bytes = p.to_bytes().unwrap();
     let text = tools::pdftotext(&bytes);

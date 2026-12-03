@@ -631,7 +631,7 @@ pub fn fallbacks(f: FontChoice, text: &str) -> Vec<(String, FontChoice)> {
 pub fn fallback_faces(samples: &str) -> Vec<crate::FaceFile> {
     let mut out: Vec<crate::FaceFile> = Vec::new();
     for c in samples.chars() {
-        if out.iter().any(|f| maps_all(&f.path, f.index, &[c])) {
+        if out.iter().any(|f| maps_all(&f.source, f.index, &[c])) {
             continue;
         }
         let one = c.to_string();
@@ -816,7 +816,7 @@ fn could(f: FontChoice, text: &str) -> bool {
     };
     let together: Vec<char> = text.nfc().collect();
     let apart: Vec<char> = text.nfd().collect();
-    maps_all(&file.path, file.index, &together) || maps_all(&file.path, file.index, &apart)
+    maps_all(&file.source, file.index, &together) || maps_all(&file.source, file.index, &apart)
 }
 
 /// Which of Chinese, Japanese and Korean `text` is, when its characters say: kana are

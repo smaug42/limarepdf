@@ -10,10 +10,12 @@
 //! Adobe character collections, the usual fonts for the language and then any installed
 //! font with its characters; otherwise a common sans, serif or monospaced font.
 
+use crate::typefaces::FontSource;
 use fontdb::{Database, Style, ID};
 use hayro::hayro_interpret::font::{FallbackFontQuery, FontData};
 use hayro::hayro_interpret::hayro_cmap::{self, CMapName, CidFamily};
 use skrifa::prelude::{FontRef, MetadataProvider};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
@@ -514,28 +516,23 @@ impl InstalledFonts {
 }
 
 /// The installed faces' answers to [`maps_all`], by font file and index, then character.
-type Mapped = HashMap<(std::path::PathBuf, u32), HashMap<char, bool>>;
+type Mapped = HashMap<(FontSource, u32), HashMap<char, bool>>;
 
-/// Font files [`maps_all`] read itself, not being in the system's font list: kept, or
+/// Font files [`with_font_file`] read itself, not being in the system's font list: kept, or
 /// `None` where they can't be read.
-type Others = HashMap<std::path::PathBuf, Option<Arc<Vec<u8>>>>;
+type Others = HashMap<FontSource, Option<Arc<Cow<'static, [u8]>>>>;
 
-/// Whether the face at `index` in the font file `path` maps every one of `chars` to a glyph:
-/// read through the system's font list, which maps the file into memory only while it is
-/// read, so looking through every installed font keeps none of them; a file not in the list
-/// (the tests' fonts) is read once and kept. The answers are kept for the rest of the run.
-pub(crate) fn maps_all(path: &Path, index: u32, chars: &[char]) -> bool {
+/// Whether the face at `index` in the font file `source` maps every one of `chars` to a
+/// glyph ([`with_font_file`]). The answers are kept for the rest of the run.
+pub(crate) fn maps_all(source: &FontSource, index: u32, chars: &[char]) -> bool {
     static ANSWERS: LazyLock<Mutex<Mapped>> = LazyLock::new(Mutex::default);
-    static IDS: OnceLock<HashMap<(std::path::PathBuf, u32), ID>> = OnceLock::new();
-    static OTHERS: LazyLock<Mutex<Others>> = LazyLock::new(Mutex::default);
-    let key = (path.to_path_buf(), index);
     let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
-    let known = answers.entry(key.clone()).or_default();
+    let known = answers.entry((source.clone(), index)).or_default();
     let ask: Vec<char> = (chars.iter().copied())
         .filter(|c| !known.contains_key(c))
         .collect();
     if !ask.is_empty() {
-        let read = |data: &[u8], index: u32| -> Vec<bool> {
+        let got = with_font_file(source, index, |data| {
             match FontRef::from_index(data, index) {
                 Ok(f) => {
                     let map = f.charmap();
@@ -543,32 +540,44 @@ pub(crate) fn maps_all(path: &Path, index: u32, chars: &[char]) -> bool {
                 }
                 Err(_) => vec![false; ask.len()],
             }
-        };
-        let system = InstalledFonts::system();
-        let ids = IDS.get_or_init(|| {
-            (system.db.faces())
-                .filter_map(|f| match &f.source {
-                    fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) => {
-                        Some(((p.clone(), f.index), f.id))
-                    }
-                    fontdb::Source::Binary(_) => None,
-                })
-                .collect()
         });
-        let got = match ids.get(&key) {
-            Some(&id) => system.db.with_face_data(id, read),
-            None => {
-                let mut others = OTHERS.lock().unwrap_or_else(|e| e.into_inner());
-                let data = others
-                    .entry(key.0.clone())
-                    .or_insert_with(|| std::fs::read(path).ok().map(Arc::new));
-                data.as_ref().map(|d| read(d, index))
-            }
-        }
-        .unwrap_or_else(|| vec![false; ask.len()]);
-        known.extend(ask.into_iter().zip(got));
+        known.extend(ask.iter().copied().zip(got.unwrap_or_default()));
     }
     chars.iter().all(|c| known.get(c) == Some(&true))
+}
+
+/// `f`'s answer from the font file `source`, which has a face at `index`: read through the
+/// system's font list, which maps the file into memory only while `f` reads it, so looking
+/// through every installed font keeps none of them; a file not in the list (the tests' fonts,
+/// those LimarePDF ships) is read once and kept. `None` where the file can't be read.
+pub(crate) fn with_font_file<T>(
+    source: &FontSource,
+    index: u32,
+    f: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    static IDS: OnceLock<HashMap<(FontSource, u32), ID>> = OnceLock::new();
+    static OTHERS: LazyLock<Mutex<Others>> = LazyLock::new(Mutex::default);
+    let system = InstalledFonts::system();
+    let ids = IDS.get_or_init(|| {
+        (system.db.faces())
+            .filter_map(|f| match &f.source {
+                fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) => {
+                    Some(((FontSource::Path(p.clone()), f.index), f.id))
+                }
+                fontdb::Source::Binary(_) => None,
+            })
+            .collect()
+    });
+    match ids.get(&(source.clone(), index)) {
+        Some(&id) => system.db.with_face_data(id, |data, _| f(data)),
+        None => {
+            let data = (OTHERS.lock().unwrap_or_else(|e| e.into_inner()))
+                .entry(source.clone())
+                .or_insert_with(|| source.bytes().ok().map(Arc::new))
+                .clone();
+            data.map(|d| f(&d))
+        }
+    }
 }
 
 #[cfg(test)]
