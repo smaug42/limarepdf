@@ -19,6 +19,18 @@ fn main() {
             );
         }
     }
+    // embed.rs's SHIPPED.
+    for file in [
+        "OldStandard-Regular.ttf",
+        "OldStandard-Bold.ttf",
+        "OldStandard-Italic.ttf",
+        "CrimsonPro.ttf",
+        "CrimsonPro-Italic.ttf",
+        "ArchivoNarrow.ttf",
+        "ArchivoNarrow-Italic.ttf",
+    ] {
+        pack(&out, "assets/fonts", file);
+    }
     for name in ["en_CA", "en_US", "en_GB-ise", "en_AU", "fr"] {
         for kind in ["aff", "dic"] {
             pack(&out, "assets/dictionaries", &format!("{name}.{kind}"));

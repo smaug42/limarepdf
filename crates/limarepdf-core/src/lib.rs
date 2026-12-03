@@ -48,6 +48,7 @@ mod mesh_fill;
 mod objects;
 mod ocr;
 mod ocr_editable;
+mod ocr_fonts;
 mod ocr_languages;
 mod outline;
 mod overlay;
@@ -146,6 +147,7 @@ pub use layout::{fallback_faces, fallbacks, set_in, warm_fallbacks, SetIn};
 pub use links::{email_link, web_link, Link, LinkId, LinkTarget, Unfollowed};
 pub use objects::{words_text, ObjectKind, PageObject, PageWord, TextSpan};
 pub use ocr::{Ocr, OcrLine, OcrResult, OcrWord};
+pub use ocr_editable::EditableFonts;
 pub use ocr_languages::{LanguageFile, LanguageFiles, OcrLanguage};
 #[cfg(any(test, feature = "test-seams"))]
 pub use outline::outline_seam;
@@ -192,7 +194,9 @@ pub use text::{
     SEARCH_GROUP,
 };
 pub use trust::{is_authority, read_certificates, Added, Trust, TrustEntry, TrustList, TrustRole};
-pub use typefaces::{add_font_files, typeface, typefaces, typefaces_ready, FaceFile, Typeface};
+pub use typefaces::{
+    add_font_files, typeface, typefaces, typefaces_ready, FaceFile, FontSource, Typeface,
+};
 pub use viewprefs::{OpenLayout, OpenPanel, ViewPrefs};
 
 pub type Result<T> = anyhow::Result<T>;

@@ -43,11 +43,17 @@
   not yet corrected (#342). Chinese, Japanese, Korean and Arabic are written to the text layer in a font installed
   on the computer that has their characters ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 - A scan's recognised text can be made editable: **Make text editable** in the Recognise text (OCR) tool, or
-  `limarepdf-cli ocr-to-text`, writes each recognised line whose print matches Helvetica, Times or Courier closely
-  as ordinary text in that font, in its weight and slant, at its size and colour, and takes its print out of the
-  scan. The rest of the page stays as scanned; lines left stay recognised, and the report says why. On clean scans
-  of a test page in those fonts, all 48 lines were made editable; in other common fonts, 44 to 46 of 48; of the
-  page photocopied, 46 to 48 ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
+  `limarepdf-cli ocr-to-text`, writes each recognised line as ordinary text in the font its print matches closely,
+  in its weight and slant, at its size and colour, and takes its print out of the scan. The font is Helvetica,
+  Times or Courier where they match about as well as any, else an installed font or one of three open fonts
+  LimarePDF ships for old print (Old Standard, Crimson Pro and Archivo Narrow), embedded cut down to the
+  characters used (#349); the three are in the **Edit > Font** list too, and release archives and packages
+  include their licences. With **Use fonts besides the standard ones** off, or `--standard-fonts`, it writes in
+  the three standard fonts only. The rest of the page stays as scanned; lines left stay recognised, and the report
+  says why. On clean scans of a test page in the standard fonts, all 48 lines were made editable; of the page
+  photocopied, 45 to 48; in other common fonts, all 48 with those fonts installed, 44 to 46 in the standard fonts
+  only. Of ten pages of old books and five faxes, 457 lines were written, 357 in the standard fonts only
+  ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
 - A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
   makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
   in a document a question asks first; after **Make editable**, each page is made editable at once as editing

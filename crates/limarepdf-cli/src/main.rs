@@ -16,12 +16,12 @@ use limarepdf_core::{
     Pdf, PictureQuality, ReduceOptions, Restrictions, ScanMode, ScanOptions, ScanResult, SplitBy,
     Stamp, StampColor, StampKind, StampPlace, ViewPrefs, Watermark,
 };
+use limarepdf_core::{short_list, EditableFonts, LanguageFiles, OcrLanguage};
 use limarepdf_core::{sign_label, InkColor, SignArt, SignRole, SignStyle};
 use limarepdf_core::{
     CertInfo, ChangeKind, FieldLock, LockAction, Permissions, Refusal, SigKind, SigStatus,
     SignatureReport, TimeSource, Trust, TrustList, TrustRole,
 };
-use limarepdf_core::{LanguageFiles, OcrLanguage};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -231,10 +231,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: OcrLanguageCmd,
     },
-    /// Make recognised text ordinary text that can be edited: a line whose print matches one of
-    /// LimarePDF's fonts closely is written in it, at its size and colour, where it was
-    /// printed, and its print is taken out of the scan. Pages not read yet are read first; the
-    /// lines left recognised are listed, with why
+    /// Make recognised text ordinary text that can be edited: a line whose print matches a font
+    /// closely is written in it, at its size and colour, where it was printed, and its print
+    /// is taken out of the scan. The font is a standard one, or one installed or shipped with
+    /// LimarePDF, embedded. Pages not read yet are read first; the lines left recognised are
+    /// listed, with why
     OcrToText {
         #[command(flatten)]
         io: Io,
@@ -246,6 +247,10 @@ enum Cmd {
         /// Use the language files in this folder instead of LimarePDF's own
         #[arg(long, value_name = "DIR")]
         language_folder: Option<PathBuf>,
+        /// Write in the standard fonts only, embedding none: print in another typeface is
+        /// written in the nearest, or left recognised
+        #[arg(long)]
+        standard_fonts: bool,
     },
     /// Remove recognised text (an invisible OCR layer) from pages; they look the same
     RemoveOcr {
@@ -1730,8 +1735,15 @@ fn print_ocr(done: &[(usize, OcrResult)], areas: &[String]) -> Result<()> {
                 out!("page {page}: {turned}{tilt}{lines} lines, {words} words")
             }
             OcrResult::Removed { lines } => out!("page {page}: {lines} lines removed"),
-            OcrResult::Converted { lines, left } => {
-                out!("page {page}: {lines} lines made editable");
+            OcrResult::Converted { lines, fonts, left } => {
+                let fonts: Vec<&str> = fonts.iter().map(String::as_str).collect();
+                match fonts.is_empty() {
+                    true => out!("page {page}: {lines} lines made editable"),
+                    false => out!(
+                        "page {page}: {lines} lines made editable, in {}",
+                        short_list(&fonts)
+                    ),
+                }
                 for (text, why) in left {
                     out!("page {page}: left recognised: {text:?}: {why}");
                 }
@@ -3612,10 +3624,15 @@ fn run(cmd: Cmd) -> Result<()> {
             pages,
             lang,
             language_folder,
+            standard_fonts,
         } => run_edit(&io, |p| {
             let ocr = ocr_in(lang, &language_folder)?;
             let idx = parse_page_range(&pages, p.page_count())?;
-            print_ocr(&p.ocr_to_text(&idx, &ocr)?, &[])
+            let fonts = match standard_fonts {
+                true => EditableFonts::Standard,
+                false => EditableFonts::Any,
+            };
+            print_ocr(&p.ocr_to_text(&idx, &ocr, fonts)?, &[])
         })?,
         Cmd::RemoveOcr { io, pages } => run_edit(&io, |p| {
             let idx = parse_page_range(&pages, p.page_count())?;

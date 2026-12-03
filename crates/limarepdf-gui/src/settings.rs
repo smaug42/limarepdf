@@ -348,6 +348,8 @@ pub struct Settings {
     pub reduce_quality: limarepdf_core::PictureQuality,
     /// The language chosen in the Recognise text tool, which the area tool reads too (#228).
     pub ocr_language: limarepdf_core::OcrLanguage,
+    /// The fonts Make text editable writes in, chosen in the Recognise text tool (#349).
+    pub ocr_fonts: limarepdf_core::EditableFonts,
     pub accent: Accent,
     /// The folder Open and Save As start in, set in Settings (ENH-49), as Word's default
     /// file location; `None` for the one the system's chooser last used.
@@ -435,6 +437,7 @@ impl Settings {
             print_binding: Binding::Left,
             reduce_quality: limarepdf_core::PictureQuality::Print,
             ocr_language: limarepdf_core::OcrLanguage::Latin,
+            ocr_fonts: limarepdf_core::EditableFonts::Any,
             accent: Accent::Desktop,
             folder: None,
             window: WINDOW_DEFAULT,
@@ -579,6 +582,13 @@ impl Settings {
                 "ocr_language" => {
                     use limarepdf_core::OcrLanguage;
                     s.ocr_language = OcrLanguage::from_key(value).unwrap_or_default();
+                }
+                "ocr_fonts" => {
+                    use limarepdf_core::EditableFonts;
+                    s.ocr_fonts = match value {
+                        "standard" => EditableFonts::Standard,
+                        _ => EditableFonts::Any,
+                    };
                 }
                 "print_binding" => {
                     s.print_binding = match value {
@@ -822,6 +832,11 @@ impl Settings {
         };
         text += &format!("reduce_quality = {quality}\n");
         text += &format!("ocr_language = {}\n", self.ocr_language.key());
+        let fonts = match self.ocr_fonts {
+            limarepdf_core::EditableFonts::Any => "any",
+            limarepdf_core::EditableFonts::Standard => "standard",
+        };
+        text += &format!("ocr_fonts = {fonts}\n");
         if let Some(folder) = &self.folder {
             text += &format!("documents_folder = {}\n", folder.display());
         }
@@ -1247,8 +1262,19 @@ mod tests {
             assert_eq!(Settings::from_file(Some(f.clone())).ocr_language, l);
         }
         std::fs::write(&f, "ocr_language = hebrew\n").unwrap();
-        let s = Settings::from_file(Some(f.clone()));
+        let mut s = Settings::from_file(Some(f.clone()));
         assert_eq!(s.ocr_language, OcrLanguage::Latin);
+        // Its fonts for editable text (#349): any by default, and anything else read too.
+        use limarepdf_core::EditableFonts;
+        assert_eq!(s.ocr_fonts, EditableFonts::Any);
+        for fonts in [EditableFonts::Standard, EditableFonts::Any] {
+            s.ocr_fonts = fonts;
+            s.save();
+            assert_eq!(Settings::from_file(Some(f.clone())).ocr_fonts, fonts);
+        }
+        std::fs::write(&f, "ocr_fonts = some\n").unwrap();
+        let s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.ocr_fonts, EditableFonts::Any);
         let folder = s.ocr_languages_folder();
         assert_eq!(folder, Some(f.with_file_name("ocr-languages")));
     }

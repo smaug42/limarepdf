@@ -30,8 +30,9 @@ use crate::theme;
 use eframe::egui::{self, Ui};
 use limarepdf_core::render::{ImageFormat, MAX_DPI, MIN_DPI};
 use limarepdf_core::{
-    parse_page_range, Bates, Cipher, Encryption, HeaderFooter, Info, LabelRange, LabelStyle,
-    OcrLanguage, OpenLayout, OpenPanel, Restrictions, ScanMode, ScanOptions, ViewPrefs, Watermark,
+    parse_page_range, Bates, Cipher, EditableFonts, Encryption, HeaderFooter, Info, LabelRange,
+    LabelStyle, OcrLanguage, OpenLayout, OpenPanel, Restrictions, ScanMode, ScanOptions, ViewPrefs,
+    Watermark,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -99,6 +100,8 @@ pub enum Apply {
     OcrToText,
     /// OCR reads this language from now on, in every document (#228).
     OcrLanguage(OcrLanguage),
+    /// Make text editable writes in these fonts from now on, in every document (#349).
+    OcrFonts(EditableFonts),
     /// Add a language file for OCR, chosen in the system's chooser.
     AddOcrLanguage,
     /// Remove the language file of the language OCR reads.
@@ -134,6 +137,7 @@ impl Apply {
             | Apply::RemoveOcr
             | Apply::OcrToText
             | Apply::OcrLanguage(_)
+            | Apply::OcrFonts(_)
             | Apply::AddOcrLanguage
             | Apply::RemoveOcrLanguage => "Recognise text (OCR)",
             Apply::Scans => "Optimise scanned pages",
@@ -705,6 +709,8 @@ struct Parts {
     /// See [`Ctx::ocr_language`].
     ocr_language: OcrLanguage,
     ocr_ready: bool,
+    /// See [`Ctx::ocr_fonts`].
+    ocr_fonts: EditableFonts,
 }
 
 /// Draw the task open for `t`, else its selected pages or the document. Returns the button
@@ -741,6 +747,7 @@ pub fn show(ui: &mut Ui, t: &mut Tab, c: &Ctx) -> Option<Apply> {
         busy: c.busy,
         ocr_language: c.ocr_language,
         ocr_ready: c.ocr_ready,
+        ocr_fonts: c.ocr_fonts,
     };
     let said = match (&t.forms.task, &pages) {
         (Some(_), _) => Vec::new(),
@@ -878,6 +885,19 @@ fn tool_ui(ui: &mut Ui, s: Section, f: &mut Forms, p: &Parts) -> Option<Apply> {
             let mut apply = ocr_language_ui(ui, p);
             range_row(ui, &mut f.ocr);
             ui.checkbox(&mut f.ocr_again, "Read recognised pages again");
+            // For every document, as the language is (#349).
+            let mut other = p.ocr_fonts == EditableFonts::Any;
+            let fonts = ui.checkbox(&mut other, "Use fonts besides the standard ones");
+            let hint = "Make text editable writes a line in the font its print matches: one \
+                        installed, or one LimarePDF has, embedded in the file. Off: Times, \
+                        Helvetica and Courier only, embedding none; print in another typeface \
+                        is written in the nearest, or left recognised";
+            if fonts.on_hover_text(hint).changed() {
+                apply = Some(Apply::OcrFonts(match other {
+                    true => EditableFonts::Any,
+                    false => EditableFonts::Standard,
+                }));
+            }
             ui.horizontal(|ui| {
                 let run = egui::Button::new("Recognise");
                 if ui.add_enabled(!p.busy && p.ocr_ready, run).clicked() {

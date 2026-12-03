@@ -28,9 +28,9 @@ use eframe::egui::{self, AtomExt as _, Key};
 use limarepdf_core::disk::{self, OnDisk};
 use limarepdf_core::render::{image_names, Bitmap, ImageFormat};
 use limarepdf_core::{
-    parse_page_range, part_file_name, print, ImageImport, LanguageFiles, LinkTarget, Ocr,
-    OcrLanguage, OcrResult, OpenPanel, Pdf, PictureFormat, Query, ScanResult, SplitBy, TrustEntry,
-    TrustRole,
+    parse_page_range, part_file_name, print, short_list, EditableFonts, ImageImport, LanguageFiles,
+    LinkTarget, Ocr, OcrLanguage, OcrResult, OpenPanel, Pdf, PictureFormat, Query, ScanResult,
+    SplitBy, TrustEntry, TrustRole,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -399,19 +399,25 @@ fn removal_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
     (pages > 0, text)
 }
 
-/// Summary of making recognised text editable (#229) for the user: the lines written, and
-/// each left recognised with why.
+/// Summary of making recognised text editable (#229) for the user: the lines written and
+/// their fonts (#349), and each left recognised with why.
 fn editable_summary(report: &[(usize, OcrResult)]) -> String {
     let (mut pages, mut lines) = (0, 0);
-    let (mut left, mut skipped) = (Vec::new(), Vec::new());
+    let (mut left, mut skipped, mut fonts) = (Vec::new(), Vec::new(), Vec::new());
     for (p, r) in report {
         match r {
             OcrResult::Converted {
                 lines: l,
+                fonts: f,
                 left: kept,
             } => {
                 pages += usize::from(*l > 0);
                 lines += l;
+                for f in f {
+                    if !fonts.contains(&f.as_str()) {
+                        fonts.push(f.as_str());
+                    }
+                }
                 let kept = kept
                     .iter()
                     .map(|(t, why)| format!("Page {}: “{t}”: {why}.", p + 1));
@@ -422,7 +428,11 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
             OcrResult::Skipped(why) => skipped.push(format!("Page {}: {why}", p + 1)),
         }
     }
-    let mut text = format!("Text made editable on {pages} page(s): {lines} lines.");
+    let mut text = format!("Text made editable on {pages} page(s): {lines} lines");
+    if !fonts.is_empty() {
+        text.push_str(&format!(", in {}", short_list(&fonts)));
+    }
+    text.push('.');
     if lines > 0 {
         text.push_str(&format!(
             "\n\nEach line is edited as any page's: double-click a word, or {} for its paragraph. \
@@ -456,8 +466,8 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
         return "The page's text wasn't made editable".into();
     };
     let n = p + 1;
-    let (lines, left) = match r {
-        OcrResult::Converted { lines, left } => (*lines, left),
+    let (lines, fonts, left) = match r {
+        OcrResult::Converted { lines, fonts, left } => (*lines, fonts, left),
         OcrResult::Skipped(why) => return format!("Page {n}'s text wasn't made editable: {why}"),
         OcrResult::Added { .. } | OcrResult::Removed { .. } => {
             return format!("Page {n}'s text wasn't made editable")
@@ -481,6 +491,10 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
     }
     let s = if lines == 1 { "" } else { "s" };
     let mut text = format!("Page {n}'s text made editable: {lines} line{s}");
+    if !fonts.is_empty() {
+        let fonts: Vec<&str> = fonts.iter().map(String::as_str).collect();
+        text.push_str(&format!(" in {}", short_list(&fonts)));
+    }
     match (left.len(), why) {
         (0, _) => {}
         (1, Some(why)) => text.push_str(&format!("; one left as scanned because {why}")),
@@ -490,12 +504,14 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
     text
 }
 
-/// The text of pages `idx` made editable (#229) with the recogniser `ocr` makes: whether the
-/// pages changed (one read first has, even when none of its lines is written), and the report.
+/// The text of pages `idx` made editable (#229) with the recogniser `ocr` makes, in `fonts`
+/// (#349): whether the pages changed (one read first has, even when none of its lines is
+/// written), and the report.
 fn editable_pages(
     p: &mut Pdf,
     idx: &[usize],
     ocr: impl FnOnce() -> limarepdf_core::Result<Ocr>,
+    fonts: EditableFonts,
 ) -> limarepdf_core::Result<(bool, Vec<(usize, OcrResult)>)> {
     let ocr = ocr()?;
     let drawn = |p: &Pdf| {
@@ -505,7 +521,7 @@ fn editable_pages(
             .collect::<Vec<_>>()
     };
     let was = drawn(p);
-    let report = p.ocr_to_text(idx, &ocr)?;
+    let report = p.ocr_to_text(idx, &ocr, fonts)?;
     Ok((drawn(p) != was, report))
 }
 
@@ -2797,8 +2813,9 @@ impl App {
     fn make_editable(&mut self, ctx: &egui::Context, idx: Vec<usize>) {
         let s = &self.settings;
         let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
+        let fonts = s.ocr_fonts;
         self.spawn_job(ctx, OCR_TEXT_JOB, Vec::new(), move |p| {
-            let (changed, report) = editable_pages(p, &idx, ocr)?;
+            let (changed, report) = editable_pages(p, &idx, ocr, fonts)?;
             Ok((changed, editable_summary(&report)))
         });
     }
@@ -2822,8 +2839,9 @@ impl App {
         }
         let s = &self.settings;
         let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
+        let fonts = s.ocr_fonts;
         self.spawn_job(ctx, OCR_EDIT_JOB, Vec::new(), move |p| {
-            let (changed, report) = editable_pages(p, &[c.page], ocr)?;
+            let (changed, report) = editable_pages(p, &[c.page], ocr, fonts)?;
             Ok((changed, page_editable_summary(&report, changed)))
         });
         if self.busy {
@@ -5415,6 +5433,10 @@ impl App {
                 self.settings.ocr_language = l;
                 self.settings.save();
             }
+            Apply::OcrFonts(fonts) => {
+                self.settings.ocr_fonts = fonts;
+                self.settings.save();
+            }
             Apply::AddOcrLanguage => {
                 if let Some(file) = Self::pick_ocr_language() {
                     self.add_ocr_language(ctx, &file);
@@ -6623,6 +6645,7 @@ impl App {
             spelling: self.settings.spelling,
             ocr_language: self.settings.ocr_language,
             ocr_ready: self.ocr_readable.contains(&self.settings.ocr_language),
+            ocr_fonts: self.settings.ocr_fonts,
             accent: self.settings.accent,
             layout: self.settings.layout,
             cover: self.settings.cover,

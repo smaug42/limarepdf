@@ -48,7 +48,8 @@ cp target/package-notices/THIRD-PARTY-LICENSES.html "$res/"
 cp crates/limarepdf-core/models/README.md "$res/OCR-MODEL.md"
 cp crates/limarepdf-gui/assets/fonts/OFL.txt "$res/FONT-LICENSE-Inter.txt"
 cp crates/limarepdf-gui/assets/fonts/LICENSE-Phosphor.txt "$res/FONT-LICENSE-Phosphor.txt"
-for f in OFL-Liberation OFL-Caveat OFL-CedarvilleCursive LICENSE-HomemadeApple OFL-Zeyada; do
+for f in OFL-Liberation OFL-OldStandardTT OFL-CrimsonPro OFL-ArchivoNarrow OFL-Caveat OFL-CedarvilleCursive \
+  LICENSE-HomemadeApple OFL-Zeyada; do
   cp "crates/limarepdf-core/assets/fonts/$f.txt" "$res/FONT-LICENSE-${f#*-}.txt"
 done
 cp crates/limarepdf-core/assets/dictionaries/README_en_CA.txt "$res/DICTIONARY-LICENSE-English.txt"

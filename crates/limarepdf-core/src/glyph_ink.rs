@@ -22,17 +22,42 @@ impl Edges {
     /// Glyph `g` of `face`; no edges when it has no outline (a space).
     pub(crate) fn of(face: &Face, g: u16) -> Self {
         let (data, index) = face.file();
-        let Ok(font) = FontRef::from_index(data, index) else {
-            return Self::default();
-        };
+        match FontRef::from_index(data, index) {
+            Ok(font) => Self::drawn(&font, GlyphId::new(g.into()), face.location()),
+            Err(_) => Self::default(),
+        }
+    }
+
+    /// Glyph `g` of `font` at `location`, as [`Edges::of`].
+    pub(crate) fn drawn(font: &FontRef, g: GlyphId, location: LocationRef) -> Self {
         let mut pen = Outline::default();
-        let settings = DrawSettings::unhinted(Size::new(1000.0), LocationRef::default());
-        let drawn = (font.outline_glyphs().get(GlyphId::new(g.into())))
-            .map(|o| o.draw(settings, &mut pen).is_ok());
+        let settings = DrawSettings::unhinted(Size::new(1000.0), location);
+        let drawn = (font.outline_glyphs().get(g)).map(|o| o.draw(settings, &mut pen).is_ok());
         match drawn {
             Some(true) => Self(flattened(&pen.0)),
             _ => Self::default(),
         }
+    }
+
+    /// How much of the line across it at height `y` it inks (the non-zero rule).
+    pub(crate) fn ink_across(&self, y: f32) -> f32 {
+        // Where each edge crosses the line, and which way it goes.
+        let mut cross: Vec<(f32, i32)> = (self.0.iter())
+            .filter(|e| (e[1] <= y) != (e[3] <= y))
+            .map(|e| {
+                let x = e[0] + (y - e[1]) / (e[3] - e[1]) * (e[2] - e[0]);
+                (x, if e[3] > e[1] { 1 } else { -1 })
+            })
+            .collect();
+        cross.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut wind, mut from, mut ink) = (0, 0.0, 0.0);
+        for (x, way) in cross {
+            if wind != 0 {
+                ink += x - from;
+            }
+            (wind, from) = (wind + way, x);
+        }
+        ink
     }
 
     /// The glyph standard font `f` draws for WinAnsi code `code` as LimarePDF draws it
