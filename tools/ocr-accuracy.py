@@ -28,7 +28,8 @@ text" and the PDF is rebuilt from its pictures first.
 
 Scores, per page:
   CER       edit distance over the true text's length, after NFC, ligatures expanded, line-end
-            hyphens joined, spaces collapsed and direction marks dropped
+            hyphens joined, spaces collapsed and direction marks dropped, and with curly quotes
+            and guillemets as straight quotes and … as three dots, as LimarePDF writes them
   CER(f)    the same with accents and typographic signs folded to ASCII: what's misread beyond
             accents and signs such as curly quotes (signs with no ASCII form still count)
   words     the share of the true words found, in any order, ignoring case; (f) folded
@@ -71,6 +72,9 @@ import unicodedata
 CLI = pathlib.Path(__file__).resolve().parent.parent / "target" / "release" / "limarepdf-cli"
 OCR_DPI, MAX_SIDE = 300, 7000  # as limarepdf-core's ocr.rs renders a page
 LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"})
+# Marks LimarePDF writes in their plain form, by choice (#348): a straight quote stands for the
+# curly one or the guillemet, three dots for the ellipsis.
+PLAIN_MARKS = str.maketrans(dict.fromkeys("‘’‚‛‹›", "'") | dict.fromkeys("“”„‟«»", '"') | {"…": "..."})
 FOLD = str.maketrans(
     {"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ı": "i", "ß": "ss", "ẞ": "SS"}
     | {"œ": "oe", "Œ": "OE", "æ": "ae", "Æ": "AE", "…": "..."}
@@ -128,8 +132,8 @@ def levenshtein(a, b):
 
 def normalise(text):
     """`text` in NFC, ligatures expanded, line-end hyphens joined, spaces collapsed, direction
-    marks dropped."""
-    text = unicodedata.normalize("NFC", text).translate(LIGATURES).translate(DIRECTION_MARKS)
+    marks dropped, marks in their plain form."""
+    text = unicodedata.normalize("NFC", text).translate(LIGATURES).translate(DIRECTION_MARKS).translate(PLAIN_MARKS)
     text = re.sub(r"(\w)-[ \t]*\n\s*(?=\w)", r"\1", text)
     return " ".join(text.split())
 
@@ -375,6 +379,7 @@ def self_test():
         check(f"levenshtein({a!r}, {b!r})", levenshtein(a, b), slow_levenshtein(a, b))
     check("kitten, sitting", levenshtein("kitten", "sitting"), 3)
     check("to empty", levenshtein("abc", ""), 3)
+    check("plain marks", normalise("« l’ete » „ja“ – “ok”…"), "\" l'ete \" \"ja\" – \"ok\"...")
     check("normalise", normalise("ﬁne  été collec-\n  ted A-12\f"), "fine été collected A-12")
     check(
         "fold",
