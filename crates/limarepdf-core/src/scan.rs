@@ -33,7 +33,9 @@ fn pixel_size(w: i64, h: i64) -> Option<(u32, u32)> {
 /// How scanned pages are re-encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanMode {
-    /// Per page: black and white for text-like pages, else greyscale or colour.
+    /// Per page: black and white for text-like pages, else greyscale or colour. A text page
+    /// with letters too small for black and white, under 14 pixels tall (a fax, small
+    /// print), stays greyscale, at its resolution and a JPEG quality of 90 or more.
     Auto,
     BlackWhite,
     Gray,
@@ -44,12 +46,15 @@ pub enum ScanMode {
 pub struct ScanOptions {
     pub mode: ScanMode,
     /// Greyscale and colour images above this resolution (dots per inch) are downsampled
-    /// to it. Black-and-white images keep their resolution. One of [`crate::USABLE_DPI`].
+    /// to it. Black-and-white images keep their resolution, as do the pages of small letters
+    /// that [`ScanMode::Auto`] keeps greyscale. One of [`crate::USABLE_DPI`].
     pub max_dpi: f32,
-    /// JPEG quality for greyscale and colour images, 1 to 100.
+    /// JPEG quality for greyscale and colour images, 1 to 100; at least 90 for the pages of
+    /// small letters that [`ScanMode::Auto`] keeps greyscale.
     pub jpeg_quality: u8,
-    /// Straighten pages tilted by up to 5 degrees. Pages with text on them (an OCR layer,
-    /// for example) are not straightened, since the text would no longer line up.
+    /// Straighten pages tilted by up to 5 degrees, on their side too, but not so little that a
+    /// line moves under 3 pixels from end to end. Pages with text on them (an OCR layer, for
+    /// example) are not straightened, since the text would no longer line up.
     pub deskew: bool,
     /// Remove isolated specks from black-and-white images.
     pub despeckle: bool,
@@ -313,10 +318,15 @@ fn process(
 ) -> std::result::Result<(Stream, ScanResult), String> {
     let Scan { img, shown } = decode(doc, s, spaces)?;
     let before = s.content.len();
+    let seen = shown.as_ref().map_or(&img, |(v, _)| v);
     let wanted = match o.mode {
-        ScanMode::Auto => auto_mode(shown.as_ref().map_or(&img, |(v, _)| v)),
+        ScanMode::Auto => auto_mode(seen),
         m => m,
     };
+    // A text page with letters too small for black and white stays grey, at its resolution:
+    // downsampling would take more from them.
+    let small = o.mode == ScanMode::Auto && wanted == ScanMode::BlackWhite && small_letters(seen);
+    let wanted = if small { ScanMode::Gray } else { wanted };
     // Colour cannot be made from grey, nor grey from black and white.
     let mode = match (&img, wanted) {
         (Img::Bits(_), _) => ScanMode::BlackWhite,
@@ -358,7 +368,7 @@ fn process(
             changed |= despeckle(b, max_area) > 0;
         }
     }
-    if dpi > o.max_dpi * 1.05 {
+    if dpi > o.max_dpi * 1.05 && !small {
         let f = o.max_dpi / dpi;
         let size = |w: u32, h: u32| {
             (
@@ -378,7 +388,11 @@ fn process(
             bits => bits,
         };
     }
-    let new = encode(s, work, space, o.jpeg_quality)?;
+    let quality = match small {
+        true => o.jpeg_quality.max(SMALL_QUALITY),
+        false => o.jpeg_quality,
+    };
+    let new = encode(s, work, space, quality)?;
     let after = new.content.len();
     if after >= before && !changed {
         return Err(format!(
@@ -623,6 +637,30 @@ fn auto_mode(img: &Img) -> ScanMode {
     }
 }
 
+/// Letters fewer pixels tall than this lose their accents and the dots of their i's made
+/// black and white, and so their words: measured on faxes, their letters 8 to 10 pixels
+/// tall, and on small print at 300 dpi (#321).
+const SMALL_LETTERS: f32 = 14.0;
+
+/// Least JPEG quality for a page kept grey for its small letters: at 75, a fax turned upside
+/// down or on its side read 54% of its words, at 90 69–73% (#321).
+const SMALL_QUALITY: u8 = 90;
+
+/// Whether the letters of the grey or colour page `img` are under [`SMALL_LETTERS`] pixels
+/// tall.
+fn small_letters(img: &Img) -> bool {
+    let luma;
+    let g = match img {
+        Img::Bits(_) => return false,
+        Img::Gray(g) => g,
+        Img::Rgb(c) => {
+            luma = image::DynamicImage::ImageRgb8(c.clone()).to_luma8();
+            &luma
+        }
+    };
+    crate::ocr::letter_px(g).is_some_and(|t| t < SMALL_LETTERS)
+}
+
 /// Black and white by Sauvola's local threshold, so shadows and uneven lighting (phone
 /// photos of paper) do not turn whole regions black or white. A pixel is black when it
 /// is darker than `mean * (1 + K * (sd / 128 - 1))` of its neighbourhood, about a
@@ -701,7 +739,8 @@ pub(crate) fn binarise(g: &GrayImage) -> GrayImage {
 
 /// Slope of text lines in radians (y grows downwards), found by the projection-profile
 /// method: dark pixels are binned by `y - x * tan(a)`, and the angle whose bins are most
-/// uneven wins. `None` when the page is level or there is too little to measure.
+/// uneven wins; on a page on its side, along its lines down the page. `None` when the page is
+/// level or there is too little to measure.
 fn estimate_skew(img: &Img) -> Option<f32> {
     let bits;
     let b = match img {
@@ -721,58 +760,109 @@ fn estimate_skew(img: &Img) -> Option<f32> {
     if n < 500 || n * 2 > (w * h) as usize {
         return None;
     }
-    let stride = (n / 200_000).max(1);
-    let sample: Vec<(f32, f32)> = b
+    // Points from the middle of the page, every `stride`th picked by where it lies from it, so
+    // that the page turned any way round is measured the same: a fax was straightened 0.2° upside
+    // down and left as it was the right way up (#321).
+    let stride = (n / 200_000).max(1) as u64;
+    let picked = |x: i64, y: i64| {
+        let (a, b) = (x.unsigned_abs(), y.unsigned_abs());
+        ((a.min(b) << 32 | a.max(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % stride == 0
+    };
+    let sample: Vec<(f64, f64)> = b
         .enumerate_pixels()
         .filter(|(_, _, p)| p.0[0] == 0)
-        .step_by(stride)
-        .map(|(x, y, _)| (x as f32, y as f32))
+        // Twice the distance, in whole pixels.
+        .map(|(x, y, _)| (2 * x as i64 - (w as i64 - 1), 2 * y as i64 - (h as i64 - 1)))
+        .filter(|&(x, y)| picked(x, y))
+        .map(|(x, y)| (x as f64 / 2.0, y as f64 / 2.0))
         .collect();
-    let span = (w as f32 * 5f32.to_radians().tan()).ceil() as i64;
-    let score = |a: f32| -> f64 {
-        let t = a.tan();
-        let mut bins = vec![0u32; h as usize + 2 * span as usize + 1];
+    // Binned by `y - x * tan(a)`, or along lines running down the page by `x + y * tan(a)`: the
+    // page turned a quarter, which keeps a slope's sign. Bins are a pixel wide, each row of a
+    // level page in one of its own: a whole number of pixels from the middle when the page has
+    // an odd number of rows, else a whole and a half.
+    let half = (w.max(h) as f64 * (1.0 + 5f64.to_radians().tan()) / 2.0).ceil() as i64 + 1;
+    let score = |down: bool, a: f32| -> f64 {
+        let t = (a as f64).tan();
+        let odd = if down { w % 2 == 1 } else { h % 2 == 1 };
+        let mut bins = vec![0u32; 2 * half as usize + 1];
         for &(x, y) in &sample {
-            let i = (y - x * t).round() as i64 + span;
-            if let Some(c) = bins.get_mut(i as usize) {
+            let v = if down { x + y * t } else { y - x * t };
+            let i = if odd { v.round() } else { v.floor() };
+            if let Some(c) = bins.get_mut((i as i64 + half) as usize) {
                 *c += 1;
             }
         }
         bins.iter().map(|&c| (c as f64).powi(2)).sum()
     };
-    let fine = best_angle(score);
+    let (across, down) = (|a: f32| score(false, a), |a: f32| score(true, a));
+    // A page on its side is measured along its lines, which run down it, whichever way is more
+    // uneven. Measured across them, a fax on its side was turned 1.4° for nothing (#321).
+    let (a_across, a_down) = (best_angle(across), best_angle(down));
+    let (s_across, s_down) = (across(a_across.to_radians()), down(a_down.to_radians()));
+    let (fine, s, s0, len) = if s_down > s_across {
+        (a_down, s_down, down(0.0), h)
+    } else {
+        (a_across, s_across, across(0.0), w)
+    };
+    // A turn works out every pixel afresh, which blurs them: worth it only when lines move 3
+    // pixels or more along them. A fax 754 pixels wide turned 0.2° (2.6 pixels) read 13 words in
+    // 100 fewer, and turned 0.1°, 15 words fewer (#321).
+    let drifts = len as f32 * fine.to_radians().tan().abs() >= 3.0;
     // Require a clear gain over leaving the page as it is.
-    (fine.abs() >= 0.1 && score(fine.to_radians()) > score(0.0) * 1.02).then(|| fine.to_radians())
+    (fine.abs() >= 0.1 && drifts && s > s0 * 1.02).then(|| fine.to_radians())
 }
 
 /// The angle within 5° of level, in degrees, where `score` (of an angle in radians) is
-/// highest: to a quarter of a degree, then to a fortieth.
+/// highest: to a quarter of a degree, then to a fortieth. Of angles in a row that score the
+/// same, the middle one: rows of letters 522 pixels long each fit in a band 5 high over a
+/// degree of slopes, and the first was taken, 0.5° off (#321).
 pub(crate) fn best_angle(score: impl Fn(f32) -> f64) -> f32 {
-    let search = |lo: f32, hi: f32, step: f32| {
-        let mut best = (0.0f32, f64::MIN);
-        let mut a = lo;
-        while a <= hi + 1e-6 {
-            let s = score(a.to_radians());
-            if s > best.1 {
-                best = (a, s);
-            }
-            a += step;
-        }
-        best.0
+    let search = |from: f32, step: f32, steps: usize| {
+        let s: Vec<f64> = (0..=steps)
+            .map(|i| score((from + i as f32 * step).to_radians()))
+            .collect();
+        let top = s.iter().copied().fold(f64::MIN, f64::max);
+        let first = s.iter().position(|&v| v == top).unwrap_or(0);
+        let run = s[first..].iter().take_while(|&&v| v == top).count().max(1);
+        from + (first as f32 + (run - 1) as f32 / 2.0) * step
     };
-    let coarse = search(-5.0, 5.0, 0.25);
-    search(coarse - 0.25, coarse + 0.25, 0.025)
+    let coarse = search(-5.0, 0.25, 40);
+    search(coarse - 0.25, 0.025, 20)
 }
 
 /// [`rotate`] for a greyscale picture, onto one `w` x `h`, their middles together.
 pub(crate) fn rotate_onto(g: &GrayImage, a: f32, w: u32, h: u32) -> GrayImage {
-    let turned = turn(g.as_raw(), g.width(), g.height(), 1, a, false, (w, h));
+    let (from_w, from_h) = g.dimensions();
+    let turned = turn(g.as_raw(), from_w, from_h, 1, a, Resample::Linear, (w, h));
     GrayImage::from_raw(w, h, turned).unwrap()
+}
+
+/// How a turned pixel is worked out from those it lands among.
+#[derive(Clone, Copy, PartialEq)]
+enum Resample {
+    /// The closest one: black and white stays so.
+    Nearest,
+    /// The four around it, weighed in straight lines.
+    Linear,
+    /// The sixteen around it, weighed in curves (Catmull-Rom): strokes keep their edges.
+    Cubic,
+}
+
+/// Weights of the four pixels around a point `t` (0 to 1) past the second, in a Catmull-Rom
+/// curve.
+fn cubic_weights(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        (-t3 + 2.0 * t2 - t) / 2.0,
+        (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0,
+        (-3.0 * t3 + 4.0 * t2 + t) / 2.0,
+        (t3 - t2) / 2.0,
+    ]
 }
 
 /// The pixels of `src` (`w` x `h`, `ch` channels) turned so lines of slope `a` become level,
 /// onto a picture of size `to` with its middle on theirs. Uncovered corners are white.
-fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, nearest: bool, to: (u32, u32)) -> Vec<u8> {
+fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, how: Resample, to: (u32, u32)) -> Vec<u8> {
     let (s, c) = a.sin_cos();
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let (ox, oy) = (to.0 as f32 / 2.0, to.1 as f32 / 2.0);
@@ -785,7 +875,7 @@ fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, nearest: bool, to: (u32, 
             let sx = cx + c * dx - s * dy - 0.5;
             let sy = cy + s * dx + c * dy - 0.5;
             let px = &mut row[x * ch..x * ch + ch];
-            if nearest {
+            if how == Resample::Nearest {
                 let (ix, iy) = (sx.round() as isize, sy.round() as isize);
                 if ix >= 0 && iy >= 0 && (ix as usize) < wi && (iy as usize) < hi {
                     let i = (iy as usize * wi + ix as usize) * ch;
@@ -803,11 +893,22 @@ fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, nearest: bool, to: (u32, 
                         src[(yy as usize * wi + xx as usize) * ch + k] as f32
                     }
                 };
-                let v = at(x0, y0) * (1.0 - fx) * (1.0 - fy)
-                    + at(x0 + 1.0, y0) * fx * (1.0 - fy)
-                    + at(x0, y0 + 1.0) * (1.0 - fx) * fy
-                    + at(x0 + 1.0, y0 + 1.0) * fx * fy;
-                px[k] = v.round() as u8;
+                let v = if how == Resample::Cubic {
+                    let (wx, wy) = (cubic_weights(fx), cubic_weights(fy));
+                    let mut v = 0.0;
+                    for (j, wyj) in wy.iter().enumerate() {
+                        for (i, wxi) in wx.iter().enumerate() {
+                            v += wxi * wyj * at(x0 + i as f32 - 1.0, y0 + j as f32 - 1.0);
+                        }
+                    }
+                    v
+                } else {
+                    at(x0, y0) * (1.0 - fx) * (1.0 - fy)
+                        + at(x0 + 1.0, y0) * fx * (1.0 - fy)
+                        + at(x0, y0 + 1.0) * (1.0 - fx) * fy
+                        + at(x0 + 1.0, y0 + 1.0) * fx * fy
+                };
+                px[k] = v.round().clamp(0.0, 255.0) as u8;
             }
         }
     });
@@ -815,22 +916,23 @@ fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, nearest: bool, to: (u32, 
 }
 
 /// Turn the image so lines of slope `a` become level. The size stays the same; uncovered
-/// corners are white.
+/// corners are white. Grey and colour are worked out in curves: in straight lines the strokes
+/// of small letters blurred, and faxes straightened read 479 words of 672 against 493 (#321).
 fn rotate(img: Img, a: f32) -> Img {
     match img {
         Img::Bits(b) => {
             let (w, h) = b.dimensions();
-            let turned = turn(b.as_raw(), w, h, 1, a, true, (w, h));
+            let turned = turn(b.as_raw(), w, h, 1, a, Resample::Nearest, (w, h));
             Img::Bits(GrayImage::from_raw(w, h, turned).unwrap())
         }
         Img::Gray(g) => {
             let (w, h) = g.dimensions();
-            let turned = turn(g.as_raw(), w, h, 1, a, false, (w, h));
+            let turned = turn(g.as_raw(), w, h, 1, a, Resample::Cubic, (w, h));
             Img::Gray(GrayImage::from_raw(w, h, turned).unwrap())
         }
         Img::Rgb(c) => {
             let (w, h) = c.dimensions();
-            let turned = turn(c.as_raw(), w, h, 3, a, false, (w, h));
+            let turned = turn(c.as_raw(), w, h, 3, a, Resample::Cubic, (w, h));
             Img::Rgb(RgbImage::from_raw(w, h, turned).unwrap())
         }
     }
@@ -1018,5 +1120,24 @@ mod tests {
             panic!("not read as black and white");
         };
         assert!(g == img);
+    }
+
+    /// A page so dark that only some of its pixels are measured is straightened by the same
+    /// angle whichever way round it lies: those measured turn with it (#321).
+    #[test]
+    fn a_tilt_measured_in_part_is_the_same_any_way_round() {
+        use image::imageops::{rotate180, rotate270, rotate90};
+        let t = 0.4f32.to_radians().tan();
+        // Rules 6 pixels thick every 15: two fifths of the page dark, a ninth of it measured.
+        let page = GrayImage::from_fn(2400, 2000, |x, y| {
+            let y = y as f32 - (1200.0 - x as f32) * t;
+            image::Luma([if y.rem_euclid(15.0) < 6.0 { 0 } else { 255 }])
+        });
+        let mut got = vec![estimate_skew(&Img::Bits(page.clone()))];
+        for turn in [rotate90, rotate180, rotate270] {
+            got.push(estimate_skew(&Img::Bits(turn(&page))));
+        }
+        assert!(got[0].is_some(), "no tilt found");
+        assert!(got.iter().all(|&a| a == got[0]), "{got:?}");
     }
 }

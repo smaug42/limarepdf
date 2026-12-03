@@ -8,7 +8,7 @@ use image::{DynamicImage, GrayImage, Luma};
 use limarepdf_core::print::{Orientation, PageSetup, Paper, PerSheet, Scale};
 use limarepdf_core::{
     add_font_files, render, text_width, Family, FontChoice, ImageImport, LanguageFiles, ObjectKind,
-    Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit,
+    Ocr, OcrLanguage, OcrResult, PageObject, Pdf, ScanOptions, TextEdit,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Cursor;
@@ -136,8 +136,8 @@ const ACCENTED: [&str; 6] = [
     "Árvíztűrő tükörfúrógép és gyöngyös ősz.",
 ];
 
-/// A 6 x 3 inch page of ACCENTED in a font LimarePDF embeds, as a greyscale image at 300 dpi.
-fn accented_image() -> GrayImage {
+/// A 6 x 3 inch page of ACCENTED in a font LimarePDF embeds.
+fn accented_page() -> Pdf {
     let mut p = Pdf::new();
     p.insert_blank(0, 432.0, 216.0).unwrap();
     for (i, l) in ACCENTED.iter().enumerate() {
@@ -145,7 +145,12 @@ fn accented_image() -> GrayImage {
         p.add_text(0, (16.0, y), l, FontChoice::default(), 12.0, [0.0; 3])
             .unwrap();
     }
-    gray(&mut p, 300.0 / 72.0)
+    p
+}
+
+/// [`accented_page`] as a greyscale image at 300 dpi.
+fn accented_image() -> GrayImage {
+    gray(&mut accented_page(), 300.0 / 72.0)
 }
 
 /// The words of `text` with a letter outside ASCII, end punctuation stripped.
@@ -182,6 +187,11 @@ fn scanned(img: GrayImage) -> Pdf {
 
 /// Scanned pages, each image a page's only content.
 fn scans(imgs: Vec<GrayImage>) -> Pdf {
+    scans_at(imgs, 300.0)
+}
+
+/// Pages scanned at `dpi`, each image a page's only content.
+fn scans_at(imgs: Vec<GrayImage>, dpi: f32) -> Pdf {
     let pngs: Vec<Vec<u8>> = (imgs.into_iter())
         .map(|img| {
             let mut png = Cursor::new(Vec::new());
@@ -192,7 +202,7 @@ fn scans(imgs: Vec<GrayImage>) -> Pdf {
         })
         .collect();
     let opts = ImageImport {
-        dpi: Some(300.0),
+        dpi: Some(dpi),
         ..Default::default()
     };
     Pdf::from_images(&pngs, &opts).unwrap()
@@ -383,6 +393,25 @@ fn cross_check_accented_text_layer_with_poppler() {
     let theirs: Vec<&str> = poppler.split_whitespace().collect();
     assert_eq!(theirs, ours, "{poppler}");
     assert!(poppler.contains('Ł') && poppler.contains('ő'), "{poppler}");
+}
+
+/// A fax's letters are a few pixels tall. Optimised with the default settings, its page was
+/// made black and white, which took their accents and the dots of their i's, and so their
+/// words (#321): a text page with letters that small stays grey.
+#[test]
+fn a_fax_optimised_keeps_its_accents() {
+    let ocr = Ocr::bundled().unwrap();
+    // ACCENTED as a fax sends it: grey at 100 dpi, its letters about 9 pixels tall.
+    let fax = || scans_at(vec![gray(&mut accented_page(), 100.0 / 72.0)], 100.0);
+    let mut p = fax();
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(reads_accented(&text), "as scanned:\n{text}");
+    let mut p = fax();
+    let r = p.optimize_scans(&[0], &ScanOptions::default()).unwrap();
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(reads_accented(&text), "{r:?}\n{text}");
 }
 
 #[test]
@@ -1352,11 +1381,13 @@ fn text_beside_a_bar_chart_is_read() {
     assert!(recall(&text) > 0.9, "recall {}: {text}", recall(&text));
 }
 
-/// Lines of dialogue, their dashes set apart by spaces, as Russian or French print them.
-const DIALOGUE: [&str; 3] = [
+/// Lines of dialogue, their dashes set apart by spaces, as Russian, French or Spanish print
+/// them.
+const DIALOGUE: [&str; 4] = [
     "— Where are you going? — she asked. — Home, before the rain.",
     "— Wait for me, then. I have an umbrella.",
     "He said nothing – and walked on alone.",
+    "— ¿Vienes conmigo a la casa de la playa?",
 ];
 
 /// Dashes set apart by spaces are read in their place: too flat for words and too wide for
@@ -1366,8 +1397,11 @@ const DIALOGUE: [&str; 3] = [
 fn spaced_dashes_are_read_in_their_lines() {
     let mut content = String::from("BT /F1 12 Tf 16 190 Td 18 TL\n");
     for l in DIALOGUE {
-        // WinAnsiEncoding's em and en dashes.
-        let l = l.replace('—', "\\227").replace('–', "\\226");
+        // WinAnsiEncoding's em and en dashes, and its ¿.
+        let l = l
+            .replace('—', "\\227")
+            .replace('–', "\\226")
+            .replace('¿', "\\277");
         content.push_str(&format!("({l}) '\n"));
     }
     content.push_str("ET");
@@ -1383,6 +1417,72 @@ fn spaced_dashes_are_read_in_their_lines() {
     for (want, got) in DIALOGUE.iter().zip(&read) {
         assert_eq!(dashes(got), dashes(want), "{got}");
         assert!(recall_of(&[want], got) >= 0.9, "{got}");
+    }
+}
+
+/// Lines of dialogue, each to open with a heavy dash.
+const SAID: [&str; 4] = [
+    "Where are you going, sir?",
+    "Home, before the rain comes down.",
+    "Wait for me, then. I have an umbrella.",
+    "You are very kind to me.",
+];
+
+/// A heavy dash opening a line, as old books print dialogue's, is read: joined to the word
+/// after it, the model read nothing in it, and it was dropped (#348).
+#[test]
+fn heavy_dashes_opening_lines_are_read() {
+    // A bar a quarter of the capitals' height thick and more than one and a half as wide, at
+    // the middle of the small letters, as an old Spanish book sets it.
+    let mut content = String::new();
+    for (i, l) in SAID.iter().enumerate() {
+        let base = 190.0 - 18.0 * i as f32;
+        content.push_str(&format!("16 {} 14 2.3 re f\n", base + 1.95));
+        content.push_str(&format!("BT /F1 12 Tf 34.7 {base} Td ({l}) Tj ET\n"));
+    }
+    let mut page = helvetica_page(432.0, 216.0, content);
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(read.len(), SAID.len(), "{text}");
+    for (want, got) in SAID.iter().zip(&read) {
+        assert!(got.starts_with('—'), "{got}");
+        assert!(recall_of(&[want], got) >= 0.9, "{got}");
+    }
+}
+
+/// Lines with words letter-spaced: the text before them, the words, the text after.
+const EMPHASIS: [[&str; 3]; 4] = [
+    ["", "CHAPTER THREE", ""],
+    ["He had never been so ", "happy", " in all his life,"],
+    ["and the ", "morning", " came bright over the hills."],
+    ["She said it was ", "nothing", " at all to her."],
+];
+
+/// Letter-spaced words, as old books set emphasis and running heads, are read as words:
+/// the model read spaces among their letters (#348).
+#[test]
+fn letter_spaced_words_are_read_as_words() {
+    // 2.5 points between the letters at 12 points, about a fifth of an em.
+    let mut content = String::from("BT /F1 12 Tf 16 190 Td 18 TL\n");
+    for [before, spaced, after] in EMPHASIS {
+        content.push_str(&format!(
+            "T* 0 Tc ({before}) Tj 2.5 Tc ({spaced}) Tj 0 Tc ({after}) Tj\n"
+        ));
+    }
+    content.push_str("ET");
+    let mut page = helvetica_page(432.0, 216.0, content);
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(read.len(), EMPHASIS.len(), "{text}");
+    for (want, got) in EMPHASIS.iter().zip(&read) {
+        assert_eq!(recall_of(&[want[1]], got), 1.0, "{got}");
+        assert!(recall_of(&[&want.concat()], got) >= 0.9, "{got}");
     }
 }
 
@@ -1465,6 +1565,114 @@ fn small_print_under_the_text_is_read() {
         let imprint = text.lines().find(|l| l.contains("Riverside"));
         let recall = recall_of(&[IMPRINT], imprint.unwrap_or_default());
         assert!(recall >= 0.9, "{pt}: imprint recall {recall}\n{text}");
+    }
+}
+
+/// A notice in small print under MINUTES, set close.
+const NOTICE: [&str; 4] = [
+    "This notice is sent to every member of the association with the yearly accounts.",
+    "Members who wish to object to any figure must write to the secretary.",
+    "Objections received after that date will be held over until the following meeting.",
+    "Copies of the full report may be had from the office on any weekday morning.",
+];
+
+/// A notice of several lines of small print, set close under the text, with a clause number
+/// before one line, is read line by line: the number, its figures as tall as the text's letters,
+/// made its line be read as tall as the text's lines, taking in the lines above and below it
+/// (#348).
+#[test]
+fn small_print_set_close_with_a_number_is_read() {
+    let ocr = Ocr::bundled().unwrap();
+    // MINUTES in 12 pt, 16 pt apart, and NOTICE under them in 6 pt, 7 pt apart, its second line
+    // numbered.
+    let mut content = String::from("BT /F1 12 Tf\n");
+    for (i, l) in MINUTES.iter().enumerate() {
+        content.push_str(&format!("1 0 0 1 72 {} Tm ({l}) Tj\n", 700 - 16 * i));
+    }
+    content.push_str("/F1 6 Tf\n1 0 0 1 72 591 Tm (2027-02) Tj\n");
+    for (i, l) in NOTICE.iter().enumerate() {
+        let x = if i == 1 { 112 } else { 72 };
+        content.push_str(&format!("1 0 0 1 {x} {} Tm ({l}) Tj\n", 598 - 7 * i));
+    }
+    content.push_str("ET");
+    let mut page = helvetica_page(612.0, 792.0, content);
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(lines_read(&r, 10), "{r:?}\n{text}");
+    let recall = recall_of(&MINUTES, &text);
+    assert!(recall >= 0.95, "recall {recall}\n{text}");
+    for l in NOTICE {
+        let recall = (text.lines()).fold(0.0, |r, t| recall_of(&[l], t).max(r));
+        assert!(recall >= 0.9, "recall {recall} of {l}\n{text}");
+    }
+}
+
+/// A notice in small print, a third of its words with no letter taller than an x.
+const SHORT_NOTICE: [&str; 3] = [
+    "Members are reminded that oars, canoes and covers left near the moorings for a season are removed.",
+    "Our rooms are open on weekday mornings; access to the rear gate is by card from the office.",
+    "Anyone who wishes to rent a mooring for the summer season can write to the secretary.",
+];
+
+/// Small print is read when a quarter of its words or more have no letter taller than an x
+/// (are, canoes, season): its words' heights were judged by the shortest quarter, which such
+/// words fill, and all of a page's small print was taken for the scraps of a pattern, all of
+/// a height. A fax's notice lost 55 words of 195 on that (#348).
+#[test]
+fn small_print_of_short_words_is_read() {
+    let ocr = Ocr::bundled().unwrap();
+    // MINUTES in 12 pt, 16 pt apart, and SHORT_NOTICE under them in 6 pt, 8 pt apart.
+    let mut content = String::from("BT /F1 12 Tf\n");
+    for (i, l) in MINUTES.iter().enumerate() {
+        content.push_str(&format!("1 0 0 1 72 {} Tm ({l}) Tj\n", 700 - 16 * i));
+    }
+    content.push_str("/F1 6 Tf\n");
+    for (i, l) in SHORT_NOTICE.iter().enumerate() {
+        content.push_str(&format!("1 0 0 1 72 {} Tm ({l}) Tj\n", 598 - 8 * i));
+    }
+    content.push_str("ET");
+    let mut page = helvetica_page(612.0, 792.0, content);
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(lines_read(&r, 9), "{r:?}\n{text}");
+    let recall = recall_of(&MINUTES, &text);
+    assert!(recall >= 0.95, "recall {recall}\n{text}");
+    let recall = recall_of(&SHORT_NOTICE, &text);
+    assert!(recall >= 0.9, "notice recall {recall}\n{text}");
+}
+
+/// Lines with dots in a row, at their end and set close between words.
+const PAUSES: [&str; 4] = [
+    "She stopped at the door and listened for a while...",
+    "Nobody answered...not even the old dog by the fire.",
+    "He said he would come back before dark, and then...",
+    "The road was long...the night was cold and wet.",
+];
+
+/// Dots in a row after a word are read with it: specks, too far apart to join up, the dots
+/// after the first were left out of a line's end and joined to the word after them, read
+/// after a space (#348).
+#[test]
+fn dots_in_a_row_are_read_with_their_word() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut content = String::from("BT /F1 12 Tf 16 190 Td 18 TL\n");
+    for l in PAUSES {
+        content.push_str(&format!("({l}) '\n"));
+    }
+    content.push_str("ET");
+    let page = gray(&mut helvetica_page(432.0, 216.0, content), 300.0 / 72.0);
+    let mut p = scanned(page);
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(lines_read(&r, 4), "{r:?}\n{text}");
+    // The model can read three dots this close as two.
+    let two = |w: &str| w.replace("...", "..");
+    let dotted = (PAUSES.iter()).flat_map(|l| l.split_whitespace().filter(|w| w.contains("...")));
+    for w in dotted {
+        let read = text.split_whitespace().any(|t| two(t) == two(w));
+        assert!(read, "{w}\n{text}");
     }
 }
 

@@ -35,13 +35,18 @@ fn png(img: DynamicImage) -> Vec<u8> {
 /// A 4 x 3 inch page of text, tilted `deg` degrees anticlockwise, rendered as a
 /// greyscale scan at 300 dpi.
 fn text_scan(deg: f32) -> GrayImage {
+    print_scan(deg, 13.0, 16.0)
+}
+
+/// [`text_scan`] in `pt` point print, its lines `lead` points apart.
+fn print_scan(deg: f32, pt: f32, lead: f32) -> GrayImage {
     let mut p = Pdf::new();
     p.insert_blank(0, 288.0, 216.0).unwrap();
     let (s, c) = deg.to_radians().sin_cos();
     // Rotate about the page centre.
     let (cx, cy) = (144.0, 108.0);
     let mut content = format!(
-        "q {c} {s} {} {c} {} {} cm BT /F1 13 Tf 16 190 Td 16 TL\n",
+        "q {c} {s} {} {c} {} {} cm BT /F1 {pt} Tf 16 190 Td {lead} TL\n",
         -s,
         cx - c * cx + s * cy,
         cy - s * cx - c * cy
@@ -153,6 +158,71 @@ fn text_scan_becomes_black_and_white() {
     assert!(f < 0.01, "{:.2}% of pixels changed", f * 100.0);
 }
 
+/// Small print's letters are too few pixels tall for black and white: it took their accents
+/// and the dots of their i's, and downsampling takes more (#321). Optimised with the default
+/// settings, a page of small print stays grey, at its resolution.
+#[test]
+fn small_print_stays_grey_at_its_resolution() {
+    let mut p = small_print();
+    let (mode, ..) = optimized(&optimize(&mut p, &opts()));
+    assert_eq!(mode, ScanMode::Gray);
+    let d = image_dict(&p);
+    assert_eq!(name(&d, b"Filter"), "DCTDecode");
+    assert_eq!(d.get(b"Width").unwrap().as_i64().unwrap(), 1200);
+}
+
+/// JPEG at quality 75 blurs small letters: optimised, a fax turned upside down or on its side
+/// read 54% of its words, at quality 90 69–73% (#321). A page of small print kept grey is
+/// stored at quality 90 or more: its first quantisation step is 3 or less, quality 75's 8.
+#[test]
+fn small_print_is_stored_at_quality_90() {
+    let mut p = small_print();
+    optimized(&optimize(&mut p, &opts()));
+    let jpeg = image_on(&p, 0).1;
+    // A table's marker, its length, then its number, then its steps.
+    let dqt = jpeg.windows(2).position(|m| m == [0xFF, 0xDB]).unwrap();
+    assert!(jpeg[dqt + 5] <= 3, "first step {}", jpeg[dqt + 5]);
+}
+
+/// Straightening a grey scan works out each pixel from those around it: weighed in straight
+/// lines, the strokes of small letters blurred, and faxes straightened read fewer words
+/// (#321). A page of small print tilted 2°, straightened, keeps its strokes dark: four in five
+/// of its pixels under 64 (in straight lines 72%, in curves 87%).
+#[test]
+fn small_print_straightened_stays_sharp() {
+    let g = print_scan(2.0, 5.0, 7.0);
+    let dark = |g: &GrayImage| g.pixels().filter(|p| p.0[0] < 64).count();
+    let before = dark(&g);
+    let mut p = scanned(DynamicImage::ImageLuma8(g), 300.0);
+    let o = ScanOptions {
+        mode: ScanMode::Gray,
+        max_dpi: 300.0,
+        jpeg_quality: 100,
+        deskew: true,
+        ..opts()
+    };
+    let (.., deskewed) = optimized(&optimize(&mut p, &o));
+    let near_2 = deskewed.is_some_and(|d| (d.abs() - 2.0).abs() < 0.3);
+    assert!(near_2, "{deskewed:?}");
+    let jpeg = image_on(&p, 0).1;
+    let after = image::load_from_memory(&jpeg).unwrap().to_luma8();
+    let kept = dark(&after) as f32 / before as f32;
+    assert!(kept >= 0.8, "{before} dark, {:.1}% kept", kept * 100.0);
+}
+
+/// A 4 x 3 inch page of 5-point print scanned at 300 dpi, its letters about 10 pixels tall,
+/// with paper grain, as a scan has. (A clean page compresses better with Flate than with
+/// JPEG and would be left alone.)
+fn small_print() -> Pdf {
+    let mut g = print_scan(0.0, 5.0, 7.0);
+    let mut seed = 1u32;
+    for px in g.pixels_mut() {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        px.0[0] = px.0[0].saturating_sub(((seed >> 16) % 24) as u8);
+    }
+    scanned(DynamicImage::ImageLuma8(g), 300.0)
+}
+
 #[test]
 fn photo_scan_stays_grey_and_is_downsampled() {
     // A gradient with noise, like a scanned photograph. (A clean gradient compresses
@@ -208,6 +278,85 @@ fn tilted_scan_is_straightened() {
     // Nothing left to straighten (or to shrink).
     let again = optimize(&mut p, &o);
     assert!(matches!(again, ScanResult::Skipped(_)), "{again:?}");
+}
+
+/// Turning a page works out each of its pixels afresh, which blurs them: a fax 754 pixels
+/// wide turned 0.2°, its lines moving 2.6 pixels end to end, read 13 words in 100 fewer (#321).
+/// A form 750 pixels wide, its rules tilted 0.1° or 0.2° (1.3 or 2.6 pixels end to end), is
+/// left; tilted 0.3° (3.9 pixels) it's turned.
+#[test]
+fn tilt_moving_lines_under_3_pixels_is_left() {
+    let turned = |deg: f32| {
+        let t = deg.to_radians().tan();
+        // Rules 1.5 pixels thick every 24, through the middle of the page at a slope of `t`.
+        let form = GrayImage::from_fn(750, 500, |x, y| {
+            let y = y as f32 - (375.0 - x as f32 - 0.5) * t;
+            let ink: f32 = (1..21)
+                .map(|k| {
+                    let c = k as f32 * 24.0;
+                    (y + 1.0).min(c + 0.75) - y.max(c - 0.75)
+                })
+                .map(|o| o.clamp(0.0, 1.0))
+                .sum();
+            Luma([(255.0 * (1.0 - ink.min(1.0))).round() as u8])
+        });
+        let mut p = scanned(DynamicImage::ImageLuma8(form), 100.0);
+        let o = ScanOptions {
+            deskew: true,
+            ..opts()
+        };
+        match optimize(&mut p, &o) {
+            ScanResult::Optimized { deskewed, .. } => deskewed,
+            _ => None,
+        }
+    };
+    assert_eq!(turned(0.1), None);
+    assert_eq!(turned(0.2), None);
+    let a = turned(0.3);
+    assert!(a.is_some_and(|a| (a.abs() - 0.3).abs() < 0.05), "{a:?}");
+}
+
+/// A page on its side is straightened by the slope of its lines, which run down it. Measured
+/// across them, the slope found was of nothing: a fax on its side was turned 1.4°, and 58% of
+/// its words were found, from 75% (#321).
+#[test]
+fn page_on_its_side_is_straightened_along_its_lines() {
+    for side in [image::imageops::rotate90, image::imageops::rotate270] {
+        let turned = |deg: f32| {
+            let mut p = scanned(DynamicImage::ImageLuma8(side(&text_scan(deg))), 300.0);
+            let o = ScanOptions {
+                deskew: true,
+                ..opts()
+            };
+            optimized(&optimize(&mut p, &o)).3
+        };
+        let a = turned(2.0).expect("no tilt found");
+        assert!((a + 2.0).abs() < 0.15, "corrected {a} degrees");
+        assert_eq!(turned(0.0), None);
+    }
+}
+
+/// A page is straightened by the same angle whichever way round it lies. Measured from its
+/// corner, a fax was straightened 0.2° upside down and left as it was the right way up (#321).
+#[test]
+fn tilt_is_measured_the_same_any_way_round() {
+    use image::imageops::{rotate180, rotate270, rotate90};
+    for deg in [0.3, 0.4, 0.5] {
+        let deskewed = |g: GrayImage| {
+            let mut p = scanned(DynamicImage::ImageLuma8(g), 300.0);
+            let o = ScanOptions {
+                deskew: true,
+                ..opts()
+            };
+            optimized(&optimize(&mut p, &o)).3
+        };
+        let page = text_scan(deg);
+        let mut got = vec![deskewed(page.clone())];
+        for turn in [rotate90, rotate180, rotate270] {
+            got.push(deskewed(turn(&page)));
+        }
+        assert!(got.iter().all(|&a| a == got[0]), "{deg}°: {got:?}");
+    }
 }
 
 #[test]

@@ -1708,8 +1708,10 @@ fn scan_ui(ui: &mut Ui, pages: &mut String, o: &mut ScanOptions, busy: bool) -> 
                 })
                 .response
         });
-        ui.label("Image resolution")
-            .on_hover_text("Greyscale and colour images above this are downsampled");
+        ui.label("Image resolution").on_hover_text(
+            "Greyscale and colour images above this are downsampled, \
+             but not small print that Automatic keeps greyscale",
+        );
         let dpi = Spin::new(&mut o.max_dpi, 72.0..=600.0).suffix(" dpi");
         ui.add(dpi.name("Image resolution"));
         ui.end_row();
