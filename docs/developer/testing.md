@@ -484,6 +484,9 @@ page's size with a walk of the page tree (a stack sampled in a debug build: `siz
 `page_id_at`, `page_ids`; core's one-walk `page_sizes`, added in batch 22, was never used by the tab).
 `a_long_document_is_read_again_in_one_pass` failed on the code before (32.3 s to read the tab again, against
 15.8 ms to list 2,000 pages once; a copy of the tree with its own target dir) and passes (about 8 listings).
+Listing the pages has since got faster (0.49 ms, 2026-12-03), and the tab's copy of the document, about the same
+100 ms, came to 218 listings in a full debug run, over the first bound of 200: the bound is now 1,000, half of a
+walk a page.
 After: the file read in about 0.1 s; Organise, End, Ctrl+A, Home, Shift+End and Esc 14 to 36 ms to their frame;
 zoom steps down to 8 % (nine cards a row) and scrolling there a few ms a frame; a move to the end 346 ms, Delete
 419 ms, Undo 173 and 320 ms, Redo 316 ms (5 to 11 ms on 300 pages; PB-37). Core's own parts on that file (a

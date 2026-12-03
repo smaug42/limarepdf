@@ -465,8 +465,9 @@ fn a_long_document_is_read_again_in_one_pass() {
     let t = &mut app.tabs[0];
     let listing = fastest(&mut || drop(t.pdf.page_ids()));
     let reading = fastest(&mut || t.refresh(&ctx));
-    // The document's copy for the pages' pictures is most of it.
-    let most = listing * 200;
+    // The document's copy for the pages' pictures is most of it, about 200 listings in a
+    // debug build; a walk of the pages for each page's size would be 2,000.
+    let most = listing * 1000;
     assert!(reading < most, "{reading:?} against {listing:?} a listing");
 }
 
