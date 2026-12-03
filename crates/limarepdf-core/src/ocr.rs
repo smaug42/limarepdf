@@ -1410,6 +1410,90 @@ fn close_set(c: char) -> bool {
     )
 }
 
+/// The words letter-spaced in a line `tall` high, as old books set emphasis and running
+/// heads, read as `chars` from its picture `pic`: which of its `gaps` are inside them, and
+/// which of the spaces read (#348). Their letters are each a piece of the line between
+/// gaps, and the model reads spaces among them. Four or more pieces of one letter, the gaps
+/// between them under 0.3 of the line's height and their middle one under 0.2, closer than
+/// word spaces, are one word. A piece inside may hold two letters, as the AP of S H AP I R O,
+/// the first may have marks before it, the last marks after, as „ and “ of a quote. Arabic
+/// letters that don't join the next and Hangul syllables stand apart in any word.
+fn letter_spaced(
+    pic: &LinePicture,
+    chars: &[(char, usize, usize)],
+    gaps: &[(f32, f32)],
+    tall: f32,
+) -> (Vec<bool>, Vec<bool>) {
+    let letter = |c: char| {
+        c.is_alphabetic()
+            && !close_set(c)
+            && !matches!(c as u32,
+                0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF // Arabic
+                | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF // Arabic presentation forms
+                | 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7A3 // Hangul
+            )
+    };
+    // The characters read, but spaces, between each two gaps.
+    let mut pieces = vec![Vec::new(); gaps.len() + 1];
+    for (i, c) in chars.iter().enumerate().filter(|(_, c)| c.0 != ' ') {
+        pieces[gaps.partition_point(|g| g.0 < pic.middle(c))].push(i);
+    }
+    // A piece's letters, one or two together, and whether marks come before and after them;
+    // none if it holds anything else.
+    let shape = |p: usize| {
+        let piece: &Vec<usize> = &pieces[p];
+        let at: Vec<usize> = (0..piece.len())
+            .filter(|&k| letter(chars[piece[k]].0))
+            .collect();
+        let (&first, &last) = (at.first()?, at.last()?);
+        let marks = piece
+            .iter()
+            .all(|&i| letter(chars[i].0) || !chars[i].0.is_alphanumeric());
+        let together = at.len() <= 2 && last - first + 1 == at.len();
+        (marks && together).then_some((at.len(), first > 0, last + 1 < piece.len()))
+    };
+    let letters = |p: usize| shape(p).map_or(0, |s| s.0);
+    let mut inside = vec![false; gaps.len()];
+    let mut dropped = vec![false; chars.len()];
+    let mut p = 0;
+    while p < pieces.len() {
+        let Some((_, _, after)) = shape(p) else {
+            p += 1;
+            continue;
+        };
+        // On while the next piece is close and of letters without marks before them, to one
+        // with marks after.
+        let (mut end, mut open) = (p, !after);
+        while open && end + 1 < pieces.len() && gaps[end].1 <= 0.3 * tall {
+            match shape(end + 1) {
+                Some((_, false, after)) => (end, open) = (end + 1, !after),
+                _ => break,
+            }
+        }
+        let next = end + 1;
+        // Two letters together don't start or end one.
+        let mut start = p;
+        while start < end && letters(start) == 2 {
+            start += 1;
+        }
+        while end > start && letters(end) == 2 {
+            end -= 1;
+        }
+        let ones = (start..=end).filter(|&q| letters(q) == 1).count();
+        let mut wide: Vec<f32> = gaps[start..end].iter().map(|g| g.1).collect();
+        wide.sort_by(f32::total_cmp);
+        if ones >= 4 && wide[wide.len() / 2] <= 0.2 * tall {
+            inside[start..end].fill(true);
+            let (from, to) = (pieces[start][0], pieces[end][pieces[end].len() - 1]);
+            (from..to)
+                .filter(|&i| chars[i].0 == ' ')
+                .for_each(|i| dropped[i] = true);
+        }
+        p = next;
+    }
+    (inside, dropped)
+}
+
 /// The words of the line in box `b` of `page`, read as `chars` from its picture `pic`
 /// (each character with its first and last step), with their boxes: down, the line's;
 /// across, the ink between the cuts either side, or where the model read the word if
@@ -1430,9 +1514,12 @@ fn line_words(
     // The model leaves out some spaces that show on the page, more on small print. A gap
     // with a space read beside it is that space, placed only roughly. One without parts
     // words only if about as wide as those: letters set wide apart, for emphasis or in
-    // loose old print, have narrower gaps between them.
+    // loose old print, have narrower gaps between them. Those of letter-spaced words, and
+    // spaces read in them, part nothing.
+    let tall = b[3] - b[1];
+    let (inside, dropped) = letter_spaced(pic, chars, gaps, tall);
     let mut beside = Vec::new();
-    for &(g, wide) in gaps {
+    for (&(g, wide), _) in gaps.iter().zip(&inside).filter(|(_, &v)| !v) {
         let between = |p: &[(char, usize, usize)]| pic.at(p[0].2) < g && g < pic.at(p[1].1);
         let Some(k) = chars.windows(2).position(between) else {
             continue;
@@ -1459,8 +1546,10 @@ fn line_words(
         let dot = hangul && (chars[i - 1].0 == '·' || chars[i].0 == '·');
         apart[i] = !space && wide >= least && !dot && !hyphen(i - 1) && !hyphen(i);
     }
-    let tall = b[3] - b[1];
     for (i, &(c, t0, t1)) in chars.iter().enumerate() {
+        if dropped[i] {
+            continue;
+        }
         if c == ' ' {
             space = Some((space.map_or(t0, |s| s.0), t1));
             continue;

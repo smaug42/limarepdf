@@ -1424,6 +1424,39 @@ fn heavy_dashes_opening_lines_are_read() {
     }
 }
 
+/// Lines with words letter-spaced: the text before them, the words, the text after.
+const EMPHASIS: [[&str; 3]; 4] = [
+    ["", "CHAPTER THREE", ""],
+    ["He had never been so ", "happy", " in all his life,"],
+    ["and the ", "morning", " came bright over the hills."],
+    ["She said it was ", "nothing", " at all to her."],
+];
+
+/// Letter-spaced words, as old books set emphasis and running heads, are read as words:
+/// the model read spaces among their letters (#348).
+#[test]
+fn letter_spaced_words_are_read_as_words() {
+    // 2.5 points between the letters at 12 points, about a fifth of an em.
+    let mut content = String::from("BT /F1 12 Tf 16 190 Td 18 TL\n");
+    for [before, spaced, after] in EMPHASIS {
+        content.push_str(&format!(
+            "T* 0 Tc ({before}) Tj 2.5 Tc ({spaced}) Tj 0 Tc ({after}) Tj\n"
+        ));
+    }
+    content.push_str("ET");
+    let mut page = helvetica_page(432.0, 216.0, content);
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    let read: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(read.len(), EMPHASIS.len(), "{text}");
+    for (want, got) in EMPHASIS.iter().zip(&read) {
+        assert_eq!(recall_of(&[want[1]], got), 1.0, "{got}");
+        assert!(recall_of(&[&want.concat()], got) >= 0.9, "{got}");
+    }
+}
+
 /// Lines full of ascenders and descenders.
 const TOUCHING: [&str; 8] = [
     "The pilgrims kept a quiet journey through the hilly lands of the north.",
