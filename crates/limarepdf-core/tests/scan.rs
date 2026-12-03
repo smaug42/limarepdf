@@ -335,6 +335,29 @@ fn page_on_its_side_is_straightened_along_its_lines() {
     }
 }
 
+/// A page is straightened by the same angle whichever way round it lies. Measured from its
+/// corner, a fax was straightened 0.2° upside down and left as it was the right way up (#321).
+#[test]
+fn tilt_is_measured_the_same_any_way_round() {
+    use image::imageops::{rotate180, rotate270, rotate90};
+    for deg in [0.3, 0.4, 0.5] {
+        let deskewed = |g: GrayImage| {
+            let mut p = scanned(DynamicImage::ImageLuma8(g), 300.0);
+            let o = ScanOptions {
+                deskew: true,
+                ..opts()
+            };
+            optimized(&optimize(&mut p, &o)).3
+        };
+        let page = text_scan(deg);
+        let mut got = vec![deskewed(page.clone())];
+        for turn in [rotate90, rotate180, rotate270] {
+            got.push(deskewed(turn(&page)));
+        }
+        assert!(got.iter().all(|&a| a == got[0]), "{deg}°: {got:?}");
+    }
+}
+
 #[test]
 fn scan_with_invisible_text_is_not_straightened() {
     // An OCR layer is invisible text; straightening would move the image under it.

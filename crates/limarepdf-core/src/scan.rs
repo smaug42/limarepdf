@@ -760,35 +760,46 @@ fn estimate_skew(img: &Img) -> Option<f32> {
     if n < 500 || n * 2 > (w * h) as usize {
         return None;
     }
-    let stride = (n / 200_000).max(1);
-    let sample: Vec<(f32, f32)> = b
+    // Points from the middle of the page, every `stride`th picked by where it lies from it, so
+    // that the page turned any way round is measured the same: a fax was straightened 0.2° upside
+    // down and left as it was the right way up (#321).
+    let stride = (n / 200_000).max(1) as u64;
+    let picked = |x: i64, y: i64| {
+        let (a, b) = (x.unsigned_abs(), y.unsigned_abs());
+        ((a.min(b) << 32 | a.max(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % stride == 0
+    };
+    let sample: Vec<(f64, f64)> = b
         .enumerate_pixels()
         .filter(|(_, _, p)| p.0[0] == 0)
-        .step_by(stride)
-        .map(|(x, y, _)| (x as f32, y as f32))
+        // Twice the distance, in whole pixels.
+        .map(|(x, y, _)| (2 * x as i64 - (w as i64 - 1), 2 * y as i64 - (h as i64 - 1)))
+        .filter(|&(x, y)| picked(x, y))
+        .map(|(x, y)| (x as f64 / 2.0, y as f64 / 2.0))
         .collect();
-    // Points on a page `w` wide and `h` tall.
-    let score = |pts: &[(f32, f32)], (w, h): (u32, u32), a: f32| -> f64 {
-        let span = (w as f32 * 5f32.to_radians().tan()).ceil() as i64;
-        let t = a.tan();
-        let mut bins = vec![0u32; h as usize + 2 * span as usize + 1];
-        for &(x, y) in pts {
-            let i = (y - x * t).round() as i64 + span;
-            if let Some(c) = bins.get_mut(i as usize) {
+    // Binned by `y - x * tan(a)`, or along lines running down the page by `x + y * tan(a)`: the
+    // page turned a quarter, which keeps a slope's sign. Bins are a pixel wide, each row of a
+    // level page in one of its own: a whole number of pixels from the middle when the page has
+    // an odd number of rows, else a whole and a half.
+    let half = (w.max(h) as f64 * (1.0 + 5f64.to_radians().tan()) / 2.0).ceil() as i64 + 1;
+    let score = |down: bool, a: f32| -> f64 {
+        let t = (a as f64).tan();
+        let odd = if down { w % 2 == 1 } else { h % 2 == 1 };
+        let mut bins = vec![0u32; 2 * half as usize + 1];
+        for &(x, y) in &sample {
+            let v = if down { x + y * t } else { y - x * t };
+            let i = if odd { v.round() } else { v.floor() };
+            if let Some(c) = bins.get_mut((i as i64 + half) as usize) {
                 *c += 1;
             }
         }
         bins.iter().map(|&c| (c as f64).powi(2)).sum()
     };
-    let across = |a: f32| score(&sample, (w, h), a);
-    // A page on its side is measured along its lines, which run down it: turned a quarter, which
-    // keeps a slope's sign. Measured across them, a fax on its side was turned 1.4° for nothing
-    // (#321). Only when clearly more uneven that way: a form's rules run both ways.
-    let turned: Vec<(f32, f32)> = sample.iter().map(|&(x, y)| (h as f32 - y, x)).collect();
-    let down = |a: f32| score(&turned, (h, w), a);
+    let (across, down) = (|a: f32| score(false, a), |a: f32| score(true, a));
+    // A page on its side is measured along its lines, which run down it, whichever way is more
+    // uneven. Measured across them, a fax on its side was turned 1.4° for nothing (#321).
     let (a_across, a_down) = (best_angle(across), best_angle(down));
     let (s_across, s_down) = (across(a_across.to_radians()), down(a_down.to_radians()));
-    let (fine, s, s0, len) = if s_down > 1.5 * s_across {
+    let (fine, s, s0, len) = if s_down > s_across {
         (a_down, s_down, down(0.0), h)
     } else {
         (a_across, s_across, across(0.0), w)
@@ -1109,5 +1120,24 @@ mod tests {
             panic!("not read as black and white");
         };
         assert!(g == img);
+    }
+
+    /// A page so dark that only some of its pixels are measured is straightened by the same
+    /// angle whichever way round it lies: those measured turn with it (#321).
+    #[test]
+    fn a_tilt_measured_in_part_is_the_same_any_way_round() {
+        use image::imageops::{rotate180, rotate270, rotate90};
+        let t = 0.4f32.to_radians().tan();
+        // Rules 6 pixels thick every 15: two fifths of the page dark, a ninth of it measured.
+        let page = GrayImage::from_fn(2400, 2000, |x, y| {
+            let y = y as f32 - (1200.0 - x as f32) * t;
+            image::Luma([if y.rem_euclid(15.0) < 6.0 { 0 } else { 255 }])
+        });
+        let mut got = vec![estimate_skew(&Img::Bits(page.clone()))];
+        for turn in [rotate90, rotate180, rotate270] {
+            got.push(estimate_skew(&Img::Bits(turn(&page))));
+        }
+        assert!(got[0].is_some(), "no tilt found");
+        assert!(got.iter().all(|&a| a == got[0]), "{got:?}");
     }
 }
