@@ -1246,16 +1246,19 @@ fn lie(g: &GrayImage, comps: &[Comp]) -> Option<(bool, f32)> {
     let most = 0.1 * w.min(h) as f32;
     let fits = |&s: &u32| s >= 4 && (s as f32) < most;
     let size = median(comps.iter().map(big).filter(fits).collect())?;
+    // From the middle of the page, so that it is measured the same turned any way round: a fax
+    // optimised was straightened 0.2° more the right way up than upside down (#321).
     let letters: Vec<(f32, f32)> = (comps.iter())
         .filter(|c| (0.5 * size..=2.0 * size).contains(&(big(c) as f32)))
         .filter(|c| c.pixels as f32 >= 0.06 * (c.w() * c.h()) as f32)
-        .map(|c| ((c.x0 + c.x1) as f32 / 2.0, (c.y0 + c.y1) as f32 / 2.0))
+        .map(|c| ((c.x0 + c.x1) as f32, (c.y0 + c.y1) as f32))
+        .map(|(x, y)| ((x - w as f32) / 2.0, (y - h as f32) / 2.0))
         .collect();
     if letters.len() < LIE_LETTERS {
         return None;
     }
     // The letters of the page turned a quarter clockwise.
-    let down: Vec<(f32, f32)> = letters.iter().map(|&(x, y)| (h as f32 - y, x)).collect();
+    let down: Vec<(f32, f32)> = letters.iter().map(|&(x, y)| (-y, x)).collect();
     let bin = 0.25 * size;
     let across = |a| rows(&letters, w as f32, h as f32, bin, a);
     let down = |a| rows(&down, h as f32, w as f32, bin, a);
@@ -1272,19 +1275,26 @@ fn lie(g: &GrayImage, comps: &[Comp]) -> Option<(bool, f32)> {
     Some((turned, slope))
 }
 
-/// How closely `points`, on a picture `w` x `h`, gather in rows sloping by `a` (radians):
-/// the sum of the squares of how many are in each band of rows `bin` high.
+/// How closely `points`, from the middle of a picture `w` x `h`, gather in rows sloping by `a`
+/// (radians): the sum of the squares of how many are in each band of rows `bin` high. The
+/// bands are laid out five ways, from half a band up to half a band down, alike either side
+/// of the middle, and the best is taken: a row of letters split between two bands counts half
+/// as much, and lines 12 bands apart, split alike, were measured 2.5° for 2.9°.
 fn rows(points: &[(f32, f32)], w: f32, h: f32, bin: f32, a: f32) -> f64 {
-    let reach = (w * 5f32.to_radians().tan() / bin).ceil() + 1.0;
-    let mut count = vec![0u32; ((h / bin).ceil() + 2.0 * reach + 2.0) as usize];
+    let half = ((h + w * 5f32.to_radians().tan()) / 2.0 / bin).ceil() as i64 + 2;
     let t = a.tan();
-    for &(x, y) in points {
-        let i = ((y - x * t) / bin + reach).floor() as usize;
-        if let Some(c) = count.get_mut(i) {
-            *c += 1;
+    let laid = |shift: f32| {
+        let mut count = vec![0u32; 2 * half as usize + 1];
+        for &(x, y) in points {
+            let i = ((y - x * t) / bin + shift).round() as i64 + half;
+            if let Some(c) = count.get_mut(i as usize) {
+                *c += 1;
+            }
         }
-    }
-    count.iter().map(|&c| (c as f64).powi(2)).sum()
+        count.iter().map(|&c| (c as f64).powi(2)).sum::<f64>()
+    };
+    let shifts = [-0.5, -0.25, 0.0, 0.25, 0.5];
+    shifts.map(laid).into_iter().fold(0.0, f64::max)
 }
 
 /// `img` turned so lines sloping by `slope` run level, onto a picture large enough for all
@@ -4416,6 +4426,19 @@ mod tests {
         assert!(!down && (slope - 0.05f32.atan()).abs() < 0.002, "{slope}");
         assert_eq!(lies(imageops::rotate90(&page(0.0, 180))), Some((true, 0.0)));
         assert_eq!(lies(page(0.0, 12)), None);
+        // Turned any way round, the same slope: a quarter turn keeps its sign, as does a half.
+        for t in [0.012, 0.015, 0.018, 0.021, 0.024, 0.027, 0.03] {
+            let upright = page(t, 180);
+            let got = [
+                lies(upright.clone()),
+                lies(imageops::rotate90(&upright)),
+                lies(imageops::rotate180(&upright)),
+                lies(imageops::rotate270(&upright)),
+            ];
+            let slope = got[0].unwrap().1;
+            let want = [false, true, false, true].map(|down| Some((down, slope)));
+            assert_eq!(got, want, "{t}");
+        }
     }
 
     /// A page is turned round when the model is surer of its widest lines that way, counting

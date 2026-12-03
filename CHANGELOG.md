@@ -133,8 +133,9 @@
   straightened, 493 words of 672 were read, from 479. A tilt that moves a line less than 2 pixels across the page
   is left: a fax 754 pixels wide turned 0.1° read 15 words fewer. A page on its side is straightened by its lines,
   which run down it. Before, it was measured across them: a fax on its side was turned 1.4° for nothing, and 58–60%
-  of its words were found, from 74–75%. A page is straightened by the same angle whichever way round it lies:
-  before, a fax was straightened 0.2° upside down and left as it was the right way up.
+  of its words were found, from 74–75%. A page is straightened by the same angle whichever way round it lies,
+  both when optimised and when read: before, a fax was straightened 0.2° upside down and left as it was the right
+  way up.
 
 ## [0.14.1] - 2026-11-25
 

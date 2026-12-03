@@ -812,22 +812,21 @@ fn estimate_skew(img: &Img) -> Option<f32> {
 }
 
 /// The angle within 5° of level, in degrees, where `score` (of an angle in radians) is
-/// highest: to a quarter of a degree, then to a fortieth.
+/// highest: to a quarter of a degree, then to a fortieth. Of angles in a row that score the
+/// same, the middle one: rows of letters 522 pixels long each fit in a band 5 high over a
+/// degree of slopes, and the first was taken, 0.5° off (#321).
 pub(crate) fn best_angle(score: impl Fn(f32) -> f64) -> f32 {
-    let search = |lo: f32, hi: f32, step: f32| {
-        let mut best = (0.0f32, f64::MIN);
-        let mut a = lo;
-        while a <= hi + 1e-6 {
-            let s = score(a.to_radians());
-            if s > best.1 {
-                best = (a, s);
-            }
-            a += step;
-        }
-        best.0
+    let search = |from: f32, step: f32, steps: usize| {
+        let s: Vec<f64> = (0..=steps)
+            .map(|i| score((from + i as f32 * step).to_radians()))
+            .collect();
+        let top = s.iter().copied().fold(f64::MIN, f64::max);
+        let first = s.iter().position(|&v| v == top).unwrap_or(0);
+        let run = s[first..].iter().take_while(|&&v| v == top).count().max(1);
+        from + (first as f32 + (run - 1) as f32 / 2.0) * step
     };
-    let coarse = search(-5.0, 5.0, 0.25);
-    search(coarse - 0.25, coarse + 0.25, 0.025)
+    let coarse = search(-5.0, 0.25, 40);
+    search(coarse - 0.25, 0.025, 20)
 }
 
 /// [`rotate`] for a greyscale picture, onto one `w` x `h`, their middles together.

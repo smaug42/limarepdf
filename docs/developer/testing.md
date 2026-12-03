@@ -1694,7 +1694,9 @@ blocks fewer, the run sharing the machine with the test suite. Its timings aren'
   to 16 pixels), where black and white found 87.4% of the 5-point words and 97.9% of the 6-point, greyscale at
   300 dpi 99.4% and 99.6%, and from 7 points (14 pixels) both 99.4–99.6%.
 - OCR: `crates/limarepdf-core/tests/ocr.rs`, the unit tests in `ocr.rs` (the pieces of a word make one box, words
-  cut in the gaps between them, how a page's letters show it lies, quarter turns, a line of a page tilted a little
+  cut in the gaps between them, how a page's letters show it lies, the same slope turned any way round (#321;
+  failed on ca1d59f, measured from the page's corner: a slope of 0.69° measured 0.90° upright and on its left side,
+  0.40° on its right and upside down), quarter turns, a line of a page tilted a little
   straightened in its picture and its words' boxes level along it; for #340, two lines whose letters touch cut
   apart at the waist between them, each word a box of its own line (failed on 3797316: seven boxes for eight, a
   word over both lines), and a word of large print or a picture not (a guard), nor accents over a word, as
