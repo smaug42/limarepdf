@@ -75,7 +75,20 @@
   page is still read with the text (#335).
 - OCR reads dashes set apart by spaces, as in dialogue (— Where to? — she asked.). Before, they were dropped, and
   the gap one left could split its line in two, the end read after the next line; a page of Spanish dialogue went
-  from 4.0% of its characters wrong to 1.0%.
+  from 4.0% of its characters wrong to 1.0%. A dash before an opening ¿, and the heavy dash old books open
+  dialogue with, are read too.
+- OCR reads a line the same whatever other lines it is read with. Lines are read in batches, each padded to the
+  widest in its batch, and the padding was read too: a fax's notice line ending "…Postal Service." was read
+  "…Postal Servio." or "…Postal S" as the lines beside it changed (#362).
+- OCR no longer reads part of a line twice, as a second, smaller line over or under it: a page of an 1884 French
+  book read "quatre genr genres es d'affaires", and a flatbed scan of a table's row "D-15 S. Patel" followed by
+  "& k. wong3xomll" (#360).
+- OCR reads dots after a word, as an ellipsis, with the word: at a line's end they were left out, and between two
+  words joined to the second after a space ("answered. ..not").
+- OCR reads letter-spaced words, as old books set emphasis and running heads, as words. Before, spaces were read
+  among their letters: "C U E N T O S".
+- OCR reads a date or code in monospaced print, such as 2026-02-11, as one word: the gap beside its hyphen parted
+  it, as 2026-02 -11.
 - OCR no longer takes grain a pixel or two big, as on photocopies, for the dot of a letter below it. Joined to that
   word, it could stretch the word up to the line above, and the two lines were read as one.
 - OCR reads two lines set so close that their letters touch, as in closely set italic, as two lines. Before, they
@@ -126,16 +139,16 @@
 - Optimise scanned pages, storing pages as Automatic chooses, keeps a page of text with letters too small for black
   and white, under 14 pixels tall, such as a fax or small print, greyscale, at its resolution and a JPEG quality of
   90 or more. Before, it was made black and white, which took the letters' accents and the dots of their i's: faxes
-  optimised lost about a third of the words read, and up to more than half
-  ([Scans and OCR](docs/scanning-and-ocr.md#optimising-scanned-pages)).
+  optimised found 47% of their words, and now 68%, against 69% not optimised; a page of 5-point print 87.4%, and
+  now 99.3% ([Scans and OCR](docs/scanning-and-ocr.md#optimising-scanned-pages)).
 - Optimise scanned pages straightens greyscale and colour pages more sharply: each pixel is worked out from the 16
   around it in curves, not the 4 in straight lines, which blurred the strokes of small letters. On faxes
   straightened, 493 words of 672 were read, from 479. A tilt that moves a line less than 3 pixels across the page
-  is left: a fax 754 pixels wide turned 0.2° read 13 words in 100 fewer. A page on its side is straightened by its lines,
-  which run down it. Before, it was measured across them: a fax on its side was turned 1.4° for nothing, and 58–60%
-  of its words were found, from 74–75%. A page is straightened by the same angle whichever way round it lies,
-  both when optimised and when read: before, a fax was straightened 0.2° upside down and left as it was the right
-  way up.
+  is left: a fax 754 pixels wide turned 0.2° read 13 words in 100 fewer. A page on its side is straightened by its
+  lines, which run down it. Before, it was measured across them: a fax on its side was turned 1.4° for nothing, and
+  58–60% of its words were found, from 74–75%. A page is straightened by the same angle whichever way round it
+  lies, both when optimised and when read: before, a fax was straightened 0.2° upside down and left as it was the
+  right way up.
 
 ## [0.14.1] - 2026-11-25
 
