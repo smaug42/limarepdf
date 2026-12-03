@@ -803,13 +803,37 @@ pub(crate) fn best_angle(score: impl Fn(f32) -> f64) -> f32 {
 
 /// [`rotate`] for a greyscale picture, onto one `w` x `h`, their middles together.
 pub(crate) fn rotate_onto(g: &GrayImage, a: f32, w: u32, h: u32) -> GrayImage {
-    let turned = turn(g.as_raw(), g.width(), g.height(), 1, a, false, (w, h));
+    let (from_w, from_h) = g.dimensions();
+    let turned = turn(g.as_raw(), from_w, from_h, 1, a, Resample::Linear, (w, h));
     GrayImage::from_raw(w, h, turned).unwrap()
+}
+
+/// How a turned pixel is worked out from those it lands among.
+#[derive(Clone, Copy, PartialEq)]
+enum Resample {
+    /// The closest one: black and white stays so.
+    Nearest,
+    /// The four around it, weighed in straight lines.
+    Linear,
+    /// The sixteen around it, weighed in curves (Catmull-Rom): strokes keep their edges.
+    Cubic,
+}
+
+/// Weights of the four pixels around a point `t` (0 to 1) past the second, in a Catmull-Rom
+/// curve.
+fn cubic_weights(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        (-t3 + 2.0 * t2 - t) / 2.0,
+        (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0,
+        (-3.0 * t3 + 4.0 * t2 + t) / 2.0,
+        (t3 - t2) / 2.0,
+    ]
 }
 
 /// The pixels of `src` (`w` x `h`, `ch` channels) turned so lines of slope `a` become level,
 /// onto a picture of size `to` with its middle on theirs. Uncovered corners are white.
-fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, nearest: bool, to: (u32, u32)) -> Vec<u8> {
+fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, how: Resample, to: (u32, u32)) -> Vec<u8> {
     let (s, c) = a.sin_cos();
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let (ox, oy) = (to.0 as f32 / 2.0, to.1 as f32 / 2.0);
@@ -822,7 +846,7 @@ fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, nearest: bool, to: (u32, 
             let sx = cx + c * dx - s * dy - 0.5;
             let sy = cy + s * dx + c * dy - 0.5;
             let px = &mut row[x * ch..x * ch + ch];
-            if nearest {
+            if how == Resample::Nearest {
                 let (ix, iy) = (sx.round() as isize, sy.round() as isize);
                 if ix >= 0 && iy >= 0 && (ix as usize) < wi && (iy as usize) < hi {
                     let i = (iy as usize * wi + ix as usize) * ch;
@@ -840,11 +864,22 @@ fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, nearest: bool, to: (u32, 
                         src[(yy as usize * wi + xx as usize) * ch + k] as f32
                     }
                 };
-                let v = at(x0, y0) * (1.0 - fx) * (1.0 - fy)
-                    + at(x0 + 1.0, y0) * fx * (1.0 - fy)
-                    + at(x0, y0 + 1.0) * (1.0 - fx) * fy
-                    + at(x0 + 1.0, y0 + 1.0) * fx * fy;
-                px[k] = v.round() as u8;
+                let v = if how == Resample::Cubic {
+                    let (wx, wy) = (cubic_weights(fx), cubic_weights(fy));
+                    let mut v = 0.0;
+                    for (j, wyj) in wy.iter().enumerate() {
+                        for (i, wxi) in wx.iter().enumerate() {
+                            v += wxi * wyj * at(x0 + i as f32 - 1.0, y0 + j as f32 - 1.0);
+                        }
+                    }
+                    v
+                } else {
+                    at(x0, y0) * (1.0 - fx) * (1.0 - fy)
+                        + at(x0 + 1.0, y0) * fx * (1.0 - fy)
+                        + at(x0, y0 + 1.0) * (1.0 - fx) * fy
+                        + at(x0 + 1.0, y0 + 1.0) * fx * fy
+                };
+                px[k] = v.round().clamp(0.0, 255.0) as u8;
             }
         }
     });
@@ -852,22 +887,23 @@ fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, nearest: bool, to: (u32, 
 }
 
 /// Turn the image so lines of slope `a` become level. The size stays the same; uncovered
-/// corners are white.
+/// corners are white. Grey and colour are worked out in curves: in straight lines the strokes
+/// of small letters blurred, and faxes straightened read 479 words of 672 against 493 (#321).
 fn rotate(img: Img, a: f32) -> Img {
     match img {
         Img::Bits(b) => {
             let (w, h) = b.dimensions();
-            let turned = turn(b.as_raw(), w, h, 1, a, true, (w, h));
+            let turned = turn(b.as_raw(), w, h, 1, a, Resample::Nearest, (w, h));
             Img::Bits(GrayImage::from_raw(w, h, turned).unwrap())
         }
         Img::Gray(g) => {
             let (w, h) = g.dimensions();
-            let turned = turn(g.as_raw(), w, h, 1, a, false, (w, h));
+            let turned = turn(g.as_raw(), w, h, 1, a, Resample::Cubic, (w, h));
             Img::Gray(GrayImage::from_raw(w, h, turned).unwrap())
         }
         Img::Rgb(c) => {
             let (w, h) = c.dimensions();
-            let turned = turn(c.as_raw(), w, h, 3, a, false, (w, h));
+            let turned = turn(c.as_raw(), w, h, 3, a, Resample::Cubic, (w, h));
             Img::Rgb(RgbImage::from_raw(w, h, turned).unwrap())
         }
     }

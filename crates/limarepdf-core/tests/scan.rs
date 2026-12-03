@@ -184,6 +184,32 @@ fn small_print_is_stored_at_quality_90() {
     assert!(jpeg[dqt + 5] <= 3, "first step {}", jpeg[dqt + 5]);
 }
 
+/// Straightening a grey scan works out each pixel from those around it: weighed in straight
+/// lines, the strokes of small letters blurred, and faxes straightened read fewer words
+/// (#321). A page of small print tilted 2°, straightened, keeps its strokes dark: four in five
+/// of its pixels under 64 (in straight lines 72%, in curves 87%).
+#[test]
+fn small_print_straightened_stays_sharp() {
+    let g = print_scan(2.0, 5.0, 7.0);
+    let dark = |g: &GrayImage| g.pixels().filter(|p| p.0[0] < 64).count();
+    let before = dark(&g);
+    let mut p = scanned(DynamicImage::ImageLuma8(g), 300.0);
+    let o = ScanOptions {
+        mode: ScanMode::Gray,
+        max_dpi: 300.0,
+        jpeg_quality: 100,
+        deskew: true,
+        ..opts()
+    };
+    let (.., deskewed) = optimized(&optimize(&mut p, &o));
+    let near_2 = deskewed.is_some_and(|d| (d.abs() - 2.0).abs() < 0.3);
+    assert!(near_2, "{deskewed:?}");
+    let jpeg = image_on(&p, 0).1;
+    let after = image::load_from_memory(&jpeg).unwrap().to_luma8();
+    let kept = dark(&after) as f32 / before as f32;
+    assert!(kept >= 0.8, "{before} dark, {:.1}% kept", kept * 100.0);
+}
+
 /// A 4 x 3 inch page of 5-point print scanned at 300 dpi, its letters about 10 pixels tall,
 /// with paper grain, as a scan has. (A clean page compresses better with Flate than with
 /// JPEG and would be left alone.)

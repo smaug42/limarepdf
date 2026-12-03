@@ -128,6 +128,9 @@
   90 or more. Before, it was made black and white, which took the letters' accents and the dots of their i's: faxes
   optimised lost about a third of the words read, and up to more than half
   ([Scans and OCR](docs/scanning-and-ocr.md#optimising-scanned-pages)).
+- Optimise scanned pages straightens greyscale and colour pages more sharply: each pixel is worked out from the 16
+  around it in curves, not the 4 in straight lines, which blurred the strokes of small letters. On faxes
+  straightened, 493 words of 672 were read, from 479.
 
 ## [0.14.1] - 2026-11-25
 
