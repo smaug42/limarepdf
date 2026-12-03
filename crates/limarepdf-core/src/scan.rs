@@ -52,8 +52,9 @@ pub struct ScanOptions {
     /// JPEG quality for greyscale and colour images, 1 to 100; at least 90 for the pages of
     /// small letters that [`ScanMode::Auto`] keeps greyscale.
     pub jpeg_quality: u8,
-    /// Straighten pages tilted by up to 5 degrees. Pages with text on them (an OCR layer,
-    /// for example) are not straightened, since the text would no longer line up.
+    /// Straighten pages tilted by up to 5 degrees, but not so little that a line moves under 2
+    /// pixels across the page. Pages with text on them (an OCR layer, for example) are not
+    /// straightened, since the text would no longer line up.
     pub deskew: bool,
     /// Remove isolated specks from black-and-white images.
     pub despeckle: bool,
@@ -778,8 +779,13 @@ fn estimate_skew(img: &Img) -> Option<f32> {
         bins.iter().map(|&c| (c as f64).powi(2)).sum()
     };
     let fine = best_angle(score);
+    // A turn works out every pixel afresh, which blurs them: worth it only when lines move 2
+    // pixels or more across the page. A fax 754 pixels wide turned 0.1° read 15 words fewer
+    // (#321).
+    let drifts = w as f32 * fine.to_radians().tan().abs() >= 2.0;
     // Require a clear gain over leaving the page as it is.
-    (fine.abs() >= 0.1 && score(fine.to_radians()) > score(0.0) * 1.02).then(|| fine.to_radians())
+    let gains = score(fine.to_radians()) > score(0.0) * 1.02;
+    (fine.abs() >= 0.1 && drifts && gains).then(|| fine.to_radians())
 }
 
 /// The angle within 5° of level, in degrees, where `score` (of an angle in radians) is

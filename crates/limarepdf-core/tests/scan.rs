@@ -280,6 +280,41 @@ fn tilted_scan_is_straightened() {
     assert!(matches!(again, ScanResult::Skipped(_)), "{again:?}");
 }
 
+/// Turning a page works out each of its pixels afresh, which blurs them: a fax 754 pixels
+/// wide turned 0.1°, its lines moving 1.3 pixels end to end, read 15 words fewer (#321). A
+/// form 750 pixels wide, its rules tilted 0.1° (1.3 pixels end to end), is left; tilted 0.3°
+/// (3.9 pixels) it's turned.
+#[test]
+fn tilt_moving_lines_under_2_pixels_is_left() {
+    let turned = |deg: f32| {
+        let t = deg.to_radians().tan();
+        // Rules 1.5 pixels thick every 24, through the middle of the page at a slope of `t`.
+        let form = GrayImage::from_fn(750, 500, |x, y| {
+            let y = y as f32 - (375.0 - x as f32 - 0.5) * t;
+            let ink: f32 = (1..21)
+                .map(|k| {
+                    let c = k as f32 * 24.0;
+                    (y + 1.0).min(c + 0.75) - y.max(c - 0.75)
+                })
+                .map(|o| o.clamp(0.0, 1.0))
+                .sum();
+            Luma([(255.0 * (1.0 - ink.min(1.0))).round() as u8])
+        });
+        let mut p = scanned(DynamicImage::ImageLuma8(form), 100.0);
+        let o = ScanOptions {
+            deskew: true,
+            ..opts()
+        };
+        match optimize(&mut p, &o) {
+            ScanResult::Optimized { deskewed, .. } => deskewed,
+            _ => None,
+        }
+    };
+    assert_eq!(turned(0.1), None);
+    let a = turned(0.3);
+    assert!(a.is_some_and(|a| (a.abs() - 0.3).abs() < 0.05), "{a:?}");
+}
+
 #[test]
 fn scan_with_invisible_text_is_not_straightened() {
     // An OCR layer is invisible text; straightening would move the image under it.

@@ -52,7 +52,9 @@ Works on pages that are one image covering the page.
   in whichever direction it has fewest pixels for its size on the page. "Automatic" chooses per page: black and
   white for text, else greyscale or colour. Text with letters too small for black and white, under 14 pixels tall
   (a fax, small print), stays greyscale, and keeps its resolution, at a JPEG quality of 90 or more.
-- **Clean-up:** straightens tilts of up to 5° and removes specks.
+- **Clean-up:** straightens tilts of up to 5° and removes specks. A tilt that moves a line less than 2 pixels from
+  one side of the page to the other is left: straightening blurs the page a little, which would cost more words than
+  it saves.
 - **Supported images:** raw or Flate greyscale and RGB, greyscale and RGB JPEG, and CCITT G4, including those with a
   colour profile or a calibration (CalGray, CalRGB). CMYK images, JBIG2, JPEG 2000, masked images and pages with
   other content are skipped, with the reason given.
