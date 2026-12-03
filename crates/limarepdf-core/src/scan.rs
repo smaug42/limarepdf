@@ -52,9 +52,9 @@ pub struct ScanOptions {
     /// JPEG quality for greyscale and colour images, 1 to 100; at least 90 for the pages of
     /// small letters that [`ScanMode::Auto`] keeps greyscale.
     pub jpeg_quality: u8,
-    /// Straighten pages tilted by up to 5 degrees, but not so little that a line moves under 2
-    /// pixels across the page. Pages with text on them (an OCR layer, for example) are not
-    /// straightened, since the text would no longer line up.
+    /// Straighten pages tilted by up to 5 degrees, on their side too, but not so little that a
+    /// line moves under 2 pixels from end to end. Pages with text on them (an OCR layer, for
+    /// example) are not straightened, since the text would no longer line up.
     pub deskew: bool,
     /// Remove isolated specks from black-and-white images.
     pub despeckle: bool,
@@ -739,7 +739,8 @@ pub(crate) fn binarise(g: &GrayImage) -> GrayImage {
 
 /// Slope of text lines in radians (y grows downwards), found by the projection-profile
 /// method: dark pixels are binned by `y - x * tan(a)`, and the angle whose bins are most
-/// uneven wins. `None` when the page is level or there is too little to measure.
+/// uneven wins; on a page on its side, along its lines down the page. `None` when the page is
+/// level or there is too little to measure.
 fn estimate_skew(img: &Img) -> Option<f32> {
     let bits;
     let b = match img {
@@ -766,11 +767,12 @@ fn estimate_skew(img: &Img) -> Option<f32> {
         .step_by(stride)
         .map(|(x, y, _)| (x as f32, y as f32))
         .collect();
-    let span = (w as f32 * 5f32.to_radians().tan()).ceil() as i64;
-    let score = |a: f32| -> f64 {
+    // Points on a page `w` wide and `h` tall.
+    let score = |pts: &[(f32, f32)], (w, h): (u32, u32), a: f32| -> f64 {
+        let span = (w as f32 * 5f32.to_radians().tan()).ceil() as i64;
         let t = a.tan();
         let mut bins = vec![0u32; h as usize + 2 * span as usize + 1];
-        for &(x, y) in &sample {
+        for &(x, y) in pts {
             let i = (y - x * t).round() as i64 + span;
             if let Some(c) = bins.get_mut(i as usize) {
                 *c += 1;
@@ -778,14 +780,24 @@ fn estimate_skew(img: &Img) -> Option<f32> {
         }
         bins.iter().map(|&c| (c as f64).powi(2)).sum()
     };
-    let fine = best_angle(score);
+    let across = |a: f32| score(&sample, (w, h), a);
+    // A page on its side is measured along its lines, which run down it: turned a quarter, which
+    // keeps a slope's sign. Measured across them, a fax on its side was turned 1.4° for nothing
+    // (#321). Only when clearly more uneven that way: a form's rules run both ways.
+    let turned: Vec<(f32, f32)> = sample.iter().map(|&(x, y)| (h as f32 - y, x)).collect();
+    let down = |a: f32| score(&turned, (h, w), a);
+    let (a_across, a_down) = (best_angle(across), best_angle(down));
+    let (s_across, s_down) = (across(a_across.to_radians()), down(a_down.to_radians()));
+    let (fine, s, s0, len) = if s_down > 1.5 * s_across {
+        (a_down, s_down, down(0.0), h)
+    } else {
+        (a_across, s_across, across(0.0), w)
+    };
     // A turn works out every pixel afresh, which blurs them: worth it only when lines move 2
-    // pixels or more across the page. A fax 754 pixels wide turned 0.1° read 15 words fewer
-    // (#321).
-    let drifts = w as f32 * fine.to_radians().tan().abs() >= 2.0;
+    // pixels or more along them. A fax 754 pixels wide turned 0.1° read 15 words fewer (#321).
+    let drifts = len as f32 * fine.to_radians().tan().abs() >= 2.0;
     // Require a clear gain over leaving the page as it is.
-    let gains = score(fine.to_radians()) > score(0.0) * 1.02;
-    (fine.abs() >= 0.1 && drifts && gains).then(|| fine.to_radians())
+    (fine.abs() >= 0.1 && drifts && s > s0 * 1.02).then(|| fine.to_radians())
 }
 
 /// The angle within 5° of level, in degrees, where `score` (of an angle in radians) is

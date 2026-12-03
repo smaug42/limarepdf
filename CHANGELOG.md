@@ -131,7 +131,9 @@
 - Optimise scanned pages straightens greyscale and colour pages more sharply: each pixel is worked out from the 16
   around it in curves, not the 4 in straight lines, which blurred the strokes of small letters. On faxes
   straightened, 493 words of 672 were read, from 479. A tilt that moves a line less than 2 pixels across the page
-  is left: a fax 754 pixels wide turned 0.1° read 15 words fewer.
+  is left: a fax 754 pixels wide turned 0.1° read 15 words fewer. A page on its side is straightened by its lines,
+  which run down it. Before, it was measured across them: a fax on its side was turned 1.4° for nothing, and 58–60%
+  of its words were found, from 74–75%.
 
 ## [0.14.1] - 2026-11-25
 

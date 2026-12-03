@@ -315,6 +315,26 @@ fn tilt_moving_lines_under_2_pixels_is_left() {
     assert!(a.is_some_and(|a| (a.abs() - 0.3).abs() < 0.05), "{a:?}");
 }
 
+/// A page on its side is straightened by the slope of its lines, which run down it. Measured
+/// across them, the slope found was of nothing: a fax on its side was turned 1.4°, and 58% of
+/// its words were found, from 75% (#321).
+#[test]
+fn page_on_its_side_is_straightened_along_its_lines() {
+    for side in [image::imageops::rotate90, image::imageops::rotate270] {
+        let turned = |deg: f32| {
+            let mut p = scanned(DynamicImage::ImageLuma8(side(&text_scan(deg))), 300.0);
+            let o = ScanOptions {
+                deskew: true,
+                ..opts()
+            };
+            optimized(&optimize(&mut p, &o)).3
+        };
+        let a = turned(2.0).expect("no tilt found");
+        assert!((a + 2.0).abs() < 0.15, "corrected {a} degrees");
+        assert_eq!(turned(0.0), None);
+    }
+}
+
 #[test]
 fn scan_with_invisible_text_is_not_straightened() {
     // An OCR layer is invisible text; straightening would move the image under it.
