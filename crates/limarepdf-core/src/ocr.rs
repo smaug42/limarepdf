@@ -2921,11 +2921,13 @@ fn small_print(
         .copied()
         .collect();
     // Print of its own size: two words or more, letters 7 pixels high or more and 0.7 `th` or
-    // less. Most words reach above or below their letters, so their heights run from about 1.1
-    // to 2.2 letter heights, where scraps of a pattern, all of a height, measure about one.
+    // less. Most words reach above or below their letters, so the middle one is 1.1 to 2.2
+    // letter heights tall, where scraps of a pattern, all of a height, measure about one. Not
+    // the shortest quarter: a quarter of words or more can have no letter taller than an x
+    // (are, season), and a fax's notice was lost on that (#348).
     let mut tall: Vec<f32> = more.iter().map(|(c, _)| c.h() as f32 / ts).collect();
     tall.sort_by(f32::total_cmp);
-    let like_print = more.len() >= 2 && tall[tall.len() / 4] >= 1.1 && tall[tall.len() / 2] <= 2.2;
+    let like_print = more.len() >= 2 && (1.1..=2.2).contains(&tall[tall.len() / 2]);
     if !like_print || ts < 7.0 || ts > 0.7 * th {
         return None;
     }

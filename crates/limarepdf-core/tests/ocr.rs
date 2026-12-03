@@ -1608,6 +1608,41 @@ fn small_print_set_close_with_a_number_is_read() {
     }
 }
 
+/// A notice in small print, a third of its words with no letter taller than an x.
+const SHORT_NOTICE: [&str; 3] = [
+    "Members are reminded that oars, canoes and covers left near the moorings for a season are removed.",
+    "Our rooms are open on weekday mornings; access to the rear gate is by card from the office.",
+    "Anyone who wishes to rent a mooring for the summer season can write to the secretary.",
+];
+
+/// Small print is read when a quarter of its words or more have no letter taller than an x
+/// (are, canoes, season): its words' heights were judged by the shortest quarter, which such
+/// words fill, and all of a page's small print was taken for the scraps of a pattern, all of
+/// a height. A fax's notice lost 55 words of 195 on that (#348).
+#[test]
+fn small_print_of_short_words_is_read() {
+    let ocr = Ocr::bundled().unwrap();
+    // MINUTES in 12 pt, 16 pt apart, and SHORT_NOTICE under them in 6 pt, 8 pt apart.
+    let mut content = String::from("BT /F1 12 Tf\n");
+    for (i, l) in MINUTES.iter().enumerate() {
+        content.push_str(&format!("1 0 0 1 72 {} Tm ({l}) Tj\n", 700 - 16 * i));
+    }
+    content.push_str("/F1 6 Tf\n");
+    for (i, l) in SHORT_NOTICE.iter().enumerate() {
+        content.push_str(&format!("1 0 0 1 72 {} Tm ({l}) Tj\n", 598 - 8 * i));
+    }
+    content.push_str("ET");
+    let mut page = helvetica_page(612.0, 792.0, content);
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let text = p.page_text(0);
+    assert!(lines_read(&r, 9), "{r:?}\n{text}");
+    let recall = recall_of(&MINUTES, &text);
+    assert!(recall >= 0.95, "recall {recall}\n{text}");
+    let recall = recall_of(&SHORT_NOTICE, &text);
+    assert!(recall >= 0.9, "notice recall {recall}\n{text}");
+}
+
 /// Lines with dots in a row, at their end and set close between words.
 const PAUSES: [&str; 4] = [
     "She stopped at the door and listened for a while...",
