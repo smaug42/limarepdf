@@ -1244,8 +1244,9 @@ fn lie(g: &GrayImage, comps: &[Comp]) -> Option<(bool, f32)> {
     let (w, h) = g.dimensions();
     let big = |c: &Comp| c.w().max(c.h());
     let most = 0.1 * w.min(h) as f32;
-    let fits = |&s: &u32| s >= 4 && (s as f32) < most;
-    let size = median(comps.iter().map(big).filter(fits).collect())?;
+    // As letter_height, not the plain median: specks and pieces of characters can outnumber
+    // the letters, and their rows show no slope (#348).
+    let size = letter_size(comps, big, |c| (big(c) as f32) < most)?;
     // From the middle of the page, so that it is measured the same turned any way round: a fax
     // optimised was straightened 0.2° more the right way up than upside down (#321).
     let letters: Vec<(f32, f32)> = (comps.iter())
@@ -2669,24 +2670,33 @@ fn median(mut heights: Vec<u32>) -> Option<f32> {
 /// chart's bars or filled boxes, are left out while there are letters: they can hold most
 /// of the ink, and their height says nothing of the letters'.
 fn letter_height(comps: &[Comp], fits: impl Fn(&Comp) -> bool) -> Option<f32> {
-    let mut sized: Vec<&Comp> = comps.iter().filter(|c| c.h() >= 4 && fits(c)).collect();
+    letter_size(comps, Comp::h, fits)
+}
+
+/// [`letter_height`], each group's size measured by `size`.
+fn letter_size(
+    comps: &[Comp],
+    size: impl Fn(&Comp) -> u32,
+    fits: impl Fn(&Comp) -> bool,
+) -> Option<f32> {
+    let mut sized: Vec<&Comp> = comps.iter().filter(|c| size(c) >= 4 && fits(c)).collect();
     let solid = |c: &&Comp| c.pixels as f32 >= 0.9 * (c.w() * c.h()) as f32;
     if sized.iter().any(|c| !solid(c)) {
         sized.retain(|c| !solid(c));
     }
-    sized.sort_unstable_by_key(|c| c.h());
+    sized.sort_unstable_by_key(|c| size(c));
     let ink: u64 = sized.iter().map(|c| c.dark).sum();
     let mut acc = 0;
     let heavy = sized.iter().find(|c| {
         acc += c.dark;
         acc * 2 >= ink
     })?;
-    let floor = 0.25 * heavy.h() as f32;
+    let floor = 0.25 * size(heavy) as f32;
     median(
         sized
             .iter()
-            .map(|c| c.h())
-            .filter(|&ch| ch as f32 >= floor)
+            .map(|c| size(c))
+            .filter(|&s| s as f32 >= floor)
             .collect(),
     )
 }
@@ -4439,6 +4449,36 @@ mod tests {
             let want = [false, true, false, true].map(|down| Some((down, slope)));
             assert_eq!(got, want, "{t}");
         }
+    }
+
+    /// A page is measured on its letters, not on specks that outnumber them. A level notice in
+    /// Japanese, most of its groups of ink specks and pieces of its characters a fifth their
+    /// size, was measured on those and straightened 1.5°, and a third of it was misread (#348).
+    #[test]
+    fn a_page_lies_as_its_letters_not_its_specks() {
+        // Three level lines of 15 letters, outlines 40 pixels square; between them and below,
+        // four rows of 60 specks, crosses 5 pixels across, sloping 2°.
+        let mut img = GrayImage::from_pixel(800, 500, image::Luma([255]));
+        let mut ink = |x: u32, y: u32| img.put_pixel(x, y, image::Luma([0]));
+        for (line, i) in (0..3).flat_map(|l| (0..15).map(move |i| (l, i))) {
+            let (x0, y0) = (40 + 50 * i, 60 + 100 * line);
+            for (d, s) in (0..40).flat_map(|d| (0..4).map(move |s| (d, s))) {
+                ink(x0 + d, y0 + s);
+                ink(x0 + d, y0 + 36 + s);
+                ink(x0 + s, y0 + d);
+                ink(x0 + 36 + s, y0 + d);
+            }
+        }
+        for (row, i) in (0..4).flat_map(|r| (0..60).map(move |i| (r, i))) {
+            let x = 20 + 12 * i;
+            let y = 110 + 100 * row + (0.035 * x as f32).round() as u32;
+            for d in 0..5 {
+                ink(x + d, y + 2);
+                ink(x + 2, y + d);
+            }
+        }
+        let comps = ink_groups(&mut img);
+        assert_eq!(lie(&img, &comps), Some((false, 0.0)));
     }
 
     /// A page is turned round when the model is surer of its widest lines that way, counting
