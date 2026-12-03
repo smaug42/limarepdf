@@ -281,11 +281,11 @@ fn tilted_scan_is_straightened() {
 }
 
 /// Turning a page works out each of its pixels afresh, which blurs them: a fax 754 pixels
-/// wide turned 0.1°, its lines moving 1.3 pixels end to end, read 15 words fewer (#321). A
-/// form 750 pixels wide, its rules tilted 0.1° (1.3 pixels end to end), is left; tilted 0.3°
-/// (3.9 pixels) it's turned.
+/// wide turned 0.2°, its lines moving 2.6 pixels end to end, read 13 words in 100 fewer (#321).
+/// A form 750 pixels wide, its rules tilted 0.1° or 0.2° (1.3 or 2.6 pixels end to end), is
+/// left; tilted 0.3° (3.9 pixels) it's turned.
 #[test]
-fn tilt_moving_lines_under_2_pixels_is_left() {
+fn tilt_moving_lines_under_3_pixels_is_left() {
     let turned = |deg: f32| {
         let t = deg.to_radians().tan();
         // Rules 1.5 pixels thick every 24, through the middle of the page at a slope of `t`.
@@ -311,6 +311,7 @@ fn tilt_moving_lines_under_2_pixels_is_left() {
         }
     };
     assert_eq!(turned(0.1), None);
+    assert_eq!(turned(0.2), None);
     let a = turned(0.3);
     assert!(a.is_some_and(|a| (a.abs() - 0.3).abs() < 0.05), "{a:?}");
 }

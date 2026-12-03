@@ -53,7 +53,7 @@ Works on pages that are one image covering the page.
   white for text, else greyscale or colour. Text with letters too small for black and white, under 14 pixels tall
   (a fax, small print), stays greyscale, and keeps its resolution, at a JPEG quality of 90 or more.
 - **Clean-up:** straightens tilts of up to 5° and removes specks. A page on its side is straightened by its lines,
-  which run down it, and stays on its side. A tilt that moves a line less than 2 pixels from one end of it to the
+  which run down it, and stays on its side. A tilt that moves a line less than 3 pixels from one end of it to the
   other is left: straightening blurs the page a little, which would cost more words than it saves.
 - **Supported images:** raw or Flate greyscale and RGB, greyscale and RGB JPEG, and CCITT G4, including those with a
   colour profile or a calibration (CalGray, CalRGB). CMYK images, JBIG2, JPEG 2000, masked images and pages with
