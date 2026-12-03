@@ -2917,7 +2917,8 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
     // neighbour if they come near enough. So does a dash, a space or so away: dropped, it
     // was missing from the start of a line, and the gap it left in one split the line in two.
     // A dash is at the middle of the word's height, where a piece of an underline or of a
-    // form's rule, at its foot, isn't. A dash opening a line, as dialogue's, with no word
+    // form's rule, at its foot, isn't, or near the top of an opening ¿'s hook, a word of its
+    // own until its dot joins it (#348). A dash opening a line, as dialogue's, with no word
     // before it on its row within 3 `th`, reaches half again as far: a justified line can
     // set the space after it wider.
     let before = |s: &Comp, wd: &Comp| {
@@ -2932,7 +2933,7 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
         let gap = |wd: &Comp| (s.x0.saturating_sub(wd.x1)).max(wd.x0.saturating_sub(s.x1));
         let middle = |wd: &Comp| {
             let mid = (s.y0 + s.y1) as f32 / 2.0 - wd.y0 as f32;
-            !dash || (0.25..=0.75).contains(&(mid / wd.h() as f32))
+            !dash || (0.1..=0.75).contains(&(mid / wd.h() as f32))
         };
         let beside = (words.iter_mut())
             .filter(|wd| s.y1 > wd.y0 && s.y0 < wd.y1 && gap(wd) as f32 <= reach * th && middle(wd))

@@ -1352,11 +1352,13 @@ fn text_beside_a_bar_chart_is_read() {
     assert!(recall(&text) > 0.9, "recall {}: {text}", recall(&text));
 }
 
-/// Lines of dialogue, their dashes set apart by spaces, as Russian or French print them.
-const DIALOGUE: [&str; 3] = [
+/// Lines of dialogue, their dashes set apart by spaces, as Russian, French or Spanish print
+/// them.
+const DIALOGUE: [&str; 4] = [
     "— Where are you going? — she asked. — Home, before the rain.",
     "— Wait for me, then. I have an umbrella.",
     "He said nothing – and walked on alone.",
+    "— ¿Vienes conmigo a la casa de la playa?",
 ];
 
 /// Dashes set apart by spaces are read in their place: too flat for words and too wide for
@@ -1366,8 +1368,11 @@ const DIALOGUE: [&str; 3] = [
 fn spaced_dashes_are_read_in_their_lines() {
     let mut content = String::from("BT /F1 12 Tf 16 190 Td 18 TL\n");
     for l in DIALOGUE {
-        // WinAnsiEncoding's em and en dashes.
-        let l = l.replace('—', "\\227").replace('–', "\\226");
+        // WinAnsiEncoding's em and en dashes, and its ¿.
+        let l = l
+            .replace('—', "\\227")
+            .replace('–', "\\226")
+            .replace('¿', "\\277");
         content.push_str(&format!("({l}) '\n"));
     }
     content.push_str("ET");
