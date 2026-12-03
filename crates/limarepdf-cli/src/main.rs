@@ -171,7 +171,8 @@ enum Cmd {
         /// small print that auto keeps greyscale; 10 to 10000
         #[arg(long, default_value_t = 200.0, value_parser = parse_picture_dpi)]
         max_dpi: f32,
-        /// JPEG quality for greyscale and colour images, 1 to 100
+        /// JPEG quality for greyscale and colour images, 1 to 100; at least 90 for small
+        /// print that auto keeps greyscale
         #[arg(long, default_value_t = 75, value_parser = clap::value_parser!(u8).range(1..=100))]
         quality: u8,
         /// Do not straighten tilted pages

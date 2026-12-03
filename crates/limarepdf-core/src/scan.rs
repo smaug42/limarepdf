@@ -35,7 +35,7 @@ fn pixel_size(w: i64, h: i64) -> Option<(u32, u32)> {
 pub enum ScanMode {
     /// Per page: black and white for text-like pages, else greyscale or colour. A text page
     /// with letters too small for black and white, under 14 pixels tall (a fax, small
-    /// print), stays greyscale, at its resolution.
+    /// print), stays greyscale, at its resolution and a JPEG quality of 90 or more.
     Auto,
     BlackWhite,
     Gray,
@@ -49,7 +49,8 @@ pub struct ScanOptions {
     /// to it. Black-and-white images keep their resolution, as do the pages of small letters
     /// that [`ScanMode::Auto`] keeps greyscale. One of [`crate::USABLE_DPI`].
     pub max_dpi: f32,
-    /// JPEG quality for greyscale and colour images, 1 to 100.
+    /// JPEG quality for greyscale and colour images, 1 to 100; at least 90 for the pages of
+    /// small letters that [`ScanMode::Auto`] keeps greyscale.
     pub jpeg_quality: u8,
     /// Straighten pages tilted by up to 5 degrees. Pages with text on them (an OCR layer,
     /// for example) are not straightened, since the text would no longer line up.
@@ -386,7 +387,11 @@ fn process(
             bits => bits,
         };
     }
-    let new = encode(s, work, space, o.jpeg_quality)?;
+    let quality = match small {
+        true => o.jpeg_quality.max(SMALL_QUALITY),
+        false => o.jpeg_quality,
+    };
+    let new = encode(s, work, space, quality)?;
     let after = new.content.len();
     if after >= before && !changed {
         return Err(format!(
@@ -635,6 +640,10 @@ fn auto_mode(img: &Img) -> ScanMode {
 /// black and white, and so their words: measured on faxes, their letters 8 to 10 pixels
 /// tall, and on small print at 300 dpi (#321).
 const SMALL_LETTERS: f32 = 14.0;
+
+/// Least JPEG quality for a page kept grey for its small letters: at 75, a fax turned upside
+/// down or on its side read 54% of its words, at 90 69–73% (#321).
+const SMALL_QUALITY: u8 = 90;
 
 /// Whether the letters of the grey or colour page `img` are under [`SMALL_LETTERS`] pixels
 /// tall.

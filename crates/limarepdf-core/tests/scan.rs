@@ -163,20 +163,38 @@ fn text_scan_becomes_black_and_white() {
 /// settings, a page of small print stays grey, at its resolution.
 #[test]
 fn small_print_stays_grey_at_its_resolution() {
-    // With paper grain, as a scan has. (A clean page compresses better with Flate than with
-    // JPEG and would be left alone.)
+    let mut p = small_print();
+    let (mode, ..) = optimized(&optimize(&mut p, &opts()));
+    assert_eq!(mode, ScanMode::Gray);
+    let d = image_dict(&p);
+    assert_eq!(name(&d, b"Filter"), "DCTDecode");
+    assert_eq!(d.get(b"Width").unwrap().as_i64().unwrap(), 1200);
+}
+
+/// JPEG at quality 75 blurs small letters: optimised, a fax turned upside down or on its side
+/// read 54% of its words, at quality 90 69–73% (#321). A page of small print kept grey is
+/// stored at quality 90 or more: its first quantisation step is 3 or less, quality 75's 8.
+#[test]
+fn small_print_is_stored_at_quality_90() {
+    let mut p = small_print();
+    optimized(&optimize(&mut p, &opts()));
+    let jpeg = image_on(&p, 0).1;
+    // A table's marker, its length, then its number, then its steps.
+    let dqt = jpeg.windows(2).position(|m| m == [0xFF, 0xDB]).unwrap();
+    assert!(jpeg[dqt + 5] <= 3, "first step {}", jpeg[dqt + 5]);
+}
+
+/// A 4 x 3 inch page of 5-point print scanned at 300 dpi, its letters about 10 pixels tall,
+/// with paper grain, as a scan has. (A clean page compresses better with Flate than with
+/// JPEG and would be left alone.)
+fn small_print() -> Pdf {
     let mut g = print_scan(0.0, 5.0, 7.0);
     let mut seed = 1u32;
     for px in g.pixels_mut() {
         seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
         px.0[0] = px.0[0].saturating_sub(((seed >> 16) % 24) as u8);
     }
-    let mut p = scanned(DynamicImage::ImageLuma8(g), 300.0);
-    let (mode, ..) = optimized(&optimize(&mut p, &opts()));
-    assert_eq!(mode, ScanMode::Gray);
-    let d = image_dict(&p);
-    assert_eq!(name(&d, b"Filter"), "DCTDecode");
-    assert_eq!(d.get(b"Width").unwrap().as_i64().unwrap(), 1200);
+    scanned(DynamicImage::ImageLuma8(g), 300.0)
 }
 
 #[test]

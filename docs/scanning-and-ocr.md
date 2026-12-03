@@ -51,7 +51,7 @@ Works on pages that are one image covering the page.
   default. The resolution is kept in both directions: the scan is made smaller only until it reaches that resolution
   in whichever direction it has fewest pixels for its size on the page. "Automatic" chooses per page: black and
   white for text, else greyscale or colour. Text with letters too small for black and white, under 14 pixels tall
-  (a fax, small print), stays greyscale, and keeps its resolution.
+  (a fax, small print), stays greyscale, and keeps its resolution, at a JPEG quality of 90 or more.
 - **Clean-up:** straightens tilts of up to 5° and removes specks.
 - **Supported images:** raw or Flate greyscale and RGB, greyscale and RGB JPEG, and CCITT G4, including those with a
   colour profile or a calibration (CalGray, CalRGB). CMYK images, JBIG2, JPEG 2000, masked images and pages with
