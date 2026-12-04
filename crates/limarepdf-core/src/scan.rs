@@ -9,6 +9,7 @@
 //! white from its colours as they show; CMYK scans are left as they are.
 
 use crate::imgs::{jpeg_components, Space};
+use crate::matrix as mx;
 use crate::{ObjectKind, Pdf, Result};
 use image::imageops::FilterType;
 use image::{GrayImage, RgbImage};
@@ -95,15 +96,15 @@ pub enum ScanResult {
 }
 
 /// A scanned page's image, found on the page.
-struct Target {
-    id: ObjectId,
+pub(crate) struct Target {
+    pub id: ObjectId,
     /// Its name in the page's resources.
-    name: Vec<u8>,
+    pub name: Vec<u8>,
     /// Its resolution on the page, in the direction it has fewest pixels.
-    dpi: f32,
-    has_text: bool,
+    pub dpi: f32,
+    pub has_text: bool,
     /// The page's colour spaces, which the image's may name.
-    spaces: Dictionary,
+    pub spaces: Dictionary,
 }
 
 /// Decoded pixels. `Bits` holds 0 (black) or 255 (white), as they show in grey.
@@ -249,7 +250,7 @@ impl Pdf {
     }
 
     /// The image that makes up the scanned page `page`, or why the page does not qualify.
-    fn scan_target(&self, page: ObjectId) -> std::result::Result<Target, String> {
+    pub(crate) fn scan_target(&self, page: ObjectId) -> std::result::Result<Target, String> {
         let parsed = self.parse_page_of(page).map_err(|e| e.to_string())?;
         if parsed
             .objs
@@ -737,11 +738,28 @@ pub(crate) fn binarise(g: &GrayImage) -> GrayImage {
     out
 }
 
+/// Slope of text lines in radians (y grows downwards) that is worth straightening ([`tilt`],
+/// [`worth_turning`]): `None` when the page is level, tilted too little, or there is too little
+/// to measure.
+pub(crate) fn estimate_skew(img: &Img) -> Option<f32> {
+    let (a, len) = tilt(img)?;
+    worth_turning(a, len as f32).then_some(a)
+}
+
+/// Whether turning a picture so lines of slope `a` (radians) become level is worth it, the
+/// lines `len` of its pixels long. A turn works out every pixel afresh, which blurs them: worth
+/// it only when lines move 3 pixels or more along them. A fax 754 pixels wide turned 0.2° (2.6
+/// pixels) read 13 words in 100 fewer, and turned 0.1°, 15 words fewer (#321).
+pub(crate) fn worth_turning(a: f32, len: f32) -> bool {
+    len * a.tan().abs() >= 3.0
+}
+
 /// Slope of text lines in radians (y grows downwards), found by the projection-profile
 /// method: dark pixels are binned by `y - x * tan(a)`, and the angle whose bins are most
-/// uneven wins; on a page on its side, along its lines down the page. `None` when the page is
-/// level or there is too little to measure.
-fn estimate_skew(img: &Img) -> Option<f32> {
+/// uneven wins; on a page on its side, along its lines down the page. With it, how many pixels
+/// long the lines are: the page's width, or its height when they run down it. `None` when the
+/// page is level or there is too little to measure.
+pub(crate) fn tilt(img: &Img) -> Option<(f32, u32)> {
     let bits;
     let b = match img {
         Img::Bits(b) => b,
@@ -762,11 +780,17 @@ fn estimate_skew(img: &Img) -> Option<f32> {
     }
     // Points from the middle of the page, every `stride`th picked by where it lies from it, so
     // that the page turned any way round is measured the same: a fax was straightened 0.2° upside
-    // down and left as it was the right way up (#321).
+    // down and left as it was the right way up (#321). Picked by every bit of where it lies
+    // (SplitMix64's mix), not in rows or columns: a hash whose bits followed them made a level
+    // page's rows and columns look uneven, and a page of short lines tilted 2.5°, measured on
+    // every second point, was left as it was (#352).
     let stride = (n / 200_000).max(1) as u64;
     let picked = |x: i64, y: i64| {
         let (a, b) = (x.unsigned_abs(), y.unsigned_abs());
-        ((a.min(b) << 32 | a.max(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % stride == 0
+        let k = a.min(b) << 32 | a.max(b);
+        let k = (k ^ (k >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let k = (k ^ (k >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (k ^ (k >> 31)) % stride == 0
     };
     let sample: Vec<(f64, f64)> = b
         .enumerate_pixels()
@@ -781,7 +805,7 @@ fn estimate_skew(img: &Img) -> Option<f32> {
     // level page in one of its own: a whole number of pixels from the middle when the page has
     // an odd number of rows, else a whole and a half.
     let half = (w.max(h) as f64 * (1.0 + 5f64.to_radians().tan()) / 2.0).ceil() as i64 + 1;
-    let score = |down: bool, a: f32| -> f64 {
+    let bins = |down: bool, a: f32| -> Vec<u32> {
         let t = (a as f64).tan();
         let odd = if down { w % 2 == 1 } else { h % 2 == 1 };
         let mut bins = vec![0u32; 2 * half as usize + 1];
@@ -792,24 +816,49 @@ fn estimate_skew(img: &Img) -> Option<f32> {
                 *c += 1;
             }
         }
-        bins.iter().map(|&c| (c as f64).powi(2)).sum()
+        bins
     };
-    let (across, down) = (|a: f32| score(false, a), |a: f32| score(true, a));
+    let score = |bins: &[u32]| -> f64 { bins.iter().map(|&c| (c as f64).powi(2)).sum() };
+    let (across, down) = (|a| score(&bins(false, a)), |a| score(&bins(true, a)));
     // A page on its side is measured along its lines, which run down it, whichever way is more
-    // uneven. Measured across them, a fax on its side was turned 1.4° for nothing (#321).
+    // uneven ([`uneven`]). Measured across them, a fax on its side was turned 1.4° for nothing
+    // (#321).
     let (a_across, a_down) = (best_angle(across), best_angle(down));
-    let (s_across, s_down) = (across(a_across.to_radians()), down(a_down.to_radians()));
-    let (fine, s, s0, len) = if s_down > s_across {
-        (a_down, s_down, down(0.0), h)
+    let b_across = bins(false, a_across.to_radians());
+    let b_down = bins(true, a_down.to_radians());
+    let (fine, s, s0, len) = if uneven(&b_down) > uneven(&b_across) {
+        (a_down, score(&b_down), down(0.0), h)
     } else {
-        (a_across, s_across, across(0.0), w)
+        (a_across, score(&b_across), across(0.0), w)
     };
-    // A turn works out every pixel afresh, which blurs them: worth it only when lines move 3
-    // pixels or more along them. A fax 754 pixels wide turned 0.2° (2.6 pixels) read 13 words in
-    // 100 fewer, and turned 0.1°, 15 words fewer (#321).
-    let drifts = len as f32 * fine.to_radians().tan().abs() >= 3.0;
     // Require a clear gain over leaving the page as it is.
-    (fine.abs() >= 0.1 && drifts && s > s0 * 1.02).then(|| fine.to_radians())
+    (fine.abs() >= 0.1 && s > s0 * 1.02).then(|| (fine.to_radians(), len))
+}
+
+/// How unevenly points are binned in `bins`, against the same points spread evenly over the
+/// bins they fill (from the thousandth of them first to the thousandth last): about 2 across
+/// rows of text, the rows and the gaps between them; about 1 along them. More points over
+/// fewer bins weigh more by the sum of squares alone: a page of short lines, its rows close
+/// together, scored higher along them, down the column they make, and was measured by its
+/// margin, 2.65° for 2.5° (#352).
+fn uneven(bins: &[u32]) -> f64 {
+    let n: u64 = bins.iter().map(|&c| c as u64).sum();
+    if n == 0 {
+        return 0.0;
+    }
+    let (mut seen, mut first, mut last) = (0u64, None, 0);
+    for (i, &c) in bins.iter().enumerate() {
+        seen += c as u64;
+        if first.is_none() && seen * 1000 > n {
+            first = Some(i);
+        }
+        if (seen - c as u64) * 1000 < n * 999 {
+            last = i;
+        }
+    }
+    let span = (last + 1).saturating_sub(first.unwrap_or(0)).max(1) as f64;
+    let sq: f64 = bins.iter().map(|&c| (c as f64).powi(2)).sum();
+    sq * span / (n as f64).powi(2)
 }
 
 /// The angle within 5° of level, in degrees, where `score` (of an angle in radians) is
@@ -839,7 +888,7 @@ pub(crate) fn rotate_onto(g: &GrayImage, a: f32, w: u32, h: u32) -> GrayImage {
 
 /// How a turned pixel is worked out from those it lands among.
 #[derive(Clone, Copy, PartialEq)]
-enum Resample {
+pub(crate) enum Resample {
     /// The closest one: black and white stays so.
     Nearest,
     /// The four around it, weighed in straight lines.
@@ -866,14 +915,33 @@ fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, how: Resample, to: (u32, 
     let (s, c) = a.sin_cos();
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let (ox, oy) = (to.0 as f32 / 2.0, to.1 as f32 / 2.0);
+    let turned = mx::mul(mx::translate(-ox, -oy), [c, s, -s, c, 0.0, 0.0]);
+    let m = mx::mul(turned, mx::translate(cx, cy));
+    warp(src, (w, h), ch, m, how, to, &vec![255; ch])
+}
+
+/// The pixels of `src` (`w` x `h`, `ch` channels) onto a picture of size `to`, each worked out
+/// `how` from where `m` takes it in `src`: a point of the new picture to one of `src`, both
+/// in pixels from their top left corners, a pixel's middle half a pixel in. Where `m` takes a
+/// pixel outside `src`, it is `fill`, a value a channel, as is what is past `src`'s edge.
+pub(crate) fn warp(
+    src: &[u8],
+    (w, h): (u32, u32),
+    ch: usize,
+    m: mx::M,
+    how: Resample,
+    to: (u32, u32),
+    fill: &[u8],
+) -> Vec<u8> {
     let (wi, hi) = (w as usize, h as usize);
-    let mut out = vec![255u8; to.0 as usize * to.1 as usize * ch];
+    let mut out: Vec<u8> = (fill.iter().copied().cycle())
+        .take(to.0 as usize * to.1 as usize * ch)
+        .collect();
     let rows = out.par_chunks_mut(to.0 as usize * ch).enumerate();
     rows.for_each(|(y, row)| {
         for x in 0..to.0 as usize {
-            let (dx, dy) = (x as f32 + 0.5 - ox, y as f32 + 0.5 - oy);
-            let sx = cx + c * dx - s * dy - 0.5;
-            let sy = cy + s * dx + c * dy - 0.5;
+            let (sx, sy) = mx::apply(m, x as f32 + 0.5, y as f32 + 0.5);
+            let (sx, sy) = (sx - 0.5, sy - 0.5);
             let px = &mut row[x * ch..x * ch + ch];
             if how == Resample::Nearest {
                 let (ix, iy) = (sx.round() as isize, sy.round() as isize);
@@ -888,7 +956,7 @@ fn turn(src: &[u8], w: u32, h: u32, ch: usize, a: f32, how: Resample, to: (u32, 
             for k in 0..ch {
                 let at = |xx: f32, yy: f32| -> f32 {
                     if xx < 0.0 || yy < 0.0 || xx >= w as f32 || yy >= h as f32 {
-                        255.0
+                        fill[k] as f32
                     } else {
                         src[(yy as usize * wi + xx as usize) * ch + k] as f32
                     }

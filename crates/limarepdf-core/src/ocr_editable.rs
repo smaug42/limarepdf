@@ -22,9 +22,10 @@ use crate::objects::{ordered_words, Obj, ObjectKind, Parsed, Reading, TextData};
 use crate::ocr::{layer_writes, luma, slope, MAX_SIDE, OCR_DPI};
 use crate::ocr_fonts::{cjk_candidates, cjk_fonts, profiles, shortlist, CjkFonts, Profiles};
 use crate::overlay::FONT_PREFIX;
+use crate::pictures::drawn_alone;
 use crate::redact_img::{decode_scan, encode_scan, Samples};
-use crate::scan::binarise;
-use crate::{render, Family, FontChoice, Ocr, OcrResult, Pdf, Result};
+use crate::scan::{binarise, estimate_skew, tilt, warp, worth_turning, Img, Resample};
+use crate::{render, Family, FontChoice, Ocr, OcrResult, Pdf, Result, Tilt};
 use anyhow::bail;
 use hayro::hayro_syntax::Pdf as HPdf;
 use image::GrayImage;
@@ -145,6 +146,39 @@ struct Plan {
     /// Japanese or Korean ([`Line::cjk`]), and of the others.
     cjk: String,
     text: String,
+    tilting: Tilting,
+}
+
+/// How a page stood to be straightened before its text is made editable.
+enum Tilting {
+    /// It is level.
+    Level,
+    /// It was straightened.
+    Turned(Turn),
+    /// It isn't a scan LimarePDF can straighten, for the reason given: a tilt is told with it.
+    Cannot(String),
+}
+
+/// A tilted scan straightened ([`measured`]): by how much ([`Tilt`]'s degrees), its picture,
+/// and the turn, in the picture's pixels (`pixels`: from a point of the picture straightened to
+/// the one of it as it was that it is worked out from) and in displayed-page points (`shown`:
+/// from where a point was to where it is), y down.
+struct Turn {
+    degrees: f32,
+    pic: ObjectId,
+    pixels: M,
+    shown: M,
+}
+
+/// A scan to straighten, before it is measured ([`Pdf::straightenable`]): its picture, the
+/// page's colour spaces, which it may name, from its pixels to displayed-page points (y down),
+/// its size in pixels, and the share of them it is measured at.
+struct Scan {
+    pic: ObjectId,
+    spaces: Dictionary,
+    to_shown: M,
+    size: (u32, u32),
+    scale: f32,
 }
 
 /// A recognised line: its text, its words with their boxes in displayed-page points, left to
@@ -173,11 +207,13 @@ struct Pic {
 }
 
 /// A page made editable, not yet put: the lines written, those left with why (by their place
-/// in [`Plan::lines`]), and each picture written again: its name, its object and the new one.
+/// in [`Plan::lines`]), each picture written again (its name, its object and the new one), and
+/// how it was tilted.
 struct Done {
     written: Vec<Written>,
     left: Vec<(usize, String)>,
     pictures: Vec<(Vec<u8>, ObjectId, Stream)>,
+    tilt: Option<Tilt>,
 }
 
 /// A line written: which recognised lines it is (one, or a row's pieces, left to right), its
@@ -244,11 +280,48 @@ impl Pdf {
             .copied()
             .filter(|p| !out.contains_key(p))
             .collect();
+
+        // Each tilted scan straightened first, as Optimise straightens one, its recognised text
+        // moved with its print: its lines are then found and written level. Measured on the
+        // pictures alone, at once; the pictures are turned as their pages are made editable.
+        let scans: Vec<_> = (left.iter())
+            .map(|&p| (p, self.straightenable(ids[p])))
+            .collect();
+        let doc = &self.doc;
+        let measure = |scan: Option<Scan>| scan.map_or(Ok(None), |s| measured(doc, &s));
+        let measures: Vec<_> = (scans.into_par_iter())
+            .map(|(p, scan)| (p, scan.and_then(measure)))
+            .collect();
+        // Each page straightened as it was before, to put back when it is left after all.
+        let mut was: HashMap<usize, Dictionary> = HashMap::new();
+        let mut tilting: HashMap<usize, Tilting> = HashMap::new();
+        for (p, measure) in measures {
+            let t = match measure {
+                Ok(None) => Tilting::Level,
+                Err(why) => Tilting::Cannot(why),
+                Ok(Some(turn)) => {
+                    let before = self.doc.get_dictionary(ids[p])?.clone();
+                    match self.move_recognised(p, ids[p], &turn) {
+                        Ok(()) => {
+                            was.insert(p, before);
+                            Tilting::Turned(turn)
+                        }
+                        Err(why) => Tilting::Cannot(why),
+                    }
+                }
+            };
+            tilting.insert(p, t);
+        }
+
         let lang = self.language();
         for p in left {
             match self.editable_plan(p, ids[p], fonts, lang.as_deref()) {
-                Ok(plan) => plans.push(plan),
+                Ok(mut plan) => {
+                    plan.tilting = tilting.remove(&p).unwrap_or(Tilting::Level);
+                    plans.push(plan);
+                }
                 Err(why) => {
+                    self.put_back(ids[p], was.remove(&p))?;
                     out.insert(p, OcrResult::Skipped(why));
                 }
             }
@@ -272,33 +345,38 @@ impl Pdf {
             let mut done = match done {
                 Ok(d) => d,
                 Err(why) => {
+                    self.put_back(plan.id, was.remove(&plan.p))?;
                     out.insert(plan.p, OcrResult::Skipped(why));
                     continue;
                 }
             };
-            if done.written.is_empty() {
-                out.insert(plan.p, outcome(plan, &[], done.left));
-                continue;
-            }
-            let keys: HashSet<&Key> = (done.written.iter())
-                .flat_map(|w| w.lines.iter().map(|&l| &plan.lines[l].key))
-                .collect();
-            match self.stripped(plan.id, &|t: &TextData| keys.contains(&key(t))) {
-                Ok(Some(s)) => self.put_stripped(plan.id, s)?,
-                Ok(None) => {
-                    let why = "its recognised text wasn't found again".to_string();
+            if !done.written.is_empty() {
+                let keys: HashSet<&Key> = (done.written.iter())
+                    .flat_map(|w| w.lines.iter().map(|&l| &plan.lines[l].key))
+                    .collect();
+                let why = match self.stripped(plan.id, &|t: &TextData| keys.contains(&key(t))) {
+                    Ok(Some(s)) => {
+                        self.put_stripped(plan.id, s)?;
+                        None
+                    }
+                    Ok(None) => Some("its recognised text wasn't found again".to_string()),
+                    Err(why) => Some(why),
+                };
+                if let Some(why) = why {
+                    self.put_back(plan.id, was.remove(&plan.p))?;
                     out.insert(plan.p, OcrResult::Skipped(why));
                     continue;
                 }
-                Err(why) => {
-                    out.insert(plan.p, OcrResult::Skipped(why));
-                    continue;
-                }
             }
+            // A picture straightened is written again whether or not any line is.
             for (name, was, s) in std::mem::take(&mut done.pictures) {
                 let to = self.doc.add_object(Object::Stream(s));
                 self.point_image(plan.p, plan.id, &name, to)?;
                 old.push(was);
+            }
+            if done.written.is_empty() {
+                out.insert(plan.p, outcome(plan, &[], done.left, done.tilt));
+                continue;
             }
             kept.push((plan, done));
         }
@@ -361,7 +439,8 @@ impl Pdf {
             }
             s.push_str("Q\n");
             self.wrap_contents(plan.id, None, Some(s.into_bytes()))?;
-            out.insert(plan.p, outcome(plan, &done.written, done.left.clone()));
+            let (left, tilt) = (done.left.clone(), done.tilt.clone());
+            out.insert(plan.p, outcome(plan, &done.written, left, tilt));
         }
 
         // A picture nothing draws now goes; one another page draws stays there.
@@ -448,7 +527,91 @@ impl Pdf {
             spaces: self.resolved_dict(res.get(b"ColorSpace").ok()),
             cjk: cjk_text,
             text,
+            tilting: Tilting::Level,
         })
+    }
+
+    /// The scan of the page with object `id` to straighten before its text is made editable,
+    /// one Optimise would straighten ([`Pdf::scan_target`]) and LimarePDF can write again; not
+    /// yet measured. `None` when the page has no recognised text; why not when it can't be
+    /// straightened: its recognised text is in a group, the page has text of its own, or it
+    /// isn't one such picture covering the page.
+    fn straightenable(&self, id: ObjectId) -> std::result::Result<Option<Scan>, String> {
+        let parsed = (self.parse_page_of(id)).map_err(|e| format!("cannot read the page: {e}"))?;
+        if !parsed.text_lines().any(|t| t.recognised()) {
+            return Ok(None);
+        }
+        if parsed.form_text.iter().any(|t| t.recognised()) {
+            return Err("its recognised text is in a group".into());
+        }
+        if parsed.text_lines().any(|t| !t.recognised()) {
+            return Err("the page has text of its own".into());
+        }
+        let target = self.scan_target(id)?;
+        let img = (parsed.objs.iter())
+            .find(|o| o.kind == ObjectKind::Image)
+            .ok_or("cannot find the image")?;
+        let res = self.resolved_dict(self.inherited(id, b"Resources").as_ref());
+        let xobjects = self.resolved_dict(res.get(b"XObject").ok());
+        (self.picture(&parsed, img, &xobjects))
+            .map_err(|why| format!("its picture can't be changed: {why}"))?;
+        let s = (self.doc.get_object(target.id))
+            .and_then(Object::as_stream)
+            .map_err(|_| "its picture can't be read")?;
+        let side = |k: &[u8]| s.dict.get(k).ok()?.as_i64().ok().filter(|&v| v > 0);
+        let (Some(w), Some(h)) = (side(b"Width"), side(b"Height")) else {
+            return Err("its picture has no size".into());
+        };
+        let unit = [1.0 / w as f32, 0.0, 0.0, -1.0 / h as f32, 0.0, 1.0];
+        Ok(Some(Scan {
+            pic: target.id,
+            spaces: target.spaces,
+            to_shown: mx::mul(mx::mul(unit, img.ctm), self.to_shown(id)?),
+            size: (w as u32, h as u32),
+            scale: (OCR_DPI / target.dpi).min(1.0),
+        }))
+    }
+
+    /// The recognised lines of page `p`, the object `id`, moved with their print as `turn`
+    /// straightens it ([`line_moves`]).
+    fn move_recognised(
+        &mut self,
+        p: usize,
+        id: ObjectId,
+        turn: &Turn,
+    ) -> std::result::Result<(), String> {
+        let parsed = (self.parse_page_of(id)).map_err(|e| format!("cannot read the page: {e}"))?;
+        let to_shown = self.to_shown(id)?;
+        let lines: Vec<(usize, &TextData, [f32; 4])> = (parsed.objs.iter().enumerate())
+            .filter_map(|(i, o)| {
+                let t = o.text.as_ref().filter(|t| t.recognised())?;
+                Some((i, t, mx::transform_rect(to_shown, o.bbox)))
+            })
+            .collect();
+        let placed: Vec<LinePlace> = (lines.iter())
+            .map(|&(_, t, b)| {
+                let o = mx::apply(to_shown, t.origin.0, t.origin.1);
+                let d = t.dir;
+                let d = (
+                    to_shown[0] * d.0 + to_shown[2] * d.1,
+                    to_shown[1] * d.0 + to_shown[3] * d.1,
+                );
+                (o, d, b)
+            })
+            .collect();
+        let moves: Vec<(usize, M)> = (lines.iter().map(|l| l.0))
+            .zip(line_moves(turn, &placed))
+            .collect();
+        (self.transform_objects(p, &moves)).map_err(|e| format!("{e:#}"))
+    }
+
+    /// The page with object `id` put back as it was, `was` its dictionary then, when it was
+    /// straightened.
+    fn put_back(&mut self, id: ObjectId, was: Option<Dictionary>) -> Result<()> {
+        if let Some(was) = was {
+            *self.doc.get_dictionary_mut(id)? = was;
+        }
+        Ok(())
     }
 
     /// The picture the image `o` of `parsed` draws, through the page's `xobjects`, or why its
@@ -558,6 +721,104 @@ fn unwritable(
         ));
     }
     None
+}
+
+/// The turn that straightens `scan` as Optimise straightens a scan (`scan.rs`): its lines'
+/// slope measured on its picture as it shows ([`tilt`]), at most at the resolution a page is
+/// read at ([`OCR_DPI`]), and the picture turned about its middle, if the lines move 3 of its
+/// pixels or more along them ([`worth_turning`]). `None` when it is level or tilted too little.
+fn measured(doc: &Document, scan: &Scan) -> std::result::Result<Option<Turn>, String> {
+    let s = (doc.get_object(scan.pic))
+        .and_then(Object::as_stream)
+        .map_err(|_| "its picture can't be read")?;
+    let mut alone = s.clone();
+    if let Ok(cs) = s.dict.get(b"ColorSpace") {
+        if let Some(cs) = crate::imgs::followed(doc, cs, &scan.spaces) {
+            alone.dict.set("ColorSpace", cs.clone());
+        }
+    }
+    let (w, h) = scan.size;
+    let at = |v: u32| ((v as f32 * scan.scale).round() as u32).max(1);
+    let (pw, ph) = (at(w), at(h));
+    let place = [pw as f32, 0.0, 0.0, ph as f32, 0.0, 0.0];
+    let drawn = drawn_alone(doc, &alone, place, pw, ph)
+        .and_then(luma)
+        .map_err(|e| format!("its picture can't be drawn: {e:#}"))?;
+    let Some((a, len)) = tilt(&Img::Gray(drawn)) else {
+        return Ok(None);
+    };
+    let len = match len == pw {
+        true => len as f32 * w as f32 / pw as f32,
+        false => len as f32 * h as f32 / ph as f32,
+    };
+    if !worth_turning(a, len) {
+        return Ok(None);
+    }
+    let (sn, cs) = a.sin_cos();
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let turned = mx::mul(mx::translate(-cx, -cy), [cs, sn, -sn, cs, 0.0, 0.0]);
+    let pixels = mx::mul(turned, mx::translate(cx, cy));
+    let unturn = || "its picture can't be straightened".to_string();
+    let from_shown = mx::inv(scan.to_shown).ok_or_else(unturn)?;
+    let shown = mx::mul(
+        mx::mul(from_shown, mx::inv(pixels).ok_or_else(unturn)?),
+        scan.to_shown,
+    );
+    // How its lines slope on the page as it shows: along what the turn makes level.
+    let (ux, uy) = along(shown).ok_or_else(unturn)?;
+    Ok(Some(Turn {
+        degrees: uy.atan2(ux).to_degrees(),
+        pic: scan.pic,
+        pixels,
+        shown,
+    }))
+}
+
+/// The way along which lines run that the turn `m` makes level, from left to right: so that
+/// `m` takes it to one point to the right, no further.
+fn along(m: M) -> Option<(f32, f32)> {
+    let back = mx::inv([m[0], m[1], m[2], m[3], 0.0, 0.0])?;
+    let (x, y) = mx::apply(back, 1.0, 0.0);
+    (x > 0.0).then_some((x, y))
+}
+
+/// A recognised line, as [`line_moves`] takes it: where its baseline starts, its direction and
+/// its box, in displayed-page points (y down).
+type LinePlace = ((f32, f32), (f32, f32), [f32; 4]);
+
+/// Where `turn` takes each of a page's recognised lines ([`LinePlace`]) as it straightens the
+/// page: a turn in displayed-page points a line ([`Pdf::transform_objects`]). A line written
+/// level, as LimarePDF writes a tilted page's lines (`ocr.rs`'s `text_layer`), is on its print
+/// where the print crosses the middle of the page's text, across it, and from there along it:
+/// it goes level to where the print goes, from that point, as long as its print is then. Any
+/// other line turns with the page.
+fn line_moves(turn: &Turn, lines: &[LinePlace]) -> Vec<M> {
+    let r = turn.shown;
+    let Some((ux, uy)) = along(r) else {
+        return vec![r; lines.len()];
+    };
+    let (t, k) = (uy / ux, 1.0 / ux);
+    let level = |d: (f32, f32)| d.0 > 0.0 && d.1.abs() <= 1e-3 * d.0;
+    // The middle of the page's text, along its print.
+    let (lo, hi) = (lines.iter())
+        .filter(|l| level(l.1))
+        .flat_map(|&((_, y), _, b)| [b[0] + t * y, b[2] + t * y])
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let middle = (lo + hi) / 2.0;
+    (lines.iter())
+        .map(|&((_, y), d, _)| {
+            if !level(d) {
+                return r;
+            }
+            let (x, y) = (middle - t * y, y);
+            let to = mx::apply(r, x, y);
+            let stretched = [k, 0.0, 0.0, 1.0, 0.0, 0.0];
+            mx::mul(
+                mx::mul(mx::translate(-x, -y), stretched),
+                mx::translate(to.0, to.1),
+            )
+        })
+        .collect()
 }
 
 /// A glyph a line's print is matched with: its face's, or the one LimarePDF draws a
@@ -979,15 +1240,38 @@ fn convert_page(
     let (w, h) = r.page_size(plan.p).map_err(unread)?;
     let scale = (OCR_DPI / 72.0).min(MAX_SIDE / w.max(h).max(1.0));
     let bitmap = r.render(plan.p, scale).map_err(unread)?;
-    let rgba = bitmap.rgba.clone();
-    let grey = luma(bitmap).map_err(unread)?;
+    let mut rgba = bitmap.rgba.clone();
+    let mut grey = luma(bitmap).map_err(unread)?;
+    let mut tilt = None;
+    let mut turned = None;
+    if let Tilting::Turned(turn) = &plan.tilting {
+        // The page as it shows straightened, its picture turned as it will be.
+        let size = grey.dimensions();
+        let to_px = [scale, 0.0, 0.0, scale, 0.0, 0.0];
+        let from_px = mx::inv(to_px).ok_or("the page is drawn with no size")?;
+        let m = mx::inv(mx::mul(mx::mul(from_px, turn.shown), to_px))
+            .ok_or("its picture can't be straightened")?;
+        let level = warp(grey.as_raw(), size, 1, m, Resample::Cubic, size, &[255]);
+        grey = GrayImage::from_raw(size.0, size.1, level).ok_or("the page can't be drawn")?;
+        rgba = warp(&rgba, size, 4, m, Resample::Cubic, size, &[255; 4]);
+        tilt = Some(Tilt::Straightened(turn.degrees));
+        let is_turned = |d: &Drawn| d.pic.as_ref().is_ok_and(|pic| pic.id == turn.pic);
+        turned = plan.drawn.iter().position(is_turned);
+    }
+    let ink = binarise(&grey);
+    if let Tilting::Cannot(why) = &plan.tilting {
+        // Measured on the page as it is drawn, as Optimise measures a scan.
+        if let Some(a) = estimate_skew(&Img::Bits(ink.clone())) {
+            tilt = Some(Tilt::Left(a.to_degrees(), why.clone()));
+        }
+    }
     let (x0, x1) = (plan.lines.iter().flat_map(|l| &l.words))
         .fold((f32::MAX, f32::MIN), |(l, r), w| {
             (l.min(w.1[0]), r.max(w.1[2]))
         });
     let mut page = Page {
         sheet: Sheet {
-            ink: binarise(&grey),
+            ink,
             grey,
             rgba,
             scale,
@@ -1051,8 +1335,12 @@ fn convert_page(
     }
     let found = page.joined(plan, found);
 
-    // Each picture's lines' print taken out.
+    // Each picture's lines' print taken out, and a picture straightened written again with or
+    // without any.
     let mut by_picture: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    if let Some(d) = turned {
+        by_picture.insert(d, Vec::new());
+    }
     for (k, f) in found.iter().enumerate() {
         by_picture.entry(f.pic).or_default().push(k);
     }
@@ -1067,7 +1355,11 @@ fn convert_page(
             continue;
         };
         let lines: Vec<(usize, &Found)> = ks.iter().map(|&k| (k, &found[k])).collect();
-        match take_out(doc, plan, pic, &page, &lines) {
+        let turn = match &plan.tilting {
+            Tilting::Turned(turn) if turned == Some(d) => Some(turn),
+            _ => None,
+        };
+        match take_out(doc, plan, pic, &page, &lines, turn) {
             Ok((s, refused)) => {
                 for (k, why) in refused {
                     refuse(k, &why, &mut left);
@@ -1075,6 +1367,10 @@ fn convert_page(
                 if let Some(s) = s {
                     pictures.push((pic.name.clone(), pic.id, s));
                 }
+            }
+            // The page isn't left half straightened.
+            Err(why) if turn.is_some() => {
+                return Err(format!("its picture can't be straightened: {why}"));
             }
             Err(why) => {
                 for k in ks {
@@ -1090,6 +1386,7 @@ fn convert_page(
         written: page.written(&found),
         left,
         pictures,
+        tilt,
     })
 }
 
@@ -1100,18 +1397,32 @@ type TakenOut = std::result::Result<(Option<Stream>, Vec<(usize, String)>), Stri
 /// Each of `lines`' print (with its place among the page's lines found) taken out of the
 /// picture `pic` and filled with the paper round it, in the picture's own samples: the
 /// picture written again, when any was, and the lines whose print isn't in it, with why. Why
-/// not, when the picture can't be read or written again.
+/// not, when the picture can't be read or written again. A picture `turn` straightens is
+/// turned first, as the page was drawn to find its lines' print, the corners it uncovers
+/// given its paper's colour, and written again with or without any line's print, once.
 fn take_out(
     doc: &Document,
     plan: &Plan,
     pic: &Pic,
     page: &Page,
     lines: &[(usize, &Found)],
+    turn: Option<&Turn>,
 ) -> TakenOut {
     let s = (doc.get_object(pic.id))
         .and_then(Object::as_stream)
         .map_err(|_| "it can't be read")?;
     let mut px = decode_scan(doc, s, &plan.spaces)?;
+    // Samples that are codes, not amounts: an indexed picture's, or a few bits'.
+    let codes = px.bpc < 8 || indexed(doc, s, &plan.spaces);
+    if let Some(turn) = turn {
+        let step = (px.w * px.h / PAPER_PLACES).isqrt().max(1);
+        let at: Vec<(usize, usize)> = (step / 2..px.h)
+            .step_by(step)
+            .flat_map(|y| (step / 2..px.w).step_by(step).map(move |x| (x, y)))
+            .collect();
+        let paper = px.paper(&at, codes);
+        px = px.turned(turn.pixels, codes, &paper);
+    }
     let (w, h, n) = (px.w, px.h, px.n);
     let unit = [1.0 / w as f32, 0.0, 0.0, -1.0 / h as f32, 0.0, 1.0];
     let to_px = mx::mul(
@@ -1119,8 +1430,6 @@ fn take_out(
         [page.sheet.scale, 0.0, 0.0, page.sheet.scale, 0.0, 0.0],
     );
     let from_px = mx::inv(to_px).ok_or("the picture is drawn with no size")?;
-    // Samples that are codes, not amounts: an indexed picture's, or a few bits'.
-    let codes = px.bpc < 8 || indexed(doc, s, &plan.spaces);
     let top = ((1u32 << px.bpc) - 1) as f32;
     let sample_at = |x: usize, y: usize| {
         let (sx, sy) = mx::apply(from_px, x as f32 + 0.5, y as f32 + 0.5);
@@ -1132,13 +1441,12 @@ fn take_out(
         page.sheet.grey.height() as usize,
     );
     let mut refused = Vec::new();
-    let mut changed = false;
+    let mut changed = turn.is_some();
     for &(k, f) in lines {
         let tuple = |px: &Samples, (sx, sy): (usize, usize)| -> Vec<u16> {
             (0..n).map(|c| px.sample(sx, sy, c)).collect()
         };
-        // The paper's colour in the picture: each component's middle, or the commonest
-        // tuple of codes.
+        // The paper's colour in the picture.
         let at: Vec<(usize, usize)> = (f.paper_at.iter())
             .filter_map(|&(x, y)| sample_at(x, y))
             .collect();
@@ -1146,25 +1454,7 @@ fn take_out(
             refused.push((k, NOT_IN_PICTURE.to_string()));
             continue;
         }
-        let paper: Vec<u16> = match codes {
-            true => {
-                let mut seen: HashMap<Vec<u16>, usize> = HashMap::new();
-                for &p in &at {
-                    *seen.entry(tuple(&px, p)).or_default() += 1;
-                }
-                let most = seen
-                    .into_iter()
-                    .max_by_key(|(t, c)| (*c, std::cmp::Reverse(t.clone())));
-                most.map(|(t, _)| t).unwrap_or_default()
-            }
-            false => (0..n)
-                .map(|c| {
-                    let mut v: Vec<u16> = at.iter().map(|&(sx, sy)| px.sample(sx, sy, c)).collect();
-                    v.sort_unstable();
-                    v[v.len() / 2]
-                })
-                .collect(),
-        };
+        let paper = px.paper(&at, codes);
         // Its print is in the picture when most of it differs there from the paper.
         let step = f.removal.len().div_ceil(SAMPLED).max(1);
         let (mut all, mut differ) = (0, 0);
@@ -1261,8 +1551,13 @@ fn indexed(doc: &Document, s: &Stream, spaces: &Dictionary) -> bool {
 }
 
 /// What became of page `plan`: `lines` of its lines written, the rest left, with why, in the
-/// order they are on it.
-fn outcome(plan: &Plan, written: &[Written], mut left: Vec<(usize, String)>) -> OcrResult {
+/// order they are on it, and how it was tilted.
+fn outcome(
+    plan: &Plan,
+    written: &[Written],
+    mut left: Vec<(usize, String)>,
+    tilt: Option<Tilt>,
+) -> OcrResult {
     let refused = plan.lines.iter().enumerate();
     left.extend(refused.filter_map(|(li, l)| Some((li, l.why.clone()?))));
     left.sort_by_key(|l| l.0);
@@ -1282,6 +1577,7 @@ fn outcome(plan: &Plan, written: &[Written], mut left: Vec<(usize, String)>) -> 
         lines: written.len(),
         fonts: fonts.into_iter().map(|f| f.0).collect(),
         left,
+        tilt,
     }
 }
 

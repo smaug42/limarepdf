@@ -26,7 +26,7 @@ To straighten tilted pages, optimise before recognising text: pages with text ov
 aren't straightened. To straighten a page that was recognised already, remove its recognised text, optimise it,
 then recognise it again ([Reading again and removing recognised text](#reading-again-and-removing-recognised-text)).
 Recognising text doesn't need straight pages: a tilted page is read as well as a straight one
-([Tilted pages](#tilted-pages)).
+([Tilted pages](#tilted-pages)). Making its text editable straightens it.
 
 ## Importing images
 
@@ -176,7 +176,8 @@ one. The app and the command line share the folder.
 ### Tilted pages
 
 A page scanned a little crooked, tilted by up to 5°, is read line by line as it is, as well as a straight page. The
-page itself isn't straightened: it still shows as it was scanned.
+page itself isn't straightened: it still shows as it was scanned, until its text is made editable, which
+straightens it ([Making recognised text editable](#making-recognised-text-editable)).
 
 - **Its text is written level.** Each line's recognised text runs straight across the page, at the height where
   the printed line crosses the middle of the page's text. The lines keep their order and spacing, as on a straight
@@ -195,10 +196,10 @@ page itself isn't straightened: it still shows as it was scanned.
 - **To straighten a page,** remove its recognised text (**Remove recognised text** in the Recognise text (OCR)
   tool), optimise it with **Straighten tilted pages** on (**Pages > Optimise**), then recognise it again. On the
   command line: `remove-ocr`, `optimize-scans`, then `ocr`. Optimising before recognising text does the same in
-  one go. The page and its text are then level, and highlights sit on the words. It hardly changes how well the
-  text is read: the test sheet tilted 1–5° read with 0.1–0.2% character errors as it was and optimised first,
-  and scanned on a flatbed tilted about 3°, with 0.1–0.7% and 0.1–0.4%
-  ([Accuracy and speed](#accuracy-and-speed)).
+  one go. The page and its text are then level, and highlights sit on the words. Making its text editable
+  straightens it too, its recognised text moved with it. Straightening hardly changes how well the text is
+  read: the test sheet tilted 1–5° read with 0.1–0.2% character errors as it was and optimised first, and
+  scanned on a flatbed tilted about 3°, with 0.1–0.7% and 0.1–0.4% ([Accuracy and speed](#accuracy-and-speed)).
 
 ### Reading again and removing recognised text
 
@@ -210,7 +211,8 @@ page itself isn't straightened: it still shows as it was scanned.
 - **In a group:** a group (a form XObject) holding recognised text and more is drawn as a copy without the text.
   The group itself stays for anything else drawing it, such as another page, and goes when the file is saved if
   nothing does. A group holding only recognised text goes.
-- **To straighten a recognised page:** remove its recognised text, optimise it, then recognise it.
+- **To straighten a recognised page:** remove its recognised text, optimise it, then recognise it; or make its text
+  editable, which straightens it.
 - **Left as it is,** with the reason given: a page whose recognised text would be rewritten with a picture written
   inside its content (an inline image), which would be lost.
 
@@ -308,10 +310,10 @@ are read first. Correct misread words before or after: before with
   it best, regular or bold, each character where it was printed, or left recognised when none comes close
   enough; LimarePDF has no such font of its own. Noto Sans CJK and Noto Serif CJK match the common gothic and Ming
   print. On a test page in each language in Noto Sans CJK, scanned clean at 300 or 150 dpi, tilted 2.5° or
-  photocopied, 305 of the 312 lines were written with it installed. The same pages in Noto Serif CJK with it
-  installed: 152 of 159 clean, 65 of 79 tilted, and photocopied, their thin strokes broken, 11 of 86. Print in
+  photocopied, 311 of the 312 lines were written with it installed. The same pages in Noto Serif CJK with it
+  installed: 152 of 159 clean, 78 of 79 tilted, and photocopied, their thin strokes broken, 20 of 85. Print in
   other typefaces, such as Kai and FangSong, matches neither closely, and so did most of 17 real notices, laws and
-  leaflets: 31 of their 471 lines were written. With no font installed that has the language's characters, pages
+  leaflets: 32 of their 471 lines were written. With no font installed that has the language's characters, pages
   still to be read aren't read, and the message names one to install.
 - **The scan:** each written line's print is filled with the colour of the paper around it, and the picture is
   stored again as it was (JPEG as JPEG, black and white as CCITT G4), or JBIG2 as CCITT G4 and JPEG 2000 as JPEG.
@@ -319,25 +321,36 @@ are read first. Correct misread words before or after: before with
   picture that another page shows too is kept as it was there. A JPEG is stored a little above its own quality,
   so a page with most of its lines left can grow, by up to a fifth; the pages measured otherwise shrank, by up
   to nine tenths.
+- **A tilted page is straightened first,** as Optimise straightens one: turned about its middle by the slope of
+  its lines, when that moves a line 3 pixels or more from one end to the other. The picture is turned and its
+  print taken out at once, so a JPEG is stored again only once; the corners the turn uncovers are filled with the
+  colour of the paper, where Optimise fills them white. The recognised text turns with the print: a line left
+  recognised stays on its print, a correction made to it is kept, and nothing is read again. The report says by
+  how much: "Page 3: straightened 2.5°." in the app, "page 3: straightened 2.5°, 46 lines made editable" on the
+  command line. A page is left tilted, its lines written level as before, when its picture doesn't cover it or
+  can't be changed, when it has text of its own, such as a Bates number, which would no longer be where it
+  shows, or when its recognised text is in a group (a form XObject); the report gives its tilt and why
+  ("tilted 2.5°, not straightened: the page has text of its own"). Recognising text doesn't straighten a page.
 - **Lines left recognised** stay invisible over their print, searchable as before. The report gives each with its
   reason: printed on a photo or a tinted box ("its print isn't on plain paper"), in a typeface no font matches
   ("its print doesn't match a font closely enough"), its print not found under its recognised text, most
-  often on a tilted page ("its print wasn't found under its recognised text"), too small to match, running into
+  often on a page left tilted ("its print wasn't found under its recognised text"), too small to match, running into
   other marks, running down the page or not straight across it, in a script written right to left or with joined
   letters, such as Arabic, with characters Liberation's fonts don't have, in Chinese, Japanese or Korean with no
   installed font that has its characters ("no font on this computer has …, such as Noto Sans CJK SC"), or
   printed in a picture LimarePDF can't change, such as one inside a group (a form XObject).
-- **Faxes and tilted pages** leave more lines. Written were from 17 of a fax's 50 lines to 51 of 69 (with the
-  standard fonts only, from 3 of 27 to 41 of 69), and from two fifths to five sixths of a page's lines tilted
-  2.5°, all of them or all but one tilted 1°; of the test page's 48 photocopied, 45 to 48. Lines are written
-  level, so on a page tilted 2° or more
-  ([Tilted pages](#tilted-pages)), straighten it first: remove its recognised text, optimise it with
-  **Straighten tilted pages** on, then make its text editable.
+- **Tilted pages,** straightened first, have their lines written as a straight page's: of the test page's 48,
+  46 to 48 tilted 1° or 2.5°, and 47 or 48 photocopied (tilted a little and blurred). A page left tilted leaves
+  more, towards its sides ([Tilted pages](#tilted-pages)).
+- **Faxes** leave more lines: written were from 17 of a fax's 50 lines to 48 of 69 (with the standard fonts only,
+  from 3 of 27 to 37 of 69). Straightened, a fax's coarse print matches a font a little less closely: the one
+  with 69 lines, tilted 0.3°, left 1 to 4 more of them recognised.
 - **Look the pages over afterwards:** a word written where its print was misread, or in the nearest font, shows
   now. The whole change is one undo step.
 
 It runs in the background, for the selected pages or all, about 2 seconds a page on a 6-core machine, 4 for a page
-still to be read. Trying other fonts takes about an eighth longer, a third with many installed. Chinese, Japanese
+still to be read, and 1 to 2 seconds more for a page straightened. Trying other fonts takes about an eighth longer,
+a third with many installed. Chinese, Japanese
 and Korean take about 2 seconds a page too, 4 to 5 for a page still to be read. On the command line:
 `limarepdf-cli ocr-to-text`.
 
@@ -362,10 +375,10 @@ text, a click anywhere on it.
 
 ### Getting good results
 
-- **Tilted pages:** optimising first isn't needed for the text: a tilted page is read as well as a straight one,
-  and other apps read its text in order too. Optimise first, with Straighten tilted pages on, for a straight page
-  and highlights exactly on the words, worth it from about 2°, where the report says a page is tilted
-  ([Tilted pages](#tilted-pages)).
+- **Tilted pages:** optimising first isn't needed: a tilted page is read as well as a straight one, other apps read
+  its text in order too, and making its text editable straightens it. To keep a page as an image with
+  searchable text, straight and its highlights exactly on the words, optimise it first with Straighten tilted
+  pages on, worth it from about 2°, where the report says a page is tilted ([Tilted pages](#tilted-pages)).
 - **Small print:** scan at 300 dpi, and optimise with **Store as** Automatic: it keeps letters too small for black
   and white greyscale at their resolution. A page all in 5-point print read 99.3% of its words optimised, against
   99.6% as it was. Stored as Greyscale, a page is made smaller to the **Image resolution**, 200 dpi by default: for

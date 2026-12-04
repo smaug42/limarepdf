@@ -238,9 +238,11 @@ this list once it works. The feature table below has the details.
   corrected (#342).
   A tilted page isn't straightened when it is read, and its recognised text is written level, so a word near the side
   of the page is highlighted a little off its print; the report names pages tilted 2° or more, and says how to
-  straighten them (#320). Making recognised text editable writes only lines whose print matches a font closely
-  enough (Helvetica, Times, Courier, an installed font or one of three LimarePDF ships), level, in a picture that
-  has no mask; others stay recognised, and so do more lines of a fax or a page tilted 2° or more. Lines of
+  straighten them (#320). Making recognised text editable straightens a tilted page first (#352), but not one with
+  text of its own, a picture that doesn't cover it or its recognised text in a group; it writes only lines whose
+  print matches a font closely enough (Helvetica, Times, Courier, an installed font or one of three LimarePDF
+  ships), level, in a picture that has no mask; others stay recognised, and so do more lines of a fax or of a page
+  left tilted 2° or more. Lines of
   Chinese, Japanese and Korean are written only in an installed font, so print in typefaces unlike Noto Sans and
   Serif CJK, such as Kai and FangSong, mostly stays recognised (31 of 471 lines of 17 real scans were written);
   Arabic isn't written yet (#342).

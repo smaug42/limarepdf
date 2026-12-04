@@ -90,14 +90,28 @@ pub enum OcrResult {
     /// written in the font, size and colour of their print, where it was, and the print
     /// taken out of the scan under them. `fonts`: the families they are written in, as font
     /// lists name them, those of the most lines first. `left`: each line left recognised, its
-    /// print kept, as its text and why.
+    /// print kept, as its text and why. `tilt`: how a tilted page was, straightened first or
+    /// not; `None` for a level page.
     Converted {
         lines: usize,
         fonts: Vec<String>,
         left: Vec<(String, String)>,
+        tilt: Option<Tilt>,
     },
     /// The page was left as it was, for the reason given.
     Skipped(String),
+}
+
+/// A tilted page whose text was made editable ([`OcrResult::Converted`]), by how much, in
+/// degrees: positive, it is tilted clockwise (its lines run down to the right).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tilt {
+    /// It was straightened first, as Optimise straightens a scan, its recognised text moved
+    /// with its print.
+    Straightened(f32),
+    /// It was left tilted, for the reason given (the page has text of its own, say): its lines
+    /// are written level, and found less often towards its sides.
+    Left(f32, String),
 }
 
 /// A text recogniser. Loading the model takes a moment, so keep one and reuse it.

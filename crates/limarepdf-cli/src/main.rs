@@ -14,7 +14,7 @@ use limarepdf_core::{
     BookmarkPlace, Cipher, Encryption, Field, FieldKind, FieldValue, HeaderFooter, ImageImport,
     ImageWatermark, Info, LabelRange, LabelStyle, Leftovers, Ocr, OcrResult, OpenLayout, OpenPanel,
     Pdf, PictureQuality, ReduceOptions, Restrictions, ScanMode, ScanOptions, ScanResult, SplitBy,
-    Stamp, StampColor, StampKind, StampPlace, ViewPrefs, Watermark,
+    Stamp, StampColor, StampKind, StampPlace, Tilt, ViewPrefs, Watermark,
 };
 use limarepdf_core::{short_list, EditableFonts, LanguageFiles, OcrLanguage};
 use limarepdf_core::{sign_label, InkColor, SignArt, SignRole, SignStyle};
@@ -1735,14 +1735,27 @@ fn print_ocr(done: &[(usize, OcrResult)], areas: &[String]) -> Result<()> {
                 out!("page {page}: {turned}{tilt}{lines} lines, {words} words")
             }
             OcrResult::Removed { lines } => out!("page {page}: {lines} lines removed"),
-            OcrResult::Converted { lines, fonts, left } => {
+            OcrResult::Converted {
+                lines,
+                fonts,
+                left,
+                tilt,
+            } => {
                 let fonts: Vec<&str> = fonts.iter().map(String::as_str).collect();
+                let turned = match tilt {
+                    Some(Tilt::Straightened(a)) => format!("straightened {:.1}°, ", a.abs()),
+                    _ => String::new(),
+                };
                 match fonts.is_empty() {
-                    true => out!("page {page}: {lines} lines made editable"),
+                    true => out!("page {page}: {turned}{lines} lines made editable"),
                     false => out!(
-                        "page {page}: {lines} lines made editable, in {}",
+                        "page {page}: {turned}{lines} lines made editable, in {}",
                         short_list(&fonts)
                     ),
+                }
+                if let Some(Tilt::Left(a, why)) = tilt {
+                    let a = a.abs();
+                    out!("page {page}: tilted {a:.1}°, not straightened: {why}");
                 }
                 for (text, why) in left {
                     out!("page {page}: left recognised: {text:?}: {why}");

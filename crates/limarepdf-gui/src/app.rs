@@ -30,7 +30,7 @@ use limarepdf_core::render::{image_names, Bitmap, ImageFormat};
 use limarepdf_core::{
     parse_page_range, part_file_name, print, short_list, EditableFonts, ImageImport, LanguageFiles,
     LinkTarget, Ocr, OcrLanguage, OcrResult, OpenPanel, Pdf, PictureFormat, Query, ScanResult,
-    SplitBy, TrustEntry, TrustRole,
+    SplitBy, Tilt, TrustEntry, TrustRole,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -400,16 +400,19 @@ fn removal_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
 }
 
 /// Summary of making recognised text editable (#229) for the user: the lines written and
-/// their fonts (#349), and each left recognised with why.
+/// their fonts (#349), the pages straightened first or left tilted with why (#352), and each
+/// line left recognised with why.
 fn editable_summary(report: &[(usize, OcrResult)]) -> String {
     let (mut pages, mut lines) = (0, 0);
     let (mut left, mut skipped, mut fonts) = (Vec::new(), Vec::new(), Vec::new());
+    let mut tilted = Vec::new();
     for (p, r) in report {
         match r {
             OcrResult::Converted {
                 lines: l,
                 fonts: f,
                 left: kept,
+                tilt,
             } => {
                 pages += usize::from(*l > 0);
                 lines += l;
@@ -418,6 +421,8 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
                         fonts.push(f.as_str());
                     }
                 }
+                let tilt = tilt.as_ref().map(tilt_words);
+                tilted.extend(tilt.map(|t| format!("Page {}: {t}.", p + 1)));
                 let kept = kept
                     .iter()
                     .map(|(t, why)| format!("Page {}: “{t}”: {why}.", p + 1));
@@ -440,6 +445,16 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
             menu::way(Act::EditParagraph),
             menu::way(Act::Undo)
         ));
+    }
+    if !tilted.is_empty() {
+        text.push_str("\n\nTilted pages:");
+        for s in tilted.iter().take(12) {
+            text.push('\n');
+            text.push_str(s);
+        }
+        if tilted.len() > 12 {
+            text.push_str("\n…");
+        }
     }
     if !left.is_empty() {
         text.push_str(&format!(
@@ -466,8 +481,13 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
         return "The page's text wasn't made editable".into();
     };
     let n = p + 1;
-    let (lines, fonts, left) = match r {
-        OcrResult::Converted { lines, fonts, left } => (*lines, fonts, left),
+    let (lines, fonts, left, tilt) = match r {
+        OcrResult::Converted {
+            lines,
+            fonts,
+            left,
+            tilt,
+        } => (*lines, fonts, left, tilt.as_ref()),
         OcrResult::Skipped(why) => return format!("Page {n}'s text wasn't made editable: {why}"),
         OcrResult::Added { .. } | OcrResult::Removed { .. } => {
             return format!("Page {n}'s text wasn't made editable")
@@ -487,6 +507,9 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
         if changed {
             text.push_str("; its text was recognised, so it can be searched and copied");
         }
+        if let Some(t) = tilt {
+            text.push_str(&format!("; the page was {}", tilt_words(t)));
+        }
         return text;
     }
     let s = if lines == 1 { "" } else { "s" };
@@ -501,7 +524,19 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
         (k, Some(why)) => text.push_str(&format!("; {k} left as scanned, each because {why}")),
         (k, None) => text.push_str(&format!("; {k} left as scanned, for several reasons")),
     }
+    if let Some(t) = tilt {
+        text.push_str(&format!("; the page was {}", tilt_words(t)));
+    }
     text
+}
+
+/// How a page made editable was tilted (#352), as "straightened 2.5°" or "tilted 2.5°, not
+/// straightened: why".
+fn tilt_words(t: &Tilt) -> String {
+    match t {
+        Tilt::Straightened(a) => format!("straightened {:.1}°", a.abs()),
+        Tilt::Left(a, why) => format!("tilted {:.1}°, not straightened: {why}", a.abs()),
+    }
 }
 
 /// The text of pages `idx` made editable (#229) with the recogniser `ocr` makes, in `fonts`

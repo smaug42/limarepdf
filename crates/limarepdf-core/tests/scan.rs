@@ -336,6 +336,135 @@ fn page_on_its_side_is_straightened_along_its_lines() {
     }
 }
 
+/// How [`column_scan`]'s lines are set.
+#[derive(Clone, Copy, Debug)]
+enum Column {
+    /// As #229's test sheets: the 12 standard faces, Helvetica's, Times' and Courier's, a face
+    /// at a time, close together, down the page's left side.
+    Sheet,
+    /// In bold Helvetica 15.5 points apart, down the page's left side.
+    Bold,
+    /// In Helvetica 15.5 points apart, in the page's middle.
+    Centred,
+}
+
+/// The 12 standard faces that aren't symbols.
+const FACES: [&str; 12] = [
+    "Helvetica",
+    "Helvetica-Bold",
+    "Helvetica-Oblique",
+    "Helvetica-BoldOblique",
+    "Times-Roman",
+    "Times-Bold",
+    "Times-Italic",
+    "Times-BoldItalic",
+    "Courier",
+    "Courier-Bold",
+    "Courier-Oblique",
+    "Courier-BoldOblique",
+];
+
+/// A letter-size page of 48 short lines in 8, 10, 12 and 14-point print in turn, set as `how`,
+/// tilted `deg` degrees anticlockwise, rendered as a greyscale scan at 300 dpi.
+fn column_scan(how: Column, deg: f32) -> GrayImage {
+    let mut p = Pdf::new();
+    p.insert_blank(0, 612.0, 792.0).unwrap();
+    let (s, c) = deg.to_radians().sin_cos();
+    let (cx, cy) = (306.0, 396.0);
+    let mut content = format!(
+        "q {c} {s} {} {c} {} {} cm BT\n",
+        -s,
+        cx - c * cx + s * cy,
+        cy - s * cx - c * cy
+    );
+    // The sheet's top, from the page's top: lines a sixth of their size and a point apart.
+    let mut top = 36.0;
+    for (i, l) in LINES.iter().cycle().take(48).enumerate() {
+        let size = [8.0, 10.0, 12.0, 14.0][i % 4];
+        let (face, x, y) = match how {
+            Column::Sheet => (i / 4, 36.0, 792.0 - top - 0.9 * size),
+            Column::Bold => (1, 36.0, 774.5 - 15.5 * i as f32),
+            Column::Centred => {
+                let x = 306.0 - limarepdf_core::text_width(l, size) / 2.0;
+                (0, x, 774.5 - 15.5 * i as f32)
+            }
+        };
+        top += 1.15 * size + 1.0;
+        content.push_str(&format!("/F{face} {size} Tf 1 0 0 1 {x} {y} Tm ({l}) Tj\n"));
+    }
+    content.push_str("ET Q");
+    let mut fonts = Dictionary::new();
+    for (i, face) in FACES.into_iter().enumerate() {
+        let font = p.doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => face, "Encoding" => "WinAnsiEncoding",
+        });
+        fonts.set(format!("F{i}"), font);
+    }
+    let cs = (p.doc).add_object(Stream::new(Dictionary::new(), content.into_bytes()));
+    let page = p.page_ids()[0];
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    d.set("Contents", cs);
+    d.set("Resources", dictionary! { "Font" => fonts });
+    let hp = render::load(p.snapshot().unwrap(), None).unwrap();
+    let b = render::Renderer::new(&hp).render(0, 300.0 / 72.0).unwrap();
+    GrayImage::from_fn(b.width as u32, b.height as u32, |x, y| {
+        Luma([b.rgba[(y as usize * b.width + x as usize) * 4]])
+    })
+}
+
+/// That a page of short lines set as `how`, its ink between `dark.start` and `dark.end`
+/// pixels, tilted 1° or 2.5° either way, is straightened by its lines' slope, upright or on its
+/// side, and level, left.
+fn short_lines_straightened(how: Column, dark: std::ops::Range<usize>) {
+    use image::imageops::rotate90;
+    let page = column_scan(how, 2.5);
+    let ink = page.pixels().filter(|p| p[0] < 128).count();
+    assert!(dark.contains(&ink), "{how:?}: {ink} pixels of ink");
+    for side in [false, true] {
+        let turned = |deg: f32| {
+            let g = column_scan(how, deg);
+            let g = if side { rotate90(&g) } else { g };
+            let mut p = scanned(DynamicImage::ImageLuma8(g), 300.0);
+            let o = ScanOptions {
+                deskew: true,
+                ..opts()
+            };
+            optimized(&optimize(&mut p, &o)).3
+        };
+        for deg in [1.0, -1.0, 2.5, -2.5] {
+            let a = turned(deg);
+            let near = a.is_some_and(|a| (a + deg).abs() < 0.15);
+            assert!(near, "{how:?}, on its side {side}, {deg}°: corrected {a:?}");
+        }
+        assert_eq!(turned(0.0), None, "{how:?}, on its side {side}");
+    }
+}
+
+/// A page of short lines down its left side with 400,000 to 600,000 pixels of ink, measured on
+/// every second, is straightened (#352). Every second was picked by a hash that followed the
+/// pixels' rows and columns, which made the level page's rows and columns look uneven: tilted
+/// 2.5°, #229's test sheet in Liberation, 510,019, was left as it was.
+#[test]
+fn page_of_bold_short_lines_is_straightened() {
+    short_lines_straightened(Column::Bold, 420_000..580_000);
+}
+
+/// #229's test sheet of short lines in a dozen faces is straightened by its lines' slope
+/// (#352). Its ink, more of it in fewer bins along its lines, down the column they make, than
+/// across them, scored higher measured that way: tilted 2.5°, it was straightened by its
+/// margin, 2.65°; #229's sheets in URW's and other fonts tilted 1° were left as they were.
+#[test]
+fn sheet_of_short_lines_is_straightened() {
+    short_lines_straightened(Column::Sheet, 0..usize::MAX);
+}
+
+/// A page of short centred lines is straightened by its lines' slope (#352; a guard, passed
+/// before).
+#[test]
+fn page_of_centred_lines_is_straightened() {
+    short_lines_straightened(Column::Centred, 0..380_000);
+}
+
 /// A page is straightened by the same angle whichever way round it lies. Measured from its
 /// corner, a fax was straightened 0.2° upside down and left as it was the right way up (#321).
 #[test]

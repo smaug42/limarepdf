@@ -13,7 +13,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, GrayImage, Luma};
 use limarepdf_core::{
     add_font_files, render, text_width, typeface, EditableFonts, Family, FontChoice, LanguageFiles,
-    ObjectKind, Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit,
+    ObjectKind, Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit, Tilt,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Write;
@@ -308,21 +308,33 @@ fn glyph_boxes(o: &PageObject) -> Vec<[f32; 4]> {
 /// when `exact` (a picture stored without loss), else within JPEG's error.
 fn print_gone(p: &Pdf, before: &GrayImage, exact: bool) {
     let now = picture(p);
-    assert_eq!(now.dimensions(), before.dimensions());
     let seen: Vec<PageObject> = lines(p).into_iter().filter(|o| !o.hidden).collect();
     let glyphs: Vec<[f32; 4]> = seen.iter().flat_map(glyph_boxes).collect();
+    let ink = (now.enumerate_pixels())
+        .filter(|&(x, y, px)| px[0] < 128 && inside(&glyphs, x, y, 0.0))
+        .count();
+    assert_eq!(ink, 0, "ink left in the lines' boxes");
+    same_away(p, before, exact);
+}
+
+/// Whether the pixel `x`, `y` of a picture drawn at 300 dpi over a page is in one of `boxes`
+/// (points) grown by `grow` points.
+fn inside(boxes: &[[f32; 4]], x: u32, y: u32, grow: f32) -> bool {
     let k = 300.0 / 72.0;
-    let inside = |boxes: &[[f32; 4]], x: u32, y: u32, grow: f32| {
-        let (x, y) = (x as f32 / k, y as f32 / k);
-        (boxes.iter())
-            .any(|b| x >= b[0] - grow && x <= b[2] + grow && y >= b[1] - grow && y <= b[3] + grow)
-    };
+    let (x, y) = (x as f32 / k, y as f32 / k);
+    (boxes.iter())
+        .any(|b| x >= b[0] - grow && x <= b[2] + grow && y >= b[1] - grow && y <= b[3] + grow)
+}
+
+/// That page 1's picture, which was `before`, is as it was away from the lines of text seen
+/// by 2 points: exactly when `exact`, else within JPEG's error.
+fn same_away(p: &Pdf, before: &GrayImage, exact: bool) {
+    let now = picture(p);
+    assert_eq!(now.dimensions(), before.dimensions());
+    let seen: Vec<PageObject> = lines(p).into_iter().filter(|o| !o.hidden).collect();
     let lines: Vec<[f32; 4]> = seen.iter().map(|o| o.bbox).collect();
-    let (mut ink, mut away, mut off, mut most) = (0, 0u64, 0u64, 0u8);
+    let (mut away, mut off, mut most) = (0u64, 0u64, 0u8);
     for (x, y, px) in now.enumerate_pixels() {
-        if px[0] < 128 && inside(&glyphs, x, y, 0.0) {
-            ink += 1;
-        }
         if !inside(&lines, x, y, 2.0) {
             let d = px[0].abs_diff(before.get_pixel(x, y)[0]);
             away += 1;
@@ -330,7 +342,6 @@ fn print_gone(p: &Pdf, before: &GrayImage, exact: bool) {
             most = most.max(d);
         }
     }
-    assert_eq!(ink, 0, "ink left in the lines' boxes");
     match exact {
         true => assert_eq!(most, 0, "the picture changed away from the lines"),
         false => {
@@ -604,6 +615,310 @@ fn fixed_width_rows(tilt: f32) {
         assert!(
             matches!(&row[..], [o] if o.text.as_deref() == Some(*text)),
             "{tilt}°, {text:?}: {row:?}"
+        );
+    }
+}
+
+/// The lines of [`wide_page`], as [`SHEET`]'s: each one's font, size, baseline from the page's
+/// top and text, from x 24, across most of the page.
+const WIDE: [(&str, f32, f32, &str); 6] = [
+    (
+        "Helvetica-Bold",
+        14.0,
+        36.0,
+        "Harbour Office Notice for the Summer Season",
+    ),
+    (
+        "Times-Roman",
+        12.0,
+        64.0,
+        "The harbour office opens at seven every morning, and the first ferry leaves at eight.",
+    ),
+    (
+        "Times-Roman",
+        12.0,
+        80.0,
+        "Tickets bought on board cost two euros more than those bought at the office window.",
+    ),
+    (
+        "Times-Roman",
+        12.0,
+        96.0,
+        "Bicycles travel free on the morning ferries, but they must stay on the lower deck.",
+    ),
+    (
+        "Helvetica",
+        11.0,
+        124.0,
+        "Lost property is kept at the office for a month, then given to the island school.",
+    ),
+    (
+        "Helvetica",
+        11.0,
+        140.0,
+        "Timetables for the winter are printed in October and posted on the quay.",
+    ),
+];
+
+/// An 8 x 2.5 inch page of [`WIDE`], turned `tilt` degrees anticlockwise about its middle.
+fn wide_page(tilt: f32) -> Pdf {
+    let mut content = String::new();
+    for (font, size, y, text) in WIDE {
+        let y = 180.0 - y;
+        content.push_str(&format!("BT /{font} {size} Tf 24 {y} Td ({text}) Tj ET\n"));
+    }
+    let fonts = ["Helvetica-Bold", "Times-Roman", "Helvetica"];
+    let mut p = page_in(576.0, 180.0, &fonts, content);
+    turned(&mut p, tilt);
+    p
+}
+
+/// That page 1 of `p` has each of [`WIDE`] written as one line seen where it was printed before
+/// its page was turned: from x 24 on its baseline, within a point, its words as printed.
+fn wide_lines_level(p: &Pdf, what: &str) {
+    let all = lines(p);
+    for (_, size, y, text) in WIDE {
+        let row = row(&all, y, size);
+        let [o] = &row[..] else {
+            panic!("{what}, {text:?}: {row:?}");
+        };
+        let read = o.text.as_deref().unwrap_or("");
+        let found = recall_of(&[text], read) >= 0.8;
+        assert!(found, "{what}: {text:?} read {read:?}");
+        let (x, b) = o.baseline.unwrap();
+        assert!(
+            (x - 24.0).abs() <= 1.0 && (b - y).abs() <= 1.0,
+            "{what}: {text:?} written from {x}, {b}, not 24, {y}"
+        );
+    }
+}
+
+/// How page 1 was tilted, as `r` tells it made editable.
+fn tilt_of(r: &[(usize, OcrResult)]) -> Option<Tilt> {
+    match r {
+        [(0, OcrResult::Converted { tilt, .. })] => tilt.clone(),
+        _ => None,
+    }
+}
+
+/// The quantisation tables of the JPEG `data`: its DQT segments' contents.
+fn quantisation(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 2;
+    while i + 4 <= data.len() && data[i] == 0xFF && data[i + 1] != 0xDA {
+        let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        if data[i + 1] == 0xDB {
+            out.push(data[i + 4..i + 2 + len].to_vec());
+        }
+        i += 2 + len;
+    }
+    out
+}
+
+/// The quantisation tables of a grey JPEG written at `quality`.
+fn tables_at(quality: u8) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, quality)
+        .encode(&[128; 64], 8, 8, ExtendedColorType::L8)
+        .unwrap();
+    quantisation(&out)
+}
+
+/// [`wide_page`] tilted `tilt` degrees and scanned as a picture of `kind`, read and made
+/// editable: straightened first, each line is written where its print is then, level, where it
+/// was printed before the page was turned, and no print is left in the picture, a piece of a
+/// line's beside it, say. The picture is written once, as it was stored: a JPEG at the quality a
+/// JPEG of its own is written back at, 5 more than its 75, CCITT as CCITT. Saved, it is the
+/// only picture in the file.
+fn straightened(kind: Kind, tilt: f32) {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scan_of(&gray(&mut wide_page(tilt), 0), kind);
+    let what = format!("{kind:?}, {tilt}°");
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    assert!(all_converted(&r, 6), "{what}: {r:?}");
+    // Tilted anticlockwise, its lines run up to the right.
+    match tilt_of(&r) {
+        Some(Tilt::Straightened(a)) => assert!((a + tilt).abs() <= 0.15, "{what}: {a}°"),
+        t => panic!("{what}: {t:?}"),
+    }
+    wide_lines_level(&p, &what);
+    let ink = picture(&p).pixels().filter(|px| px[0] < 128).count();
+    assert_eq!(ink, 0, "{what}: print left");
+    let pic = pictures(&p, 0)[0];
+    let stored = &p.doc.get_object(pic).unwrap().as_stream().unwrap().content;
+    match kind {
+        Kind::Jpeg => {
+            assert_eq!(filter(&p), "DCTDecode", "{what}");
+            let once = quantisation(stored) == tables_at(80);
+            assert!(once, "{what}: written twice");
+        }
+        _ => assert_eq!(filter(&p), "CCITTFaxDecode", "{what}"),
+    }
+    let saved = Saved::of(&mut p);
+    assert_eq!(saved.unreachable(), [], "{what}");
+    let image = |s: &&Stream| {
+        let subtype = s.dict.get(b"Subtype").and_then(Object::as_name);
+        subtype.is_ok_and(|n| n == b"Image")
+    };
+    let images = (saved.doc.objects.values())
+        .filter_map(|o| o.as_stream().ok())
+        .filter(image)
+        .count();
+    assert_eq!(images, 1, "{what}: pictures in the file");
+}
+
+/// #352: a scan tilted 2.5° either way, its lines across most of the page, is straightened as
+/// Optimise straightens it before its text is made editable.
+#[test]
+fn a_tilted_scan_is_straightened_and_its_lines_written_level() {
+    straightened(Kind::Jpeg, 2.5);
+    straightened(Kind::Ccitt, -2.5);
+}
+
+/// [`wide_page`] tilted 2.5° and scanned lying on its side, read and made editable: turned
+/// upright on screen when it is read, it is straightened too, and each line written level where
+/// it was printed.
+#[test]
+fn a_tilted_scan_on_its_side_is_straightened() {
+    let ocr = Ocr::bundled().unwrap();
+    let side = image::imageops::rotate90(&gray(&mut wide_page(2.5), 0));
+    let mut p = scan_of(&side, Kind::Flate);
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    let straightened =
+        matches!(tilt_of(&r), Some(Tilt::Straightened(a)) if (a + 2.5).abs() <= 0.15);
+    assert!(straightened, "{r:?}");
+    let (w, h) = p.page_size(0).unwrap();
+    let kept = (w - 576.0).abs() < 0.5 && (h - 180.0).abs() < 0.5;
+    assert!(kept, "{w} x {h}");
+    wide_lines_level(&p, "on its side");
+    let ink = picture(&p).pixels().filter(|px| px[0] < 128).count();
+    assert_eq!(ink, 0, "print left");
+}
+
+/// [`wide_page`] tilted 2.5°, with a line of text of its own, as a page number, isn't
+/// straightened: its own text would no longer be where it shows. It is made editable as it is,
+/// its picture not turned and its own text where it was, and the report says how far it is
+/// tilted and why it was left so.
+#[test]
+fn a_tilted_page_with_text_of_its_own_is_left_tilted() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scan_of(&gray(&mut wide_page(2.5), 0), Kind::Flate);
+    let font = FontChoice::default();
+    p.add_text(0, (520.0, 170.0), "Page 3", font, 8.0, [0.0; 3])
+        .unwrap();
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    match tilt_of(&r) {
+        Some(Tilt::Left(a, why)) => {
+            assert!((a + 2.5).abs() <= 0.15, "{a}°");
+            assert_eq!(why, "the page has text of its own");
+        }
+        t => panic!("{t:?}: {r:?}"),
+    }
+    not_turned(&p, &before);
+    let all = lines(&p);
+    let own = all.iter().find(|o| o.text.as_deref() == Some("Page 3"));
+    let (x, y) = own.and_then(|o| o.baseline).expect("its own text");
+    let kept = (x - 520.0).abs() < 0.1 && (y - 170.0).abs() < 0.1;
+    assert!(kept, "moved to {x}, {y}");
+}
+
+/// That page 1's picture, which was `before`, wasn't turned: print was taken out of it, and
+/// nothing is dark where nothing was.
+fn not_turned(p: &Pdf, before: &GrayImage) {
+    let now = picture(p);
+    assert_eq!(now.dimensions(), before.dimensions());
+    let dark = |px: &Luma<u8>| px[0] < 128;
+    let new = (now.enumerate_pixels())
+        .filter(|&(x, y, px)| dark(px) && !dark(before.get_pixel(x, y)))
+        .count();
+    assert_eq!(new, 0, "ink where there was none");
+}
+
+/// [`wide_page`] tilted 0.6°, under the tilt recognition straightens a page at, is straightened
+/// all the same, as Optimise would: measured, a 0.6° turn written level gains more lines than
+/// the turn's resampling costs (photocopies of the CJK sheets, 20 more; a 100-dpi fax tilted 0.3°,
+/// 1 to 3 fewer) (#352).
+#[test]
+fn a_page_tilted_under_a_degree_is_straightened_too() {
+    straightened(Kind::Jpeg, 0.6);
+}
+
+/// [`wide_page`] tilted 2.5° and recognised by another app as LimarePDF writes a tilted page's
+/// lines, each level where it crosses the middle of the page's text, its fifth line in a font
+/// that reads as Arabic, which LimarePDF can't write seen. Straightened, that line is left
+/// recognised, its text as it was (nothing is read again, so a correction made to it stays), and
+/// moved with its print, on it where it was printed; the others are written there.
+#[test]
+fn a_line_left_recognised_moves_with_its_print() {
+    let tilt = 2.5f32;
+    let mut p = scan_of(&gray(&mut wide_page(tilt), 0), Kind::Flate);
+    let (latin, arabic) = (standard(&mut p, "Helvetica"), reads_arabic(&mut p));
+    // Where a point of the page, from its top, is printed turned: in PDF's space, y up.
+    let (s, c) = tilt.to_radians().sin_cos();
+    let at = |x: f32, y: f32| {
+        let (dx, dy) = (x - 288.0, 90.0 - y);
+        (288.0 + c * dx - s * dy, 90.0 + s * dx + c * dy)
+    };
+    // Where each line's print starts and ends on the page level, as a recogniser finds it.
+    let level = gray(&mut wide_page(0.0), 0);
+    let k = 300.0 / 72.0;
+    let ends = WIDE.map(|(_, size, y, _)| {
+        let rows = ((y - size) * k) as u32..((y + 0.3 * size) * k) as u32;
+        (level.enumerate_pixels())
+            .filter(|&(_, py, px)| rows.contains(&py) && px[0] < 128)
+            .fold((f32::MAX, f32::MIN), |(lo, hi), (x, ..)| {
+                (lo.min(x as f32 / k), hi.max((x + 1) as f32 / k))
+            })
+    });
+    let middle = (ends.iter().map(|e| e.0).fold(f32::MAX, f32::min)
+        + ends.iter().map(|e| e.1).fold(f32::MIN, f32::max))
+        / 2.0;
+    let mut layer = String::new();
+    for (i, ((_, size, y, text), (x0, x1))) in WIDE.into_iter().zip(ends).enumerate() {
+        // Level, across its print as the print runs, where it crosses the middle.
+        let ((from, _), (to, _), (_, crosses)) = (at(x0, y), at(x1, y), at(middle, y));
+        let (font, text) = match i {
+            4 => ("A", "abcde dfa"),
+            _ => ("L", text),
+        };
+        let tz = 100.0 * (to - from) / text_width(text, size);
+        layer.push_str(&format!(
+            "BT 3 Tr /{font} {size} Tf {tz} Tz {from} {crosses} Td ({text}) Tj ET\n"
+        ));
+    }
+    recognised(&mut p, &layer, &[("L", latin), ("A", arabic)]);
+    let r = (p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any)).unwrap();
+    let [(0, OcrResult::Converted { lines: 5, left, .. })] = &r[..] else {
+        panic!("{r:?}");
+    };
+    assert!(
+        matches!(&left[..], [(text, why)] if text.contains('م') && why.contains("right-to-left")),
+        "{left:?}"
+    );
+    let all = lines(&p);
+    let kept: Vec<&PageObject> = all.iter().filter(|o| o.hidden).collect();
+    let [o] = &kept[..] else {
+        panic!("{kept:?}");
+    };
+    assert!(o.text.as_deref().unwrap_or("").contains('م'), "{o:?}");
+    let (x, b) = o.baseline.unwrap();
+    let (x0, y) = (ends[4].0, WIDE[4].2);
+    assert!(
+        (x - x0).abs() <= 1.0 && (b - y).abs() <= 1.0,
+        "left from {x}, {b}, not {x0}, {y}"
+    );
+    let seen: Vec<&PageObject> = all.iter().filter(|o| !o.hidden).collect();
+    for (i, (_, size, y, text)) in WIDE.into_iter().enumerate().filter(|&(i, _)| i != 4) {
+        let row = row(&all, y, size);
+        let [o] = &row[..] else {
+            panic!("{text:?} ({i}): {row:?}, {seen:?}");
+        };
+        let (x, b) = o.baseline.unwrap();
+        assert!(
+            (x - 24.0).abs() <= 1.0 && (b - y).abs() <= 1.0,
+            "{text:?} written from {x}, {b}"
         );
     }
 }
@@ -1123,6 +1438,28 @@ fn cross_check_converted_text_with_poppler() {
     }
 }
 
+/// Poppler reads a tilted scan's text straightened and made editable (#352) once, line by line
+/// in order, and finds one picture.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_straightened_text_with_poppler() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scan_of(&gray(&mut wide_page(2.5), 0), Kind::Jpeg);
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    let bytes = p.to_bytes().unwrap();
+    let text = tools::pdftotext(&bytes);
+    let mut from = 0;
+    for word in ["Notice", "seven", "Tickets", "Bicycles", "Lost", "winter"] {
+        assert_eq!(text.matches(word).count(), 1, "{word}: {text}");
+        let at = text.find(word).unwrap();
+        assert!(at > from, "{word} out of order: {text}");
+        from = at;
+    }
+    assert_eq!(tools::pdfimages(&bytes, 1).len(), 1, "pictures");
+}
+
 /// The CJK test fonts' families, cut from Noto Sans CJK and Noto Serif CJK
 /// (`tests/data/fonts/README.md`).
 const SANS_CJK: &str = "Limare Sans CJK Test";
@@ -1189,18 +1526,11 @@ fn cjk_editable(
 }
 
 /// That `r`, page 1 of `p` made editable, wrote each of `printed` as one line where it was
-/// printed, the page turned `tilt` degrees ([`turned`]): from x 24, turned, in the face it was
-/// printed in, regular (as the CJK test fonts or Noto's, which they are cut from, name it),
-/// within 5% of its size, its text as printed but for `misread` of its characters at most, with
-/// no space put in where it has none. No recognised text is left, and the report names both
-/// families.
-fn written_as_printed(
-    p: &Pdf,
-    r: &[(usize, OcrResult)],
-    printed: &[Printed],
-    tilt: f32,
-    misread: f32,
-) {
+/// printed: from x 24, in the face it was printed in, regular (as the CJK test fonts or Noto's,
+/// which they are cut from, name it), within 5% of its size, its text as printed but for
+/// `misread` of its characters at most, with no space put in where it has none. No recognised
+/// text is left, and the report names both families.
+fn written_as_printed(p: &Pdf, r: &[(usize, OcrResult)], printed: &[Printed], misread: f32) {
     assert!(all_converted(r, printed.len()), "{r:?}");
     assert_eq!(still_recognised(p), Vec::<String>::new());
     let all = lines(p);
@@ -1219,13 +1549,8 @@ fn written_as_printed(
             font.contains(design) && !font.contains("Bold"),
             "{text:?} in {name} written in {font}"
         );
-        let (s, c) = tilt.to_radians().sin_cos();
-        let from = 180.0 + c * (24.0 - 180.0) - s * (90.0 - y);
         let x = o.baseline.unwrap().0;
-        assert!(
-            (x - from).abs() <= 1.0,
-            "{text:?} written from {x}, not {from}"
-        );
+        assert!((x - 24.0).abs() <= 1.0, "{text:?} written from {x}, not 24");
         let written = o.font_size.unwrap_or(0.0);
         assert!(
             (written - size).abs() <= 0.05 * size,
@@ -1274,7 +1599,7 @@ fn reads_back(p: &mut Pdf) {
 fn chinese_print_is_written_in_its_font() {
     let page = &mut cjk_print(&CHINESE);
     let (mut p, before, r) = cjk_editable(page, OcrLanguage::Chinese, EditableFonts::Any);
-    written_as_printed(&p, &r, &CHINESE, 0.0, 0.1);
+    written_as_printed(&p, &r, &CHINESE, 0.1);
     print_gone(&p, &before, true);
     reads_back(&mut p);
 }
@@ -1284,7 +1609,7 @@ fn chinese_print_is_written_in_its_font() {
 fn japanese_print_is_written_in_its_font() {
     let page = &mut cjk_print(&JAPANESE);
     let (mut p, before, r) = cjk_editable(page, OcrLanguage::Japanese, EditableFonts::Any);
-    written_as_printed(&p, &r, &JAPANESE, 0.0, 0.1);
+    written_as_printed(&p, &r, &JAPANESE, 0.1);
     print_gone(&p, &before, true);
     reads_back(&mut p);
 }
@@ -1305,10 +1630,12 @@ const LONG: [Printed; 2] = [
     ),
 ];
 
-/// Page 1 of `p`, 5 x 2.5 inches, drawn turned `degrees` anticlockwise about its middle.
+/// Page 1 of `p` drawn turned `degrees` anticlockwise about its middle.
 fn turned(p: &mut Pdf, degrees: f32) {
+    let (w, h) = p.page_size(0).unwrap();
+    let (cx, cy) = (w / 2.0, h / 2.0);
     let (s, c) = degrees.to_radians().sin_cos();
-    let (tx, ty) = (180.0 - 180.0 * c + 90.0 * s, 90.0 - 180.0 * s - 90.0 * c);
+    let (tx, ty) = (cx - cx * c + cy * s, cy - cx * s - cy * c);
     let mut stream =
         |content: String| (p.doc).add_object(Stream::new(Dictionary::new(), content.into_bytes()));
     let (open, close) = (
@@ -1327,13 +1654,17 @@ fn turned(p: &mut Pdf, degrees: f32) {
 }
 
 /// [`LONG`] printed tilted `tilt` degrees, up to the right: the text layer writes each line
-/// level, so its ends are off their print by most of an em. Made editable, each line is
-/// written as printed, and no print is left.
+/// level, so its ends are off their print by most of an em. Made editable, the page is
+/// straightened first (#352), each line written where it was printed before the page was
+/// turned, and no print is left.
 fn tilted_chinese(tilt: f32) {
     let page = &mut cjk_print(&LONG);
     turned(page, tilt);
     let (p, _, r) = cjk_editable(page, OcrLanguage::Chinese, EditableFonts::Any);
-    written_as_printed(&p, &r, &LONG, tilt, 0.1);
+    written_as_printed(&p, &r, &LONG, 0.1);
+    let straightened =
+        matches!(tilt_of(&r), Some(Tilt::Straightened(a)) if (a + tilt).abs() <= 0.15);
+    assert!(straightened, "{tilt}°: {r:?}");
     let ink = picture(&p).pixels().filter(|px| px[0] < 128).count();
     assert_eq!(ink, 0, "{tilt}°: ink left");
 }
@@ -1426,7 +1757,7 @@ fn korean_print_is_written_word_by_word() {
     let before = picture(&p);
     let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any);
     let r = r.unwrap();
-    written_as_printed(&p, &r, &KOREAN, 0.0, 0.0);
+    written_as_printed(&p, &r, &KOREAN, 0.0);
     print_gone(&p, &before, true);
 }
 

@@ -61,6 +61,15 @@
   kanji, not kana alone as Symbola has. On a test page in each language in Noto Sans CJK, clean, tilted 2.5° and
   photocopied, 305 of 312 lines were written; in Noto Serif CJK, 152 of 159 clean; of 17 real scans in other
   typefaces, 31 of 471 lines.
+- Making a scan's text editable straightens a tilted page first, as Optimise does, and turns its recognised text
+  with it: lines left recognised stay on their print and keep their corrections, and nothing is read again. The
+  report says by how much ("straightened 2.5°"), and gives the tilt and the reason for a page left as it lies,
+  such as one with text of its own (#352). On the test pages tilted 2.5° to 5°, all 48 lines were written, where
+  1 to 42 were before, with no print left beside them; on flatbed scans tilted about 3°, all of a page's lines or
+  all but one, where 5 to 17 were; on Chinese, Japanese and Korean test pages tilted 2.5°, all but one, where 87%
+  were.
+  A fax tilted 0.3° leaves 1 to 4 lines more of its 69, its coarse print a little softer once turned
+  ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
 - A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
   makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
   in a document a question asks first; after **Make editable**, each page is made editable at once as editing
@@ -75,6 +84,11 @@
 - LimarePDF isn't on the AUR, though 0.14.1's notes said it was: the AUR isn't taking new accounts for now. On Arch
   Linux, x86_64, install the release's `limarepdf-<version>-1-x86_64.pkg.tar.zst` with `sudo pacman -U`
   ([Install](docs/install.md#arch-linux)).
+- Optimise straightens pages of short lines, such as lists and forms, that it left tilted or turned a little
+  off: measured along the column their lines make, by its edge, test pages tilted 1° were left as they were and
+  one tilted 2.5° was turned 2.65°; and a page with 400,000 to 600,000 dark pixels was measured on every second
+  one, picked in a pattern that made the level page look straightest, so pages tilted 2.5° to 5° were left
+  (#352). Each of 65 real pages measured, books, faxes and flatbed scans, is straightened as before.
 - Recognised text no longer splits lines of old print and of large scans into pieces: a letter broken in two, or a
   word whose letters barely touch, made part of a line read as a line of its own.
 - OCR reads the text on a scan with a bar chart or filled boxes. Where the bars held more ink than the letters,
