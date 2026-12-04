@@ -315,12 +315,17 @@ are read first. Correct misread words before or after: before with
   other typefaces, such as Kai and FangSong, matches neither closely, and so did most of 17 real notices, laws and
   leaflets: 32 of their 471 lines were written. With no font installed that has the language's characters, pages
   still to be read aren't read, and the message names one to install.
-- **The scan:** each written line's print is filled with the colour of the paper around it, and the picture is
+- **The scan:** each written word's print is filled with the colour of the paper round it, and the picture is
   stored again as it was (JPEG as JPEG, black and white as CCITT G4), or JBIG2 as CCITT G4 and JPEG 2000 as JPEG.
   The rest of the page stays as it was scanned: pictures, signatures, stamps, rules, and the lines left. A
   picture that another page shows too is kept as it was there. A JPEG is stored a little above its own quality,
   so a page with most of its lines left can grow, by up to a fifth; the pages measured otherwise shrank, by up
   to nine tenths.
+- **Lines on a tint,** a shaded band, light or dark, or a highlight over some of their words, are written as on
+  white paper: each word's print is filled with the tint round it, so the band and the highlight stay, and a box's
+  border round a line stays too. On a test page of 32 lines on bands, highlights and boxes, in grey and in colour,
+  28 were written at 300 or 150 dpi, where 23 were before, and 29 photocopied, where 27 were; on one with bands
+  only as tall as their lines, 32 of 36, where 26 were.
 - **A tilted page is straightened first,** as Optimise straightens one: turned about its middle by the slope of
   its lines, when that moves a line 3 pixels or more from one end to the other. The picture is turned and its
   print taken out at once, so a JPEG is stored again only once; the corners the turn uncovers are filled with the
@@ -332,13 +337,13 @@ are read first. Correct misread words before or after: before with
   shows, or when its recognised text is in a group (a form XObject); the report gives its tilt and why
   ("tilted 2.5°, not straightened: the page has text of its own"). Recognising text doesn't straighten a page.
 - **Lines left recognised** stay invisible over their print, searchable as before. The report gives each with its
-  reason: printed on a photo or a tinted box ("its print isn't on plain paper"), in a typeface no font matches
-  ("its print doesn't match a font closely enough"), its print not found under its recognised text, most
-  often on a page left tilted ("its print wasn't found under its recognised text"), too small to match, running into
-  other marks, running down the page or not straight across it, in a script written right to left or with joined
-  letters, such as Arabic, with characters Liberation's fonts don't have, in Chinese, Japanese or Korean with no
-  installed font that has its characters ("no font on this computer has …, such as Noto Sans CJK SC"), or
-  printed in a picture LimarePDF can't change, such as one inside a group (a form XObject).
+  reason: printed on a photo or a pattern, such as a dot screen ("its print isn't on plain paper"), in a
+  typeface no font matches ("its print doesn't match a font closely enough"), its print not found under its
+  recognised text, most often on a page left tilted ("its print wasn't found under its recognised text"), too
+  small to match, running into other marks, running down the page or not straight across it, in a script written
+  right to left or with joined letters, such as Arabic, with characters Liberation's fonts don't have, in Chinese,
+  Japanese or Korean with no installed font that has its characters ("no font on this computer has …, such as
+  Noto Sans CJK SC"), or printed in a picture LimarePDF can't change, such as one inside a group (a form XObject).
 - **Tilted pages,** straightened first, have their lines written as a straight page's: of the test page's 48,
   46 to 48 tilted 1° or 2.5°, and 47 or 48 photocopied (tilted a little and blurred). A page left tilted leaves
   more, towards its sides ([Tilted pages](#tilted-pages)).

@@ -70,6 +70,14 @@
   were.
   A fax tilted 0.3° leaves 1 to 4 lines more of its 69, its coarse print a little softer once turned
   ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
+- Making a scan's text editable writes lines on a tint too: on a shaded band, light or dark, or under a highlight
+  over some of their words. Each word's print is filled with the tint round it, so the band and the highlight
+  stay; a line on a photo or a pattern, such as a dot screen, is still left recognised (#351). Before, a line was
+  left when any of the paper round it was another shade, and on a band darker than about 40% grey its print
+  wasn't found. On a test page of 32 lines on bands, highlights and boxes, 28 were written at 300 or 150 dpi,
+  where 23 were, and 29 photocopied, where 27 were; on one with bands only as tall as their lines, 32 of 36,
+  where 26 were. Lines on plain paper and on the patterns measured are written as before
+  ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
 - A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
   makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
   in a document a question asks first; after **Make editable**, each page is made editable at once as editing
