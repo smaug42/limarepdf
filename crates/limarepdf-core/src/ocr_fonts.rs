@@ -6,8 +6,12 @@
 //! boxes, and a page's lines vote for the families whose proportions are nearest their print's
 //! ([`misfit`]). Families of one design vote as one ([`apart`]): a font installed under two
 //! names, or a standard font's clone, whose print the standard font writes.
+//!
+//! Chinese, Japanese and Korean print is matched against the families with its language's
+//! characters instead ([`cjk_candidates`], #350), a family a design: a few at most are
+//! installed.
 
-use crate::installed_fonts::with_font_file;
+use crate::installed_fonts::{with_font_file, Language};
 use crate::preview_font::{Outline, Seg};
 use crate::typefaces::{read_system, typeface, typeface_count};
 use crate::{embed::Face, Family, FontChoice};
@@ -132,6 +136,136 @@ pub(crate) fn profiles(standard: &[FontChoice]) -> Arc<Profiles> {
     });
     *kept = Some(Arc::clone(&k));
     k
+}
+
+/// The families LimarePDF can write that have Chinese, Japanese or Korean characters
+/// ([`cjk_fonts`]).
+pub(crate) struct CjkFonts {
+    /// How many families had been found ([`typeface_count`]) when they were looked through.
+    families: usize,
+    found: Vec<CjkFamily>,
+}
+
+/// A family with Chinese, Japanese or Korean characters: its number and name, its design and
+/// region ([`regional`]), and which of [`Language::ALL`]'s samples its regular face has.
+#[derive(Clone)]
+struct CjkFamily {
+    n: u16,
+    name: String,
+    design: String,
+    region: Option<Language>,
+    has: [bool; 4],
+}
+
+/// The families LimarePDF can write, installed or shipped, that have a language's sample
+/// ([`Language::sample`]): the first call looks through every family, on every core, and a
+/// later one through the families found since ([`crate::add_font_files`]). Not to be called
+/// from rayon's threads: it holds a lock while they work.
+pub(crate) fn cjk_fonts() -> Arc<CjkFonts> {
+    static KEPT: Mutex<Option<Arc<CjkFonts>>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    read_system();
+    let count = typeface_count();
+    if let Some(k) = kept.as_ref().filter(|k| k.families == count) {
+        return Arc::clone(k);
+    }
+    let (mut found, seen) = match kept.as_deref() {
+        Some(k) => (k.found.clone(), k.families),
+        None => (Vec::new(), 0),
+    };
+    let more: Vec<CjkFamily> = ((seen..count).into_par_iter())
+        .filter_map(|n| {
+            let t = typeface(n as u16).filter(|t| t.listed)?;
+            let (bold, italic) = t.nearest(false, false);
+            let file = t.face(bold, italic)?;
+            let has = with_font_file(&file.source, file.index, |data| {
+                let map = FontRef::from_index(data, file.index).ok()?.charmap();
+                Some(Language::ALL.map(|l| map.map(l.sample()).is_some()))
+            });
+            let has = has.flatten().filter(|has| has.contains(&true))?;
+            let (design, region) = regional(&t.name);
+            Some(CjkFamily {
+                n: n as u16,
+                name: t.name.clone(),
+                design,
+                region,
+                has,
+            })
+        })
+        .collect();
+    found.extend(more);
+    let k = Arc::new(CjkFonts {
+        families: count,
+        found,
+    });
+    *kept = Some(Arc::clone(&k));
+    k
+}
+
+/// A family's name as its design and region: "Noto Sans CJK SC" is Noto Sans CJK's for
+/// Simplified Chinese. A name without a region at its end is its own design.
+fn regional(name: &str) -> (String, Option<Language>) {
+    let region = |word: &str| match word {
+        "SC" | "CN" | "GB" => Some(Language::SimplifiedChinese),
+        "TC" | "TW" | "HK" | "MO" => Some(Language::TraditionalChinese),
+        "JP" | "J" => Some(Language::Japanese),
+        "KR" | "K" => Some(Language::Korean),
+        _ => None,
+    };
+    match name.rsplit_once(' ') {
+        Some((design, word)) => match region(word) {
+            Some(l) => (design.to_string(), Some(l)),
+            None => (name.to_string(), None),
+        },
+        None => (name.to_string(), None),
+    }
+}
+
+/// The faces of `fonts` print in `language` is matched against, regular and bold: a family
+/// a design that has the language's characters, the one its usual families name
+/// ([`Language::families`]), else its region's, else the first; designs among the language's
+/// usual families first, as they rank there.
+pub(crate) fn cjk_candidates(fonts: &CjkFonts, language: Language) -> Vec<FontChoice> {
+    let l = (Language::ALL.iter()).position(|&a| a == language);
+    let usual: Vec<&str> = (language.families(false).iter())
+        .chain(language.families(true))
+        .copied()
+        .collect();
+    let rank = |f: &CjkFamily| {
+        (usual.iter())
+            .position(|u| u.eq_ignore_ascii_case(&f.name))
+            .unwrap_or(usual.len())
+    };
+    let better = |f: &CjkFamily| (rank(f), f.region != Some(language));
+    let mut designs: Vec<(usize, &CjkFamily)> = Vec::new();
+    for f in (fonts.found.iter()).filter(|f| l.is_some_and(|l| f.has[l])) {
+        match designs.iter_mut().find(|(_, g)| g.design == f.design) {
+            Some((r, g)) => {
+                *r = (*r).min(rank(f));
+                if better(f) < better(g) {
+                    *g = f;
+                }
+            }
+            None => designs.push((rank(f), f)),
+        }
+    }
+    designs.sort_by_key(|d| d.0);
+    let mut out = Vec::new();
+    for (_, f) in designs {
+        let Some(t) = typeface(f.n) else {
+            continue;
+        };
+        for bold in [false, true] {
+            if t.face(bold, false).is_some() {
+                out.push(FontChoice {
+                    family: Family::Installed(f.n),
+                    bold,
+                    italic: false,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// How far apart faces `a` and `b` are: their [`LETTERS`]' advances' difference and their

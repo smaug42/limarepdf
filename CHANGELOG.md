@@ -54,6 +54,13 @@
   photocopied, 45 to 48; in other common fonts, all 48 with those fonts installed, 44 to 46 in the standard fonts
   only. Of ten pages of old books and five faxes, 457 lines were written, 357 in the standard fonts only
   ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
+- Recognised lines of Chinese, Japanese and Korean can be made editable too, each written in the installed font
+  that has its characters and matches its print best, each character where it was printed, embedded cut down to
+  the characters used (#350); a line no installed font matches closely enough stays recognised, and the report
+  says so when no font installed has its characters. Recognising Japanese now starts only with a font that has
+  kanji, not kana alone as Symbola has. On a test page in each language in Noto Sans CJK, clean, tilted 2.5° and
+  photocopied, 305 of 312 lines were written; in Noto Serif CJK, 152 of 159 clean; of 17 real scans in other
+  typefaces, 31 of 471 lines.
 - A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
   makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
   in a document a question asks first; after **Make editable**, each page is made editable at once as editing

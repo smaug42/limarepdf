@@ -251,7 +251,7 @@ fn sizes_print(language: OcrLanguage) -> bool {
 
 /// Whether the text layer can write `c`: a font has it, as text no one sees is written
 /// ([`crate::layout::Setter::invisible`]).
-fn layer_writes(c: char) -> bool {
+pub(crate) fn layer_writes(c: char) -> bool {
     let text = c.to_string();
     let setter = Setter::new(FontChoice::default(), &text, None).invisible();
     !c.is_control() && setter.missing(&text).is_empty()
@@ -260,7 +260,8 @@ fn layer_writes(c: char) -> bool {
 /// Refuses `language` when no font has its letters, as `writable` tells of a character.
 /// Chinese, Japanese, Korean and Arabic are written in the fonts installed, so that is known
 /// before any page is read rather than as each page's text isn't written; the fonts built in
-/// write the others.
+/// write the others. Japanese is kana and kanji: a font of kana alone, Symbola say, writes
+/// little of it.
 fn check_fonts(language: OcrLanguage, writable: impl Fn(char) -> bool) -> Result<()> {
     let cjk = |l: Language| (l.sample(), l.suggestion());
     let (sample, suggestion) = match language {
@@ -270,7 +271,8 @@ fn check_fonts(language: OcrLanguage, writable: impl Fn(char) -> bool) -> Result
         OcrLanguage::Arabic => ('ب', "Noto Sans Arabic"),
         OcrLanguage::Latin | OcrLanguage::Cyrillic | OcrLanguage::Greek => return Ok(()),
     };
-    if !writable(sample) {
+    let kanji = (language == OcrLanguage::Japanese).then_some('日');
+    if let Some(sample) = std::iter::once(sample).chain(kanji).find(|&c| !writable(c)) {
         bail!(
             "No font on this computer has \"{sample}\": recognising {} needs a font for it, \
              such as {suggestion}",
@@ -1231,6 +1233,18 @@ fn ink_groups(g: &mut GrayImage) -> Vec<Comp> {
     match without_fine_print(g, &mut bits, &comps, &mut Vec::new()) {
         true => components(&binarise(g), g),
         false => comps,
+    }
+}
+
+/// How much the lines of the page `g` slope, in radians (y down: y grows with x by its
+/// tangent), as recognition finds it ([`lie`]); 0 for a page turned a quarter, or with few
+/// letters.
+pub(crate) fn slope(g: &GrayImage) -> f32 {
+    let mut g = g.clone();
+    let comps = ink_groups(&mut g);
+    match lie(&g, &comps) {
+        Some((false, slope)) => slope,
+        _ => 0.0,
     }
 }
 
@@ -4387,7 +4401,11 @@ mod tests {
              such as Noto Sans CJK SC"
         );
         assert!(refused(OcrLanguage::Japanese).contains("has \"あ\""));
-        assert!(check_fonts(OcrLanguage::Japanese, |c| c == 'あ').is_ok());
+        let kana = check_fonts(OcrLanguage::Japanese, |c| c == 'あ')
+            .unwrap_err()
+            .to_string();
+        assert!(kana.contains("has \"日\""), "{kana}");
+        assert!(check_fonts(OcrLanguage::Japanese, |c| matches!(c, 'あ' | '日')).is_ok());
         assert_eq!(
             refused(OcrLanguage::Arabic),
             "No font on this computer has \"ب\": recognising Arabic needs a font for it, such \

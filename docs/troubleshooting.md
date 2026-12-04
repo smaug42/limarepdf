@@ -82,7 +82,10 @@ LimarePDF writes each word in the font you chose, or, when that font lacks a cha
 has it ([Add text](content-editing.md#add-text) says which it looks for). No font installed on this computer has
 this character. Install one that does, such as Noto Sans CJK for Chinese, Japanese and Korean, Noto Emoji or
 Symbola for emoji, or the Noto Sans font for the script, then quit and restart LimarePDF, which reads the
-installed fonts once per run.
+installed fonts once per run. The same holds when recognising Chinese, Japanese, Korean or Arabic, which isn't
+started without such a font (for Japanese, one with kanji, not kana alone), and when making recognised lines of
+Chinese, Japanese or Korean editable, which leaves them recognised
+([Making recognised text editable](scanning-and-ocr.md#making-recognised-text-editable)).
 [What doesn't work yet](developer/feature-status.md#what-doesnt-work-yet) has the details.
 
 ### "LimarePDF can't add this script yet"

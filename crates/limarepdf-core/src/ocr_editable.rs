@@ -15,11 +15,12 @@
 use crate::embed::{box_refusal, named, unwritten_script, Face};
 use crate::fonts::winansi_byte;
 use crate::glyph_ink::{fill, Edges};
-use crate::layout::{Pen, SetIn, Setter};
+use crate::installed_fonts::Language;
+use crate::layout::{cjk, cjk_language, Pen, SetIn, Setter};
 use crate::matrix::{self as mx, M};
 use crate::objects::{ordered_words, Obj, ObjectKind, Parsed, Reading, TextData};
-use crate::ocr::{luma, MAX_SIDE, OCR_DPI};
-use crate::ocr_fonts::{profiles, shortlist, Profiles};
+use crate::ocr::{layer_writes, luma, slope, MAX_SIDE, OCR_DPI};
+use crate::ocr_fonts::{cjk_candidates, cjk_fonts, profiles, shortlist, CjkFonts, Profiles};
 use crate::overlay::FONT_PREFIX;
 use crate::redact_img::{decode_scan, encode_scan, Samples};
 use crate::scan::binarise;
@@ -32,6 +33,7 @@ use rayon::prelude::*;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
+use std::sync::OnceLock;
 
 /// How closely a line's print must match the face it is written in: the share of ink the two
 /// have in common (the Dice coefficient), over its words, weighted by their ink.
@@ -67,6 +69,16 @@ const WORDS_GAP: f32 = 2.0;
 /// Furthest apart the colours of a row's pieces may be, in each component out of 255, and be
 /// joined into one line.
 const SAME_COLOUR: f32 = 40.0;
+/// How closely a line of Chinese, Japanese or Korean print must match the face it is written
+/// in ([`CLOSE`]): a face of its own design, Ming or gothic, matches clean print from about
+/// this, and one of another, a bold Ming face gothic print say, up to a little more.
+const CJK_CLOSE: f32 = 0.7;
+/// Most families of Chinese, Japanese and Korean faces a page's print of them is matched
+/// against: those nearest its longest lines' ([`LONGEST`]).
+const CJK_SHORTLIST: usize = 3;
+/// How many of a page's longest lines of Chinese, Japanese or Korean choose the families its
+/// other lines are matched against ([`CJK_SHORTLIST`]).
+const LONGEST: usize = 3;
 
 const NOT_FOUND: &str = "its print wasn't found under its recognised text";
 const UNMATCHED: &str = "its print doesn't match a font closely enough";
@@ -129,16 +141,20 @@ struct Plan {
     drawn: Vec<Drawn>,
     /// The page's colour spaces, which its pictures name.
     spaces: Dictionary,
-    /// The text of the lines that may be written, for setting it.
+    /// The text of the lines that may be written, for setting it: of those in Chinese,
+    /// Japanese or Korean ([`Line::cjk`]), and of the others.
+    cjk: String,
     text: String,
 }
 
 /// A recognised line: its text, its words with their boxes in displayed-page points, left to
-/// right, and why it can't be written, when it can't.
+/// right, whether it has Chinese, Japanese or Korean characters, and why it can't be written,
+/// when it can't.
 struct Line {
     text: String,
     key: Key,
     words: Vec<(String, [f32; 4])>,
+    cjk: bool,
     why: Option<String>,
 }
 
@@ -166,8 +182,9 @@ struct Done {
 
 /// A line written: which recognised lines it is (one, or a row's pieces, left to right), its
 /// face, size and colour (an operator), its baseline from the page's top, in points, and its
-/// words, each with where it starts, in points, how wide it is written, in percent, and the
-/// move after its space to where the next starts, in thousandths of an em.
+/// words (or characters, [`WordInk`]), each with the space after it when it has one, where it
+/// starts, in points, how wide it is written, in percent, and the move after it to where the
+/// next starts, in thousandths of an em.
 struct Written {
     lines: Vec<usize>,
     face: FontChoice,
@@ -227,21 +244,25 @@ impl Pdf {
             .copied()
             .filter(|p| !out.contains_key(p))
             .collect();
+        let lang = self.language();
         for p in left {
-            match self.editable_plan(p, ids[p]) {
+            match self.editable_plan(p, ids[p], fonts, lang.as_deref()) {
                 Ok(plan) => plans.push(plan),
                 Err(why) => {
                     out.insert(p, OcrResult::Skipped(why));
                 }
             }
         }
-        let lang = self.language();
         let hp = render::load(self.drawing_snapshot()?, None)?;
         let doc = &self.doc;
         // Profiled here, not on the pages' threads: the first time takes every core.
         let others = (fonts == EditableFonts::Any && !plans.is_empty()).then(|| profiles(&FACES));
+        let cjk = (plans.iter().any(|p| !p.cjk.is_empty())).then(cjk_fonts);
         let done: Vec<std::result::Result<Done, String>> = (plans.par_iter())
-            .map(|plan| convert_page(doc, &hp, plan, lang.as_deref(), others.as_deref()))
+            .map(|plan| {
+                let fonts = (others.as_deref(), cjk.as_deref());
+                convert_page(doc, &hp, plan, lang.as_deref(), fonts)
+            })
             .collect();
 
         // The recognised lines written taken off and the pictures pointed at, page by page.
@@ -296,13 +317,7 @@ impl Pdf {
                         faces.len() - 1
                     }
                 };
-                let last = w.words.len() - 1;
-                for (j, (text, ..)) in w.words.iter().enumerate() {
-                    words[f].push(match j == last {
-                        true => text.clone(),
-                        false => format!("{text} "),
-                    });
-                }
+                words[f].extend(w.words.iter().map(|(text, ..)| text.clone()));
             }
         }
         let mut pens: Vec<Pen> = Vec::with_capacity(faces.len());
@@ -361,10 +376,16 @@ impl Pdf {
             .collect())
     }
 
-    /// What page `p`, the object `id`, has to make editable: its recognised lines, each with
-    /// why it can't be written when it can't, and the pictures it draws. Why not, when it has
-    /// no recognised text.
-    fn editable_plan(&self, p: usize, id: ObjectId) -> std::result::Result<Plan, String> {
+    /// What page `p`, the object `id`, has to make editable in `fonts`: its recognised lines,
+    /// each with why it can't be written when it can't, and the pictures it draws. Why not,
+    /// when it has no recognised text. `lang` is the document's language.
+    fn editable_plan(
+        &self,
+        p: usize,
+        id: ObjectId,
+        fonts: EditableFonts,
+        lang: Option<&str>,
+    ) -> std::result::Result<Plan, String> {
         let parsed = (self.parse_page_of(id)).map_err(|e| format!("cannot read the page: {e}"))?;
         let to_shown = self.to_shown(id)?;
         let recognised: Vec<&TextData> = (parsed.text_lines())
@@ -380,18 +401,21 @@ impl Pdf {
             }
         }
         let mut lines = Vec::with_capacity(recognised.len());
-        let mut text = String::new();
+        let (mut cjk_text, mut text) = (String::new(), String::new());
         for (t, mut words) in recognised.iter().zip(words) {
             words.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
-            let why = refusal(t, &words, to_shown);
+            let why = refusal(t, &words, to_shown, fonts, lang, &layer_writes);
+            let is_cjk = t.text.chars().any(cjk);
             if why.is_none() {
-                text.push_str(t.text.trim());
-                text.push(' ');
+                let to = if is_cjk { &mut cjk_text } else { &mut text };
+                to.push_str(t.text.trim());
+                to.push(' ');
             }
             lines.push(Line {
                 text: t.text.trim().to_string(),
                 key: key(t),
                 words,
+                cjk: is_cjk,
                 why,
             });
         }
@@ -422,6 +446,7 @@ impl Pdf {
             lines,
             drawn,
             spaces: self.resolved_dict(res.get(b"ColorSpace").ok()),
+            cjk: cjk_text,
             text,
         })
     }
@@ -468,9 +493,17 @@ impl Pdf {
     }
 }
 
-/// Why the recognised line `t`, its `words` found on the page, can't be written, when it
-/// can't: before its print is looked at.
-fn refusal(t: &TextData, words: &[(String, [f32; 4])], to_shown: M) -> Option<String> {
+/// Why the recognised line `t`, its `words` found on the page, can't be written in `fonts`,
+/// when it can't: before its print is looked at. `lang` is the document's language, and
+/// `writable` tells whether a font on this computer has a character.
+fn refusal(
+    t: &TextData,
+    words: &[(String, [f32; 4])],
+    to_shown: M,
+    fonts: EditableFonts,
+    lang: Option<&str>,
+    writable: &dyn Fn(char) -> bool,
+) -> Option<String> {
     if t.vertical {
         return Some("it runs down the page".into());
     }
@@ -480,9 +513,22 @@ fn refusal(t: &TextData, words: &[(String, [f32; 4])], to_shown: M) -> Option<St
     if t.flipped || across <= 0.0 || down.abs() > 0.05 * across {
         return Some("it doesn't run across the page".into());
     }
+    (unwritable(&t.text, fonts, lang, writable))
+        .or_else(|| words.is_empty().then(|| NOT_FOUND.into()))
+}
+
+/// Why `text` can't be written in `fonts`, when it can't: Liberation's faces don't have its
+/// characters, or, of Chinese, Japanese and Korean ones, written in the fonts installed, no
+/// font on this computer has them, as `writable` tells. `lang` is the document's language.
+fn unwritable(
+    text: &str,
+    fonts: EditableFonts,
+    lang: Option<&str>,
+    writable: &dyn Fn(char) -> bool,
+) -> Option<String> {
     let unique = |keep: &dyn Fn(char) -> bool| {
         let mut s = String::new();
-        for c in t.text.chars().filter(|&c| keep(c)) {
+        for c in text.chars().filter(|&c| keep(c)) {
             if !s.contains(c) {
                 s.push(c);
             }
@@ -493,15 +539,25 @@ fn refusal(t: &TextData, words: &[(String, [f32; 4])], to_shown: M) -> Option<St
     if !unwritten.is_empty() {
         return Some(box_refusal(&unwritten));
     }
+    let any = fonts == EditableFonts::Any;
     let sans = Face::liberation(FontChoice::default());
-    let missing = unique(&|c: char| !c.is_whitespace() && !sans.covers(c));
+    let missing = unique(&|c: char| !c.is_whitespace() && !sans.covers(c) && !(any && cjk(c)));
     if !missing.is_empty() {
         return Some(format!(
             "it has {}, which Liberation's fonts don't have",
             named(&missing)
         ));
     }
-    words.is_empty().then(|| NOT_FOUND.into())
+    let none = unique(&|c: char| any && cjk(c) && !sans.covers(c) && !writable(c));
+    if !none.is_empty() {
+        let language = cjk_language(text, lang).unwrap_or(Language::SimplifiedChinese);
+        return Some(format!(
+            "no font on this computer has {}, such as {}",
+            named(&none),
+            language.suggestion()
+        ));
+    }
+    None
 }
 
 /// A glyph a line's print is matched with: its face's, or the one LimarePDF draws a
@@ -534,17 +590,29 @@ impl Outlines {
     }
 }
 
-/// A page as recognition draws it, in pixels: grey, black and white ([`binarise`]: 0 black)
-/// and in colour, at `scale` pixels a point, with the faces its print is matched against,
-/// Liberation's ([`FACES`]) first, and a setter each for its text.
+/// A page as recognition draws it ([`Sheet`]), with the faces its print is matched against,
+/// Liberation's ([`FACES`]) first, those for Chinese, Japanese and Korean from `cjk_from`,
+/// those `off` set aside, and a setter each for its text.
 struct Page {
+    sheet: Sheet,
+    faces: Vec<FontChoice>,
+    cjk_from: usize,
+    off: Vec<bool>,
+    setters: Vec<Setter>,
+    outlines: Outlines,
+}
+
+/// A page as recognition draws it, in pixels: grey, black and white ([`binarise`]: 0 black)
+/// and in colour, at `scale` pixels a point. How much its lines slope (the tangent:
+/// [`slope`]), once known, and the middle of its recognised words, across, where recognition
+/// wrote them as printed. Its lines' print is found in it a line a thread ([`Sheet::find`]).
+struct Sheet {
     grey: GrayImage,
     ink: GrayImage,
     rgba: Vec<u8>,
     scale: f32,
-    faces: Vec<FontChoice>,
-    setters: Vec<Setter>,
-    outlines: Outlines,
+    slope: OnceLock<f32>,
+    middle: f32,
 }
 
 /// A piece of ink: its pixels, its box (x0, y0, x1, y1, the ends past it) and whether it
@@ -562,13 +630,224 @@ impl Piece {
     }
 }
 
-/// A word's print: its pixels darker than halfway from the paper to the ink, as a mask over
-/// their box (x0, y0, x1, y1), and how many.
+/// A word's print, or a character's in a word of Chinese, Japanese or Korean ([`characters`]):
+/// its text, whether a space follows it, its pixels darker than halfway from the paper to the
+/// ink, as a mask over their box (x0, y0, x1, y1), and how many.
 #[derive(Clone)]
 struct WordInk {
+    text: String,
+    space: bool,
     bbox: [usize; 4],
     mask: Vec<bool>,
     n: usize,
+}
+
+impl WordInk {
+    /// The print `px` of `text`.
+    fn of(text: String, space: bool, px: &[(usize, usize)]) -> WordInk {
+        let b = (px.iter()).fold([usize::MAX, usize::MAX, 0, 0], |b, &(x, y)| {
+            [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)]
+        });
+        let w = b[2] - b[0];
+        let mut mask = vec![false; w * (b[3] - b[1])];
+        for &(x, y) in px {
+            mask[(y - b[1]) * w + x - b[0]] = true;
+        }
+        WordInk {
+            text,
+            space,
+            bbox: b,
+            mask,
+            n: px.len(),
+        }
+    }
+}
+
+/// Whether `ink`, a line's print, is of Chinese, Japanese or Korean: any of its text is.
+fn in_cjk(ink: &[WordInk]) -> bool {
+    ink.iter().any(|i| i.text.chars().any(cjk))
+}
+
+/// The print `px` of `text`, a word of Chinese, Japanese or Korean, cut into its characters'
+/// ([`cuts`]), a full-width one an em wide, the others half ([`cjk`]), at the pitch they fit
+/// best: the word's width over its characters', or more, as far as an em and a half wider,
+/// where its first and last characters' ink is narrower than their ems, as punctuation's is.
+/// A character no ink falls to is joined to the one before it, the first to the next.
+fn characters(text: &str, px: &[(usize, usize)]) -> Vec<(String, Vec<(usize, usize)>)> {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let (Some(x0), Some(x1)) = (
+        px.iter().map(|p| p.0).min(),
+        px.iter().map(|p| p.0 + 1).max(),
+    ) else {
+        return Vec::new();
+    };
+    let (y0, y1) = (px.iter()).fold((usize::MAX, 0), |(a, b), p| (a.min(p.1), b.max(p.1 + 1)));
+    let w = x1 - x0;
+    if n < 2 || w < n {
+        return vec![(text.to_string(), px.to_vec())];
+    }
+    let mut column = vec![0usize; w];
+    for &(x, _) in px {
+        column[x - x0] += 1;
+    }
+    let widths: Vec<f32> = (chars.iter())
+        .map(|&c| if cjk(c) { 1.0 } else { 0.5 })
+        .collect();
+    let narrow: Vec<bool> = chars.iter().map(|c| !c.is_alphanumeric()).collect();
+    let ems: f32 = widths.iter().sum();
+    let least = w as f32 / ems;
+    let most = w as f32 / (ems - 1.5).max(ems / 2.0);
+    let mut best: Option<(f32, Vec<usize>)> = None;
+    let mut pitch = least;
+    while pitch <= most {
+        let found = cuts(&column, &widths, &narrow, (y1 - y0) as f32, pitch);
+        if let Some(found) = found.filter(|f| best.as_ref().is_none_or(|b| f.0 < b.0)) {
+            best = Some(found);
+        }
+        pitch *= 1.02;
+    }
+    let cuts = match best {
+        Some((_, cuts)) => cuts,
+        None => (widths.iter())
+            .scan(0.0, |at, wi| {
+                *at += wi * least;
+                Some(at.round() as usize)
+            })
+            .take(n - 1)
+            .collect(),
+    };
+    let mut units: Vec<(String, Vec<(usize, usize)>)> =
+        chars.iter().map(|c| (c.to_string(), Vec::new())).collect();
+    for &(x, y) in px {
+        units[cuts.partition_point(|&c| c <= x - x0)].1.push((x, y));
+    }
+    let mut out: Vec<(String, Vec<(usize, usize)>)> = Vec::with_capacity(n);
+    let mut pending = String::new();
+    for (text, px) in units {
+        match (px.is_empty(), out.last_mut()) {
+            (true, Some(last)) => last.0.push_str(&text),
+            (true, None) => pending.push_str(&text),
+            (false, _) => out.push((std::mem::take(&mut pending) + &text, px)),
+        }
+    }
+    out
+}
+
+/// Where to cut a word's print, its ink's `column`s, `tall` pixels high, into characters
+/// `widths` ems wide at `pitch` pixels an em, and how badly the cuts fit: a cut where a
+/// column is empty, else through the least ink, about where the characters would end, as
+/// close to their widths as it can, those `narrow`, punctuation, as narrow as they are. `None`
+/// when no cuts leave each character its least width.
+fn cuts(
+    column: &[usize],
+    widths: &[f32],
+    narrow: &[bool],
+    tall: f32,
+    pitch: f32,
+) -> Option<(f32, Vec<usize>)> {
+    let (n, w) = (widths.len(), column.len());
+    // Where each cut is expected, between characters k - 1 and k, and where it may be.
+    let expected: Vec<f32> = (widths.iter())
+        .scan(0.0, |at, wi| {
+            *at += wi * pitch;
+            Some(*at)
+        })
+        .take(n - 1)
+        .collect();
+    let span = |k: usize| {
+        let e = expected[k];
+        let lo = (e - 1.5 * pitch).floor().max(1.0) as usize;
+        let hi = ((e + 1.5 * pitch).ceil() as usize).min(w - 1);
+        lo..=hi
+    };
+    let cut = |b: usize| match column[b - 1].min(column[b]) {
+        0 => 0.0,
+        ink => 1.0 + ink as f32 / tall,
+    };
+    let part = |a: usize, b: usize, i: usize| {
+        let off = (b - a) as f32 / pitch - widths[i];
+        let off = if narrow[i] { off.max(0.0) } else { off };
+        4.0 * off * off
+    };
+    let wide_enough = |a: usize, b: usize, i: usize| {
+        let least = match narrow[i] {
+            true => 1.0,
+            false => (0.2 * pitch * widths[i]).max(1.0),
+        };
+        b > a && (b - a) as f32 >= least
+    };
+    // The cheapest place of cut k - 1 for cut k at `b`, the first of those that tie, `before`
+    // the costs up to its places, `first` the least of them up to each place and `last` from
+    // each on: looked for out from where character k is as wide as it is, each way while a
+    // place there could still cost less, as the character's cost only grows that way.
+    let follow = |k: usize, b: usize, before: &[(f32, usize)], first: &[f32], last: &[f32]| {
+        let (start, end) = (*span(k - 1).start(), *span(k - 1).end());
+        let mut best: Option<(f32, usize)> = None;
+        // Whether a place further on could still cost less, `low` the least cost of those.
+        let mut at = |a: usize, low: f32| {
+            let p = part(a, b, k);
+            if low == f32::INFINITY || low + p > best.map_or(f32::INFINITY, |(v, _)| v) {
+                return false;
+            }
+            let c = before[a - start].0;
+            if c.is_finite() {
+                let v = c + p;
+                if best.is_none_or(|(bv, ba)| v < bv || (v == bv && a < ba)) {
+                    best = Some((v, a));
+                }
+            }
+            true
+        };
+        let from = (b as f32 - widths[k] * pitch).ceil();
+        let from = from.clamp(start as f32, end as f32 + 1.0) as usize;
+        for a in from..=end {
+            if !wide_enough(a, b, k) || !at(a, last[a - start]) {
+                break;
+            }
+        }
+        for a in (start..from).rev() {
+            if wide_enough(a, b, k) && !at(a, first[a - start]) {
+                break;
+            }
+        }
+        best
+    };
+    // The least cost of cuts up to each place of cut k, and the place of cut k - 1 it follows.
+    let mut least: Vec<Vec<(f32, usize)>> = Vec::with_capacity(n - 1);
+    for k in 0..n - 1 {
+        let mut first: Vec<f32> = match k {
+            0 => Vec::new(),
+            _ => least[k - 1].iter().map(|c| c.0).collect(),
+        };
+        let mut last = first.clone();
+        for i in 1..first.len() {
+            first[i] = first[i].min(first[i - 1]);
+        }
+        for i in (1..last.len()).rev() {
+            last[i - 1] = last[i - 1].min(last[i]);
+        }
+        let row: Vec<(f32, usize)> = (span(k))
+            .map(|b| {
+                let before = match k {
+                    0 => wide_enough(0, b, 0).then(|| (part(0, b, 0), 0)),
+                    _ => follow(k, b, &least[k - 1], &first, &last),
+                };
+                before.map_or((f32::INFINITY, 0), |(c, a)| (c + cut(b), a))
+            })
+            .collect();
+        least.push(row);
+    }
+    let (cost, mut b) = (span(n - 2).zip(&least[n - 2]))
+        .filter(|&(b, &(c, _))| c.is_finite() && wide_enough(b, w, n - 1))
+        .map(|(b, &(c, _))| (c + part(b, w, n - 1), b))
+        .min_by(|p, q| p.0.total_cmp(&q.0))?;
+    let mut cuts = vec![0; n - 1];
+    for k in (0..n - 1).rev() {
+        cuts[k] = b;
+        b = least[k][b - *span(k).start()].1;
+    }
+    Some((cost, cuts))
 }
 
 /// How a line's print matches a face: the score ([`CLOSE`]), its size in pixels an em, its
@@ -596,6 +875,39 @@ struct Found {
     best: usize,
 }
 
+/// A line's print found ([`Sheet::find_at`]), its words' print not yet in it: each word's
+/// pixels darker than halfway from the paper to the ink, for [`word_ink`].
+type Located = (Found, Vec<Vec<(usize, usize)>>);
+
+/// The print of `line`'s words, their pixels `px` on a line sloping by `t` (as
+/// [`Sheet::slope`]). A word of Chinese, Japanese or Korean is matched a character at a time,
+/// its print cut into theirs ([`characters`]), each made level where the line slopes.
+fn word_ink(line: &Line, px: Vec<Vec<(usize, usize)>>, t: f32) -> Vec<WordInk> {
+    let n = px.len();
+    let mut out = Vec::with_capacity(n);
+    for (j, px) in px.into_iter().enumerate() {
+        let (text, space) = (&line.words[j].0, j + 1 < n);
+        if !text.chars().any(cjk) {
+            out.push(WordInk::of(text.clone(), space, &px));
+            continue;
+        }
+        let units = characters(text, &px);
+        let last = units.len() - 1;
+        for (k, (text, mut px)) in units.into_iter().enumerate() {
+            if t != 0.0 {
+                let x = (px.iter()).fold((usize::MAX, 0), |(a, b), p| (a.min(p.0), b.max(p.0)));
+                let centre = (x.0 + x.1) as f32 / 2.0;
+                for p in &mut px {
+                    let by = ((p.0 as f32 - centre) * t).round() as isize;
+                    p.1 = p.1.saturating_add_signed(-by);
+                }
+            }
+            out.push(WordInk::of(text, space && k == last, &px));
+        }
+    }
+    out
+}
+
 impl Found {
     fn fit(&self) -> &Fit {
         self.fits[self.best].as_ref().expect("the best face fits")
@@ -608,17 +920,26 @@ impl Found {
 }
 
 /// The face (in [`Page::faces`]) of `fits` that matches best, the first of equals, when it
-/// matches closely enough ([`CLOSE`]); a standard font's ([`FACES`], first) where it matches
-/// about as well ([`COMMON`]).
-fn closest(fits: &[Option<Fit>]) -> Option<usize> {
+/// matches as closely as `close` ([`CLOSE`], [`CJK_CLOSE`]); a standard font's ([`FACES`],
+/// first) where it matches about as well ([`COMMON`]).
+fn closest(fits: &[Option<Fit>], close: f32) -> Option<usize> {
     let best_of = |r: std::ops::Range<usize>| {
         r.filter_map(|f| Some((f, fits[f].as_ref()?.score)))
             .reduce(|a, b| if b.1 > a.1 { b } else { a })
     };
-    let best = best_of(0..fits.len()).filter(|b| b.1 >= CLOSE)?;
+    let best = best_of(0..fits.len()).filter(|b| b.1 >= close)?;
     match best_of(0..FACES.len().min(fits.len())) {
-        Some(s) if s.1 >= CLOSE && s.1 >= best.1 - COMMON => Some(s.0),
+        Some(s) if s.1 >= close && s.1 >= best.1 - COMMON => Some(s.0),
         _ => Some(best.0),
+    }
+}
+
+/// How closely the print `ink` must match its face: [`CJK_CLOSE`] for Chinese, Japanese or
+/// Korean, else [`CLOSE`].
+fn close(ink: &[WordInk]) -> f32 {
+    match in_cjk(ink) {
+        true => CJK_CLOSE,
+        false => CLOSE,
     }
 }
 
@@ -643,14 +964,15 @@ fn colour(rgb: [f32; 3]) -> String {
 }
 
 /// Page `plan` made editable, as far as it can be, nothing put yet: each line's print found
-/// and matched, against Liberation's faces and those of `others` it is nearest, taken out of
+/// and matched, against Liberation's faces and those of `others` it is nearest, and a line of
+/// Chinese, Japanese or Korean against the faces for them of `cjk` nearest it, taken out of
 /// its picture, and the lines written at one size a paragraph.
 fn convert_page(
     doc: &Document,
     hp: &HPdf,
     plan: &Plan,
     lang: Option<&str>,
-    others: Option<&Profiles>,
+    (others, cjk): (Option<&Profiles>, Option<&CjkFonts>),
 ) -> std::result::Result<Done, String> {
     let r = render::Renderer::new(hp);
     let unread = |e: anyhow::Error| format!("cannot draw the page: {e}");
@@ -659,47 +981,67 @@ fn convert_page(
     let bitmap = r.render(plan.p, scale).map_err(unread)?;
     let rgba = bitmap.rgba.clone();
     let grey = luma(bitmap).map_err(unread)?;
+    let (x0, x1) = (plan.lines.iter().flat_map(|l| &l.words))
+        .fold((f32::MAX, f32::MIN), |(l, r), w| {
+            (l.min(w.1[0]), r.max(w.1[2]))
+        });
     let mut page = Page {
-        ink: binarise(&grey),
-        grey,
-        rgba,
-        scale,
+        sheet: Sheet {
+            ink: binarise(&grey),
+            grey,
+            rgba,
+            scale,
+            slope: OnceLock::new(),
+            middle: (x0 + x1) / 2.0 * scale,
+        },
         faces: FACES.to_vec(),
+        cjk_from: FACES.len(),
+        off: Vec::new(),
         setters: FACES.map(|f| Setter::new(f, &plan.text, lang)).into(),
         outlines: Outlines::default(),
     };
     let mut left = Vec::new();
     let mut prints = Vec::new();
-    for (li, line) in plan.lines.iter().enumerate() {
-        if line.why.is_some() {
-            continue;
-        }
-        match page.find(plan, li) {
+    let todo: Vec<usize> = (0..plan.lines.len())
+        .filter(|&li| plan.lines[li].why.is_none())
+        .collect();
+    let finds: Vec<_> = (todo.par_iter())
+        .map(|&li| (li, page.sheet.find(plan, li)))
+        .collect();
+    for (li, find) in finds {
+        match find {
             Ok(f) => prints.push(f),
             Err(why) => left.push((li, why)),
         }
     }
-    // The faces nearest the page's print matched too.
+    // The faces nearest the page's print matched too, and those for Chinese, Japanese and
+    // Korean nearest its print of them.
     if let Some(others) = others {
         let lines: Vec<Vec<(&str, [usize; 4])>> = (prints.iter())
-            .map(|f| {
-                let words = f.lines.iter().flat_map(|&l| &plan.lines[l].words);
-                let boxes = f.ink.iter().map(|i| i.bbox);
-                words.map(|w| w.0.as_str()).zip(boxes).collect()
-            })
+            .filter(|f| !in_cjk(&f.ink))
+            .map(|f| f.ink.iter().map(|i| (i.text.as_str(), i.bbox)).collect())
             .collect();
         for f in shortlist(others, &lines) {
             page.faces.push(f);
             page.setters.push(Setter::new(f, &plan.text, lang));
         }
     }
+    page.cjk_from = page.faces.len();
+    if let Some(cjk) = cjk.filter(|_| !plan.cjk.is_empty()) {
+        let language = cjk_language(&plan.cjk, lang).unwrap_or(Language::SimplifiedChinese);
+        for f in cjk_candidates(cjk, language) {
+            page.faces.push(f);
+            page.setters.push(Setter::new(f, &plan.cjk, lang));
+        }
+    }
+    page.off = vec![false; page.faces.len()];
+    page.cjk_shortlist(&mut prints);
     let mut found = Vec::new();
     for mut f in prints {
-        let line = &plan.lines[f.lines[0]];
-        f.fits = (0..page.faces.len())
-            .map(|k| page.fit(k, line, &f.ink))
-            .collect();
-        match closest(&f.fits) {
+        if f.fits.is_empty() {
+            f.fits = page.fits(&f.ink);
+        }
+        match closest(&f.fits, close(&f.ink)) {
             Some(best) => {
                 f.best = best;
                 found.push(f);
@@ -745,7 +1087,7 @@ fn convert_page(
         .filter_map(|(f, out)| out.then_some(f))
         .collect();
     Ok(Done {
-        written: page.written(plan, &found),
+        written: page.written(&found),
         left,
         pictures,
     })
@@ -774,7 +1116,7 @@ fn take_out(
     let unit = [1.0 / w as f32, 0.0, 0.0, -1.0 / h as f32, 0.0, 1.0];
     let to_px = mx::mul(
         mx::mul(mx::mul(unit, pic.ctm), plan.to_shown),
-        [page.scale, 0.0, 0.0, page.scale, 0.0, 0.0],
+        [page.sheet.scale, 0.0, 0.0, page.sheet.scale, 0.0, 0.0],
     );
     let from_px = mx::inv(to_px).ok_or("the picture is drawn with no size")?;
     // Samples that are codes, not amounts: an indexed picture's, or a few bits'.
@@ -785,7 +1127,10 @@ fn take_out(
         let inside = sx >= 0.0 && sy >= 0.0 && (sx as usize) < w && (sy as usize) < h;
         inside.then_some((sx as usize, sy as usize))
     };
-    let (pw, ph) = (page.grey.width() as usize, page.grey.height() as usize);
+    let (pw, ph) = (
+        page.sheet.grey.width() as usize,
+        page.sheet.grey.height() as usize,
+    );
     let mut refused = Vec::new();
     let mut changed = false;
     for &(k, f) in lines {
@@ -1034,11 +1379,43 @@ pub(crate) fn median(mut v: Vec<f32>) -> f32 {
     v[v.len() / 2]
 }
 
-impl Page {
-    /// The print of line `li` found and matched, or why it can't be written.
-    fn find(&mut self, plan: &Plan, li: usize) -> std::result::Result<Found, String> {
+impl Sheet {
+    /// The print of line `li` found ([`Sheet::find_at`]), or why it can't be written. A line of
+    /// Chinese, Japanese or Korean on a page whose lines slope is looked for sloping too, and
+    /// found where more of its print is: recognition writes a line level where its middle
+    /// across is ([`Sheet::middle`]), and a word of it, a whole line where no spaces part it,
+    /// is off its print at its ends. Only the print kept is cut into characters ([`word_ink`]).
+    fn find(&self, plan: &Plan, li: usize) -> std::result::Result<Found, String> {
+        let line = &plan.lines[li];
+        let cut = |(mut f, px): Located, t: f32| {
+            f.ink = word_ink(line, px, t);
+            f
+        };
+        let level = self.find_at(plan, li, 0.0);
+        if !line.cjk {
+            return level.map(|f| cut(f, 0.0));
+        }
+        let t = *(self.slope).get_or_init(|| slope(&self.grey).tan());
+        if (t * self.grey.width() as f32).abs() < 1.0 {
+            return level.map(|f| cut(f, 0.0));
+        }
+        let tilted = self.find_at(plan, li, t);
+        let ink =
+            |f: &std::result::Result<Located, String>| f.as_ref().map_or(0, |f| f.0.removal.len());
+        match ink(&tilted) > ink(&level) {
+            true => tilted.map(|f| cut(f, t)),
+            false => level.map(|f| cut(f, 0.0)),
+        }
+    }
+
+    /// The print of line `li` found, sloping by `t` (y down, as [`Sheet::slope`]) from its
+    /// recognised words, or why it can't be written: not yet matched ([`Located`]).
+    fn find_at(&self, plan: &Plan, li: usize, t: f32) -> std::result::Result<Located, String> {
         let line = &plan.lines[li];
         let s = self.scale;
+        // How far below its words' boxes print at `x` is.
+        let middle = self.middle;
+        let lift = |x: f32| (x - middle) * t;
         let union = |boxes: &mut dyn Iterator<Item = [f32; 4]>| {
             (boxes.reduce(|a, b| {
                 [
@@ -1062,15 +1439,18 @@ impl Page {
             return Err(format!("{OUTSIDE}: {why}"));
         }
         let boxes: Vec<[f32; 4]> = line.words.iter().map(|w| w.1.map(|v| v * s)).collect();
-        let u = union(&mut boxes.iter().copied());
+        let u = union(&mut boxes.iter().map(|b| {
+            let (a, c) = (lift(b[0]), lift(b[2]));
+            [b[0], b[1] + a.min(c), b[2], b[3] + a.max(c)]
+        }));
         let h = median(boxes.iter().map(|b| b[3] - b[1]).collect());
         if h < 4.0 {
             return Err("its print is too small to match".into());
         }
         let reach = (0.3 * h).round() as i32;
-        let t = (0.25 * h).max(4.0);
+        let pad = (0.25 * h).max(4.0);
         let r = reach as f32;
-        let region = self.clamp([u[0] - t, u[1] - t - r, u[2] + t, u[3] + t + r]);
+        let region = self.clamp([u[0] - pad, u[1] - pad - r, u[2] + pad, u[3] + pad + r]);
         let (paper, paper_at) = self.paper(region)?;
 
         // Each word's print: its letters, the pieces of ink whose middles are in its box, moved
@@ -1101,7 +1481,7 @@ impl Page {
             .collect();
         let inside = |c: &Piece, b: [f32; 4], dy: i32| {
             let (x, y) = c.middle();
-            let y = y - dy as f32;
+            let y = y - dy as f32 - lift(x);
             x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]
         };
         let mut taken = vec![false; pieces.len()];
@@ -1226,45 +1606,100 @@ impl Page {
             }
         }
         let mid = (paper as f32 + ink) / 2.0;
-        let mut word_ink = Vec::with_capacity(words.len());
+        let mut px = Vec::with_capacity(words.len());
         for mine in &words {
-            let px: Vec<(usize, usize)> = (mine.iter())
+            let dark: Vec<(usize, usize)> = (mine.iter())
                 .flat_map(|&k| pieces[k].pixels.iter().copied())
                 .filter(|&(x, y)| (self.grey_at(x, y) as f32) < mid)
                 .collect();
-            if px.is_empty() {
+            if dark.is_empty() {
                 return Err(NOT_FOUND.into());
             }
-            let b = px
-                .iter()
-                .fold([usize::MAX, usize::MAX, 0, 0], |b, &(x, y)| {
-                    [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)]
-                });
-            let w = b[2] - b[0];
-            let mut mask = vec![false; w * (b[3] - b[1])];
-            for &(x, y) in &px {
-                mask[(y - b[1]) * w + x - b[0]] = true;
-            }
-            word_ink.push(WordInk {
-                bbox: b,
-                mask,
-                n: px.len(),
-            });
+            px.push(dark);
         }
 
         // Matched once the page's faces are chosen (`convert_page`).
-        Ok(Found {
+        let found = Found {
             lines: vec![li],
             pic: d,
             paper_at,
             rgb,
             removal,
-            ink: word_ink,
+            ink: Vec::new(),
             fits: Vec::new(),
             best: 0,
-        })
+        };
+        Ok((found, px))
     }
 
+    /// The paper round a line in `r` (x0, y0, x1, y1): its grey and where it is, the pixels
+    /// with no ink within 2; why not when there is too little of it or it isn't plain.
+    fn paper(&self, r: [usize; 4]) -> std::result::Result<(u8, Vec<(usize, usize)>), String> {
+        let (w, h) = (self.grey.width() as usize, self.grey.height() as usize);
+        let e = [
+            r[0].saturating_sub(2),
+            r[1].saturating_sub(2),
+            (r[2] + 2).min(w),
+            (r[3] + 2).min(h),
+        ];
+        let ew = e[2] - e[0];
+        let black: Vec<bool> = (0..ew * (e[3] - e[1]))
+            .map(|i| {
+                self.ink
+                    .get_pixel((e[0] + i % ew) as u32, (e[1] + i / ew) as u32)[0]
+                    == 0
+            })
+            .collect();
+        let near = grown(&black, ew, 2);
+        // How many of the paper's pixels are of each grey.
+        let (mut greys, mut at) = ([0usize; 256], Vec::new());
+        for y in r[1]..r[3] {
+            for x in r[0]..r[2] {
+                if !near[(y - e[1]) * ew + x - e[0]] {
+                    greys[self.grey_at(x, y) as usize] += 1;
+                    at.push((x, y));
+                }
+            }
+        }
+        let n = at.len();
+        if n < 20.max((r[2] - r[0]) * (r[3] - r[1]) / 10) {
+            return Err(NOT_PLAIN.into());
+        }
+        // The `i`th grey of the paper's, from the darkest.
+        let nth = |i: usize| {
+            let mut seen = 0;
+            (0..=u8::MAX)
+                .find(|&g| {
+                    seen += greys[g as usize];
+                    seen > i
+                })
+                .unwrap_or(u8::MAX)
+        };
+        if nth(n * 9 / 10) - nth(n / 10) > PLAIN {
+            return Err(NOT_PLAIN.into());
+        }
+        let step = n.div_ceil(PAPER_PLACES);
+        Ok((nth(n / 2), at.into_iter().step_by(step).collect()))
+    }
+
+    fn grey_at(&self, x: usize, y: usize) -> u8 {
+        self.grey.get_pixel(x as u32, y as u32)[0]
+    }
+
+    /// `r` in pixels, rounded out, inside the page.
+    fn clamp(&self, r: [f32; 4]) -> [usize; 4] {
+        let (w, h) = (self.grey.width() as f32, self.grey.height() as f32);
+        let r = [
+            r[0].floor().clamp(0.0, w),
+            r[1].floor().clamp(0.0, h),
+            r[2].ceil().clamp(0.0, w),
+            r[3].ceil().clamp(0.0, h),
+        ];
+        r.map(|v| v as usize)
+    }
+}
+
+impl Page {
     /// `found` with the pieces of each row joined into one line, left to right, where they
     /// print one: recognition splits a row of wide gaps, as a monospace one's, into several.
     /// In the page's order.
@@ -1276,7 +1711,7 @@ impl Page {
             let nearest = (0..rows.len())
                 .filter(|&r| self.goes_on(plan, &rows[r], &f))
                 .min_by_key(|&r| end(&rows[r]).abs_diff(f.ink[0].bbox[0]));
-            match nearest.and_then(|r| Some((r, self.join(plan, &rows[r], &f)?))) {
+            match nearest.and_then(|r| Some((r, self.join(&rows[r], &f)?))) {
                 Some((r, row)) => rows[r] = row,
                 None => rows.push(f),
             }
@@ -1329,7 +1764,7 @@ impl Page {
         let column = (plan.lines.iter().enumerate())
             .filter(|(l, _)| !row.lines.contains(l) && !f.lines.contains(l))
             .filter_map(|(_, line)| {
-                let words = line.words.iter().map(|w| w.1.map(|v| v * self.scale));
+                let words = line.words.iter().map(|w| w.1.map(|v| v * self.sheet.scale));
                 let b = words.reduce(|a, b| {
                     [
                         a[0].min(b[0]),
@@ -1350,26 +1785,12 @@ impl Page {
 
     /// `row` and `f`, to its right, as one line, matched again: `None` when it matches no face
     /// closely enough.
-    fn join(&mut self, plan: &Plan, row: &Found, f: &Found) -> Option<Found> {
+    fn join(&mut self, row: &Found, f: &Found) -> Option<Found> {
         let lines: Vec<usize> = row.lines.iter().chain(&f.lines).copied().collect();
-        let words: Vec<(String, [f32; 4])> = (lines.iter())
-            .flat_map(|&l| plan.lines[l].words.iter().cloned())
-            .collect();
-        let line = Line {
-            text: words
-                .iter()
-                .map(|w| w.0.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-            key: plan.lines[lines[0]].key.clone(),
-            words,
-            why: None,
-        };
-        let ink: Vec<WordInk> = row.ink.iter().chain(&f.ink).cloned().collect();
-        let fits: Vec<Option<Fit>> = (0..self.faces.len())
-            .map(|k| self.fit(k, &line, &ink))
-            .collect();
-        let best = closest(&fits)?;
+        let mut ink: Vec<WordInk> = row.ink.iter().chain(&f.ink).cloned().collect();
+        ink[row.ink.len() - 1].space = true;
+        let fits = self.fits(&ink);
+        let best = closest(&fits, close(&ink))?;
         let (m, n) = (row.weight(), f.weight());
         let rgb = [0, 1, 2].map(|c| (row.rgb[c] * m + f.rgb[c] * n) / (m + n));
         Some(Found {
@@ -1384,13 +1805,84 @@ impl Page {
         })
     }
 
-    /// How `line`'s print, its words' `ink`, matches face `f` (in [`Page::faces`]), the better
+    /// The families of faces for Chinese, Japanese and Korean (from [`Page::cjk_from`]) the
+    /// page's print isn't matched against set aside ([`Page::off`]): all but the
+    /// [`CJK_SHORTLIST`] its [`LONGEST`] lines of them match best, the family each of those
+    /// matches best, then by its best face's score summed over them. Those lines' fits are kept
+    /// in `prints`.
+    fn cjk_shortlist(&mut self, prints: &mut [Found]) {
+        let mut families: Vec<(Family, f32)> = Vec::new();
+        for f in &self.faces[self.cjk_from..] {
+            if !families.iter().any(|g| g.0 == f.family) {
+                families.push((f.family, 0.0));
+            }
+        }
+        if families.len() <= CJK_SHORTLIST {
+            return;
+        }
+        let mut longest: Vec<usize> = (0..prints.len())
+            .filter(|&k| in_cjk(&prints[k].ink))
+            .collect();
+        longest.sort_by_key(|&k| std::cmp::Reverse(prints[k].ink.len()));
+        longest.truncate(LONGEST);
+        let mut kept: Vec<Family> = Vec::with_capacity(CJK_SHORTLIST);
+        for &k in &longest {
+            let fits = self.fits(&prints[k].ink);
+            let mut best: Option<(Family, f32)> = None;
+            for (family, score) in &mut families {
+                let s = (self.cjk_from..fits.len())
+                    .filter(|&g| self.faces[g].family == *family)
+                    .filter_map(|g| Some(fits[g].as_ref()?.score))
+                    .reduce(f32::max);
+                if let Some(s) = s {
+                    *score += s;
+                    if best.is_none_or(|b| s > b.1) {
+                        best = Some((*family, s));
+                    }
+                }
+            }
+            if let Some((family, _)) = best.filter(|b| !kept.contains(&b.0)) {
+                kept.push(family);
+            }
+            prints[k].fits = fits;
+        }
+        families.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (family, _) in families {
+            if kept.len() < CJK_SHORTLIST && !kept.contains(&family) {
+                kept.push(family);
+            }
+        }
+        for g in self.cjk_from..self.faces.len() {
+            self.off[g] = !kept.contains(&self.faces[g].family);
+        }
+        for &k in &longest {
+            for (g, fit) in prints[k].fits.iter_mut().enumerate() {
+                if self.off[g] {
+                    *fit = None;
+                }
+            }
+        }
+    }
+
+    /// How the print `ink` matches each face ([`Page::fit`]): print of Chinese, Japanese or
+    /// Korean the faces for them not set aside ([`Page::off`]), other print the others.
+    fn fits(&mut self, ink: &[WordInk]) -> Vec<Option<Fit>> {
+        let cjk = in_cjk(ink);
+        (0..self.faces.len())
+            .map(|g| match (g >= self.cjk_from) == cjk && !self.off[g] {
+                true => self.fit(g, ink),
+                false => None,
+            })
+            .collect()
+    }
+
+    /// How a line's print, its words' `ink`, matches face `f` (in [`Page::faces`]), the better
     /// of its own glyphs and those LimarePDF draws it with, of those that draw about as much
     /// ink as the print ([`INK`]): `None` when the face can't write it or neither does.
-    fn fit(&mut self, f: usize, line: &Line, ink: &[WordInk]) -> Option<Fit> {
+    fn fit(&mut self, f: usize, ink: &[WordInk]) -> Option<Fit> {
         let as_much = |x: &Fit| (1.0 / INK..=INK).contains(&x.heavy);
-        let liberation = self.fit_with(f, line, ink, false).filter(as_much);
-        let drawn = self.fit_with(f, line, ink, true).filter(as_much);
+        let liberation = self.fit_with(f, ink, false).filter(as_much);
+        let drawn = self.fit_with(f, ink, true).filter(as_much);
         match (liberation, drawn) {
             (Some(liberation), Some(drawn)) if drawn.score > liberation.score => Some(drawn),
             (Some(liberation), _) => Some(liberation),
@@ -1398,28 +1890,26 @@ impl Page {
         }
     }
 
-    /// How `line`'s print matches face `f` in its own glyphs (Liberation's for a standard
-    /// font), or, `drawn`, in those LimarePDF draws: a standard font's own where it is written
-    /// in one. `None` when the face can't write it, and `drawn` when it isn't written in a
-    /// standard font.
-    fn fit_with(&mut self, f: usize, line: &Line, ink: &[WordInk], drawn: bool) -> Option<Fit> {
+    /// How a line's print, `ink`, matches face `f` in its own glyphs (Liberation's for a
+    /// standard font), or, `drawn`, in those LimarePDF draws: a standard font's own where it
+    /// is written in one. `None` when the face can't write it, and `drawn` when it isn't
+    /// written in a standard font. Print of Chinese, Japanese or Korean is sized by how tall
+    /// it is.
+    fn fit_with(&mut self, f: usize, ink: &[WordInk], drawn: bool) -> Option<Fit> {
         let choice = self.faces[f];
         if drawn && !choice.is_standard() {
             return None;
         }
         let face = Face::of(choice).ok()?;
-        if !line
-            .text
-            .chars()
-            .all(|c| c.is_whitespace() || face.covers(c))
-        {
+        if !(ink.iter().flat_map(|i| i.text.chars())).all(|c| c.is_whitespace() || face.covers(c)) {
             return None;
         }
+        let cjk = in_cjk(ink);
         // Each word's glyphs, where they are set from its start, in thousandths of an em.
-        let mut glyphs: Vec<Vec<(Glyph, f32, f32)>> = Vec::with_capacity(line.words.len());
-        let mut boxes = Vec::with_capacity(line.words.len());
+        let mut glyphs: Vec<Vec<(Glyph, f32, f32)>> = Vec::with_capacity(ink.len());
+        let mut boxes = Vec::with_capacity(ink.len());
         let mut standard = false;
-        for (word, _) in &line.words {
+        for word in ink.iter().map(|i| &i.text) {
             let laid = self.setters[f].lay(word);
             let (mut gs, mut pen) = (Vec::new(), 0.0);
             for run in &laid.runs {
@@ -1460,9 +1950,14 @@ impl Page {
             return None;
         }
         // Its size: how wide its words' print is for how wide their glyphs are, those of
-        // three letters or more, when it has them.
+        // three letters or more, when it has them; of Chinese, Japanese or Korean, how tall its
+        // characters are for how tall their glyphs are, those half an em tall or more.
+        let (a, b) = if cjk { (1, 3) } else { (0, 2) };
         let long: Vec<usize> = (0..ink.len())
-            .filter(|&j| line.words[j].0.chars().count() >= 3)
+            .filter(|&j| match cjk {
+                true => boxes[j][3] - boxes[j][1] >= 500.0,
+                false => ink[j].text.chars().count() >= 3,
+            })
             .collect();
         let sized = match long.is_empty() {
             true => (0..ink.len()).collect(),
@@ -1471,7 +1966,7 @@ impl Page {
         let size = median(
             (sized.iter())
                 .map(|&j| {
-                    (ink[j].bbox[2] - ink[j].bbox[0]) as f32 * 1000.0 / (boxes[j][2] - boxes[j][0])
+                    (ink[j].bbox[b] - ink[j].bbox[a]) as f32 * 1000.0 / (boxes[j][b] - boxes[j][a])
                 })
                 .collect(),
         );
@@ -1553,51 +2048,11 @@ impl Page {
         (2.0 * most as f32 / (n + ink.n).max(1) as f32, n)
     }
 
-    /// The paper round a line in `r` (x0, y0, x1, y1): its grey and where it is, the pixels
-    /// with no ink within 2; why not when there is too little of it or it isn't plain.
-    fn paper(&self, r: [usize; 4]) -> std::result::Result<(u8, Vec<(usize, usize)>), String> {
-        let (w, h) = (self.grey.width() as usize, self.grey.height() as usize);
-        let e = [
-            r[0].saturating_sub(2),
-            r[1].saturating_sub(2),
-            (r[2] + 2).min(w),
-            (r[3] + 2).min(h),
-        ];
-        let ew = e[2] - e[0];
-        let black: Vec<bool> = (0..ew * (e[3] - e[1]))
-            .map(|i| {
-                self.ink
-                    .get_pixel((e[0] + i % ew) as u32, (e[1] + i / ew) as u32)[0]
-                    == 0
-            })
-            .collect();
-        let near = grown(&black, ew, 2);
-        let (mut greys, mut at) = (Vec::new(), Vec::new());
-        for y in r[1]..r[3] {
-            for x in r[0]..r[2] {
-                if !near[(y - e[1]) * ew + x - e[0]] {
-                    greys.push(self.grey_at(x, y));
-                    at.push((x, y));
-                }
-            }
-        }
-        let n = greys.len();
-        if n < 20.max((r[2] - r[0]) * (r[3] - r[1]) / 10) {
-            return Err(NOT_PLAIN.into());
-        }
-        greys.sort_unstable();
-        if greys[n * 9 / 10] - greys[n / 10] > PLAIN {
-            return Err(NOT_PLAIN.into());
-        }
-        let step = n.div_ceil(PAPER_PLACES);
-        Ok((greys[n / 2], at.into_iter().step_by(step).collect()))
-    }
-
     /// The lines `found` written: in the face most of them are, where another doesn't match
     /// clearly better ([`COMMON`]), at one size for lines of one face whose sizes are close
-    /// ([`SAME_SIZE`]), each word from where its print starts, narrowed to end before the
-    /// next ([`NARROWEST`]), on the line's baseline.
-    fn written(&self, plan: &Plan, found: &[Found]) -> Vec<Written> {
+    /// ([`SAME_SIZE`]), each word (or character, [`WordInk`]) from where its print starts,
+    /// narrowed to end before the next ([`NARROWEST`]), on the line's baseline.
+    fn written(&self, found: &[Found]) -> Vec<Written> {
         let mut count = vec![0; self.faces.len()];
         for f in found {
             count[f.best] += 1;
@@ -1617,7 +2072,7 @@ impl Page {
         for f in 0..self.faces.len() {
             let mut mine: Vec<(f32, usize)> = (0..chosen.len())
                 .filter(|&k| chosen[k].1 == f)
-                .map(|k| (chosen[k].2.size / self.scale, k))
+                .map(|k| (chosen[k].2.size / self.sheet.scale, k))
                 .collect();
             mine.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut start = 0;
@@ -1640,28 +2095,32 @@ impl Page {
         }
         let mut out = Vec::with_capacity(chosen.len());
         for (&(f, face, fit), &size) in chosen.iter().zip(&sizes) {
-            let em = size * self.scale / 1000.0;
+            let scale = self.sheet.scale;
+            let em = size * scale / 1000.0;
             let starts: Vec<f32> = (f.ink.iter().zip(&fit.boxes))
-                .map(|(ink, b)| (ink.bbox[0] as f32 - b[0] * em) / self.scale)
+                .map(|(ink, b)| (ink.bbox[0] as f32 - b[0] * em) / scale)
                 .collect();
-            let baseline = baseline(&f.ink, &fit.boxes, em) / self.scale;
-            let all = f.lines.iter().flat_map(|&l| &plan.lines[l].words);
-            let words = (all.enumerate())
-                .map(|(j, (word, _))| {
-                    let x = starts[j];
+            let baseline = baseline(&f.ink, &fit.boxes, em) / scale;
+            let words = (f.ink.iter().enumerate())
+                .map(|(j, ink)| {
+                    let (word, x) = (&ink.text, starts[j]);
                     let Some(&next) = starts.get(j + 1) else {
                         return (word.clone(), x, 100.0, 0.0);
                     };
                     let natural = self.setters[face].width(word, size);
-                    let room = next - x - 0.1 * size;
+                    let room = next - x - if ink.space { 0.1 * size } else { 0.0 };
                     let tz = match natural > room {
                         true => (100.0 * room / natural).max(NARROWEST),
                         false => 100.0,
                     };
-                    // From the end of its space to where the next word starts.
+                    // From the end of its space, when it has one, to where the next word starts.
                     let wide = tz / 100.0;
-                    let end = x + self.setters[face].width(&format!("{word} "), size) * wide;
-                    (word.clone(), x, tz, (next - end) * 1000.0 / (size * wide))
+                    let text = match ink.space {
+                        true => format!("{word} "),
+                        false => word.clone(),
+                    };
+                    let end = x + self.setters[face].width(&text, size) * wide;
+                    (text, x, tz, (next - end) * 1000.0 / (size * wide))
                 })
                 .collect();
             out.push(Written {
@@ -1675,20 +2134,93 @@ impl Page {
         }
         out
     }
+}
 
-    fn grey_at(&self, x: usize, y: usize) -> u8 {
-        self.grey.get_pixel(x as u32, y as u32)[0]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Chinese, Japanese and Korean are written in the fonts installed: refused where none
+    /// has them, naming a font for the text's language, and in the standard fonts only.
+    #[test]
+    fn cjk_refused_where_no_font_has_it() {
+        let none = |_: char| false;
+        let all = |_: char| true;
+        let korean = Language::Korean.suggestion();
+        let why = format!("no font on this computer has \"한국어\", such as {korean}");
+        assert_eq!(
+            unwritable("한국어", EditableFonts::Any, None, &none).as_deref(),
+            Some(&*why)
+        );
+        assert_eq!(unwritable("한국어", EditableFonts::Any, None, &all), None);
+        assert_eq!(
+            unwritable("한국어", EditableFonts::Standard, None, &all).as_deref(),
+            Some("it has \"한국어\", which Liberation's fonts don't have")
+        );
+        // Only what no font has, the language from the document's.
+        let chinese = Language::SimplifiedChinese.suggestion();
+        let why = format!("no font on this computer has \"东\", such as {chinese}");
+        let not_east = |c: char| c != '东';
+        assert_eq!(
+            unwritable("东京 Ω", EditableFonts::Any, Some("zh-CN"), &not_east).as_deref(),
+            Some(&*why)
+        );
+        assert_eq!(unwritable("Ω and é", EditableFonts::Any, None, &none), None);
     }
 
-    /// `r` in pixels, rounded out, inside the page.
-    fn clamp(&self, r: [f32; 4]) -> [usize; 4] {
-        let (w, h) = (self.grey.width() as f32, self.grey.height() as f32);
-        let r = [
-            r[0].floor().clamp(0.0, w),
-            r[1].floor().clamp(0.0, h),
-            r[2].ceil().clamp(0.0, w),
-            r[3].ceil().clamp(0.0, h),
-        ];
-        r.map(|v| v as usize)
+    /// Pixels filling columns `x0..x1` of rows 0 to 20, but those `thin`, which only row 10
+    /// fills.
+    fn block(x0: usize, x1: usize, thin: &[usize]) -> Vec<(usize, usize)> {
+        (x0..x1)
+            .flat_map(|x| match thin.contains(&x) {
+                true => vec![(x, 10)],
+                false => (0..20).map(|y| (x, y)).collect(),
+            })
+            .collect()
+    }
+
+    /// A word of Chinese, Japanese or Korean is cut at the gaps between its characters, else
+    /// through the least ink near where they end; a half-width character takes half an em.
+    #[test]
+    fn cjk_words_are_cut_into_characters() {
+        let cuts = |text: &str, px: &[(usize, usize)]| -> Vec<(String, usize, usize)> {
+            (characters(text, px).into_iter())
+                .map(|(t, px)| {
+                    let x0 = px.iter().map(|p| p.0).min().unwrap();
+                    let x1 = px.iter().map(|p| p.0 + 1).max().unwrap();
+                    (t, x0, x1)
+                })
+                .collect()
+        };
+        let units = |u: &[(&str, usize, usize)]| -> Vec<(String, usize, usize)> {
+            u.iter().map(|&(t, a, b)| (t.to_string(), a, b)).collect()
+        };
+        // Apart, the first narrower than an em, so the even cut would be inside it.
+        let px = [block(0, 16, &[]), block(18, 40, &[])].concat();
+        assert_eq!(cuts("东京", &px), units(&[("东", 0, 16), ("京", 18, 40)]));
+        // Touching, joined by a thin stroke a little off the middle.
+        let px = block(0, 40, &[17]);
+        assert_eq!(cuts("中国", &px), units(&[("中", 0, 18), ("国", 18, 40)]));
+        // A character of two parts apart, before a full stop whose ink is a fifth of its em.
+        let px = [
+            block(0, 18, &[]),
+            block(20, 27, &[]),
+            block(30, 38, &[]),
+            block(40, 44, &[]),
+        ]
+        .concat();
+        assert_eq!(
+            cuts("港時。", &px),
+            units(&[("港", 0, 18), ("時", 20, 38), ("。", 40, 44)])
+        );
+        // Digits half an em.
+        let px = [block(0, 9, &[]), block(10, 19, &[]), block(20, 40, &[])].concat();
+        assert_eq!(
+            cuts("12年", &px),
+            units(&[("1", 0, 9), ("2", 10, 19), ("年", 20, 40)])
+        );
+        // One character, or too narrow to cut: as it is.
+        assert_eq!(cuts("年", &px), units(&[("年", 0, 40)]));
+        assert_eq!(cuts("东京", &block(0, 1, &[])), units(&[("东京", 0, 1)]));
     }
 }

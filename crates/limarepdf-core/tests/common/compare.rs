@@ -2,6 +2,7 @@
 //! anti-aliasing) and what a reader finds in them (pages, annotations, form fields, bookmarks,
 //! page text). Used by `render_compare.rs` (against poppler) and `save_reopen.rs` (a document
 //! against itself saved and opened again); kept general for other before-and-after checks.
+//! And text recognised against the text printed ([`cer`]), for the OCR tests.
 
 use limarepdf_core::render::Bitmap;
 use limarepdf_core::Pdf;
@@ -234,6 +235,23 @@ impl Facts {
         }
         out
     }
+}
+
+/// The characters misread in `got`, as a share of `want`'s: the edit distance between them.
+pub fn cer(want: &str, got: &str) -> f32 {
+    let (want, got): (Vec<char>, Vec<char>) = (want.chars().collect(), got.chars().collect());
+    let mut row: Vec<usize> = (0..=got.len()).collect();
+    for (i, w) in want.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, g) in got.iter().enumerate() {
+            let next = (diagonal + usize::from(w != g))
+                .min(row[j] + 1)
+                .min(row[j + 1] + 1);
+            diagonal = std::mem::replace(&mut row[j + 1], next);
+        }
+    }
+    row[got.len()] as f32 / want.len().max(1) as f32
 }
 
 /// Where `b` first differs from `a`, with a little of each from there.

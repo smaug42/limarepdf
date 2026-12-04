@@ -292,7 +292,8 @@ are read first. Correct misread words before or after: before with
 - **Standard fonts only:** **Use fonts besides the standard ones**, in the Recognise text (OCR) tool, is on to
   begin with and holds for every document. Off, lines are written in Helvetica, Times and Courier only, embedding
   none but their Liberation faces, and print in another typeface in the nearest of the three, or left
-  recognised. On the command line: `limarepdf-cli ocr-to-text --standard-fonts`.
+  recognised, as lines of Chinese, Japanese and Korean are. On the command line:
+  `limarepdf-cli ocr-to-text --standard-fonts`.
 - **Print in Helvetica, Times or Courier,** or in Arial, Times New Roman or Courier New, matches closely: on a
   test page of 48 lines in the three, scanned clean at 300 or 150 dpi, all 48 were made editable, 46 to 48 in
   their own weight and slant, and all 48 of a printed notice scanned at 300 dpi.
@@ -303,6 +304,15 @@ are read first. Correct misread words before or after: before with
   40 to 45 in their own weight and slant; with the standard fonts only, 44 to 46, 40 to 44. Old book type
   varies: from more than half of a page's lines written, in a book of 1884, to all of them, in a magazine of
   1849; with the standard fonts only, from a quarter of that book's lines.
+- **Print in Chinese, Japanese or Korean** is written in the installed font that has its characters and matches
+  it best, regular or bold, each character where it was printed, or left recognised when none comes close
+  enough; LimarePDF has no such font of its own. Noto Sans CJK and Noto Serif CJK match the common gothic and Ming
+  print. On a test page in each language in Noto Sans CJK, scanned clean at 300 or 150 dpi, tilted 2.5° or
+  photocopied, 305 of the 312 lines were written with it installed. The same pages in Noto Serif CJK with it
+  installed: 152 of 159 clean, 65 of 79 tilted, and photocopied, their thin strokes broken, 11 of 86. Print in
+  other typefaces, such as Kai and FangSong, matches neither closely, and so did most of 17 real notices, laws and
+  leaflets: 31 of their 471 lines were written. With no font installed that has the language's characters, pages
+  still to be read aren't read, and the message names one to install.
 - **The scan:** each written line's print is filled with the colour of the paper around it, and the picture is
   stored again as it was (JPEG as JPEG, black and white as CCITT G4), or JBIG2 as CCITT G4 and JPEG 2000 as JPEG.
   The rest of the page stays as it was scanned: pictures, signatures, stamps, rules, and the lines left. A
@@ -314,8 +324,9 @@ are read first. Correct misread words before or after: before with
   ("its print doesn't match a font closely enough"), its print not found under its recognised text, most
   often on a tilted page ("its print wasn't found under its recognised text"), too small to match, running into
   other marks, running down the page or not straight across it, in a script written right to left or with joined
-  letters, such as Arabic, with characters Liberation's fonts don't have, or printed in a picture LimarePDF can't
-  change, such as one inside a group (a form XObject).
+  letters, such as Arabic, with characters Liberation's fonts don't have, in Chinese, Japanese or Korean with no
+  installed font that has its characters ("no font on this computer has …, such as Noto Sans CJK SC"), or
+  printed in a picture LimarePDF can't change, such as one inside a group (a form XObject).
 - **Faxes and tilted pages** leave more lines. Written were from 17 of a fax's 50 lines to 51 of 69 (with the
   standard fonts only, from 3 of 27 to 41 of 69), and from two fifths to five sixths of a page's lines tilted
   2.5°, all of them or all but one tilted 1°; of the test page's 48 photocopied, 45 to 48. Lines are written
@@ -326,8 +337,9 @@ are read first. Correct misread words before or after: before with
   now. The whole change is one undo step.
 
 It runs in the background, for the selected pages or all, about 2 seconds a page on a 6-core machine, 4 for a page
-still to be read. Trying other fonts takes about an eighth longer, a third with many installed. On the command
-line: `limarepdf-cli ocr-to-text`.
+still to be read. Trying other fonts takes about an eighth longer, a third with many installed. Chinese, Japanese
+and Korean take about 2 seconds a page too, 4 to 5 for a page still to be read. On the command line:
+`limarepdf-cli ocr-to-text`.
 
 #### Editing a scan's text where it is
 
