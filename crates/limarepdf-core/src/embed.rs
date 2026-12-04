@@ -204,10 +204,9 @@ pub(crate) struct Face {
     /// Whether it is written as an OpenType CFF font (`/FontFile3`): one with CFF outlines.
     /// TrueType, and variable fonts (made TrueType when set at a weight), are `/FontFile2`.
     cff: bool,
-    /// The first bytes of the face file's checksum (with its index and settings, when it
-    /// has any), so a font object made from another version or weight of the face is told
-    /// apart.
-    source: [u8; 8],
+    /// The first bytes of the face file's checksum ([`Face::source`]), found the first time
+    /// asked: a face only matched against print isn't read through.
+    source: OnceLock<[u8; 8]>,
     /// Each glyph's width, in thousandths of an em, as the face has it.
     advances: Vec<f32>,
     /// Each glyph's width, in thousandths of an em, rounded as `/W` gives it in the fonts
@@ -293,13 +292,23 @@ impl Face {
             return Ok(face);
         }
         let cant = |e: &dyn std::fmt::Display| anyhow!("can't read the font {}: {e}", t.label());
-        let size = file.source.size().map_err(|e| cant(&e))?;
-        if size > MAX_INSTALLED {
-            bail!("the font {} is too large to embed", t.label());
-        }
-        let data: &'static [u8] = match file.source.bytes().map_err(|e| cant(&e))? {
-            Cow::Borrowed(shipped) => shipped,
-            Cow::Owned(read) => read.leak(),
+        // A collection's other faces (Chinese, Japanese and Korean fonts' regional ones) share
+        // the file already read.
+        let shared = (read.iter())
+            .find(|(k, _)| k.0 == file.source)
+            .map(|(_, f)| f.data);
+        let data: &'static [u8] = match shared {
+            Some(data) => data,
+            None => {
+                let size = file.source.size().map_err(|e| cant(&e))?;
+                if size > MAX_INSTALLED {
+                    bail!("the font {} is too large to embed", t.label());
+                }
+                match file.source.bytes().map_err(|e| cant(&e))? {
+                    Cow::Borrowed(shipped) => shipped,
+                    Cow::Owned(read) => read.leak(),
+                }
+            }
         };
         let face = Face::read(data, file.index, file.coords.clone(), Some(&file.ps))
             .map_err(|e| cant(&e))?;
@@ -351,17 +360,6 @@ impl Face {
             .collect();
         let widths = advances.iter().map(|w| w.round() as i64).collect();
         let outlines = (0..m.glyph_count).map(|_| OnceLock::new()).collect();
-        let mut sum = Sha256::new();
-        sum.update(data);
-        if index != 0 || !coords.is_empty() {
-            sum.update(index.to_be_bytes());
-            for (t, v) in &coords {
-                sum.update(t);
-                sum.update(v.to_be_bytes());
-            }
-        }
-        let mut source = [0; 8];
-        source.copy_from_slice(&sum.finalize()[..8]);
         Ok(Self {
             ps,
             data,
@@ -369,7 +367,7 @@ impl Face {
             coords,
             location,
             cff,
-            source,
+            source: OnceLock::new(),
             advances,
             widths,
             upem: m.units_per_em.max(1) as f32,
@@ -382,6 +380,26 @@ impl Face {
     /// Its font file, and its index there.
     pub(crate) fn file(&self) -> (&'static [u8], u32) {
         (self.data, self.index)
+    }
+
+    /// The first bytes of the face file's checksum (with its index and settings, when it
+    /// has any), so a font object made from another version or weight of the face is told
+    /// apart.
+    fn source(&self) -> [u8; 8] {
+        *self.source.get_or_init(|| {
+            let mut sum = Sha256::new();
+            sum.update(self.data);
+            if self.index != 0 || !self.coords.is_empty() {
+                sum.update(self.index.to_be_bytes());
+                for (t, v) in &self.coords {
+                    sum.update(t);
+                    sum.update(v.to_be_bytes());
+                }
+            }
+            let mut source = [0; 8];
+            source.copy_from_slice(&sum.finalize()[..8]);
+            source
+        })
     }
 
     /// Where on its variable font's axes it is set: the default, for a font that isn't one.
@@ -966,7 +984,7 @@ impl Pdf {
         }
         let own = d.get(KEY).and_then(Object::as_dict).ok()?;
         let s = |k: &[u8]| own.get(k).and_then(Object::as_str).ok();
-        if s(b"Face")? != face.ps.as_bytes() || s(b"Source")? != face.source {
+        if s(b"Face")? != face.ps.as_bytes() || s(b"Source")? != face.source() {
             return None;
         }
         let name = |k: &[u8]| own.get(k).and_then(Object::as_name).ok();
@@ -1148,7 +1166,7 @@ impl Pdf {
             .collect();
         let mut own = dictionary! {
             "Face" => Object::string_literal(face.ps.as_str()),
-            "Source" => Object::String(face.source.to_vec(), lopdf::StringFormat::Hexadecimal),
+            "Source" => Object::String(face.source().to_vec(), lopdf::StringFormat::Hexadecimal),
             "Texts" => list,
             "Codes" => if record.own { "Own" } else { "Identity" },
             "Sum" => Object::String(sum.to_vec(), lopdf::StringFormat::Hexadecimal),
@@ -1775,7 +1793,7 @@ pub(crate) mod tests {
             let heavy = p.embed_text(bold, text).unwrap();
             assert_ne!(thin.font, heavy.font, "{name}: each weight its own font");
             let (thin_face, heavy_face) = (Face::of(regular).unwrap(), Face::of(bold).unwrap());
-            assert_ne!(thin_face.source, heavy_face.source);
+            assert_ne!(thin_face.source(), heavy_face.source());
             assert_eq!(thin_face.weight(), 400.0);
             assert_eq!(heavy_face.weight(), 700.0);
 

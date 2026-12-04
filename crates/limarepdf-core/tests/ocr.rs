@@ -3,6 +3,7 @@
 
 use crate::common;
 
+use common::compare::cer;
 use common::saved::{tools, Saved};
 use image::{DynamicImage, GrayImage, Luma};
 use limarepdf_core::print::{Orientation, PageSetup, Paper, PerSheet, Scale};
@@ -2659,23 +2660,6 @@ fn cjk_picture(name: &str) -> (GrayImage, Vec<String>) {
 /// The recogniser for `language`, read by the model built in: no language file is looked for.
 fn built_in(language: OcrLanguage) -> Ocr {
     Ocr::for_language(language, &LanguageFiles::new(std::path::PathBuf::new())).unwrap()
-}
-
-/// The characters misread in `got`, as a share of `want`'s: the edit distance between them.
-fn cer(want: &str, got: &str) -> f32 {
-    let (want, got): (Vec<char>, Vec<char>) = (want.chars().collect(), got.chars().collect());
-    let mut row: Vec<usize> = (0..=got.len()).collect();
-    for (i, w) in want.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, g) in got.iter().enumerate() {
-            let next = (diagonal + usize::from(w != g))
-                .min(row[j] + 1)
-                .min(row[j + 1] + 1);
-            diagonal = std::mem::replace(&mut row[j + 1], next);
-        }
-    }
-    row[got.len()] as f32 / want.len().max(1) as f32
 }
 
 /// Chinese, simplified and traditional, and Japanese are read by the model built in, each

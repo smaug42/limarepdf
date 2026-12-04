@@ -580,6 +580,14 @@ group = "G6"
 needs = ["pdffonts", "pdftotext"]
 
 [[test]]
+name = "ocr_editable::cross_check_cjk_fonts_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/ocr_editable.rs"
+group = "G6"
+needs = ["pdffonts", "pdftotext"]
+
+[[test]]
 name = "own_font::cross_check_edited_lines_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

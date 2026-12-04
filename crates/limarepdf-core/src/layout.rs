@@ -204,9 +204,7 @@ impl Setter {
             && (text.chars())
                 .filter(|c| !c.is_control())
                 .all(|c| winansi_byte(c).is_some());
-        let cjk = (lang.and_then(Language::of_tag))
-            .or_else(|| text_language(text))
-            .or_else(system_language);
+        let cjk = cjk_language(text, lang);
         Self {
             asked: f,
             standard,
@@ -755,12 +753,22 @@ fn common(s: Script) -> bool {
     matches!(s, Script::Common | Script::Inherited | Script::Unknown)
 }
 
+/// Whether `c` is a character of Chinese, Japanese or Korean text: Han, kana, Hangul,
+/// Bopomofo, or their punctuation ([`cjk_punctuation`]).
+pub(crate) fn cjk(c: char) -> bool {
+    matches!(
+        c.script(),
+        Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo
+    ) || cjk_punctuation(c)
+}
+
 /// Whether `c` is punctuation or a symbol of Chinese, Japanese and Korean text: CJK
-/// symbols and punctuation, enclosed letters, compatibility forms, full-width forms.
+/// symbols and punctuation, the kana's marks (ー, ・), enclosed letters, compatibility
+/// forms, full-width forms.
 fn cjk_punctuation(c: char) -> bool {
     matches!(
         c,
-        '\u{3000}'..='\u{303F}' | '\u{3200}'..='\u{33FF}' | '\u{FE30}'..='\u{FE4F}' | '\u{FF00}'..='\u{FFEF}'
+        '\u{3000}'..='\u{30FF}' | '\u{3200}'..='\u{33FF}' | '\u{FE30}'..='\u{FE4F}' | '\u{FF00}'..='\u{FFEF}'
     )
 }
 
@@ -817,6 +825,15 @@ fn could(f: FontChoice, text: &str) -> bool {
     let together: Vec<char> = text.nfc().collect();
     let apart: Vec<char> = text.nfd().collect();
     maps_all(&file.source, file.index, &together) || maps_all(&file.source, file.index, &apart)
+}
+
+/// Which of Chinese, Japanese and Korean text Han characters in `text` are written as: the
+/// document's language `lang` (its `/Lang`) when it is one of them, else as `text`'s other
+/// characters say ([`text_language`]), else the system's language, when that is one.
+pub(crate) fn cjk_language(text: &str, lang: Option<&str>) -> Option<Language> {
+    (lang.and_then(Language::of_tag))
+        .or_else(|| text_language(text))
+        .or_else(system_language)
 }
 
 /// Which of Chinese, Japanese and Korean `text` is, when its characters say: kana are

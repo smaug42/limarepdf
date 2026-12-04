@@ -6,13 +6,14 @@
 
 use crate::common;
 
+use common::compare::cer;
 use common::saved::{tools, Saved};
 use common::tool::Scratch;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, GrayImage, Luma};
 use limarepdf_core::{
-    add_font_files, render, text_width, typeface, EditableFonts, Family, FontChoice, ObjectKind,
-    Ocr, OcrResult, PageObject, Pdf, TextEdit,
+    add_font_files, render, text_width, typeface, EditableFonts, Family, FontChoice, LanguageFiles,
+    ObjectKind, Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Write;
@@ -615,6 +616,9 @@ fn installed(name: &str) -> Family {
         let files = [
             format!("{dir}SourceSerif4-Regular.otf"),
             format!("{dir}Cantarell-VF.otf"),
+            format!("{dir}LimareSansCJKTest.otf"),
+            format!("{dir}LimareSerifCJKTest.otf"),
+            format!("{dir}LimareHanTest.ttf"),
         ];
         let paths: Vec<&std::path::Path> = files.iter().map(std::path::Path::new).collect();
         add_font_files(&paths)
@@ -626,7 +630,8 @@ fn installed(name: &str) -> Family {
 }
 
 /// Lines printed in fonts that aren't Liberation's look-alikes (Source Serif 4, Cantarell,
-/// regular and bold), 12 points, each as its family, weight, line's top and text.
+/// regular and bold), 12 points, each as its family, weight, baseline from the page's top and
+/// text, from x 24.
 const OTHER: [(&str, bool, f32, &str); 4] = [
     (
         "Source Serif 4",
@@ -1115,5 +1120,384 @@ fn cross_check_converted_text_with_poppler() {
             let ink = ink.filter(|&(x, y)| img.get_pixel(x, y)[0] < 128).count();
             assert_eq!(ink, 0, "{:?}", o.text);
         }
+    }
+}
+
+/// The CJK test fonts' families, cut from Noto Sans CJK and Noto Serif CJK
+/// (`tests/data/fonts/README.md`).
+const SANS_CJK: &str = "Limare Sans CJK Test";
+const SERIF_CJK: &str = "Limare Serif CJK Test";
+
+/// A line printed in a CJK test font: its family, size, baseline from the page's top and text,
+/// from x 24.
+type Printed = (&'static str, f32, f32, &'static str);
+
+/// Chinese printed in sans, a heading and two lines, then in serif (#350).
+const CHINESE: [Printed; 5] = [
+    (SANS_CJK, 16.0, 36.0, "港口办公室通知"),
+    (SANS_CJK, 12.0, 64.0, "港口办公室每天早上七点开门，"),
+    (SANS_CJK, 12.0, 82.0, "第一班渡轮八点开往岛上。"),
+    (SERIF_CJK, 12.0, 112.0, "船上买票要多付两欧元。"),
+    (SERIF_CJK, 12.0, 130.0, "失物保留一个月。"),
+];
+
+const JAPANESE: [Printed; 2] = [
+    (SANS_CJK, 12.0, 40.0, "港の事務所は毎朝七時に開きます。"),
+    (SERIF_CJK, 12.0, 70.0, "最初のフェリーは八時に島へ出ます。"),
+];
+
+/// Korean, its words spaced.
+const KOREAN: [Printed; 2] = [
+    (
+        SANS_CJK,
+        12.0,
+        40.0,
+        "항구 사무소는 매일 아침 일곱 시에 엽니다.",
+    ),
+    (SERIF_CJK, 12.0, 70.0, "첫 배는 여덟 시에 섬으로 떠납니다."),
+];
+
+/// A 5 x 2.5 inch page of `printed`.
+fn cjk_print(printed: &[Printed]) -> Pdf {
+    let mut page = Pdf::new();
+    page.insert_blank(0, 360.0, 180.0).unwrap();
+    for &(name, size, y, text) in printed {
+        let font = FontChoice {
+            family: installed(name),
+            bold: false,
+            italic: false,
+        };
+        page.add_text(0, (24.0, y), text, font, size, [0.0; 3])
+            .unwrap();
+    }
+    page
+}
+
+/// `page` scanned at 300 dpi, read by the model built in for `language` and made editable in
+/// `fonts`: the scan, its picture before, and the report.
+fn cjk_editable(
+    page: &mut Pdf,
+    language: OcrLanguage,
+    fonts: EditableFonts,
+) -> (Pdf, GrayImage, Vec<(usize, OcrResult)>) {
+    let mut p = scan_of(&gray(page, 0), Kind::Flate);
+    let before = picture(&p);
+    let files = LanguageFiles::new(std::path::PathBuf::new());
+    let ocr = Ocr::for_language(language, &files).unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, fonts).unwrap();
+    (p, before, r)
+}
+
+/// That `r`, page 1 of `p` made editable, wrote each of `printed` as one line where it was
+/// printed, the page turned `tilt` degrees ([`turned`]): from x 24, turned, in the face it was
+/// printed in, regular (as the CJK test fonts or Noto's, which they are cut from, name it),
+/// within 5% of its size, its text as printed but for `misread` of its characters at most, with
+/// no space put in where it has none. No recognised text is left, and the report names both
+/// families.
+fn written_as_printed(
+    p: &Pdf,
+    r: &[(usize, OcrResult)],
+    printed: &[Printed],
+    tilt: f32,
+    misread: f32,
+) {
+    assert!(all_converted(r, printed.len()), "{r:?}");
+    assert_eq!(still_recognised(p), Vec::<String>::new());
+    let all = lines(p);
+    for &(name, size, y, text) in printed {
+        let row = row(&all, y, size);
+        let [o] = &row[..] else {
+            panic!("{text:?}: {row:?}");
+        };
+        let font = o.font_name.as_deref().unwrap_or("");
+        let design = if name == SANS_CJK {
+            "SansCJK"
+        } else {
+            "SerifCJK"
+        };
+        assert!(
+            font.contains(design) && !font.contains("Bold"),
+            "{text:?} in {name} written in {font}"
+        );
+        let (s, c) = tilt.to_radians().sin_cos();
+        let from = 180.0 + c * (24.0 - 180.0) - s * (90.0 - y);
+        let x = o.baseline.unwrap().0;
+        assert!(
+            (x - from).abs() <= 1.0,
+            "{text:?} written from {x}, not {from}"
+        );
+        let written = o.font_size.unwrap_or(0.0);
+        assert!(
+            (written - size).abs() <= 0.05 * size,
+            "{text:?} at {size} written at {written}"
+        );
+        let read = o.text.as_deref().unwrap_or("");
+        assert!(
+            cer(text, read) <= misread && (text.contains(' ') || !read.contains(' ')),
+            "{text:?} written as {read:?}"
+        );
+    }
+    let [(0, OcrResult::Converted { fonts, .. })] = r else {
+        panic!("{r:?}");
+    };
+    let has = |design: &str| fonts.iter().any(|f| f.contains(design));
+    assert!(
+        fonts.len() == 2 && has("Sans CJK") && has("Serif CJK"),
+        "{fonts:?}"
+    );
+}
+
+/// That `p` saved and opened again shows the text it did, and the fonts it is written in are
+/// in the file.
+fn reads_back(p: &mut Pdf) {
+    let seen = |p: &Pdf| -> Vec<String> {
+        (lines(p).into_iter())
+            .filter(|o| !o.hidden)
+            .filter_map(|o| o.text)
+            .collect()
+    };
+    let before = seen(p);
+    let saved = Saved::of(p);
+    let again = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    assert_eq!(seen(&again), before);
+    let files = (saved.doc.objects.values())
+        .filter_map(|o| o.as_dict().ok())
+        .filter(|d| d.has(b"FontFile2") || d.has(b"FontFile3"))
+        .count();
+    assert!(files >= 2, "{files} fonts embedded");
+}
+
+/// Chinese printed in Noto Sans CJK and Noto Serif CJK, read by the model built in and made
+/// editable (#350): each line written as printed, in its face, at its size, embedded; its print
+/// gone, the rest of the picture as it was; saved, it reads back.
+#[test]
+fn chinese_print_is_written_in_its_font() {
+    let page = &mut cjk_print(&CHINESE);
+    let (mut p, before, r) = cjk_editable(page, OcrLanguage::Chinese, EditableFonts::Any);
+    written_as_printed(&p, &r, &CHINESE, 0.0, 0.1);
+    print_gone(&p, &before, true);
+    reads_back(&mut p);
+}
+
+/// Japanese, kana among the ideographs, the same.
+#[test]
+fn japanese_print_is_written_in_its_font() {
+    let page = &mut cjk_print(&JAPANESE);
+    let (mut p, before, r) = cjk_editable(page, OcrLanguage::Japanese, EditableFonts::Any);
+    written_as_printed(&p, &r, &JAPANESE, 0.0, 0.1);
+    print_gone(&p, &before, true);
+    reads_back(&mut p);
+}
+
+/// Long lines of Chinese, printed in sans and in serif.
+const LONG: [Printed; 2] = [
+    (
+        SANS_CJK,
+        12.0,
+        60.0,
+        "港口办公室每天早上七点开门，第一班渡轮八点开往岛上。",
+    ),
+    (
+        SERIF_CJK,
+        12.0,
+        110.0,
+        "船上买票要多付两欧元。失物保留一个月。港口办公室通知",
+    ),
+];
+
+/// Page 1 of `p`, 5 x 2.5 inches, drawn turned `degrees` anticlockwise about its middle.
+fn turned(p: &mut Pdf, degrees: f32) {
+    let (s, c) = degrees.to_radians().sin_cos();
+    let (tx, ty) = (180.0 - 180.0 * c + 90.0 * s, 90.0 - 180.0 * s - 90.0 * c);
+    let mut stream =
+        |content: String| (p.doc).add_object(Stream::new(Dictionary::new(), content.into_bytes()));
+    let (open, close) = (
+        stream(format!("q {c} {s} {} {c} {tx} {ty} cm\n", -s)),
+        stream("Q\n".into()),
+    );
+    let page = p.page_ids()[0];
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    let mut contents = match d.get(b"Contents").unwrap().clone() {
+        Object::Array(a) => a,
+        one => vec![one],
+    };
+    contents.insert(0, open.into());
+    contents.push(close.into());
+    d.set("Contents", contents);
+}
+
+/// [`LONG`] printed tilted `tilt` degrees, up to the right: the text layer writes each line
+/// level, so its ends are off their print by most of an em. Made editable, each line is
+/// written as printed, and no print is left.
+fn tilted_chinese(tilt: f32) {
+    let page = &mut cjk_print(&LONG);
+    turned(page, tilt);
+    let (p, _, r) = cjk_editable(page, OcrLanguage::Chinese, EditableFonts::Any);
+    written_as_printed(&p, &r, &LONG, tilt, 0.1);
+    let ink = picture(&p).pixels().filter(|px| px[0] < 128).count();
+    assert_eq!(ink, 0, "{tilt}°: ink left");
+}
+
+#[test]
+fn tilted_chinese_print_is_written() {
+    tilted_chinese(3.0);
+    tilted_chinese(-3.0);
+}
+
+/// A font that reads as `chars`, codes A on, each an em wide: Helvetica, with a map to Unicode
+/// and widths of its own, as another app's OCR writes a script the standard fonts lack.
+fn reads_as(p: &mut Pdf, chars: &[char]) -> ObjectId {
+    let pairs: String = (chars.iter().enumerate())
+        .map(|(i, &c)| format!("<{:02X}> <{:04X}> ", 0x41 + i, c as u32))
+        .collect();
+    let cmap = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /Adobe-Identity-UCS def /CMapType 2 def\n\
+         1 begincodespacerange <00> <FF> endcodespacerange\n\
+         {} beginbfchar {pairs}endbfchar\n\
+         endcmap CMapName currentdict /CMap defineresource pop end end",
+        chars.len()
+    );
+    let cmap = (p.doc).add_object(Stream::new(Dictionary::new(), cmap.into_bytes()));
+    let widths: Vec<Object> = vec![1000.into(); chars.len()];
+    p.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "FirstChar" => 0x41, "LastChar" => 0x40 + chars.len() as i64, "Widths" => widths,
+        "ToUnicode" => cmap,
+    })
+}
+
+/// `printed`, as `page` prints it, recognised by another app: each word shown in font `K`, which
+/// reads as `chars` ([`reads_as`]), from where its print starts and as wide, at its size, no
+/// space between the words.
+fn recognised_words(page: &Pdf, printed: &[Printed], chars: &[char]) -> String {
+    let all = lines(page);
+    let mut layer = String::new();
+    for &(_, size, _, text) in printed {
+        let o = all.iter().find(|o| o.text.as_deref() == Some(text));
+        let o = o.unwrap_or_else(|| panic!("{text:?} printed: {all:?}"));
+        assert_eq!(o.stops.len(), text.chars().count() + 1, "{text:?}");
+        let (x, y) = o.baseline.unwrap();
+        layer.push_str(&format!("BT 3 Tr /K {size} Tf\n"));
+        let mut start = 0;
+        for word in text.split(' ') {
+            let n = word.chars().count();
+            let (x0, x1) = (x + o.stops[start], x + o.stops[start + n]);
+            let codes: String = (word.chars())
+                .map(|c| format!("{:02X}", 0x41 + chars.iter().position(|&k| k == c).unwrap()))
+                .collect();
+            let tz = 100.0 * (x1 - x0) / (n as f32 * size);
+            layer.push_str(&format!(
+                "{tz:.1} Tz 1 0 0 1 {x0:.2} {:.2} Tm <{codes}> Tj\n",
+                180.0 - y
+            ));
+            start += n + 1;
+        }
+        layer.push_str("ET\n");
+    }
+    layer
+}
+
+/// The characters of `text` but spaces, each once.
+fn each_once(text: &str) -> Vec<char> {
+    let mut chars = Vec::new();
+    for c in text.chars().filter(|&c| c != ' ') {
+        if !chars.contains(&c) {
+            chars.push(c);
+        }
+    }
+    chars
+}
+
+/// Korean, which LimarePDF doesn't read, recognised by another app word by word: made editable,
+/// each line is written as printed, its spaces kept, in its face, at its size; its print gone.
+#[test]
+fn korean_print_is_written_word_by_word() {
+    let mut page = cjk_print(&KOREAN);
+    let mut p = scan_of(&gray(&mut page, 0), Kind::Flate);
+    let chars = each_once(&KOREAN.map(|l| l.3).concat());
+    let font = reads_as(&mut p, &chars);
+    recognised(
+        &mut p,
+        &recognised_words(&page, &KOREAN, &chars),
+        &[("K", font)],
+    );
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any);
+    let r = r.unwrap();
+    written_as_printed(&p, &r, &KOREAN, 0.0, 0.0);
+    print_gone(&p, &before, true);
+}
+
+/// Chinese made editable in the standard fonts only, which have no Chinese: each line left
+/// recognised, with why, and the picture as it was.
+#[test]
+fn chinese_print_in_the_standard_fonts_is_left_recognised() {
+    let page = &mut cjk_print(&CHINESE);
+    let (p, before, r) = cjk_editable(page, OcrLanguage::Chinese, EditableFonts::Standard);
+    let [(0, OcrResult::Converted { lines: 0, left, .. })] = &r[..] else {
+        panic!("{r:?}");
+    };
+    assert_eq!(left.len(), CHINESE.len(), "{left:?}");
+    for (text, why) in left {
+        assert!(
+            why.contains("Liberation's fonts don't have"),
+            "{text:?}: {why}"
+        );
+    }
+    assert_eq!(still_recognised(&p).len(), CHINESE.len());
+    assert!(picture(&p) == before, "the picture changed");
+}
+
+/// Korean whose print matches no font installed closely, boxes: left recognised, with why, its
+/// print kept.
+#[test]
+fn print_no_font_matches_is_left_recognised() {
+    installed(SANS_CJK);
+    // 한국어 printed as boxes 0.9 em across, 12 points an em, on baseline 40.
+    let boxes: String = (0..3)
+        .map(|i| format!("{} 138.8 10.8 10.8 re ", 24.6 + 12.0 * i as f32))
+        .collect();
+    let mut page = page_in(360.0, 180.0, &[], format!("0 g {boxes}f"));
+    let mut p = scan_of(&gray(&mut page, 0), Kind::Flate);
+    let font = reads_as(&mut p, &each_once("한국어"));
+    let layer = "BT 3 Tr /K 12 Tf 24 140 Td <414243> Tj ET\n";
+    recognised(&mut p, layer, &[("K", font)]);
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any);
+    let r = r.unwrap();
+    let [(0, OcrResult::Converted { lines: 0, left, .. })] = &r[..] else {
+        panic!("{r:?}");
+    };
+    assert!(
+        matches!(&left[..], [(text, why)] if text == "한국어" && why.contains("closely")),
+        "{left:?}"
+    );
+    assert_eq!(still_recognised(&p), ["한국어"]);
+    assert!(picture(&p) == before, "its print changed");
+}
+
+/// [`CHINESE`] made editable, read by poppler: each face embedded as a subset, with a map to
+/// Unicode, and each line read as written.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_cjk_fonts_with_poppler() {
+    let page = &mut cjk_print(&CHINESE);
+    let (mut p, _, r) = cjk_editable(page, OcrLanguage::Chinese, EditableFonts::Any);
+    assert!(all_converted(&r, CHINESE.len()), "{r:?}");
+    let bytes = p.to_bytes().unwrap();
+    let fonts = tools::run("pdffonts", &["{}"], &bytes);
+    for name in ["SansCJK", "SerifCJK"] {
+        let row = (fonts.lines()).find(|r| r.contains(name));
+        let row = row.unwrap_or_else(|| panic!("{name} in {fonts}"));
+        let flags: Vec<&str> = row.split_whitespace().rev().skip(2).take(3).collect();
+        assert_eq!(flags, ["yes", "yes", "yes"], "{row}");
+    }
+    let text: String = tools::pdftotext(&bytes).split_whitespace().collect();
+    for o in lines(&p).into_iter().filter(|o| !o.hidden) {
+        let line: String = o.text.unwrap_or_default().split_whitespace().collect();
+        assert!(text.contains(&line), "{line:?}: {text}");
     }
 }
