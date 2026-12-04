@@ -30,8 +30,8 @@ with Acrobat are still to be tested.
 - **Stamp pages:** headers, footers, page numbers, Bates numbers, and text or picture watermarks.
 - **Scans:** turn images into PDFs, shrink and straighten scanned pages, and add a searchable text layer with
   built-in OCR (languages written in Latin letters, accents included, Chinese and Japanese; Korean, Cyrillic, Greek
-  and Arabic with a language file the user downloads and adds), then make its lines editable text, for chosen
-  pages or as editing starts on a scan's print.
+  and Arabic with a language file the user downloads and adds), then make its lines editable text, Chinese,
+  Japanese and Korean in an installed font that has them, for chosen pages or as editing starts on a scan's print.
 - **Redact:** mark text, areas or search results, then remove what is under them for good (text, the covered parts
   of pictures and scans, drawings), checked afterwards; and remove hidden information such as metadata, scripts,
   attachments and hidden layers.
@@ -240,7 +240,10 @@ this list once it works. The feature table below has the details.
   of the page is highlighted a little off its print; the report names pages tilted 2° or more, and says how to
   straighten them (#320). Making recognised text editable writes only lines whose print matches a font closely
   enough (Helvetica, Times, Courier, an installed font or one of three LimarePDF ships), level, in a picture that
-  has no mask; others stay recognised, and so do more lines of a fax or a page tilted 2° or more.
+  has no mask; others stay recognised, and so do more lines of a fax or a page tilted 2° or more. Lines of
+  Chinese, Japanese and Korean are written only in an installed font, so print in typefaces unlike Noto Sans and
+  Serif CJK, such as Kai and FangSong, mostly stays recognised (31 of 471 lines of 17 real scans were written);
+  Arabic isn't written yet (#342).
 - No autosave or custom shortcuts, and English only (unsaved work is kept in recovery copies).
 - Support for every system is provisional ([requirements](../install.md#requirements)): tested by hand mostly on
   Linux, Windows only partly, macOS not at all; printing on paper only on Linux. Dropping files onto the window
