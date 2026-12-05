@@ -77,6 +77,14 @@ fn several(done: limarepdf_core::Result<()>, n: usize, what: &str) -> limarepdf_
         }),
     }
 }
+
+/// Whether boxes `a` and `b` (page points) are of one line: their middles at one height,
+/// within half of `b`'s, and running alongside each other.
+fn same_place(a: [f32; 4], b: [f32; 4]) -> bool {
+    let mid = |b: [f32; 4]| (b[1] + b[3]) / 2.0;
+    let half = (b[3] - b[1]).abs() / 2.0;
+    (mid(a) - mid(b)).abs() <= half && a[0] < b[2] && b[0] < a[2]
+}
 /// egui points at zoom 1.0 per PDF point (96 dpi logical).
 const BASE: f32 = 96.0 / 72.0;
 /// Highest zoom: 6400%, as Acrobat.
@@ -370,6 +378,12 @@ pub struct Tab {
     /// just after it, and when (`egui` time). Changing its words again before anything else
     /// changes, within [`MERGE_PAUSE`], joins that undo step.
     last_line: Option<((usize, usize), u64, usize, f64)>,
+    /// The line whose uncertain words were just accepted (#353): a change to it queued
+    /// right after joins that undo step, as Enter checks a word with what was typed.
+    check_step: Option<(usize, usize)>,
+    /// How many uncertain words the document marks (#353), and the revision it was
+    /// counted at ([`Tab::uncertain_left`]).
+    uncertain: std::cell::Cell<Option<(u64, usize)>>,
     pub side: Side,
     pub query: String,
     /// How the query matches: Search results' Match case and Whole words only.
@@ -564,6 +578,8 @@ impl Tab {
             wm_picture: None,
             proofs: Proofs::default(),
             last_line: None,
+            check_step: None,
+            uncertain: std::cell::Cell::new(None),
             side: Side::Pages,
             query: String::new(),
             search_options: SearchOptions::default(),
@@ -1163,13 +1179,24 @@ impl Tab {
         }
         let acts = std::mem::take(&mut self.ed.actions);
         let n = acts.len();
+        // Only a change queued with the check joins it.
+        self.check_step = None;
         // The changes that failed, by their place, with the document's revision then: what
         // was typed for them goes back to be typed on ([`Editor::settle_kept`]).
         let (mut said, mut failed) = (self.error.take(), Vec::new());
         for (at, a) in acts.into_iter().enumerate() {
             // Before each change (a `continue` below goes on to the next), the last one's.
             self.failed_at(at.checked_sub(1), &mut failed, &mut said);
+            let joins = self.check_step.take();
             match a {
+                Action::AcceptUncertain(p, id, words) => {
+                    let accept = |pdf: &mut Pdf| pdf.accept_uncertain(p, id, &words).map(drop);
+                    match self.edit_pages(ctx, &[p], accept) {
+                        true => self.check_step = Some((p, id)),
+                        // The walk doesn't go on to the word that stays marked.
+                        false => self.ed.stop_check(),
+                    }
+                }
                 Action::SetBox(p, boxes) => {
                     let set = |pdf: &mut Pdf| {
                         let done = pdf.set_object_boxes(p, &boxes);
@@ -1241,6 +1268,8 @@ impl Tab {
                                 && depth == self.undo.len()
                                 && now - at < MERGE_PAUSE
                         });
+                    // Typed as its uncertain word was checked: one step with the check.
+                    let merge = merge || joins == Some((p, id));
                     let (kept, loose) = (self.ed.sel() == Some((p, id)), self.ed.selection.loose());
                     let mut lost = false;
                     let edit = |pdf: &mut Pdf| {
@@ -2172,6 +2201,87 @@ impl Tab {
         self.goto_y = Some(top);
     }
 
+    /// How many recognised words the document marks uncertain (#353), counted again once
+    /// it has changed.
+    pub fn uncertain_left(&self) -> usize {
+        match self.uncertain.get() {
+            Some((rev, n)) if rev == self.revision => n,
+            _ => {
+                let n = self.pdf.uncertain_count();
+                self.uncertain.set(Some((self.revision, n)));
+                n
+            }
+        }
+    }
+
+    /// Check uncertain words (#353): the first from the page in front on, its line open with
+    /// it selected, recognised text shown. With none, said.
+    pub fn check_uncertain(&mut self) {
+        if !self.next_uncertain(self.current, None) {
+            self.info = Some("No recognised word is marked uncertain.".into());
+        }
+    }
+
+    /// Open the uncertain word to check next (#353): shown, its line open with it selected.
+    /// On page `page`, the line at `same` (page points), the one just checked, first: a
+    /// line corrected is written anew, after the page's others. Then the page's first, in
+    /// the order of its lines, then the next page's, going round to the first page. Each
+    /// word checked loses its mark, and Esc stops, so a word still marked is one not checked
+    /// yet. False, and the walk stops, when there is none.
+    fn next_uncertain(&mut self, page: usize, same: Option<[f32; 4]>) -> bool {
+        let n = self.page_count();
+        if n == 0 {
+            return false;
+        }
+        let start = page.min(n - 1);
+        if let Some(b) = same {
+            let words = self.pdf.uncertain_words(start).unwrap_or_default();
+            let objs = self.ed.objects(&self.pdf, start);
+            let there = |id: usize| objs.get(id).is_some_and(|o| same_place(o.bbox, b));
+            if let Some((id, word)) = words.into_iter().find(|&(id, _)| there(id)) {
+                self.open_uncertain(start, id, word);
+                return true;
+            }
+        }
+        let marked = self.pdf.uncertain_pages();
+        let pages = (start..n).chain(0..start);
+        for p in pages.filter(|p| marked.binary_search(p).is_ok()) {
+            let words = self.pdf.uncertain_words(p).unwrap_or_default();
+            if let Some(&(id, word)) = words.first() {
+                self.open_uncertain(p, id, word);
+                return true;
+            }
+        }
+        self.ed.stop_check();
+        false
+    }
+
+    /// Show uncertain word `word` of line `id` on page `page`, its line an inch below the
+    /// top of the view, and open it to check (#353).
+    fn open_uncertain(&mut self, page: usize, id: usize, word: (usize, usize)) {
+        let objs = self.ed.objects(&self.pdf, page);
+        let top = objs.get(id).map_or(0.0, |o| o.bbox[1]);
+        self.go_to_at(page, (top - 72.0).max(0.0));
+        self.ed.check_word(page, id, word);
+    }
+
+    /// The walk through uncertain words goes on (#353), Enter having checked one, once the
+    /// changes it made are in.
+    fn check_on(&mut self) {
+        if let Some((page, at)) = self.ed.take_check_next() {
+            if !self.next_uncertain(page, Some(at)) {
+                self.info = Some("Every uncertain word is checked.".into());
+            }
+        }
+    }
+
+    /// Take the uncertain word selected as read (#353): its marks go, as one undo step.
+    pub fn accept_uncertain(&mut self) {
+        if let Some((p, id, words)) = self.ed.uncertain_selected() {
+            self.ed.actions.push(Action::AcceptUncertain(p, id, words));
+        }
+    }
+
     /// Takes the result of a signature check (dropped when a newer check has started)
     /// and shows its banner first.
     pub fn sig_checked(&mut self, generation: u64, check: Check) {
@@ -2948,6 +3058,7 @@ impl Tab {
         c.annot_tool = Some(self.ed.annot_tool);
         c.fit = self.fit;
         c.hidden_text = self.ed.show_hidden;
+        c.uncertain_word = self.ed.uncertain_selected().is_some();
         c.form = !self.ed.form.fields().is_empty();
         c.field = self.ed.form.focused_field().is_some();
         c.fields_shown = self.ed.form.highlight;
@@ -3469,6 +3580,7 @@ impl Tab {
         let ed = &mut self.ed;
         ed.form.keys(&ctx, &mut ed.actions);
         self.apply_actions(&ctx);
+        self.check_on();
         // The keyboard moved to a field on a page out of view.
         if let Some(p) = self.ed.form.scroll_page() {
             if p < visible.0 || p > visible.1 {

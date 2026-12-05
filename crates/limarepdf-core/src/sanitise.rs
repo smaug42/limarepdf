@@ -908,7 +908,7 @@ impl Pdf {
                 Hidden::Attachments => self.drop_attachments(strict)?,
                 Hidden::Scripts => self.drop_scripts(),
                 Hidden::Metadata => self.drop_metadata(),
-                Hidden::PrivateData => self.drop_private_data(),
+                Hidden::PrivateData => self.drop_private_data()?,
                 Hidden::Bookmarks => {
                     let n = self.outline().len();
                     if let Ok(c) = self.doc.catalog_mut() {
@@ -970,14 +970,16 @@ impl Pdf {
         info + self.drop_keys_everywhere(&[b"Metadata"])
     }
 
-    fn drop_private_data(&mut self) -> usize {
+    fn drop_private_data(&mut self) -> Result<usize> {
         // A page-piece's date of change goes with it (LimarePDF's paragraph frames date
         // their page's).
         let mut n = self.drop_keys_everywhere(&[b"PieceInfo", b"LastModified", b"Thumb"]);
         if let Ok(c) = self.doc.catalog_mut() {
             n += usize::from(c.remove(b"SpiderInfo").is_some());
         }
-        n + self.drop_names(&[b"IDS", b"URLS"])
+        // LimarePDF's marks on recognised words to check (#353).
+        n += self.drop_uncertain_marks()?;
+        Ok(n + self.drop_names(&[b"IDS", b"URLS"]))
     }
 
     fn drop_attachments(&mut self, strict: bool) -> Result<usize> {

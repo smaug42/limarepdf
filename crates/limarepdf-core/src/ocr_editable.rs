@@ -205,14 +205,15 @@ struct Scan {
 }
 
 /// A recognised line: its text, its words with their boxes in displayed-page points, left to
-/// right, whether it has Chinese, Japanese or Korean characters, and why it can't be written,
-/// when it can't.
+/// right, whether it has Chinese, Japanese or Korean characters, why it can't be written,
+/// when it can't, and how many of its words are marked uncertain ([`crate::uncertain`]).
 struct Line {
     text: String,
     key: Key,
     words: Vec<(String, [f32; 4])>,
     cjk: bool,
     why: Option<String>,
+    uncertain: usize,
 }
 
 /// A picture the page draws: its box in displayed-page points, and the picture, or why its
@@ -522,6 +523,7 @@ impl Pdf {
         if recognised.is_empty() {
             return Err("the page has no recognised text".into());
         }
+        let marks = crate::uncertain::stretches(&parsed.ops);
         let mut words: Vec<Vec<(String, [f32; 4])>> = vec![Vec::new(); recognised.len()];
         for (w, li, _) in ordered_words(&recognised, to_shown, Reading::Drawn) {
             if !w.text.trim().is_empty() {
@@ -545,6 +547,7 @@ impl Pdf {
                 words,
                 cjk: is_cjk,
                 why,
+                uncertain: crate::uncertain::marked(&marks, t).len(),
             });
         }
         let res = self.resolved_dict(self.inherited(id, b"Resources").as_ref());
@@ -1712,11 +1715,15 @@ fn outcome(
         }
     }
     fonts.sort_by_key(|f| std::cmp::Reverse(f.1));
+    let unchecked = (written.iter().flat_map(|w| &w.lines))
+        .map(|&li| plan.lines[li].uncertain)
+        .sum();
     OcrResult::Converted {
         lines: written.len(),
         fonts: fonts.into_iter().map(|f| f.0).collect(),
         left,
         tilt,
+        unchecked,
     }
 }
 

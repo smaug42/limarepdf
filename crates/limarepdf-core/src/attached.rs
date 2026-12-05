@@ -119,15 +119,9 @@ impl Attached {
         self.bdc < op && op < self.emc
     }
 
-    /// Its letters on line `t`, from and to in the line's text: its shows' characters there,
-    /// less the space read in the gap after the last. `None` when it has none there.
+    /// Its letters on line `t`: [`letters`].
     pub fn letters(&self, t: &TextData) -> Option<(usize, usize)> {
-        let mut inside = (0..t.runs.len()).filter(|&k| self.holds(t.runs[k].op));
-        let first = inside.next()?;
-        let last = inside.next_back().unwrap_or(first);
-        let gap = usize::from(t.runs[last].gap > 0.0);
-        let (a, b) = (t.pieces[first].chars.0, t.pieces[last].chars.1 - gap);
-        (a < b).then_some((a, b))
+        letters((self.bdc, self.emc), t)
     }
 
     /// Whether it holds shows of lines of `objs` other than `t`.
@@ -231,9 +225,22 @@ impl Carried {
     }
 }
 
+/// The letters on line `t` of the stretch of content from operator `open` to operator
+/// `close`, its tag's, from and to in the line's text: its shows' characters there, less the
+/// space read in the gap after the last. `None` when it has none there.
+pub(crate) fn letters((open, close): (usize, usize), t: &TextData) -> Option<(usize, usize)> {
+    let holds = |op: usize| open < op && op < close;
+    let mut inside = (0..t.runs.len()).filter(|&k| holds(t.runs[k].op));
+    let first = inside.next()?;
+    let last = inside.next_back().unwrap_or(first);
+    let gap = usize::from(t.runs[last].gap > 0.0);
+    let (a, b) = (t.pieces[first].chars.0, t.pieces[last].chars.1 - gap);
+    (a < b).then_some((a, b))
+}
+
 /// Where an edit keeps characters `(a, b)` of what it edits consecutively, in order: where
 /// the first is in the new text, each of whose characters came from where `origins` says.
-fn kept_at(origins: &[Option<usize>], (a, b): (usize, usize)) -> Option<usize> {
+pub(crate) fn kept_at(origins: &[Option<usize>], (a, b): (usize, usize)) -> Option<usize> {
     let j = origins.iter().position(|&o| o == Some(a))?;
     (a..b)
         .all(|o| origins.get(j + o - a) == Some(&Some(o)))

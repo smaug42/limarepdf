@@ -396,6 +396,116 @@ fn cross_check_accented_text_layer_with_poppler() {
     assert!(poppler.contains('Ł') && poppler.contains('ő'), "{poppler}");
 }
 
+/// [`text_image`] with `word` of its (one of [`LINES`]') partly rubbed out: the top `share`
+/// of its letters gone, and the box it was in, in the image's pixels.
+fn rubbed(word: &str, share: f32) -> (GrayImage, [f32; 4]) {
+    let mut img = text_image();
+    let words = text_page().page_words(0).unwrap();
+    let w = words.iter().find(|w| w.text == word).expect("the word");
+    let b = w.bbox.map(|v| v * 300.0 / 72.0);
+    let bottom = b[1] + (b[3] - b[1]) * share;
+    for y in b[1] as u32..bottom as u32 {
+        for x in b[0] as u32..b[2] as u32 {
+            img.put_pixel(x, y, Luma([255]));
+        }
+    }
+    (img, b)
+}
+
+/// The words marked uncertain on page 1 ([`PageObject::uncertain`]), as read, with their
+/// lines' boxes.
+fn marked_words(p: &Pdf) -> Vec<(String, [f32; 4])> {
+    let objs = p.page_objects(0).unwrap();
+    let mut out = Vec::new();
+    for o in objs.iter().filter(|o| o.hidden) {
+        let chars: Vec<char> = o.text.as_deref().unwrap_or_default().chars().collect();
+        for &(a, b) in &o.uncertain {
+            out.push((chars[a..b].iter().collect(), o.bbox));
+        }
+    }
+    out
+}
+
+/// The page with [`rubbed`]'s word read, and the word's box in page points.
+fn rubbed_read(ocr: &Ocr) -> (Pdf, [f32; 4]) {
+    let (img, b) = rubbed("committee", 0.5);
+    let mut p = scanned(img);
+    p.ocr_pages(&[0], ocr).unwrap();
+    (p, b.map(|v| v * 72.0 / 300.0))
+}
+
+/// #353: the words OCR is unsure of are marked for checking, and they only. On a clean
+/// page none is; on the page with one word partly rubbed out, that word is, the report
+/// counting it, and saved and opened again it still is. Read again, the marks are the new
+/// reading's, none left of the one before.
+#[test]
+fn a_word_read_unsurely_is_marked() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut clean = scanned(text_image());
+    let r = clean.ocr_pages(&[0], &ocr).unwrap();
+    assert!(
+        matches!(r[0].1, OcrResult::Added { uncertain: 0, .. }),
+        "{r:?}"
+    );
+    assert_eq!(clean.uncertain_count(), 0, "{:?}", marked_words(&clean));
+
+    let (img, b) = rubbed("committee", 0.5);
+    let mut p = scanned(img);
+    let r = p.ocr_pages(&[0], &ocr).unwrap();
+    let marked = marked_words(&p);
+    let b = b.map(|v| v * 72.0 / 300.0);
+    let there = |l: &[f32; 4]| l[1] < b[3] && b[1] < l[3];
+    assert!(marked.len() == 1 && there(&marked[0].1), "{marked:?}");
+    assert!(
+        matches!(r[0].1, OcrResult::Added { uncertain: 1, .. }),
+        "{r:?}"
+    );
+    let again = Pdf::from_bytes(&p.to_bytes().unwrap(), None).unwrap();
+    assert_eq!(marked_words(&again), marked);
+    p.ocr_pages_again(&[0], &ocr).unwrap();
+    assert_eq!(marked_words(&p), marked);
+    assert_eq!(p.uncertain_count(), 1, "the first reading's left");
+}
+
+/// A word marked uncertain redacted goes, its mark with it: nothing of either is left in
+/// the file.
+#[test]
+fn a_redacted_uncertain_word_takes_its_mark() {
+    let ocr = Ocr::bundled().unwrap();
+    let (mut p, b) = rubbed_read(&ocr);
+    let (word, _) = marked_words(&p).remove(0);
+    p.redact(&[(0, b)]).unwrap();
+    assert_eq!(p.uncertain_count(), 0);
+    let saved = Saved::of(&mut p);
+    saved.assert_gone(&[&word, "LimareUncertain"]);
+    assert!(
+        recall_of(&LINES[..2], &p.page_text(0)) > 0.9,
+        "{}",
+        p.page_text(0)
+    );
+}
+
+/// Poppler reads a page with a word marked uncertain as it does the page with the mark
+/// accepted, and as LimarePDF does: the mark holds no text.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_uncertain_words_with_poppler() {
+    let ocr = Ocr::bundled().unwrap();
+    let (mut p, _) = rubbed_read(&ocr);
+    assert_eq!(p.uncertain_count(), 1);
+    let marked = tools::pdftotext(&p.to_bytes().unwrap());
+    let line = p.page_objects(0).unwrap().into_iter();
+    let o = line.into_iter().find(|o| !o.uncertain.is_empty()).unwrap();
+    p.accept_uncertain(0, o.id, &o.uncertain).unwrap();
+    assert_eq!(p.uncertain_count(), 0);
+    let accepted = tools::pdftotext(&p.to_bytes().unwrap());
+    assert_eq!(marked, accepted);
+    let ours: Vec<String> = p.page_text(0).split_whitespace().map(Into::into).collect();
+    let theirs: Vec<&str> = marked.split_whitespace().collect();
+    assert_eq!(theirs, ours, "{marked}");
+}
+
 /// A fax's letters are a few pixels tall. Optimised with the default settings, its page was
 /// made black and white, which took their accents and the dots of their i's, and so their
 /// words (#321): a text page with letters that small stays grey.

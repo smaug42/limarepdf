@@ -77,6 +77,9 @@ pub enum OcrResult {
     Added {
         lines: usize,
         words: usize,
+        /// How many of its words, or for Chinese and Japanese runs of characters, the model
+        /// was unsure of: each marked for checking ([`crate::PageObject::uncertain`]).
+        uncertain: usize,
         turned: u16,
         /// How far the page is tilted, in degrees, when that shows: from 2°. Positive means
         /// tilted clockwise (lines run down to the right). Its text is written level, so a
@@ -97,6 +100,9 @@ pub enum OcrResult {
         fonts: Vec<String>,
         left: Vec<(String, String)>,
         tilt: Option<Tilt>,
+        /// How many words the lines written had marked uncertain, not yet checked
+        /// ([`crate::PageObject::uncertain`]): their marks are gone with the recognised text.
+        unchecked: usize,
     },
     /// The page was left as it was, for the reason given.
     Skipped(String),
@@ -130,6 +136,46 @@ pub struct Ocr {
 pub struct OcrWord {
     pub text: String,
     pub bbox: [f32; 4],
+    /// How sure the model is of each of its characters, 0 to 1: as of its least sure
+    /// character, the same for each, a character as sure as the likeliest step it was read
+    /// at; Chinese and Japanese characters, which words run many of together, each as of
+    /// itself. Empty when not known: sure.
+    pub sure: Vec<f32>,
+}
+
+/// How sure the model must be of a recognised character for it not to be pointed out for
+/// checking ([`OcrWord::sure`]). Chosen on the whole OCR measure (#353; docs/testing.md):
+/// it points out over half the words read wrong (55%) and few of those read right (2.7%),
+/// about one in two of the words it points out being wrong.
+pub const UNSURE: f32 = 0.7;
+
+impl OcrWord {
+    /// The word's text in pieces, each with whether the model is unsure of it: one, or
+    /// for Chinese and Japanese characters, runs of those it is sure of and those it isn't.
+    pub fn pieces(&self) -> Vec<(String, bool)> {
+        let mut pieces: Vec<(String, bool)> = Vec::new();
+        for (i, c) in self.text.chars().enumerate() {
+            let unsure = self.sure.get(i).is_some_and(|&s| s < UNSURE);
+            match pieces.last_mut() {
+                Some((p, u)) if *u == unsure => p.push(c),
+                _ => pieces.push((c.to_string(), unsure)),
+            }
+        }
+        pieces
+    }
+
+    /// The word's [`pieces`](Self::pieces) as recognising text writes them: the space after
+    /// it, when `spaced`, on its last piece when the model is sure of that, else a piece of
+    /// its own, so a tag holds its word alone and goes with it ([`crate::uncertain`]).
+    pub(crate) fn written(&self, spaced: bool) -> Vec<(String, bool)> {
+        let mut pieces = self.pieces();
+        match pieces.last_mut() {
+            Some((p, false)) if spaced => p.push(' '),
+            Some((_, true)) if spaced => pieces.push((" ".into(), false)),
+            _ => {}
+        }
+        pieces
+    }
 }
 
 /// A recognised line of text, words in reading order.
@@ -376,10 +422,12 @@ impl Ocr {
     }
 
     /// The characters of a line in the first `steps` of its output, each with its first
-    /// and last step, and how sure the model is of them: the mean likelihood of each step's
-    /// character, 0 when there are none.
+    /// and last step, how sure the model is of them: the mean likelihood of each step's
+    /// character, 0 when there are none, and each step's likelihood of what was read there,
+    /// a character or nothing.
     fn decode(&self, out: NdTensorView<f32, 2>, steps: usize) -> Read {
         let mut read: Vec<(char, usize, usize)> = Vec::new();
+        let mut likely = Vec::new();
         let mut last = 0;
         let (mut sure, mut n) = (0.0, 0);
         for t in 0..steps.min(out.size(0)) {
@@ -389,6 +437,7 @@ impl Ocr {
                 .iter()
                 .max_by(|a, b| row[a.0].total_cmp(&row[b.0]));
             let &(class, c) = best.expect("the blank is always read");
+            likely.push(row[class]);
             if c.is_some() {
                 sure += row[class];
                 n += 1;
@@ -400,7 +449,7 @@ impl Ocr {
             }
             last = class;
         }
-        (read, if n > 0 { sure / n as f32 } else { 0.0 })
+        (read, if n > 0 { sure / n as f32 } else { 0.0 }, likely)
     }
 
     /// What the model reads in each line picture: [`Ocr::decode`].
@@ -409,7 +458,7 @@ impl Ocr {
         let wide = |i: usize| padded(pictures[i].width());
         let mut order: Vec<usize> = (0..pictures.len()).collect();
         order.sort_by_key(|&i| wide(i));
-        let mut read = vec![(Vec::new(), 0.0); pictures.len()];
+        let mut read = vec![(Vec::new(), 0.0, Vec::new()); pictures.len()];
         for alike in order.chunk_by(|&a, &b| wide(a) == wide(b)) {
             for batch in alike.chunks(BATCH) {
                 // Grey, 0, beyond each line's end, as the models were taught with: padded
@@ -711,7 +760,8 @@ impl Ocr {
         // dash beside is put in where it is: the model read nothing in a heavy one, set a
         // space before the word, and it was dropped (#348).
         let dashlike = |c: char| matches!(c, '-' | '‒' | '–' | '—' | '―' | '−' | '_' | '~');
-        for ((pic, (chars, _)), dashes) in (found.pictures.iter().zip(&mut read)).zip(&found.dashes)
+        for ((pic, (chars, ..)), dashes) in
+            (found.pictures.iter().zip(&mut read)).zip(&found.dashes)
         {
             for d in dashes {
                 let w = d[2] - d[0];
@@ -726,10 +776,11 @@ impl Ocr {
             }
         }
         Ok((found.pictures.iter().zip(&read).zip(&found.lines))
-            .map(|((pic, (chars, _)), words)| {
+            .map(|((pic, (chars, _, likely)), words)| {
                 let b = level_box(words, found.slope);
+                let read = (chars.as_slice(), likely.as_slice());
                 OcrLine {
-                    words: in_reading_order(line_words(img, b, pic, chars, &gaps(words))),
+                    words: in_reading_order(line_words(img, b, pic, read, &gaps(words))),
                 }
             })
             .filter(|l| text(l.words.iter().flat_map(|w| w.text.chars())))
@@ -738,16 +789,16 @@ impl Ocr {
 
     /// Reads alone, each at its line's height, the words found in the lines `found` that no
     /// letter was `read` in ([`without_letters`]), and puts what it reads in each in place of
-    /// what was read there, if a letter or digit.
+    /// what was read there, if a letter or digit, with how likely each of its steps was.
     fn reread(&self, img: &GrayImage, found: &Found, read: &mut [Read]) -> Result<()> {
         let wide = widened(self.language);
         let lines = (found.lines.iter().zip(&found.pictures).zip(read)).zip(&found.least);
-        for (((words, pic), (chars, _)), &least) in lines {
+        for (((words, pic), (chars, _, likely)), &least) in lines {
             let b = level_box(words, found.slope);
             let least = least.max(b[3] - b[1]);
             for w in without_letters(words, found.slope, pic, chars) {
                 let alone = LinePicture::new(img, w, found.slope, least, wide);
-                let (more, _) = self.read_pictures(&[&alone.image])?.remove(0);
+                let (more, _, more_likely) = self.read_pictures(&[&alone.image])?.remove(0);
                 // Not what it reads beside the word, in its margin.
                 let inside = |c: &&(char, usize, usize)| (w[0]..w[2]).contains(&alone.middle(c));
                 let more: Vec<_> = more.iter().filter(inside).collect();
@@ -759,6 +810,22 @@ impl Ocr {
                 let step = |t| pic.step(alone.at(t));
                 chars.extend(more.iter().map(|&&(c, t0, t1)| (c, step(t0), step(t1))));
                 chars.sort_by_key(|c| c.1);
+                // Each of the line's steps the word's are at: the likeliest of those.
+                let mut put: Vec<(usize, f32)> = Vec::new();
+                for (t, &p) in more_likely.iter().enumerate() {
+                    if !(w[0]..w[2]).contains(&alone.at(t)) {
+                        continue;
+                    }
+                    match put.iter_mut().find(|s| s.0 == step(t)) {
+                        Some(s) => s.1 = s.1.max(p),
+                        None => put.push((step(t), p)),
+                    }
+                }
+                for (s, p) in put {
+                    if let Some(l) = likely.get_mut(s) {
+                        *l = p;
+                    }
+                }
             }
         }
         Ok(())
@@ -766,7 +833,7 @@ impl Ocr {
 }
 
 /// What the model reads in a line's picture: [`Ocr::decode`].
-type Read = (Vec<(char, usize, usize)>, f32);
+type Read = (Vec<(char, usize, usize)>, f32, Vec<f32>);
 
 /// Where a word lies among the gutters between columns: [`column_sides`].
 type Side = Option<(usize, Vec<u8>)>;
@@ -844,11 +911,25 @@ fn in_reading_order(words: Vec<OcrWord>) -> Vec<OcrWord> {
     let mut words: Vec<Option<OcrWord>> = words.into_iter().map(Some).collect();
     (bidi::reorder_words(&classes, rtl).into_iter())
         .filter_map(|i| words[i].take())
-        .map(|w| OcrWord {
-            text: bidi::reorder_shapes(&w.text, rtl),
-            bbox: w.bbox,
+        .map(|w| {
+            let text = bidi::reorder_shapes(&w.text, rtl);
+            OcrWord {
+                sure: reordered_sure(&w, &text),
+                text,
+                bbox: w.bbox,
+            }
         })
         .collect()
+}
+
+/// How sure the model is of the characters of `w` written as `text`, in another order: as
+/// of `w`'s least sure, the same for each. Words written right to left aren't Chinese or
+/// Japanese, so are the same for each already.
+fn reordered_sure(w: &OcrWord, text: &str) -> Vec<f32> {
+    match w.sure.iter().copied().reduce(f32::min) {
+        Some(least) => vec![least; text.chars().count()],
+        None => Vec::new(),
+    }
 }
 
 /// `line` as it shows, for writing, when it has text written right to left: its words left
@@ -862,9 +943,13 @@ fn as_shown(line: &OcrLine) -> Option<OcrLine> {
     let classes = line.words.iter().map(|w| bidi::word_class(&w.text));
     let rtl = bidi::mostly_right_to_left(classes);
     let mut words: Vec<OcrWord> = (line.words.iter())
-        .map(|w| OcrWord {
-            text: bidi::reorder_chars(&w.text, rtl),
-            bbox: w.bbox,
+        .map(|w| {
+            let text = bidi::reorder_chars(&w.text, rtl);
+            OcrWord {
+                sure: reordered_sure(w, &text),
+                text,
+                bbox: w.bbox,
+            }
         })
         .collect();
     words.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
@@ -1790,20 +1875,30 @@ fn letter_spaced(
 }
 
 /// The words of the line in box `b` of `page`, read as `chars` from its picture `pic`
-/// (each character with its first and last step), with their boxes: down, the line's;
-/// across, the ink between the cuts either side, or where the model read the word if
-/// there is none. Two letters with one of the line's `gaps` between them are of two words;
-/// a Chinese or Japanese character and its neighbour only if the gap is wide.
+/// (each character with its first and last step) and how `likely` each step's reading was,
+/// with their boxes: down, the line's; across, the ink between the cuts either side, or
+/// where the model read the word if there is none, and how sure the model is of them
+/// ([`OcrWord::sure`]). Two letters with one of the line's `gaps` between them are of two
+/// words; a Chinese or Japanese character and its neighbour only if the gap is wide.
 fn line_words(
     page: &GrayImage,
     b: [f32; 4],
     pic: &LinePicture,
-    chars: &[(char, usize, usize)],
+    (chars, likely): (&[(char, usize, usize)], &[f32]),
     gaps: &[(f32, f32)],
 ) -> Vec<OcrWord> {
-    // Each word with its first and last step, and the first and last step of the space
-    // after each but the last.
-    let mut words: Vec<(String, usize, usize)> = Vec::new();
+    // How sure the model is of a character read at steps `t0` to `t1`: the likeliest of
+    // them. The steps at its edges are shared with the nothing read either side, and as
+    // likely one as the other. Sure where nothing was read, as of a dash put in.
+    let sure_of = |t0: usize, t1: usize| {
+        let most = (t0..=t1)
+            .filter_map(|t| likely.get(t).copied())
+            .reduce(f32::max);
+        most.unwrap_or(1.0)
+    };
+    // Each word with its first and last step and how sure the model is of each of its
+    // characters alone, and the first and last step of the space after each but the last.
+    let mut words: Vec<(String, usize, usize, Vec<f32>)> = Vec::new();
     let mut spaces: Vec<(usize, usize)> = Vec::new();
     let mut space: Option<(usize, usize)> = None;
     // The model leaves out some spaces that show on the page, more on small print. A gap
@@ -1872,12 +1967,13 @@ fn line_words(
             (Some(w), None) => {
                 w.0.push(c);
                 w.2 = t1;
+                w.3.push(sure_of(t0, t1));
             }
             (last, gap) => {
                 if let (Some(_), Some(s)) = (last, gap) {
                     spaces.push(s);
                 }
-                words.push((c.to_string(), t0, t1));
+                words.push((c.to_string(), t0, t1, vec![sure_of(t0, t1)]));
             }
         }
     }
@@ -1931,7 +2027,7 @@ fn line_words(
         })
         .collect();
     (words.into_iter().enumerate())
-        .map(|(i, (text, t0, t1))| {
+        .map(|(i, (text, t0, t1, own))| {
             let from = if i == 0 { b[0] } else { cuts[i - 1] };
             let to = cuts.get(i).copied().unwrap_or(b[2]);
             let cols = |x: &u32| (from..to).contains(&(*x as f32)) && ink[(x - x0) as usize];
@@ -1941,9 +2037,14 @@ fn line_words(
                 (Some(f), Some(l)) => (f as f32, l as f32 + 1.0),
                 _ => (pic.at(t0) - half, pic.at(t1) + half),
             };
+            let whole = own.iter().copied().fold(1.0f32, f32::min);
+            let sure = (text.chars().zip(own))
+                .map(|(c, own)| if close_set(c) { own } else { whole })
+                .collect();
             OcrWord {
                 text,
                 bbox: [left, b[1], right, b[3]],
+                sure,
             }
         })
         .collect()
@@ -2228,11 +2329,16 @@ impl Pdf {
         })?;
         for (i, up, _) in read {
             let words = up.lines.iter().map(|l| l.words.len()).sum();
+            let uncertain = (up.lines.iter().flat_map(|l| &l.words))
+                .flat_map(|w| w.pieces())
+                .filter(|p| p.1)
+                .count();
             // A box's text can't be straightened on its own, so its tilt isn't told.
             let tilted = up.slope.abs() >= SHOWN_TILT && asked[i].1.is_none();
             let added = OcrResult::Added {
                 lines: up.lines.len(),
                 words,
+                uncertain,
                 turned: 90 * up.turns as u16,
                 tilted: tilted.then(|| up.slope.to_degrees()),
             };
@@ -2342,7 +2448,10 @@ impl Pdf {
     /// Helvetica itself when the text is all Western European, Liberation Sans embedded when
     /// not, and installed fonts for Chinese, Japanese and Korean, and for Arabic, unshaped
     /// as no one sees it ([`crate::layout::Setter::invisible`]).
-    fn add_text_layers(&mut self, layers: &[(ObjectId, &[OcrLine], f32, mx::M)]) -> Result<()> {
+    pub(crate) fn add_text_layers(
+        &mut self,
+        layers: &[(ObjectId, &[OcrLine], f32, mx::M)],
+    ) -> Result<()> {
         if layers.is_empty() {
             return Ok(());
         }
@@ -2354,14 +2463,13 @@ impl Pdf {
                     .collect()
             })
             .collect();
-        // Each word a line of the pen's, with the space after it but the last of a line's.
+        // Each piece of a word a line of the pen's, as it is written ([`OcrWord::written`]):
+        // with the space after the word but the last of a line's.
         let words: Vec<String> = (as_they_show.iter().flatten())
             .flat_map(|line| {
                 let last = line.words.len().saturating_sub(1);
-                (line.words.iter().enumerate()).map(move |(i, w)| match i < last {
-                    true => format!("{} ", w.text),
-                    false => w.text.clone(),
-                })
+                (line.words.iter().enumerate())
+                    .flat_map(move |(i, w)| w.written(i < last).into_iter().map(|p| p.0))
             })
             .collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -2401,8 +2509,9 @@ impl Pdf {
     /// words and a table's rows a word to a line. Lines of one size of print are written at
     /// one size ([`shared_sizes`]), as Poppler reads lines of sizes apart out of order, and a
     /// table's cells each at its own. `font` is the page's name for the pen's first font, and
-    /// `word(text, size)` is how wide a word is at `size` and what shows it (the pen's next
-    /// line).
+    /// `word(text, size)` is how wide a piece of a word ([`OcrWord::written`]) is at `size`
+    /// and what shows it (the pen's next line). A piece the model is unsure of is written in
+    /// a tag of its own ([`crate::uncertain`]).
     fn text_layer(
         &self,
         page: ObjectId,
@@ -2520,7 +2629,21 @@ impl Pdf {
                     _ => w.bbox[2],
                 };
                 let width = (mx::apply(to_page, end, baseline).0 - x) / scale;
-                let (natural, shows) = word(&w.text, size);
+                let (mut natural, mut shows) = (0.0, String::new());
+                // As wide as its letters: the space after it is left past its box.
+                for (text, unsure) in w.written(i + 1 < line.words.len()) {
+                    let (wide, show) = word(text.trim_end(), size);
+                    natural += wide;
+                    match unsure {
+                        true => {
+                            let tag = crate::uncertain::TAG;
+                            let _ = write!(shows, "/{tag} BMC {} EMC ", show.trim_end());
+                        }
+                        false => {
+                            let _ = write!(shows, "{} ", show.trim_end());
+                        }
+                    }
+                }
                 let tz = (100.0 * width / natural.max(0.1)).clamp(10.0, 1000.0);
                 let shows = shows.trim_end();
                 let x = x / scale;
@@ -4330,7 +4453,7 @@ mod tests {
         assert!(long.width() > 2 * short.width());
         let alone = ocr.read_pictures(&[short]).unwrap().remove(0);
         for with in [[short, long], [short, short]] {
-            let (chars, sure) = ocr.read_pictures(&with).unwrap().remove(0);
+            let (chars, sure, _) = ocr.read_pictures(&with).unwrap().remove(0);
             assert_eq!(chars, alone.0);
             assert!((sure - alone.1).abs() < 1e-5, "{sure} for {}", alone.1);
         }
@@ -4586,6 +4709,40 @@ mod tests {
         assert_eq!(steps, (12, 13, 0));
     }
 
+    /// A character is as sure as the likeliest step it was read at, and a word as its least
+    /// sure character, but for Chinese and Japanese characters, each as of itself (#353).
+    /// The steps between characters, as likely nothing as the character beside, don't count.
+    #[test]
+    fn a_word_is_as_sure_as_its_least_sure_character() {
+        let page = GrayImage::from_pixel(120, 40, image::Luma([255]));
+        let pic = LinePicture {
+            image: GrayImage::new(1, 1),
+            crop: page.clone(),
+            rows: 5..35,
+            x0: 0.0,
+            scale: 1.0,
+        };
+        let chars = [
+            ('a', 1, 2),
+            ('b', 4, 4),
+            (' ', 6, 6),
+            ('漢', 8, 8),
+            ('字', 10, 11),
+        ];
+        let likely = [0.9, 0.5, 0.97, 0.5, 0.6, 0.5, 0.9, 0.5, 0.99, 0.5, 0.3, 0.6];
+        let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, (&chars, &likely), &[]);
+        let read: Vec<(&str, &[f32])> = (words.iter())
+            .map(|w| (w.text.as_str(), w.sure.as_slice()))
+            .collect();
+        assert_eq!(read, [("ab", &[0.6, 0.6][..]), ("漢字", &[0.99, 0.6][..])]);
+        let pieces = |w: &OcrWord| w.pieces();
+        assert_eq!(pieces(&words[0]), [("ab".to_string(), true)]);
+        assert_eq!(
+            pieces(&words[1]),
+            [("漢".to_string(), false), ("字".to_string(), true)]
+        );
+    }
+
     /// Words keep the gap between them when the model reads the space late, in the next
     /// word's first letter: their boxes touched, and the text read back ran them together.
     #[test]
@@ -4611,7 +4768,7 @@ mod tests {
             ('c', 9, 9),
             ('d', 11, 11),
         ];
-        let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, &chars, &[]);
+        let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, (&chars, &[]), &[]);
         let read: Vec<(&str, f32, f32)> = (words.iter())
             .map(|w| (w.text.as_str(), w.bbox[0], w.bbox[2]))
             .collect();
@@ -4620,7 +4777,13 @@ mod tests {
         let found = [[64.0, 8.0, 102.0, 32.0], [8.0, 8.0, 52.0, 32.0]];
         assert_eq!(gaps(&found), [(58.0, 12.0)]);
         let chars = [('a', 2, 2), ('b', 5, 5), ('c', 9, 9), ('d', 11, 11)];
-        let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, &chars, &gaps(&found));
+        let words = line_words(
+            &page,
+            [0.0, 5.0, 120.0, 35.0],
+            &pic,
+            (&chars, &[]),
+            &gaps(&found),
+        );
         let read: Vec<(&str, f32, f32)> = (words.iter())
             .map(|w| (w.text.as_str(), w.bbox[0], w.bbox[2]))
             .collect();
@@ -4635,7 +4798,7 @@ mod tests {
             ('e', 11, 11),
         ];
         let text = |gaps: &[(f32, f32)]| -> Vec<String> {
-            let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, &chars, gaps);
+            let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, (&chars, &[]), gaps);
             words.into_iter().map(|w| w.text).collect()
         };
         for g in [58.0, 80.0] {
@@ -4673,7 +4836,7 @@ mod tests {
             scale: 1.0,
         };
         let text = |chars: &[(char, usize, usize)], gaps: &[(f32, f32)]| -> Vec<String> {
-            let words = line_words(&page, [0.0, 5.0, 200.0, 35.0], &pic, chars, gaps);
+            let words = line_words(&page, [0.0, 5.0, 200.0, 35.0], &pic, (chars, &[]), gaps);
             words.into_iter().map(|w| w.text).collect()
         };
         let narrow = [(33.0, 6.0), (123.0, 6.0)];
@@ -4721,7 +4884,8 @@ mod tests {
             scale: 1.0,
         };
         let text = |chars: &[(char, usize, usize)]| -> Vec<String> {
-            let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, chars, &[(60.0, 12.0)]);
+            let read = (chars, &[][..]);
+            let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, read, &[(60.0, 12.0)]);
             words.into_iter().map(|w| w.text).collect()
         };
         let korean = [
@@ -4763,7 +4927,8 @@ mod tests {
             scale: 1.0,
         };
         let text = |chars: &[(char, usize, usize)]| -> Vec<String> {
-            let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, chars, &[(60.0, 12.0)]);
+            let read = (chars, &[][..]);
+            let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, read, &[(60.0, 12.0)]);
             words.into_iter().map(|w| w.text).collect()
         };
         let before = [('0', 2, 2), ('2', 6, 6), ('-', 9, 9), ('1', 11, 11)];
@@ -4947,7 +5112,7 @@ mod tests {
     fn pages_are_turned_round_for_their_lines_not_their_borders() {
         // So many letters read in each picture, so surely, as it is and turned round.
         let turned = |pictures: &[(usize, f32, usize, f32)]| {
-            let read = |n, sure| (vec![('M', 0, 0); n], sure);
+            let read = |n, sure| (vec![('M', 0, 0); n], sure, Vec::new());
             let as_is: Vec<Read> = (pictures.iter()).map(|p| read(p.0, p.1)).collect();
             let round: Vec<Read> = (pictures.iter()).map(|p| read(p.2, p.3)).collect();
             turned_round(&as_is, &round)
@@ -5381,6 +5546,7 @@ mod tests {
                         OcrWord {
                             text: w.into(),
                             bbox,
+                            sure: Vec::new(),
                         }
                     })
                     .collect();
@@ -5430,6 +5596,7 @@ mod tests {
         let word = |text: &str, x0, x1| OcrWord {
             text: text.into(),
             bbox: [x0, 20.0, x1, 34.0],
+            sure: Vec::new(),
         };
         let words = vec![word("Saturday,", 20.0, 92.0), word("April", 92.0, 132.0)];
         let page = p.page_ids()[0];
@@ -5527,6 +5694,7 @@ mod tests {
                 OcrWord {
                     text: t.to_string(),
                     bbox: [right - 50.0, 20.0, right, 34.0],
+                    sure: Vec::new(),
                 }
             })
             .collect();
@@ -5560,6 +5728,7 @@ mod tests {
                 OcrWord {
                     text: t.to_string(),
                     bbox: [right - 60.0, 20.0, right, 34.0],
+                    sure: Vec::new(),
                 }
             })
             .collect();
@@ -5581,6 +5750,7 @@ mod tests {
             .map(|(i, t)| OcrWord {
                 text: t.to_string(),
                 bbox: [60.0 * i as f32, 0.0, 60.0 * i as f32 + 50.0, 14.0],
+                sure: Vec::new(),
             })
             .collect()
     }

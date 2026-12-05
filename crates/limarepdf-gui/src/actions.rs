@@ -119,6 +119,11 @@ pub enum Act {
     CopyObjectText,
     /// Put the keyboard in the inspector's text box for the selected text object.
     EditObjectText,
+    /// Go through the recognised words OCR was unsure of (#353), from the page in front:
+    /// each one's line opens with it selected, recognised text shown.
+    CheckUncertain,
+    /// Take the uncertain word selected as read: its mark goes, its text stays (#353).
+    AcceptUncertain,
     /// Move or resize the selected line of page text: the arrow tool, keeping it selected.
     MoveText,
     /// Edit the selected line's block as a paragraph, or the paragraph being edited a line
@@ -325,6 +330,8 @@ impl Act {
             | Act::Underline
             | Act::Strikethrough
             | Act::AlignText(_)
+            | Act::CheckUncertain
+            | Act::AcceptUncertain
             | Act::Undo
             | Act::Redo
             | Act::Mark(_)
@@ -523,6 +530,8 @@ pub struct Ctx {
     pub fields_shown: bool,
     /// Spelling is checked as one types.
     pub spelling: bool,
+    /// The word selected is a recognised word marked uncertain (#353).
+    pub uncertain_word: bool,
     /// The language OCR reads (#228), and whether it can: the model built in reads it, or
     /// its language file has been added.
     pub ocr_language: limarepdf_core::OcrLanguage,
@@ -1166,6 +1175,23 @@ pub static ACTIONS: &[Action] = &[
         enabled: doc_idle,
         hint: "Change the words of the selected line of page text. With none selected, click \
                a line to change it, or somewhere empty to add text.",
+        ..BASE
+    },
+    Action {
+        act: Act::CheckUncertain,
+        label: "Check uncertain words",
+        icon: icon::LIST_CHECKS,
+        enabled: doc_idle,
+        hint: "Go through the recognised words OCR was unsure of, each selected in its line: \
+               correct it or leave it, then press Enter for the next. Esc stops.",
+        ..BASE
+    },
+    Action {
+        act: Act::AcceptUncertain,
+        label: "Accept word as read",
+        icon: icon::CHECK,
+        enabled: |c| doc_idle(c) && c.uncertain_word,
+        hint: "Take the uncertain word selected as recognised: its mark goes, its text stays.",
         ..BASE
     },
     Action {
@@ -2384,6 +2410,8 @@ pub fn matches(a: &Action, query: &str) -> bool {
 pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
     match sel {
         Selection::Words { .. } => &[
+            // As a spelling suggestion is, first.
+            &[Act::AcceptUncertain],
             &[Act::Cut, Act::Copy, Act::Paste, Act::SelectAllText],
             &[
                 Act::EditObjectText,
@@ -2555,7 +2583,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 33] = [
+    let fixes: [Fix; 34] = [
         (|d| d.busy = false, BUSY),
         (|d| d.signed = false, SIGNED_KEEPS),
         // A match to type over first: while the search runs, that it waits for it.
@@ -2621,6 +2649,10 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         ),
         (|d| d.signing = true, crate::signing::NOTHING_PLACED),
         (|d| d.marked = true, "Mark something for redaction first."),
+        (
+            |d| d.uncertain_word = true,
+            "Right-click a recognised word marked uncertain first.",
+        ),
         (|d| d.form = true, "This document has no form fields."),
         (|d| d.field = true, "Click in a form field first."),
         (

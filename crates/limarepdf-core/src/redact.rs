@@ -1339,7 +1339,8 @@ impl Pdf {
             // The old content in q/Q, so none of its state reaches the black boxes.
             let mut ops = Vec::with_capacity(done.ops.len() + 8);
             ops.push(op("q", vec![]));
-            ops.extend(done.ops);
+            // An uncertain word's tag (#353) goes with the word.
+            ops.extend(crate::uncertain::without_empty(done.ops));
             ops.extend((0..=done.depth).map(|_| op("Q", vec![])));
             ops.extend([op("q", vec![]), op("g", vec![r(0.0)])]);
             for a in &areas {

@@ -197,6 +197,10 @@ fn page_walks_child() {
     check("removing hidden information", &|p| {
         p.remove_hidden(&Hidden::ALL).unwrap();
     });
+    check("counting and finding uncertain words", &|p| {
+        assert_eq!(p.uncertain_count(), 0);
+        assert!(p.uncertain_pages().is_empty());
+    });
     check("listing the form's fields", &|p| {
         assert_eq!(p.form_fields().len(), PAGES);
     });

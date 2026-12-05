@@ -306,7 +306,7 @@ fn ocr_maker(
 
 /// Summary of an OCR run for the user, and whether any page changed.
 fn ocr_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
-    let (mut pages, mut words, mut any_tilted) = (0, 0, false);
+    let (mut pages, mut words, mut unsure, mut any_tilted) = (0, 0, 0, false);
     let (mut skipped, mut lay) = (Vec::new(), Vec::new());
     for (p, r) in report {
         match r {
@@ -314,10 +314,12 @@ fn ocr_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
                 words: w,
                 turned: t,
                 tilted,
+                uncertain,
                 ..
             } => {
                 pages += 1;
                 words += w;
+                unsure += uncertain;
                 let was = match t {
                     0 => None,
                     180 => Some("upside down"),
@@ -339,6 +341,13 @@ fn ocr_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
         }
     }
     let mut text = format!("Text added to {pages} page(s): {words} words.");
+    match unsure {
+        0 => {}
+        1 => text.push_str(" 1 of them was read unsurely, and is marked for checking."),
+        n => text.push_str(&format!(
+            " {n} of them were read unsurely, and are marked for checking."
+        )),
+    }
     for s in lay.iter().take(12) {
         text.push('\n');
         text.push_str(s);
@@ -362,6 +371,12 @@ fn ocr_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
             menu::way(Act::ToggleHidden)
         ));
     }
+    if unsure > 0 {
+        text.push_str(&format!(
+            " The words read unsurely show in orange, underlined: {} goes through them.",
+            menu::way(Act::CheckUncertain)
+        ));
+    }
     push_skipped(&mut text, &skipped);
     (pages > 0, text)
 }
@@ -370,9 +385,14 @@ fn ocr_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
 /// when it did, else a message's saying why not.
 fn area_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
     match report.first().map(|(_, r)| r) {
-        Some(OcrResult::Added { words, .. }) => {
+        Some(OcrResult::Added {
+            words, uncertain, ..
+        }) => {
             let s = if *words == 1 { "" } else { "s" };
-            let text = format!("{words} word{s} recognised in the area, as invisible text");
+            let mut text = format!("{words} word{s} recognised in the area, as invisible text");
+            if *uncertain > 0 {
+                text.push_str(&format!(", {uncertain} read unsurely"));
+            }
             (true, text)
         }
         Some(OcrResult::Skipped(why)) => (false, format!("Nothing was added: {why}.")),
@@ -403,7 +423,7 @@ fn removal_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
 /// their fonts (#349), the pages straightened first or left tilted with why (#352), and each
 /// line left recognised with why.
 fn editable_summary(report: &[(usize, OcrResult)]) -> String {
-    let (mut pages, mut lines) = (0, 0);
+    let (mut pages, mut lines, mut unchecked) = (0, 0, 0);
     let (mut left, mut skipped, mut fonts) = (Vec::new(), Vec::new(), Vec::new());
     let mut tilted = Vec::new();
     for (p, r) in report {
@@ -413,9 +433,11 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
                 fonts: f,
                 left: kept,
                 tilt,
+                unchecked: u,
             } => {
                 pages += usize::from(*l > 0);
                 lines += l;
+                unchecked += u;
                 for f in f {
                     if !fonts.contains(&f.as_str()) {
                         fonts.push(f.as_str());
@@ -444,6 +466,14 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
              Look the pages over: {} takes them all back to the scan.",
             menu::way(Act::EditParagraph),
             menu::way(Act::Undo)
+        ));
+    }
+    if unchecked > 0 {
+        text.push_str(&format!(
+            "\n\n{unchecked} word(s) that recognising text was unsure of hadn't been checked: \
+             they are written as read, so read the text over, or undo and check them first \
+             ({}).",
+            menu::way(Act::CheckUncertain)
         ));
     }
     if !tilted.is_empty() {
@@ -481,13 +511,14 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
         return "The page's text wasn't made editable".into();
     };
     let n = p + 1;
-    let (lines, fonts, left, tilt) = match r {
+    let (lines, fonts, left, tilt, unchecked) = match r {
         OcrResult::Converted {
             lines,
             fonts,
             left,
             tilt,
-        } => (*lines, fonts, left, tilt.as_ref()),
+            unchecked,
+        } => (*lines, fonts, left, tilt.as_ref(), *unchecked),
         OcrResult::Skipped(why) => return format!("Page {n}'s text wasn't made editable: {why}"),
         OcrResult::Added { .. } | OcrResult::Removed { .. } => {
             return format!("Page {n}'s text wasn't made editable")
@@ -526,6 +557,11 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
     }
     if let Some(t) = tilt {
         text.push_str(&format!("; the page was {}", tilt_words(t)));
+    }
+    match unchecked {
+        0 => {}
+        1 => text.push_str("; one word was read unsurely: read it over"),
+        k => text.push_str(&format!("; {k} words were read unsurely: read them over")),
     }
     text
 }
@@ -4471,6 +4507,8 @@ impl App {
             // The selected line, on the page; with none, the text tool, to click a line. On
             // (the Text tool, or text being edited on the page), back to the read tool, what
             // was typed kept.
+            Act::CheckUncertain => self.tabs[self.active].check_uncertain(),
+            Act::AcceptUncertain => self.tabs[self.active].accept_uncertain(),
             Act::EditObjectText => {
                 let c = self.shown.unwrap_or_else(|| self.state(ctx));
                 let t = &mut self.tabs[self.active];
@@ -9456,6 +9494,7 @@ mod tests {
     mod ocr_edit_scan;
     mod ocr_editable;
     mod ocr_languages;
+    mod ocr_uncertain;
     mod organise;
     mod overflow;
     mod paragraphs;
@@ -16911,6 +16950,7 @@ mod tests {
         let added = |turned| OcrResult::Added {
             lines: 3,
             words: 10,
+            uncertain: 0,
             turned,
             tilted: None,
         };
@@ -16934,6 +16974,7 @@ mod tests {
         let added = |turned, tilted| OcrResult::Added {
             lines: 3,
             words: 10,
+            uncertain: 0,
             turned,
             tilted,
         };
@@ -16951,6 +16992,29 @@ mod tests {
         assert!(text.starts_with(&(lines.join("\n") + "\n\n")), "{text}");
         assert!(text.contains("To straighten the page"), "{text}");
         assert!(text.contains(&menu::way(Act::Scans)), "{text}");
+    }
+
+    /// The words read unsurely are counted, with the way to check them (#353); none, nothing
+    /// is said of them.
+    #[test]
+    fn ocr_summary_counts_the_words_read_unsurely() {
+        let added = |uncertain| OcrResult::Added {
+            lines: 3,
+            words: 10,
+            uncertain,
+            turned: 0,
+            tilted: None,
+        };
+        let (_, text) = ocr_summary(&[(0, added(2)), (1, added(1))]);
+        let first = "Text added to 2 page(s): 20 words. 3 of them were read unsurely, and are \
+                     marked for checking.";
+        assert!(text.starts_with(first), "{text}");
+        assert!(text.contains(&menu::way(Act::CheckUncertain)), "{text}");
+        let (_, text) = ocr_summary(&[(0, added(1))]);
+        assert!(text.contains(" 1 of them was read unsurely,"), "{text}");
+        let (_, text) = ocr_summary(&[(0, added(0))]);
+        assert!(!text.contains("unsure"), "{text}");
+        assert!(!text.contains(&menu::way(Act::CheckUncertain)), "{text}");
     }
 
     #[test]

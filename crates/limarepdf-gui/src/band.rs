@@ -336,7 +336,7 @@ const RECOGNISE: Item = split(
     Act::Ocr,
     "Recognise text",
     icon::SCAN,
-    &[Act::Ocr, Act::Tool(Tool::OcrArea)],
+    &[Act::Ocr, Act::Tool(Tool::OcrArea), Act::CheckUncertain],
 );
 const INSERT_PAGES: Item = menu(
     "Insert pages",
@@ -1559,8 +1559,8 @@ mod tests {
         let reach: Vec<Act> = Band::ALL.into_iter().flat_map(Band::acts).collect();
         // The rest: File's commands in the File menu, Undo and Redo beside it; the Font
         // group's styles; the marks and Create signature in Highlight's and Fill
-        // and sign's own menus; what acts on a selection, or on a paragraph's marked
-        // hyphen, in its right-click menu and floating bar; Search results' Replace beside
+        // and sign's own menus; what acts on a selection, a paragraph's marked hyphen or
+        // a word marked uncertain, in its right-click menu and floating bar; Search results' Replace beside
         // its field and its arrows (Find next and previous); and keys. Each is in the File
         // menu's groups too.
         let elsewhere = |a: Act| {
@@ -1588,6 +1588,7 @@ mod tests {
                         | Act::MoveText
                         | Act::JoinHyphen
                         | Act::KeepHyphen
+                        | Act::AcceptUncertain
                         | Act::ReplaceImage
                         | Act::SaveImage
                         | Act::ReplaceMatch
