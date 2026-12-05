@@ -428,8 +428,11 @@ pub struct Tab {
     /// the app in the background after the frame (#226).
     pub read_area: Option<(usize, [f32; 4])>,
     /// A scan's page whose text is to be made editable, editing having started on its print
-    /// there, made by the app in the background after the frame (#347).
+    /// there, or a picture's (#369), made by the app in the background after the frame (#347).
     pub make_editable: Option<ScanClick>,
+    /// An area whose text is to be made editable (page, box in displayed-page points), a
+    /// selected picture's, made by the app in the background after the frame (#369).
+    pub edit_area: Option<(usize, [f32; 4])>,
     /// State of the inspector's page and document forms.
     pub forms: Forms,
     /// Something undoable just happened, for the undo toast.
@@ -600,6 +603,7 @@ impl Tab {
             requested: Vec::new(),
             read_area: None,
             make_editable: None,
+            edit_area: None,
             forms: Forms::default(),
             notice: None,
             info: None,
@@ -1459,6 +1463,7 @@ impl Tab {
                 }
                 Action::RecogniseArea(p, rect) => self.read_area = Some((p, rect)),
                 Action::MakeEditable(c) => self.make_editable = Some(c),
+                Action::MakeAreaEditable(p, rect) => self.edit_area = Some((p, rect)),
                 Action::AddStamp(p, place) => {
                     let pick = self.ed.stamp.clone();
                     let picture = match &pick {

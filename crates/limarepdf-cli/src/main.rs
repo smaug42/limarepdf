@@ -239,8 +239,14 @@ enum Cmd {
     OcrToText {
         #[command(flatten)]
         io: Io,
-        #[arg(long, default_value = "all")]
+        #[arg(long, default_value = "all", conflicts_with = "areas")]
         pages: String,
+        /// Make only an area's text editable, as PAGE:X,Y,W,H in points from the page's top
+        /// left as shown, on any page: a picture of text, say. An area with no recognised text
+        /// is read first, as `ocr --area` reads it; the page's own text and its lines outside
+        /// the area are left; repeat for more
+        #[arg(long = "area")]
+        areas: Vec<String>,
         /// The language pages not read yet are read in, as for `ocr`
         #[arg(long, default_value = "latin", value_parser = lang_arg(), ignore_case = true)]
         lang: OcrLanguage,
@@ -3644,16 +3650,24 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::OcrToText {
             io,
             pages,
+            areas,
             lang,
             language_folder,
             standard_fonts,
         } => run_edit(&io, |p| {
             let ocr = ocr_in(lang, &language_folder)?;
-            let idx = parse_page_range(&pages, p.page_count())?;
             let fonts = match standard_fonts {
                 true => EditableFonts::Standard,
                 false => EditableFonts::Any,
             };
+            if !areas.is_empty() {
+                let boxes = areas
+                    .iter()
+                    .map(|a| parse_area(a))
+                    .collect::<Result<Vec<_>>>()?;
+                return print_ocr(&p.ocr_areas_to_text(&boxes, &ocr, fonts)?, &areas);
+            }
+            let idx = parse_page_range(&pages, p.page_count())?;
             print_ocr(&p.ocr_to_text(&idx, &ocr, fonts)?, &[])
         })?,
         Cmd::RemoveOcr { io, pages } => run_edit(&io, |p| {

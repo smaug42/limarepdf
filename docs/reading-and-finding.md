@@ -275,7 +275,9 @@ from the command line.
 ## Copy text
 
 1. With the read tool (the text cursor, which documents open with), drag across the words. A drag can start
-   anywhere on the page, such as in the margin: it starts at the nearest word.
+   anywhere on the page, such as in the margin: it starts at the nearest word. A drag over a picture or a scan
+   whose text isn't recognised selects none of it, and a note by the pointer offers to recognise it
+   ([Reading an area](scanning-and-ocr.md#reading-an-area)).
 2. Press Ctrl+C, or use Copy on the small toolbar next to the selection.
 
 More ways to select:

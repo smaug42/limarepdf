@@ -253,11 +253,14 @@ whether the page has text of its own or not.
 
 Where: **Pages > Recognise text ▾ > Recognise text in an area** (also in ☰ > Pages), or **Recognise an area** in
 the Recognise text (OCR) tool, turns on a tool: drag a box over the text, and it is read in the background.
-A note says how many words were read, with Undo; when none were, a message says why. The tool stays on for more
-boxes, until Esc, **Recognise an area** again or another tool. An area chosen while another task runs isn't read:
-try again once that ends. For a picture, select it and choose **Recognise text** in the inspector, which reads
-the picture's area. On the command line: `limarepdf-cli ocr --area PAGE:X,Y,W,H`, in points from the page's top
-left as shown, repeated for more areas.
+A note says how many words were read, with Undo and **Make text editable**, which makes the area's recognised
+lines ordinary text ([A picture or an area](#a-picture-or-an-area)); when none were, a message says why. The tool
+stays on for more boxes, until Esc, **Recognise an area** again or another tool. An area chosen while another task
+runs isn't read: try again once that ends. For a picture, select it and choose **Recognise text** in the
+inspector, which reads the picture's area. A drag with the read tool over a picture or a scan whose text isn't
+recognised selects none of it: a note by the pointer says "Its text can't be selected until it is recognised.",
+with **Recognise text**, which reads the picture. On the command line: `limarepdf-cli ocr --area PAGE:X,Y,W,H`,
+in points from the page's top left as shown, repeated for more areas.
 
 ### Seeing and correcting recognised text
 
@@ -414,17 +417,44 @@ a third with many installed. Chinese, Japanese
 and Korean take about 2 seconds a page too, 4 to 5 for a page still to be read. On the command line:
 `limarepdf-cli ocr-to-text`.
 
+#### A picture or an area
+
+A picture of text in an ordinary document, such as a pasted cutting or a photographed table, or any part of a
+page, can be made editable on its own, whether the page has text of its own or not. Select the picture and choose
+**Make text editable** in the inspector, or choose **Make text editable** in the note after recognising a picture
+or an area ([Reading an area](#reading-an-area)).
+
+<img src="images/picture-text.png" width="765" alt="A report page with a picture of a typed gauge log under its own text, the picture selected; the inspector, headed Image, shows Replace image…, Recognise text and Make text editable">
+
+- **What is written:** the recognised lines wholly inside the picture or the area, as on a whole page, their print
+  taken out of the picture under them. The page's own text, recognised lines outside the area and other pictures
+  are left as they were.
+- **Not recognised yet:** an area with no recognised line inside it is read first, as Recognise text reads it.
+- **Tilted text** isn't straightened: its lines are written level where they were printed, as on a page left
+  tilted.
+- **A note** says how many lines were made editable, in which fonts, and why any were left as they were, with
+  Undo: reading and writing are one undo step. When none was made editable, it says why ("no text found besides
+  the page's own").
+- **A picture written inside the page's content** (an inline image) can't be changed, and has no Make text
+  editable.
+
+On the command line: `limarepdf-cli ocr-to-text --area PAGE:X,Y,W,H`, as for `ocr --area`, repeated for more
+areas.
+
 #### Editing a scan's text where it is
 
 A double-click on a scan's print, or **Edit > Edit text** and a click on it, makes that page's text editable as
 above, and opens the line clicked: after a double-click with its word selected, after Edit text with the caret
 where you clicked. On a page whose text was recognised, a click on a recognised line does this; on a page with no
-text, a click anywhere on it.
+text, a click anywhere on it. On a page with text of its own, such as a scan with a stamped number or a report
+with a picture of text in it, a click on a picture whose text isn't recognised makes that picture's text editable,
+as [A picture or an area](#a-picture-or-an-area) does, the page's own text left as it is.
 
-- **The first time in a document,** a question by the click asks first. **Make editable** makes the page's text
-  editable, and from then on each page's text is made editable at once as editing starts on it. **Not now**
-  changes nothing, and isn't asked again in that document: a double-click selects a word, and Edit text adds new
-  text, as on any page. Esc or a click elsewhere puts the question away, to be asked next time.
+- **The first time in a document,** a question by the click asks first ("Make this picture's text editable?" on a
+  picture). **Make editable** makes the page's or picture's text editable, and from then on each one's text is
+  made editable at once as editing starts on it. **Not now** changes nothing, and isn't asked again in that
+  document, for pages or pictures: a double-click selects a word, and Edit text adds new text, as on any page. Esc
+  or a click elsewhere puts the question away, to be asked next time.
 - **A note** says how many lines were made editable, in which fonts, and why any were left as scanned, with Undo:
   each page's change is one undo step. When no line could be made editable, the note says why and no line opens.
   The scan notice above the pages updates, or goes once no page is a scan without text.

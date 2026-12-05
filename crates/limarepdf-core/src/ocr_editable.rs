@@ -19,7 +19,9 @@ use crate::installed_fonts::Language;
 use crate::layout::{cjk, cjk_language, Pen, SetIn, Setter};
 use crate::matrix::{self as mx, M};
 use crate::objects::{ordered_words, Obj, ObjectKind, Parsed, Reading, TextData};
-use crate::ocr::{layer_writes, light_on_dark, luma, slope, MAX_SIDE, OCR_DPI};
+use crate::ocr::{
+    layer_writes, light_on_dark, line_box, luma, ordered_areas, slope, within, MAX_SIDE, OCR_DPI,
+};
 use crate::ocr_fonts::{cjk_candidates, cjk_fonts, profiles, shortlist, CjkFonts, Profiles};
 use crate::overlay::FONT_PREFIX;
 use crate::pictures::drawn_alone;
@@ -206,7 +208,8 @@ struct Scan {
 
 /// A recognised line: its text, its words with their boxes in displayed-page points, left to
 /// right, whether it has Chinese, Japanese or Korean characters, why it can't be written,
-/// when it can't, and how many of its words are marked uncertain ([`crate::uncertain`]).
+/// when it can't, how many of its words are marked uncertain ([`crate::uncertain`]), and
+/// whether it is asked to be written: one outside the box asked isn't ([`Pdf::ocr_areas_to_text`]).
 struct Line {
     text: String,
     key: Key,
@@ -214,6 +217,7 @@ struct Line {
     cjk: bool,
     why: Option<String>,
     uncertain: usize,
+    asked: bool,
 }
 
 /// A picture the page draws: its box in displayed-page points, and the picture, or why its
@@ -283,43 +287,123 @@ impl Pdf {
             bail!("no page {}", bad + 1);
         }
         let mut once = HashSet::new();
-        let asked: Vec<usize> = pages.iter().copied().filter(|&p| once.insert(p)).collect();
+        let asked: Vec<(usize, Option<[f32; 4]>)> = (pages.iter().copied())
+            .filter(|&p| once.insert(p))
+            .map(|p| (p, None))
+            .collect();
         self.atomically(|pdf| pdf.make_editable(&asked, ocr, fonts))
     }
 
+    /// The recognised lines inside boxes drawn on pages made ordinary text that can be edited,
+    /// as [`Pdf::ocr_to_text`] makes a page's, as one step to undo: each (page, 0-based; box,
+    /// in displayed-page points: left, top, right, bottom, y down), the box as
+    /// [`Pdf::ocr_areas`] reads it (#369). A box with no recognised line inside it, as near its
+    /// edge as a quarter of the line's height, is read first ([`Pdf::ocr_areas`]). Only the
+    /// lines inside it are written, and their print taken out of the picture under them; the
+    /// page's own text, its lines outside the box and the pictures under none of those are
+    /// left. A box isn't straightened, as it isn't read turned. Boxes on one page are made
+    /// editable in turn, a line two share by the first. One result a box, in the order asked.
+    pub fn ocr_areas_to_text(
+        &mut self,
+        areas: &[(usize, [f32; 4])],
+        ocr: &Ocr,
+        fonts: EditableFonts,
+    ) -> Result<Vec<(usize, OcrResult)>> {
+        let count = self.page_ids().len();
+        if let Some(&(bad, _)) = areas.iter().find(|(p, _)| *p >= count) {
+            bail!("no page {}", bad + 1);
+        }
+        let areas = ordered_areas(areas)?;
+        // Each round takes each page's next box, by its place in `areas`.
+        let mut rounds: Vec<Vec<usize>> = Vec::new();
+        let mut taken: HashMap<usize, usize> = HashMap::new();
+        for (i, &(p, _)) in areas.iter().enumerate() {
+            let k = taken.entry(p).or_default();
+            if *k == rounds.len() {
+                rounds.push(Vec::new());
+            }
+            rounds[*k].push(i);
+            *k += 1;
+        }
+        self.atomically(|pdf| {
+            let mut out: Vec<Option<OcrResult>> = vec![None; areas.len()];
+            for round in rounds {
+                let asked: Vec<_> = (round.iter())
+                    .map(|&i| (areas[i].0, Some(areas[i].1)))
+                    .collect();
+                let mut done: HashMap<usize, OcrResult> =
+                    pdf.make_editable(&asked, ocr, fonts)?.into_iter().collect();
+                for i in round {
+                    out[i] = done.remove(&areas[i].0);
+                }
+            }
+            let gone = || OcrResult::Skipped("its text wasn't made editable".into());
+            Ok((areas.iter().zip(out))
+                .map(|(&(p, _), r)| (p, r.unwrap_or_else(gone)))
+                .collect())
+        })
+    }
+
+    /// What is `asked` made editable: (page, 0-based, each once; a box on it, or the whole
+    /// page), as [`Pdf::ocr_to_text`] or [`Pdf::ocr_areas_to_text`].
     fn make_editable(
         &mut self,
-        asked: &[usize],
+        asked: &[(usize, Option<[f32; 4]>)],
         ocr: &Ocr,
         fonts: EditableFonts,
     ) -> Result<Vec<(usize, OcrResult)>> {
         let ids = self.page_ids();
         let mut out: HashMap<usize, OcrResult> = HashMap::new();
-        let read = |pdf: &Pdf, id| {
-            (pdf.parse_page_of(id)).is_ok_and(|p| p.text_lines().any(|t| t.recognised()))
+        // A page with no recognised text, or a box with no recognised line inside it, is read
+        // first.
+        let read = |pdf: &Pdf, (p, area): (usize, Option<[f32; 4]>)| {
+            let Ok(parsed) = pdf.parse_page_of(ids[p]) else {
+                return false;
+            };
+            let to_vis = pdf.to_shown(ids[p]).ok();
+            let inside = |t: &TextData| match area {
+                None => true,
+                Some(a) => (to_vis.and_then(|m| line_box(t, m))).is_some_and(|b| within(b, a)),
+            };
+            let any = parsed.text_lines().any(|t| t.recognised() && inside(t));
+            any
         };
-        let unread: Vec<usize> = (asked.iter().copied())
-            .filter(|&p| !read(self, ids[p]))
+        let unread: Vec<_> = (asked.iter().copied())
+            .filter(|&a| !read(self, a))
             .collect();
-        if !unread.is_empty() {
-            for (p, r) in self.ocr_pages(&unread, ocr)? {
-                if !matches!(r, OcrResult::Added { .. }) {
-                    out.insert(p, r);
-                }
+        let pages: Vec<usize> = (unread.iter())
+            .filter(|a| a.1.is_none())
+            .map(|a| a.0)
+            .collect();
+        let areas: Vec<(usize, [f32; 4])> = (unread.iter())
+            .filter_map(|&(p, a)| Some((p, a?)))
+            .collect();
+        let mut first = Vec::new();
+        if !pages.is_empty() {
+            first.extend(self.ocr_pages(&pages, ocr)?);
+        }
+        if !areas.is_empty() {
+            first.extend(self.ocr_areas(&areas, ocr)?);
+        }
+        for (p, r) in first {
+            if !matches!(r, OcrResult::Added { .. }) {
+                out.insert(p, r);
             }
         }
         let mut plans = Vec::new();
-        let left: Vec<usize> = asked
-            .iter()
-            .copied()
-            .filter(|p| !out.contains_key(p))
+        let left: Vec<(usize, Option<[f32; 4]>)> = (asked.iter().copied())
+            .filter(|(p, _)| !out.contains_key(p))
             .collect();
 
         // Each tilted scan straightened first, as Optimise straightens one, its recognised text
         // moved with its print: its lines are then found and written level. Measured on the
-        // pictures alone, at once; the pictures are turned as their pages are made editable.
+        // pictures alone, at once; the pictures are turned as their pages are made editable. A
+        // box isn't straightened, as it isn't read turned.
         let scans: Vec<_> = (left.iter())
-            .map(|&p| (p, self.straightenable(ids[p])))
+            .map(|&(p, area)| match area {
+                Some(_) => (p, Ok(None)),
+                None => (p, self.straightenable(ids[p])),
+            })
             .collect();
         let doc = &self.doc;
         let measure = |scan: Option<Scan>| scan.map_or(Ok(None), |s| measured(doc, &s));
@@ -348,8 +432,8 @@ impl Pdf {
         }
 
         let lang = self.language();
-        for p in left {
-            match self.editable_plan(p, ids[p], fonts, lang.as_deref()) {
+        for (p, area) in left {
+            match self.editable_plan(p, ids[p], area, fonts, lang.as_deref()) {
                 Ok(mut plan) => {
                     plan.tilting = tilting.remove(&p).unwrap_or(Tilting::Level);
                     plans.push(plan);
@@ -501,17 +585,19 @@ impl Pdf {
             }
         }
         Ok((asked.iter())
-            .filter_map(|&p| Some((p, out.remove(&p)?)))
+            .filter_map(|&(p, _)| Some((p, out.remove(&p)?)))
             .collect())
     }
 
     /// What page `p`, the object `id`, has to make editable in `fonts`: its recognised lines,
-    /// each with why it can't be written when it can't, and the pictures it draws. Why not,
-    /// when it has no recognised text. `lang` is the document's language.
+    /// each with why it can't be written when it can't, those inside `area` (displayed-page
+    /// points) asked, or all of them, and the pictures it draws. Why not, when it has no
+    /// recognised text, or none in `area`. `lang` is the document's language.
     fn editable_plan(
         &self,
         p: usize,
         id: ObjectId,
+        area: Option<[f32; 4]>,
         fonts: EditableFonts,
         lang: Option<&str>,
     ) -> std::result::Result<Plan, String> {
@@ -523,6 +609,14 @@ impl Pdf {
         if recognised.is_empty() {
             return Err("the page has no recognised text".into());
         }
+        // The page's other lines stay in the plan: a gutter between a row's pieces is told by
+        // them ([`Page::joined`]).
+        let asked: Vec<bool> = (recognised.iter())
+            .map(|t| area.is_none_or(|a| line_box(t, to_shown).is_some_and(|b| within(b, a))))
+            .collect();
+        if !asked.contains(&true) {
+            return Err("the area has no recognised text".into());
+        }
         let marks = crate::uncertain::stretches(&parsed.ops);
         let mut words: Vec<Vec<(String, [f32; 4])>> = vec![Vec::new(); recognised.len()];
         for (w, li, _) in ordered_words(&recognised, to_shown, Reading::Drawn) {
@@ -532,11 +626,11 @@ impl Pdf {
         }
         let mut lines = Vec::with_capacity(recognised.len());
         let (mut cjk_text, mut text) = (String::new(), String::new());
-        for (t, mut words) in recognised.iter().zip(words) {
+        for ((t, mut words), asked) in recognised.iter().zip(words).zip(asked) {
             words.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
             let why = refusal(t, &words, to_shown, fonts, lang, &layer_writes);
             let is_cjk = t.text.chars().any(cjk);
-            if why.is_none() {
+            if why.is_none() && asked {
                 let to = if is_cjk { &mut cjk_text } else { &mut text };
                 to.push_str(t.text.trim());
                 to.push(' ');
@@ -548,6 +642,7 @@ impl Pdf {
                 cjk: is_cjk,
                 why,
                 uncertain: crate::uncertain::marked(&marks, t).len(),
+                asked,
             });
         }
         let res = self.resolved_dict(self.inherited(id, b"Resources").as_ref());
@@ -1416,7 +1511,7 @@ fn convert_page(
     let mut left = Vec::new();
     let mut prints = Vec::new();
     let todo: Vec<usize> = (0..plan.lines.len())
-        .filter(|&li| plan.lines[li].why.is_none())
+        .filter(|&li| plan.lines[li].asked && plan.lines[li].why.is_none())
         .collect();
     let finds: Vec<_> = (todo.par_iter())
         .map(|&li| (li, page.sheet.find(plan, li)))
@@ -1692,15 +1787,15 @@ fn indexed(doc: &Document, s: &Stream, spaces: &Dictionary) -> bool {
     matches!(first, Some(b"Indexed" | b"I"))
 }
 
-/// What became of page `plan`: `lines` of its lines written, the rest left, with why, in the
-/// order they are on it, and how it was tilted.
+/// What became of page `plan`: `lines` of its lines asked written, the rest left, with why, in
+/// the order they are on it, and how it was tilted.
 fn outcome(
     plan: &Plan,
     written: &[Written],
     mut left: Vec<(usize, String)>,
     tilt: Option<Tilt>,
 ) -> OcrResult {
-    let refused = plan.lines.iter().enumerate();
+    let refused = plan.lines.iter().enumerate().filter(|(_, l)| l.asked);
     left.extend(refused.filter_map(|(li, l)| Some((li, l.why.clone()?))));
     left.sort_by_key(|l| l.0);
     let left = (left.into_iter())
