@@ -14,8 +14,8 @@ use common::apart::{self, Ran};
 use common::tool::Scratch;
 use limarepdf_core::print::{Orientation, PageSetup, Paper, PerSheet, Scale};
 use limarepdf_core::{
-    pages_seam, sign_document, HeaderFooter, Hidden, IdStore, ImageWatermark, LinkId, Ocr, Pdf,
-    ReduceOptions, ScanOptions, SignPlace, SignRequest, Watermark,
+    pages_seam, sign_document, EditableFonts, HeaderFooter, Hidden, IdStore, ImageWatermark,
+    LinkId, Ocr, OcrResult, Pdf, ReduceOptions, ScanOptions, SignPlace, SignRequest, Watermark,
 };
 use lopdf::{dictionary, Document, Object, Stream};
 
@@ -221,6 +221,13 @@ fn page_walks_child() {
     });
     check("recognising text", &|p| {
         p.ocr_pages(&all, &ocr).unwrap();
+    });
+    // A box off each page: each looked at and read, and refused before its page is drawn.
+    check("making areas' text editable", &|p| {
+        let off = [900.0, 900.0, 950.0, 950.0];
+        let off: Vec<_> = (0..PAGES).map(|i| (i, off)).collect();
+        let r = p.ocr_areas_to_text(&off, &ocr, EditableFonts::Any).unwrap();
+        assert!(r.iter().all(|r| matches!(r.1, OcrResult::Skipped(_))));
     });
     check("optimising scans", &|p| {
         p.optimize_scans(&all, &ScanOptions::default()).unwrap();

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """The made-up "Quarterly Field Report" the user guide's screenshots show (docs/images).
 
-    python3 -I tools/docshots/mkreport.py OUT [--plain | --review | --form]
+    python3 -I tools/docshots/mkreport.py OUT [--plain | --review | --form | --picture SCAN]
 
 Three pages, each a heading, a paragraph or two and a bar chart. By default page 1 carries Pat Example's
 highlight, note, pen tick and text box with an arrow. --plain leaves them out. --review adds Alex Kim's
 and Sam Lee's review: two notes, a highlight and an underline on page 1, a reply to a note and one to the
 highlight, and a note on page 2 (12 comments in all). --form writes the same survey's one-page "Site visit
 request" instead, empty: text fields, a drop-down, three checkboxes and a multi-line Notes field.
+--picture writes page 1 alone, without comments, a picture of text in its chart's place under a caption:
+SCAN, 1350 x 600 grey samples of a byte each (4.5 x 2 inches at 300 dpi), as ImageMagick's gray: writes.
 
 The comments are written as LimarePDF writes them, without appearance streams (the app draws them).
 Their dates are fixed and carry no time zone, so the app shows them as written. The text is set in
@@ -17,6 +19,7 @@ found under the usual font folders. Standard library only.
 import pathlib
 import struct
 import sys
+import zlib
 
 FONTS = {
     "F1": ("Helvetica", "LiberationSans-Regular.ttf"),
@@ -132,11 +135,37 @@ def page_content(n, title, sub, body, bars):
         if line:
             c += text("F3", 12, 72, y, line)
         y -= 17
-    c += "0.92 0.95 1 rg 0.7 0.78 0.95 RG 0.75 w 72 120 468 230 re B\n"
+    if bars:
+        c += "0.92 0.95 1 rg 0.7 0.78 0.95 RG 0.75 w 72 120 468 230 re B\n"
     for i, h in enumerate(bars):
         c += "%.3f %.3f %.3f rg %d 120 40 %d re f\n" % (*BLUE, 96 + i * 76, h)
     c += text("F1", 9, 306 - width("F1", 9, str(n)) / 2, 60, str(n), (0.4, 0.4, 0.4))
     return c
+
+
+# --picture's picture: its size in samples, and where page 1 shows it (x, y, width, height in points).
+PICTURE_PX = (1350, 600)
+PICTURE_AT = (72, 318, 324, 144)
+
+
+def picture_page():
+    """Page 1 without its chart, a caption and the picture /Im1 in its place."""
+    title, sub, body, _ = PAGES[0]
+    c = page_content(1, title, sub, body, [])
+    c += text("F1", 10, 72, 474, "The gauge log from Station 7, as it came in:", (0.42, 0.45, 0.5))
+    x, y, w, h = PICTURE_AT
+    return c + "q %d 0 0 %d %d %d cm /Im1 Do Q\n" % (w, h, x, y)
+
+
+def image(scan):
+    """The picture's object: SCAN's samples, grey, Flate-compressed."""
+    w, h = PICTURE_PX
+    if len(scan) != w * h:
+        sys.exit("mkreport.py: the picture should be %d x %d grey samples of a byte each" % (w, h))
+    data = zlib.compress(scan, 9)
+    head = "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 " \
+        "/Filter /FlateDecode /Length %d >>stream\n" % (w, h, len(data))
+    return head.encode() + data + b"\nendstream"
 
 
 INK = (0.1, 0.1, 0.12)
@@ -270,7 +299,7 @@ def font_dict(key):
         FONTS[key][0], FIRST, LAST, " ".join(str(w[c]) for c in range(FIRST, LAST + 1)))
 
 
-def build(mode):
+def build(mode, scan=None):
     objs = {}
 
     def add(body=None):
@@ -284,7 +313,11 @@ def build(mode):
     catalog, pages = add(), add()
     fonts = " ".join("/%s %d 0 R" % (k, add(font_dict(k))) for k in FONTS)
     looks = {}
-    if mode == "form":
+    xobjects = ""
+    if mode == "picture":
+        contents, notes = [picture_page()], {}
+        xobjects = " /XObject << /Im1 %d 0 R >>" % add(image(scan))
+    elif mode == "form":
         content, notes = form_page()
         contents = [content]
         helv = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
@@ -306,8 +339,8 @@ def build(mode):
                 d = d.replace(k, "%d 0 R" % v)
             objs[ids[key]] = d.replace("{IRT}", "%d 0 R" % ids[parent]) if parent else d
         listed = " /Annots [%s]" % " ".join("%d 0 R" % v for v in ids.values()) if ids else ""
-        objs[pid] = "<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources << /Font << %s >> >>%s >>" % (
-            pages, cid, fonts, listed)
+        objs[pid] = "<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources << /Font << %s >>%s >>%s >>" % (
+            pages, cid, fonts, xobjects, listed)
         kids.append(pid)
         widgets += ids.values()
     if mode == "form":
@@ -337,10 +370,12 @@ def build(mode):
 def main(args):
     flags = [a for a in args if a.startswith("--")]
     paths = [a for a in args if not a.startswith("--")]
-    if len(paths) != 1 or len(flags) > 1 or not set(flags) <= {"--plain", "--review", "--form"}:
+    picture = flags == ["--picture"]
+    if len(paths) != 1 + picture or len(flags) > 1 or not set(flags) <= {"--plain", "--review", "--form", "--picture"}:
         sys.exit(__doc__.strip().splitlines()[2].strip())
     mode = flags[0][2:] if flags else "comments"
-    pathlib.Path(paths[0]).write_bytes(build(mode))
+    scan = pathlib.Path(paths[1]).read_bytes() if picture else None
+    pathlib.Path(paths[0]).write_bytes(build(mode, scan))
 
 
 if __name__ == "__main__":

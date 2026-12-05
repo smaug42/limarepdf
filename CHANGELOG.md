@@ -92,6 +92,15 @@
   starts on it. A note says how many lines were made editable and why any were left, with Undo. The scan notice
   has a **Make text editable** button too (#347)
   ([Scans and OCR](docs/scanning-and-ocr.md#editing-a-scans-text-where-it-is)).
+- A picture of text, or any area of a page, can be made editable on its own, on a page with text of its own too
+  (#369): a selected picture's **Make text editable**, the same button in the note after recognising a picture or
+  an area, or `limarepdf-cli ocr-to-text --area PAGE:X,Y,W,H`. Only the recognised lines inside it are written,
+  read first if need be, and their print taken out of the picture; the page's own text and other pictures stay as
+  they were. Editing started on such a picture, with a double-click or **Edit > Edit text** and a click, makes its
+  text editable as on a scan, asking first. A drag with the read tool over a picture whose text isn't recognised
+  selects none of it, and a note by the pointer offers **Recognise text**. Before, a picture's text could only be
+  recognised, and a drag over it selected the nearest words elsewhere
+  ([Scans and OCR](docs/scanning-and-ocr.md#a-picture-or-an-area)).
 - Text recognition marks the words it was unsure of, so they can be checked rather than every line read against
   its print (#353). With **Show recognised text** on they are orange, with a wavy line under them; the report and
   the Recognise text (OCR) tool count them. **Pages > Recognise text ▾ > Check uncertain words** opens each in

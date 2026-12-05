@@ -16,6 +16,21 @@ pub(super) fn test_ctx() -> egui::Context {
 /// and "It weighs 12 kilograms." on baseline 70, from x 16. With `stamp`, a line of the
 /// page's own text below them, "LIM-000123" at 200,130.
 pub(super) fn scan(stamp: bool) -> Pdf {
+    let opts = ImageImport {
+        dpi: Some(300.0),
+        ..Default::default()
+    };
+    let mut scan = Pdf::from_images(&[lines_png()], &opts).unwrap();
+    if stamp {
+        let (stamp, font) = ("LIM-000123", FontChoice::default());
+        scan.add_text(0, (200.0, 130.0), stamp, font, 8.0, [0.0; 3])
+            .unwrap();
+    }
+    scan
+}
+
+/// [`scan`]'s picture: its two lines on a 4 x 2 inch page at 300 dpi, a PNG.
+pub(super) fn lines_png() -> Vec<u8> {
     let mut p = Pdf::new();
     p.insert_blank(0, 288.0, 144.0).unwrap();
     for (y, l) in [
@@ -27,18 +42,7 @@ pub(super) fn scan(stamp: bool) -> Pdf {
     }
     let hp = render::load(p.snapshot().unwrap(), None).unwrap();
     let b = Renderer::new(&hp).render(0, 300.0 / 72.0).unwrap();
-    let png = encode(&b, ImageFormat::Png, 300.0).unwrap();
-    let opts = ImageImport {
-        dpi: Some(300.0),
-        ..Default::default()
-    };
-    let mut scan = Pdf::from_images(&[png], &opts).unwrap();
-    if stamp {
-        let (stamp, font) = ("LIM-000123", FontChoice::default());
-        scan.add_text(0, (200.0, 130.0), stamp, font, 8.0, [0.0; 3])
-            .unwrap();
-    }
-    scan
+    encode(&b, ImageFormat::Png, 300.0).unwrap()
 }
 
 /// An app with [`scan`] open, the window settled.

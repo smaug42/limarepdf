@@ -192,6 +192,40 @@ fn areas_are_read() {
     }
 }
 
+/// `ocr-to-text --area` makes only the box's lines editable, read first where they weren't:
+/// the line below it isn't read, and the page's own text is kept (#369). A box that isn't one,
+/// or isn't on a page, is refused, as is `--area` with `--pages`.
+#[test]
+fn an_areas_text_is_made_editable() {
+    let dir = folder("to-text-area");
+    scan_pdf(&dir);
+    let out = ok(&dir, "ocr-to-text in.pdf -o top.pdf --area 1:0,20,288,35");
+    let said = "page 1, area 0,20,288,35: 1 lines made editable";
+    assert!(out.contains(said), "{out}");
+    assert!(!out.contains("left recognised"), "{out}");
+    let p = Pdf::open(dir.join("top.pdf"), None).unwrap();
+    let objs = p.page_objects(0).unwrap();
+    let seen = |word: &str| {
+        let has = |o: &&limarepdf_core::PageObject| o.text.as_deref().unwrap_or("").contains(word);
+        objs.iter().filter(has).all(|o| !o.hidden) && objs.iter().any(|o| has(&o))
+    };
+    assert!(seen("Ottawa") && seen("LIM-000123"), "{objs:?}");
+    assert!(!objs.iter().any(|o| o.hidden), "{objs:?}");
+    assert!(!text(&dir, "top.pdf").contains("kilograms"), "{objs:?}");
+
+    for (args, why) in [
+        ("--area 1:0,0,288", "should be PAGE:X,Y,W,H"),
+        ("--area 2:0,0,288,144", "no page 2"),
+        ("--area 1:0,0,288,144 --pages 1", "cannot be used with"),
+    ] {
+        let args: Vec<_> = ["ocr-to-text", "in.pdf", "-o", "bad.pdf"]
+            .into_iter()
+            .chain(args.split(' '))
+            .collect();
+        refused(&dir, &args, why);
+    }
+}
+
 /// A page scanned upside down or on its side is turned upright, and the report says so
 /// (#225).
 #[test]

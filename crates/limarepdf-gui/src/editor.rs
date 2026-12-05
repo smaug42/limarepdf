@@ -398,12 +398,26 @@ pub type Marks = Vec<(usize, usize)>;
 
 /// A click on a scan's print that started editing there (#347): its page, its point (page
 /// points), and whether it was a double-click, which selects the word there once the line
-/// opens; else the caret goes where it was.
+/// opens; else the caret goes where it was. `area`: the box of the picture clicked (page
+/// points), on a page with text of its own, whose text is made editable (#369); `None`, the
+/// page's, a scan.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScanClick {
     pub page: usize,
     pub at: Pos2,
     pub word: bool,
+    pub area: Option<[f32; 4]>,
+}
+
+/// The note by the pointer after a drag over a picture whose text isn't recognised, which
+/// selects none of it (#369): its page, the picture's box (page points), where the drag ended
+/// (page points), and whether it was put this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PictureNote {
+    page: usize,
+    bbox: [f32; 4],
+    at: Pos2,
+    fresh: bool,
 }
 
 /// A change requested by the interface, applied by the tab after the frame is drawn.
@@ -472,9 +486,14 @@ pub enum Action {
     /// Recognise the text in an area (displayed-page points), a box dragged with the area
     /// tool or a selected picture's (#226): the app reads it in the background.
     RecogniseArea(usize, [f32; 4]),
-    /// Make a scan's page text editable, editing having started on its print (#347): the app
-    /// does it in the background, then opens the line clicked ([`Editor::open_scan_line`]).
+    /// Make a scan's page text editable, editing having started on its print (#347), or a
+    /// picture's, editing having started on it (#369): the app does it in the background,
+    /// then opens the line clicked ([`Editor::open_scan_line`]).
     MakeEditable(ScanClick),
+    /// Make the text in an area (displayed-page points) editable, a selected picture's
+    /// (#369): the app does it in the background, reading the area first when it has no
+    /// recognised text.
+    MakeAreaEditable(usize, [f32; 4]),
     /// Take uncertain words of a recognised line as read: its page, the line, and each
     /// word's characters ([`limarepdf_core::Pdf::accept_uncertain`]). A change to the line
     /// queued right after it, typed as the word was checked, joins its undo step.
@@ -1919,6 +1938,11 @@ pub struct Editor {
     scan_ask: Option<(ScanClick, bool)>,
     /// The line to open on its page's next draw, the page's text made editable: the click's.
     scan_line: Option<ScanClick>,
+    /// A drag with the read tool that started on a picture whose text isn't recognised: its
+    /// page and the picture's box (page points), for [`PictureNote`] if it ends there (#369).
+    picture_drag: Option<(usize, [f32; 4])>,
+    /// The note offering to recognise a picture's text, after such a drag (#369).
+    picture_note: Option<PictureNote>,
     /// The uncertain word being checked (#353), its line open with it selected, or to open
     /// on its page's next draw.
     check: Option<Check>,
@@ -2087,6 +2111,8 @@ impl Default for Editor {
             scan_answer: None,
             scan_ask: None,
             scan_line: None,
+            picture_drag: None,
+            picture_note: None,
             check: None,
             check_next: None,
             words: HashMap::new(),
@@ -3717,6 +3743,8 @@ impl Editor {
         self.pen_stroke = None;
         self.scan_ask = None;
         self.scan_line = None;
+        self.picture_drag = None;
+        self.picture_note = None;
         if t == Tool::Read {
             self.selection.clear_object();
             self.insp = None;
@@ -3768,6 +3796,8 @@ impl Editor {
         self.digital_error = None;
         self.scan_ask = None;
         self.scan_line = None;
+        self.picture_drag = None;
+        self.picture_note = None;
         self.stop_check();
         self.actions.clear();
         self.later.clear();
@@ -3860,9 +3890,28 @@ impl Editor {
         text.peek().is_none() || text.any(|o| o.hidden && on(o.bbox))
     }
 
-    /// Editing started on a scan's print with `c` (#347): its text is made editable, asked
-    /// first the first time in the document. False when the answer was Not now: the click
-    /// does what it did before.
+    /// The picture at `p` on `page` whose text isn't recognised, which editing there makes
+    /// editable and a drag over it offers to recognise (#369): the one drawn last there, not
+    /// hidden, with no recognised line over it. Its box, in page points.
+    fn unread_picture(&self, page: usize, p: Pos2) -> Option<[f32; 4]> {
+        let objs = self.objs.get(&page)?;
+        let holds =
+            |b: [f32; 4], (x, y): (f32, f32)| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3];
+        let picture = (objs.iter().rev())
+            .find(|o| o.kind == ObjectKind::Image && !o.hidden && holds(o.bbox, (p.x, p.y)))?;
+        let b = picture.bbox;
+        let middle = |o: &PageObject| {
+            let m = |i: usize| (o.bbox[i] + o.bbox[i + 2]) / 2.0;
+            (m(0), m(1))
+        };
+        let recognised = |o: &&PageObject| o.kind == ObjectKind::Text && o.hidden;
+        let read = (objs.iter().filter(recognised)).any(|o| holds(b, middle(o)));
+        (!read).then_some(b)
+    }
+
+    /// Editing started on a scan's print with `c` (#347), or on a picture's (#369): its text
+    /// is made editable, asked first the first time in the document. False when the answer was
+    /// Not now: the click does what it did before.
     fn scan_edit(&mut self, c: ScanClick) -> bool {
         match self.scan_answer {
             Some(true) => self.actions.push(Action::MakeEditable(c)),
@@ -3872,26 +3921,30 @@ impl Editor {
         true
     }
 
-    /// The question by the click on a scan's print (#347), on its page: Make editable makes
-    /// the page's text editable, and every other page's at once as editing starts on it; Not
-    /// now changes nothing, and it isn't asked again in the document: a click there does what
-    /// it did before. Esc or a click elsewhere puts it away, to be asked next time.
+    /// The question by the click on a scan's print (#347), or a picture's (#369), on its page:
+    /// Make editable makes the page's text editable, or the picture's, and every other's at
+    /// once as editing starts on it; Not now changes nothing, and it isn't asked again in the
+    /// document: a click there does what it did before. Esc or a click elsewhere puts it
+    /// away, to be asked next time.
     fn scan_question(&mut self, ctx: &egui::Context, page: usize, at: Pos2) {
         let Some((c, fresh)) = self.scan_ask.as_mut().filter(|a| a.0.page == page) else {
             return;
         };
         let (c, first) = (*c, std::mem::take(fresh));
         let mut answer = None;
+        let asked = match c.area {
+            None => "This page is a scan. Make its text editable?",
+            Some(_) => "Make this picture's text editable?",
+        };
         let area = egui::Area::new(self.scope.with("scan-question"))
             .order(egui::Order::Foreground)
             .fixed_pos(at + egui::vec2(0.0, 12.0))
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_max_width(320.0);
-                    ui.label(
-                        "This page is a scan. Make its text editable? Its print will be \
-                         replaced by text in a similar font.",
-                    );
+                    ui.label(format!(
+                        "{asked} Its print will be replaced by text in a similar font."
+                    ));
                     ui.horizontal(|ui| {
                         let yes = ui.button("Make editable");
                         if first {
@@ -3915,6 +3968,34 @@ impl Editor {
             if yes {
                 self.actions.push(Action::MakeEditable(c));
             }
+        }
+    }
+
+    /// The note by the pointer after a drag over a picture whose text isn't recognised
+    /// (#369), on its page: its text can't be selected until it is, and Recognise text reads
+    /// the picture. Esc or a click elsewhere puts it away.
+    fn picture_note_ui(&mut self, ctx: &egui::Context, page: usize, at: Pos2) {
+        let Some(n) = self.picture_note.as_mut().filter(|n| n.page == page) else {
+            return;
+        };
+        let (bbox, first) = (n.bbox, std::mem::take(&mut n.fresh));
+        let mut read = false;
+        let area = egui::Area::new(self.scope.with("picture-note"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at + egui::vec2(0.0, 12.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(320.0);
+                    ui.label("Its text can't be selected until it is recognised.");
+                    read = theme::glyph_button(ui, icon::SCAN, "Recognise text").clicked();
+                });
+            });
+        let esc = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if read || (!first && (area.response.clicked_elsewhere() || esc())) {
+            self.picture_note = None;
+        }
+        if read {
+            self.actions.push(Action::RecogniseArea(page, bbox));
         }
     }
 
@@ -4922,6 +5003,9 @@ impl Editor {
         if let Some((c, _)) = self.scan_ask {
             self.scan_question(ui.ctx(), page, to_screen(c.at.x, c.at.y));
         }
+        if let Some(n) = self.picture_note {
+            self.picture_note_ui(ui.ctx(), page, to_screen(n.at.x, n.at.y));
+        }
         // Typing new text, a note or text box, or a line of page text: it takes the
         // keyboard and the pointer, drawn in the fonts core sets it in for the document's
         // language.
@@ -5096,13 +5180,17 @@ impl Editor {
                 if let Some(p) = begins {
                     if grabs(self, p) {
                         start_arrange(self, p, true);
-                    } else if let Some(i) = self.picture_over_text(page, p) {
-                        // Not the words it hides.
-                        if !self.selection.holds(page, i) {
-                            self.select_object(page, i);
-                        }
                     } else {
-                        self.start_word_drag(page, Some(p), &words);
+                        if let Some(i) = self.picture_over_text(page, p) {
+                            // Not the words it hides.
+                            if !self.selection.holds(page, i) {
+                                self.select_object(page, i);
+                            }
+                        } else {
+                            self.start_word_drag(page, Some(p), &words);
+                        }
+                        // On a picture whose text isn't recognised: a note if it ends there.
+                        self.picture_drag = self.unread_picture(page, p).map(|b| (page, b));
                     }
                 }
                 if self.drag.is_some() {
@@ -5116,6 +5204,26 @@ impl Editor {
                     }
                 }
                 self.follow_word_drag(ui, pdf, page, r, k, &resp, &words);
+                // A drag within a picture whose text isn't recognised selects none of its
+                // text, and the words nearest it aren't what was dragged over: it offers to
+                // recognise the picture instead (#369).
+                if resp.drag_stopped() {
+                    let last = || ui.input(|i| i.pointer.latest_pos());
+                    let end = resp.interact_pointer_pos().or_else(last).map(to_pt);
+                    let held = self.picture_drag.take().filter(|d| d.0 == page);
+                    if let (Some((_, bbox)), Some(at)) = (held, end) {
+                        let b = bbox;
+                        if at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3] {
+                            self.selection.clear_words();
+                            self.picture_note = Some(PictureNote {
+                                page,
+                                bbox,
+                                at,
+                                fresh: true,
+                            });
+                        }
+                    }
+                }
                 let click_at = || resp.interact_pointer_pos().map(to_pt);
                 let on_line = |p: Option<Pos2>| p.and_then(|p| Self::word_on_line(&words, p, tol));
                 let in_front = click_at().and_then(|p| self.picture_over_text(page, p));
@@ -5129,14 +5237,26 @@ impl Editor {
                     }
                 } else if resp.double_clicked() {
                     // On a note or text box, open it for typing; on page text, edit its
-                    // line there; on a scan's print, make its text editable (#347); else
-                    // select a word.
+                    // line there; on a scan's print, make its text editable (#347), as on a
+                    // picture whose text isn't recognised (#369); else select a word.
                     let line = click_at().and_then(|p| Some((p, self.text_hit(page, p, tol)?)));
                     let scan = click_at().filter(|&p| self.on_scan(pdf, page, p, tol));
+                    let picture = (click_at())
+                        .filter(|_| line.is_none() && scan.is_none())
+                        .and_then(|p| Some((p, self.unread_picture(page, p)?)));
                     let annot = click_at().and_then(|p| self.annot_at(pdf, page, p));
                     if let Some(id) = annot.filter(|a| writable(a)).map(|a| a.id) {
                         self.selection = Selection::Annot { page, id };
                         self.write_selected();
+                    } else if picture.is_some_and(|(at, b)| {
+                        self.scan_edit(ScanClick {
+                            page,
+                            at,
+                            word: true,
+                            area: Some(b),
+                        })
+                    }) {
+                        // Its text being made editable, or asked first.
                     } else if let Some(i) = in_front {
                         // A picture in front of text: it is selected, the text it hides left.
                         if !self.selection.holds(page, i) {
@@ -5150,6 +5270,7 @@ impl Editor {
                             page,
                             at,
                             word: true,
+                            area: None,
                         })
                     }) {
                         // Its text being made editable, or asked first.
@@ -5218,9 +5339,22 @@ impl Editor {
                             page,
                             at: p,
                             word: false,
+                            area: None,
                         })
                     {
                         // Edit text on a scan's print: its text made editable (#347).
+                        self.adding = None;
+                    } else if self.by_edit_text
+                        && (self.unread_picture(page, p)).is_some_and(|b| {
+                            self.scan_edit(ScanClick {
+                                page,
+                                at: p,
+                                word: false,
+                                area: Some(b),
+                            })
+                        })
+                    {
+                        // Edit text on a picture whose text isn't recognised (#369).
                         self.adding = None;
                     } else {
                         // New text there; with nothing typed yet, it moves there.
@@ -7754,6 +7888,15 @@ impl Editor {
                     // pages leaves alone (#226).
                     if theme::glyph_button(ui, icon::SCAN, "Recognise text").clicked() {
                         self.actions.push(Action::RecogniseArea(page, obj.bbox));
+                    }
+                    // And written as text that can be edited, its print taken out of it,
+                    // read first if need be (#369); not a picture written into the page's
+                    // content, which can't be changed.
+                    if !obj.inline
+                        && theme::glyph_button(ui, icon::CURSOR_TEXT, "Make text editable")
+                            .clicked()
+                    {
+                        self.actions.push(Action::MakeAreaEditable(page, obj.bbox));
                     }
                 });
             }

@@ -70,7 +70,7 @@ runs. Recognised text is corrected where it is shown, while **Show recognised te
 ([Scans and OCR](scanning-and-ocr.md#seeing-and-correcting-recognised-text)).
 
 On a scan, whose words are print in a picture, the same double-click or Edit text click first offers to make the
-page's text editable, then opens the line clicked
+page's text editable, then opens the line clicked; on a picture of text whose text isn't recognised, the picture's
 ([Editing a scan's text where it is](scanning-and-ocr.md#editing-a-scans-text-where-it-is)).
 
 ## Edit a paragraph
@@ -479,8 +479,9 @@ will be written, and changes as you type:
 - **Font chosen**: all of it in a font you picked in **Edit > Font**.
 
 (See [How it works](#how-it-works).) For shapes it shows the fill, outline and width; for pictures,
-**Replace image…** and **Recognise text**, which reads the text in the picture
-([Reading an area](scanning-and-ocr.md#reading-an-area)). Below these, **Position and size** opens to show the
+**Replace image…**, **Recognise text**, which reads the text in the picture
+([Reading an area](scanning-and-ocr.md#reading-an-area)), and **Make text editable**, which writes it as text that
+can be edited ([A picture or an area](scanning-and-ocr.md#a-picture-or-an-area)). Below these, **Position and size** opens to show the
 object's X, Y, width and height; it stays open or closed as you left it. Changes in the band and the inspector
 are kept as you make them, without an Apply button: typed text when you press Enter or leave the box, a number
 when you press Enter, leave its box or step it with its ▲ and ▼ ([number boxes](gui.md#number-boxes)), a colour

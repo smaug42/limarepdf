@@ -507,10 +507,33 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
 /// (#347), for a toast: the lines written, and those left as scanned with why. `changed`: the
 /// page was read first, so its text can be searched even when none of its lines is written.
 fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String {
+    editable_said(report, changed, None)
+}
+
+/// Summary of making the text in one area editable (#369), a picture's when `picture`, for a
+/// toast, as [`page_editable_summary`] says a page's.
+fn area_editable_summary(report: &[(usize, OcrResult)], changed: bool, picture: bool) -> String {
+    editable_said(report, changed, Some(picture))
+}
+
+/// [`page_editable_summary`], or with `picture` [`area_editable_summary`].
+fn editable_said(report: &[(usize, OcrResult)], changed: bool, picture: Option<bool>) -> String {
     let Some((p, r)) = report.first() else {
-        return "The page's text wasn't made editable".into();
+        let whose = match picture {
+            None => "The page's",
+            Some(true) => "The picture's",
+            Some(false) => "The area's",
+        };
+        return format!("{whose} text wasn't made editable");
     };
     let n = p + 1;
+    // Whose text, where its lines are, and how lines not written are left: one, and more.
+    let (scanned, kept) = (["as scanned"; 2], ["as it was", "as they were"]);
+    let (whose, on, left_as) = match picture {
+        None => (format!("Page {n}'s"), format!("on page {n}"), scanned),
+        Some(true) => ("The picture's".into(), "in the picture".into(), kept),
+        Some(false) => ("The area's".into(), "in the area".into(), kept),
+    };
     let (lines, fonts, left, tilt, unchecked) = match r {
         OcrResult::Converted {
             lines,
@@ -519,9 +542,9 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
             tilt,
             unchecked,
         } => (*lines, fonts, left, tilt.as_ref(), *unchecked),
-        OcrResult::Skipped(why) => return format!("Page {n}'s text wasn't made editable: {why}"),
+        OcrResult::Skipped(why) => return format!("{whose} text wasn't made editable: {why}"),
         OcrResult::Added { .. } | OcrResult::Removed { .. } => {
-            return format!("Page {n}'s text wasn't made editable")
+            return format!("{whose} text wasn't made editable")
         }
     };
     let why = match left.first() {
@@ -529,7 +552,7 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
         _ => None,
     };
     if lines == 0 {
-        let mut text = format!("No line on page {n} could be made editable");
+        let mut text = format!("No line {on} could be made editable");
         match why {
             Some(why) => text.push_str(&format!(": {why}")),
             None if left.len() > 1 => text.push_str(", for several reasons"),
@@ -544,16 +567,17 @@ fn page_editable_summary(report: &[(usize, OcrResult)], changed: bool) -> String
         return text;
     }
     let s = if lines == 1 { "" } else { "s" };
-    let mut text = format!("Page {n}'s text made editable: {lines} line{s}");
+    let mut text = format!("{whose} text made editable: {lines} line{s}");
     if !fonts.is_empty() {
         let fonts: Vec<&str> = fonts.iter().map(String::as_str).collect();
         text.push_str(&format!(" in {}", short_list(&fonts)));
     }
+    let [one, more] = left_as;
     match (left.len(), why) {
         (0, _) => {}
-        (1, Some(why)) => text.push_str(&format!("; one left as scanned because {why}")),
-        (k, Some(why)) => text.push_str(&format!("; {k} left as scanned, each because {why}")),
-        (k, None) => text.push_str(&format!("; {k} left as scanned, for several reasons")),
+        (1, Some(why)) => text.push_str(&format!("; one left {one} because {why}")),
+        (k, Some(why)) => text.push_str(&format!("; {k} left {more}, each because {why}")),
+        (k, None) => text.push_str(&format!("; {k} left {more}, for several reasons")),
     }
     if let Some(t) = tilt {
         text.push_str(&format!("; the page was {}", tilt_words(t)));
@@ -593,6 +617,23 @@ fn editable_pages(
     };
     let was = drawn(p);
     let report = p.ocr_to_text(idx, &ocr, fonts)?;
+    Ok((drawn(p) != was, report))
+}
+
+/// The text in an area (page, 0-based; box in displayed-page points) made editable (#369)
+/// with the recogniser `ocr` makes, in `fonts`, read first when it has no recognised text:
+/// whether its page changed (one read first has, even when none of its lines is written), and
+/// the report.
+fn editable_area(
+    p: &mut Pdf,
+    (page, rect): (usize, [f32; 4]),
+    ocr: impl FnOnce() -> limarepdf_core::Result<Ocr>,
+    fonts: EditableFonts,
+) -> limarepdf_core::Result<(bool, Vec<(usize, OcrResult)>)> {
+    let ocr = ocr()?;
+    let drawn = |p: &Pdf| (p.page_ids().get(page)).map(|&id| p.doc.get_page_content(id));
+    let was = drawn(p);
+    let report = p.ocr_areas_to_text(&[(page, rect)], &ocr, fonts)?;
     Ok((drawn(p) != was, report))
 }
 
@@ -1062,6 +1103,9 @@ const OCR_EDIT_JOB: &str = "Make the page's text editable";
 /// Title of an area's OCR job (#226), its own: the rest of a scan is still to recognise, so
 /// the scan banner stays.
 const OCR_AREA_JOB: &str = "Recognise text in an area";
+/// Title of the job making an area's text editable, a picture's (#369): said in a toast, the
+/// line clicked opened after it when editing started on the picture.
+const OCR_AREA_EDIT_JOB: &str = "Make text editable in an area";
 /// Title of the printing background job: quitting waits for it (PB-88).
 const PRINT_JOB: &str = "Print";
 /// Title of Reduce file size's background job (ENH-19).
@@ -1118,6 +1162,8 @@ fn named(label: &str) -> egui::WidgetInfo {
 
 /// How long the undo toast stays, in seconds.
 const TOAST_SECONDS: f64 = 6.0;
+/// How long a toast offering a next step stays, in seconds: time to read it and choose.
+const TOAST_NEXT_SECONDS: f64 = 10.0;
 /// How long a toast waits while its tab is behind another, in seconds, and the least it
 /// shows for when that tab comes back to the front within the wait.
 const TOAST_AWAY: f64 = 30.0;
@@ -1131,6 +1177,9 @@ struct Toast {
     text: String,
     /// The tab's [`Tab::history`] just after the change, for a change Undo takes back.
     undo: Option<(u64, usize, usize)>,
+    /// The area whose text was just recognised (page, box in displayed-page points), which
+    /// Make text editable makes editable next (#369).
+    then: Option<(usize, [f32; 4])>,
     /// When it goes away (egui input time), while its tab is in front.
     until: f64,
     /// While its tab is behind another: since when, and the seconds it had left.
@@ -1161,9 +1210,12 @@ pub struct App {
     busy: bool,
     /// The languages OCR can read: see [`ocr_readable`].
     ocr_readable: Vec<OcrLanguage>,
-    /// The click on a scan's print whose page's text is being made editable (#347): its line
-    /// opens when the job is done.
+    /// The click on a scan's print whose page's text is being made editable (#347), or on a
+    /// picture's (#369): its line opens when the job is done.
     scan_click: Option<ScanClick>,
+    /// The area whose text is being recognised (page, box in displayed-page points): the
+    /// toast saying it was offers to make it editable (#369).
+    area_read: Option<(usize, [f32; 4])>,
     palette: Option<Palette>,
     /// The inspector at the right (else collapsed to its strip).
     inspector: Panel,
@@ -1370,6 +1422,7 @@ impl App {
             busy: false,
             ocr_readable,
             scan_click: None,
+            area_read: None,
             palette: None,
             inspector: Panel::new(settings.inspector_panel),
             popout: false,
@@ -2427,8 +2480,11 @@ impl App {
                     self.status.clear();
                     self.destinations.release(Owner::Job { id: job });
                     self.job_ended(job);
-                    let click = (title == OCR_EDIT_JOB)
+                    let click = (title == OCR_EDIT_JOB || title == OCR_AREA_EDIT_JOB)
                         .then(|| self.scan_click.take())
+                        .flatten();
+                    let read = (title == OCR_AREA_JOB)
+                        .then(|| self.area_read.take())
                         .flatten();
                     // Its tab was closed meanwhile: what it wrote or printed, or what failed,
                     // is still said (PB-87).
@@ -2484,12 +2540,14 @@ impl App {
                         }
                     }
                     // An area's text, added in the tab in front, is said in a toast with Undo,
-                    // as the tool stays for the next box; so is a page's made editable as
-                    // editing started there, or why it wasn't.
+                    // as the tool stays for the next box, and Make text editable for it next
+                    // (#369); so is a page's or an area's made editable, or why it wasn't.
                     let i = self.tabs.iter().position(|t| t.id == tab);
-                    let toast = (changed && title == OCR_AREA_JOB) || title == OCR_EDIT_JOB;
+                    let edited = title == OCR_EDIT_JOB || title == OCR_AREA_EDIT_JOB;
+                    let toast = (changed && title == OCR_AREA_JOB) || edited;
                     if toast && i == Some(self.active) {
-                        self.notify(ctx, self.active, text, changed);
+                        let then = read.filter(|_| changed);
+                        self.notify_then(ctx, self.active, text, changed, then);
                         continue;
                     }
                     self.show(Dialog::Message(title.into(), text));
@@ -2877,6 +2935,45 @@ impl App {
         self.spawn_job(ctx, OCR_AREA_JOB, Vec::new(), move |p| {
             Ok(area_summary(&p.ocr_areas(&[(page, rect)], &ocr()?)?))
         });
+        if self.busy {
+            self.area_read = Some((page, rect));
+        }
+    }
+
+    /// Make the text in an area of the active tab's page editable (#369), a picture's when
+    /// `picture`, in the background, read first when it has no recognised text; said in a
+    /// toast, with Undo. `click`: editing started on the picture there, and its line opens when
+    /// it is done. While a task runs nothing starts, and a toast says to try again. Without the
+    /// language's file the OCR section shows, which says how to add it.
+    fn make_area_editable(
+        &mut self,
+        ctx: &egui::Context,
+        (page, rect): (usize, [f32; 4]),
+        picture: bool,
+        click: Option<ScanClick>,
+    ) {
+        if self.busy {
+            let text = "The text wasn't made editable: wait for the task under way to finish, \
+                        then try again"
+                .into();
+            self.notify(ctx, self.active, text, false);
+            return;
+        }
+        self.ocr_readable = ocr_readable(&self.settings);
+        if !self.ocr_readable.contains(&self.settings.ocr_language) {
+            self.reveal(Section::Ocr);
+            return;
+        }
+        let s = &self.settings;
+        let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
+        let fonts = s.ocr_fonts;
+        self.spawn_job(ctx, OCR_AREA_EDIT_JOB, Vec::new(), move |p| {
+            let (changed, report) = editable_area(p, (page, rect), ocr, fonts)?;
+            Ok((changed, area_editable_summary(&report, changed, picture)))
+        });
+        if self.busy {
+            self.scan_click = click;
+        }
     }
 
     /// Make the text of the active tab's pages `idx` editable (#229) in the background, said
@@ -2896,6 +2993,10 @@ impl App {
     /// nothing starts, and a toast says to try again. Without the language's file the OCR
     /// section shows, which says how to add it.
     fn make_page_editable(&mut self, ctx: &egui::Context, c: ScanClick) {
+        // On a picture: its text alone (#369).
+        if let Some(b) = c.area {
+            return self.make_area_editable(ctx, (c.page, b), true, Some(c));
+        }
         if self.busy {
             let text = "The page's text wasn't made editable: wait for the task under way to \
                         finish, then try again"
@@ -4895,7 +4996,8 @@ impl App {
     }
 
     /// The front tab's toast, bottom centre above the status bar, until it times out, is
-    /// dismissed, or Undo is pressed. The toasts of tabs behind wait, for a while.
+    /// dismissed, or its Undo or Make text editable is pressed. The toasts of tabs behind wait,
+    /// for a while.
     fn toast_ui(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let front = self.tabs.get(self.active).map(|t| t.id);
@@ -4927,7 +5029,7 @@ impl App {
             return;
         };
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(toast.until - now));
-        let (mut undo, mut close) = (false, false);
+        let (mut undo, mut close, mut edit) = (false, false, None);
         egui::Area::new(egui::Id::unique("toast"))
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -40.0])
             .order(egui::Order::Foreground)
@@ -4938,6 +5040,16 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(&toast.text);
                             ui.add_space(8.0);
+                            // The next step for the area just recognised (#369).
+                            if let Some(area) = toast.then {
+                                let b = egui::Button::new("Make text editable");
+                                let tip = "Write its recognised lines as text that can be \
+                                           edited, in the font their print matches, and take \
+                                           their print out of the picture";
+                                if ui.add(b).on_hover_text(tip).clicked() {
+                                    (edit, close) = (Some(area), true);
+                                }
+                            }
                             if toast.undo.is_some() {
                                 let b = egui::Button::new(egui::RichText::new("Undo").strong());
                                 let tip = tooltip(ctx, actions::get(Act::Undo));
@@ -4963,17 +5075,37 @@ impl App {
                 app.act(ctx, Act::Undo)
             });
         }
+        if let Some(area) = edit {
+            self.run_command(ctx, OCR_AREA_EDIT_JOB, |app, ctx| {
+                app.make_area_editable(ctx, area, false, None)
+            });
+        }
     }
 
     /// Show a toast about something that just happened in tab `i`, replacing the tab's
     /// earlier one; `undo` for a change Undo takes back.
     fn notify(&mut self, ctx: &egui::Context, i: usize, text: String, undo: bool) {
+        self.notify_then(ctx, i, text, undo, None);
+    }
+
+    /// [`App::notify`], offering to make the text in `then` editable next (#369), the area
+    /// whose text was just recognised.
+    fn notify_then(
+        &mut self,
+        ctx: &egui::Context,
+        i: usize,
+        text: String,
+        undo: bool,
+        then: Option<(usize, [f32; 4])>,
+    ) {
         let t = &self.tabs[i];
+        let seconds = then.map_or(TOAST_SECONDS, |_| TOAST_NEXT_SECONDS);
         let toast = Toast {
             tab: t.id,
             text,
             undo: undo.then(|| t.history()),
-            until: ctx.input(|i| i.time) + TOAST_SECONDS,
+            then,
+            until: ctx.input(|i| i.time) + seconds,
             away: None,
         };
         self.toasts.retain(|x| x.tab != toast.tab);
@@ -9262,7 +9394,7 @@ impl eframe::App for App {
 
         // Commands chosen from right-click menus on pages and thumbnails, and undoable
         // changes the editor reports.
-        let (mut notice, mut info, mut area, mut scan) = (None, None, None, None);
+        let (mut notice, mut info, mut area, mut scan, mut edit) = (None, None, None, None, None);
         if let Some(t) = self.tabs.get_mut(self.active) {
             // The digital signature tool lists the empty signature fields, and opens the
             // signing window once its place is chosen.
@@ -9284,6 +9416,7 @@ impl eframe::App for App {
             (notice, info) = (t.notice.take(), t.info.take());
             area = t.read_area.take();
             scan = t.make_editable.take();
+            edit = t.edit_area.take();
         }
         if let Some(text) = notice {
             self.notify(&ctx, self.active, text, true);
@@ -9308,6 +9441,11 @@ impl eframe::App for App {
         if let Some(c) = scan {
             self.run_command(&ctx, OCR_EDIT_JOB, |app, ctx| {
                 app.make_page_editable(ctx, c)
+            });
+        }
+        if let Some(a) = edit {
+            self.run_command(&ctx, OCR_AREA_EDIT_JOB, |app, ctx| {
+                app.make_area_editable(ctx, a, true, None)
             });
         }
         self.shown = None;
@@ -9494,6 +9632,7 @@ mod tests {
     mod ocr_edit_scan;
     mod ocr_editable;
     mod ocr_languages;
+    mod ocr_picture;
     mod ocr_uncertain;
     mod organise;
     mod overflow;

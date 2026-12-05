@@ -2203,3 +2203,225 @@ fn cross_check_cjk_fonts_with_poppler() {
         assert!(text.contains(&line), "{line:?}: {text}");
     }
 }
+
+/// Where [`pictures_page`] shows its two pictures of text, in displayed-page points (y down):
+/// [`sheet_page`]'s, and under it [`two_lines`]', each at 300 dpi.
+const SHEET_AT: [f32; 4] = [36.0, 108.0, 396.0, 288.0];
+const TWO_AT: [f32; 4] = [36.0, 324.0, 324.0, 468.0];
+/// [`pictures_page`]'s own line of text, above its pictures.
+const OWN: &str = "Quarterly report for the harbour board";
+
+/// A letter page of a line of its own text, [`OWN`] in 14-point Helvetica 52 points from its
+/// top, and two pictures of text under it, at [`SHEET_AT`] and [`TWO_AT`] (#369).
+fn pictures_page() -> Pdf {
+    let own = format!("BT /Helvetica 14 Tf 36 740 Td ({OWN}) Tj ET");
+    let mut p = page_in(612.0, 792.0, &["Helvetica"], own);
+    let sheet = gray(&mut sheet_page(), 0);
+    for (img, at) in [(sheet, SHEET_AT), (two_lines(false), TWO_AT)] {
+        let mut png = std::io::Cursor::new(Vec::new());
+        (image::DynamicImage::ImageLuma8(img))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        p.add_image(0, at, &png.into_inner()).unwrap();
+    }
+    p
+}
+
+/// Page 1's picture shown at `at`, at its own pixels.
+fn picture_at(p: &Pdf, at: [f32; 4]) -> GrayImage {
+    let objs = p.page_objects(0).unwrap();
+    let there = |o: &&PageObject| {
+        o.kind == ObjectKind::Image && (o.bbox.iter().zip(at)).all(|(a, b)| (a - b).abs() < 0.5)
+    };
+    let o = objs.iter().find(there).expect("the picture");
+    luma(&p.picture_pixels(0, o.id).unwrap())
+}
+
+/// The text of page 1's lines inside `at`: recognised, `hidden`, or seen.
+fn texts_in(p: &Pdf, at: [f32; 4], hidden: bool) -> Vec<String> {
+    let inside =
+        |b: [f32; 4]| b[0] >= at[0] - 1.0 && b[1] >= at[1] && b[2] <= at[2] + 1.0 && b[3] <= at[3];
+    (lines(p).into_iter())
+        .filter(|o| o.hidden == hidden && inside(o.bbox))
+        .filter_map(|o| o.text)
+        .collect()
+}
+
+/// Whether page 1's own line is there as it was, seen.
+fn own_kept(p: &Pdf) -> bool {
+    let own = (lines(p).into_iter()).filter(|o| o.text.as_deref() == Some(OWN));
+    matches!(&own.collect::<Vec<_>>()[..], [o] if !o.hidden)
+}
+
+/// The samples of the pictures page 1 names, by their width in pixels.
+fn stored(p: &Pdf) -> Vec<(i64, Vec<u8>)> {
+    (pictures(p, 0).into_iter())
+        .map(|id| samples(p.doc.get_object(id).unwrap().as_stream().unwrap()))
+        .collect()
+}
+
+/// A picture's width in pixels and its samples.
+fn samples(s: &Stream) -> (i64, Vec<u8>) {
+    let width = s.dict.get(b"Width").unwrap().as_i64().unwrap();
+    let samples = s.decompressed_content();
+    (width, samples.unwrap_or_else(|_| s.content.clone()))
+}
+
+/// A picture's text made editable on a page with text of its own (#369): only the lines
+/// recognised in the box asked are written, their print taken out of the picture under them;
+/// another picture's recognised lines, and that picture, and the page's own line are left as
+/// they were. One step to undo; saved, the picture as it was isn't kept in the file.
+#[test]
+fn an_areas_lines_are_made_editable_and_the_pages_others_left() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = pictures_page();
+    let r = p.ocr_areas(&[(0, SHEET_AT), (0, TWO_AT)], &ocr).unwrap();
+    let read = |r: &(usize, OcrResult)| matches!(r.1, OcrResult::Added { .. });
+    assert!(r.iter().all(read), "{r:?}");
+    let (sheet, two) = (picture_at(&p, SHEET_AT), picture_at(&p, TWO_AT));
+    let two_read = texts_in(&p, TWO_AT, true);
+    assert_eq!(two_read.len(), 2, "{two_read:?}");
+    assert!(!texts_in(&p, SHEET_AT, true).is_empty());
+    let was = stored(&p);
+    let text_was = p.page_text(0);
+    let before = p.before();
+
+    let r = p
+        .ocr_areas_to_text(&[(0, SHEET_AT)], &ocr, EditableFonts::Any)
+        .unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    let seen = texts_in(&p, SHEET_AT, false);
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    let recall = recall_of(&SHEET.map(|l| l.3), &seen.join(" "));
+    assert!(recall >= 0.9, "{recall}: {seen:?}");
+    assert_eq!(texts_in(&p, SHEET_AT, true), Vec::<String>::new());
+    let changed = picture_at(&p, SHEET_AT) != sheet;
+    assert!(changed, "the print is still in the picture");
+    assert_eq!(texts_in(&p, TWO_AT, true), two_read);
+    assert_eq!(texts_in(&p, TWO_AT, false), Vec::<String>::new());
+    assert!(picture_at(&p, TWO_AT) == two, "the other picture changed");
+    assert!(own_kept(&p), "{:?}", lines(&p));
+
+    let saved = Saved::of(&mut p);
+    assert_eq!(saved.unreachable(), []);
+    let image = |s: &&Stream| {
+        let subtype = s.dict.get(b"Subtype").and_then(Object::as_name);
+        matches!(subtype, Ok(b"Image"))
+    };
+    let held: Vec<(i64, Vec<u8>)> = (saved.doc.objects.values())
+        .filter_map(|o| o.as_stream().ok())
+        .filter(image)
+        .map(samples)
+        .collect();
+    assert_eq!(held.len(), 2, "pictures in the file");
+    for picture in &was {
+        let (width, kept) = (picture.0, held.contains(picture));
+        assert_eq!(kept, width != 1500, "the picture {width} pixels wide");
+    }
+
+    p.restore(before.undo(&p));
+    assert_eq!(p.page_text(0), text_was);
+    assert!(picture_at(&p, SHEET_AT) == sheet, "Undo left it changed");
+    assert_eq!(texts_in(&p, SHEET_AT, false), Vec::<String>::new());
+}
+
+/// A box with no recognised text in it is read first, as Recognise text reads it, then its
+/// lines are made editable; another picture on the page isn't read. Read and written are one
+/// step to undo. A box given corner to corner the other way is the same box.
+#[test]
+fn an_area_not_read_yet_is_read_first() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = pictures_page();
+    let before = p.before();
+    let [x0, y0, x1, y1] = TWO_AT;
+    let r = p
+        .ocr_areas_to_text(&[(0, [x1, y1, x0, y0])], &ocr, EditableFonts::Any)
+        .unwrap();
+    assert!(all_converted(&r, 2), "{r:?}");
+    let seen = texts_in(&p, TWO_AT, false);
+    let recall = recall_of(&TWO, &seen.join(" "));
+    assert!(recall >= 0.9, "{recall}: {seen:?}");
+    assert!(!lines(&p).iter().any(|o| o.hidden), "{:?}", lines(&p));
+    assert_eq!(texts_in(&p, SHEET_AT, false), Vec::<String>::new());
+    assert!(own_kept(&p));
+    p.restore(before.undo(&p));
+    assert_eq!(p.page_text(0).trim(), OWN);
+}
+
+/// Boxes on one page are made editable each in turn, with a result each, in the order asked: a
+/// box asked again has nothing left to write, and reading it again finds only the page's text.
+#[test]
+fn areas_on_one_page_are_made_editable_in_turn() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = pictures_page();
+    let areas = [(0, SHEET_AT), (0, TWO_AT), (0, TWO_AT)];
+    let r = p
+        .ocr_areas_to_text(&areas, &ocr, EditableFonts::Any)
+        .unwrap();
+    let [(0, a), (0, b), (0, again)] = &r[..] else {
+        panic!("{r:?}");
+    };
+    assert!(all_converted(&[(0, a.clone())], 6), "{a:?}");
+    assert!(all_converted(&[(0, b.clone())], 2), "{b:?}");
+    let own = "no text found besides the page's own";
+    assert!(
+        matches!(again, OcrResult::Skipped(why) if why == own),
+        "{again:?}"
+    );
+    assert_eq!(texts_in(&p, SHEET_AT, false).len(), 6);
+    assert_eq!(texts_in(&p, TWO_AT, false).len(), 2);
+    assert!(!lines(&p).iter().any(|o| o.hidden), "{:?}", lines(&p));
+}
+
+/// A box on no page, or that isn't one, is refused, and one off the page or over the page's
+/// own text makes nothing editable, with why: the document is left as it was.
+#[test]
+fn an_area_off_the_page_or_over_its_own_text_changes_nothing() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = pictures_page();
+    let was = p.to_bytes().unwrap();
+    let fonts = EditableFonts::Any;
+    let e = (p.ocr_areas_to_text(&[(1, SHEET_AT)], &ocr, fonts)).unwrap_err();
+    assert!(e.to_string().contains("no page 2"), "{e}");
+    let e = (p.ocr_areas_to_text(&[(0, [0.0, 0.0, f32::NAN, 9.0])], &ocr, fonts)).unwrap_err();
+    assert!(e.to_string().contains("isn't a box"), "{e}");
+    let own = "no text found besides the page's own";
+    for (area, why) in [
+        ([700.0, 0.0, 800.0, 100.0], "the area is outside the page"),
+        ([30.0, 36.0, 420.0, 60.0], own),
+    ] {
+        let r = p.ocr_areas_to_text(&[(0, area)], &ocr, fonts).unwrap();
+        assert!(
+            matches!(&r[..], [(0, OcrResult::Skipped(w))] if w == why),
+            "{area:?}: {r:?}"
+        );
+    }
+    assert!(p.to_bytes().unwrap() == was, "the document changed");
+}
+
+/// A picture's text made editable on a page with text of its own (#369), read by Poppler: the
+/// page's own line, the picture's lines in order, each once, and the other picture's recognised
+/// lines; two pictures still.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_an_areas_text_with_poppler() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = pictures_page();
+    p.ocr_areas(&[(0, TWO_AT)], &ocr).unwrap();
+    let r = p
+        .ocr_areas_to_text(&[(0, SHEET_AT)], &ocr, EditableFonts::Any)
+        .unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    let bytes = p.to_bytes().unwrap();
+    let text = tools::pdftotext(&bytes);
+    let mut from = 0;
+    let words = ["Quarterly", "Notice", "seven", "Tickets", "Lost", "Ottawa"];
+    for word in words.into_iter().chain(["kilograms"]) {
+        assert_eq!(text.matches(word).count(), 1, "{word}: {text}");
+        let at = text.find(word).unwrap();
+        assert!(at >= from, "{word} out of order: {text}");
+        from = at;
+    }
+    assert_eq!(tools::pdfimages(&bytes, 1).len(), 2, "pictures");
+}

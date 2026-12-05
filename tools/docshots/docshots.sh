@@ -6,10 +6,11 @@
 #
 # Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb
 # (xvfb-run), xdotool, ImageMagick 7 and the DejaVu Serif, Liberation Serif and Liberation Sans fonts. The
-# made-up report and form (mkreport.py), and the field notes scanned for the Recognised text and Editable
-# text pictures, go into OUT/fix. Each run starts its own display, and the app with settings and recovery
-# folders of its own (OUT/cfg-*, removed after): the light theme, LimarePDF's teal, "Pat Example" as the
-# name for comments, and Sam Lee's typed signatures and initials saved. Only the Digital signatures
+# made-up report and form (mkreport.py), the field notes scanned for the Recognised text and Editable text
+# pictures, and the report page with a gauge log pictured in it for the Picture text one, go into OUT/fix.
+# Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
+# removed after): the light theme, LimarePDF's teal, "Pat Example" as the name for comments, and Sam Lee's
+# typed signatures and initials saved. Only the Digital signatures
 # picture has digital IDs (made-up ones, in OUT/signed-cfg). The window is 1000 x 660 points at scale 2
 # (2000 x 1320 pixels); the guide shows each picture at half its width, so it displays at scale 1's size.
 #
@@ -125,6 +126,28 @@ printed() {
   "$C" images "$OUT/fix/field-notes-printed.png" -o "$OUT/fix/field-notes-printed.pdf" >/dev/null
   "$C" ocr-to-text "$OUT/fix/field-notes-printed.pdf" -o "$OUT/fix/field-notes-editable.pdf" --pages all \
     >/dev/null
+}
+
+# pictured: page 1 of the report with a typed gauge log in its chart's place, the log drawn as a 300 dpi
+# scan (its specks seeded) in Liberation Serif under a Liberation Sans Bold heading, as
+# OUT/fix/gauge-log.pdf.
+pictured() {
+  local lines=(
+    "12 November: 1.42 m, brown and fast after rain."
+    "19 November: 1.18 m, clearing; nitrate as before."
+    "26 November: 0.97 m, clear. The new fence is done."
+    "3 December: 0.88 m, clear; samples taken at the bank."
+  )
+  local args=(-font Liberation-Sans-Bold -pointsize 13 -annotate +60+110 "Gauge log, Station 7 (below the weir)"
+    -font Liberation-Serif -pointsize 12)
+  local l y=230
+  for l in "${lines[@]}"; do
+    args+=(-annotate +60+$y "$l")
+    y=$((y + 80))
+  done
+  magick -seed 3 -size 1350x600 -units PixelsPerInch -density 300 xc:gray96 -fill gray15 "${args[@]}" \
+    -blur 0x0.8 -attenuate 0.3 +noise Gaussian -alpha off -colorspace Gray -depth 8 "gray:$OUT/fix/gauge-log.gray"
+  python3 -I "$HERE/mkreport.py" "$OUT/fix/gauge-log.pdf" --picture "$OUT/fix/gauge-log.gray"
 }
 
 # shot PICTURE FILE STEP...: runs the app on FILE, takes the steps, and saves the window as PICTURE. The
@@ -244,6 +267,12 @@ take() {
       shot "$OUT/raw/organise.png" "$OUT/fix/organise.pdf" p:2 c:1450,1290 p:1.5 k:ctrl+minus p:1 c:477,794 \
         p:0.5 c:1173,794 p:0.5 h:1000,40 p:0.5
       crop organise 1532x970+58+280 ;;
+    # Page 1 of the report with a typed gauge log pictured in it; a click on the picture, away from its
+    # text, selects it, its options in the inspector.
+    picture-text)
+      pictured
+      shot "$OUT/raw/picture-text.png" "$OUT/fix/gauge-log.pdf" p:2 c:1060,1170 p:1 h:1000,40 p:0.6
+      crop picture-text 1530x915+470+300 ;;
     # The scanned field notes; View > Appearance > Show > Show recognised text, then a double-click on the
     # date's misread "1", which opens its line with the "1" selected.
     recognised-text)
@@ -268,7 +297,8 @@ take() {
   esac
 }
 
-ALL="comments editable-text fill-and-sign forms inspector organise recognised-text redaction signatures-panel"
+ALL="comments editable-text fill-and-sign forms inspector organise picture-text recognised-text redaction
+  signatures-panel"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"

@@ -2093,7 +2093,7 @@ enum Replaces {
 
 /// The box of line `t`'s words in displayed-page points (y down), `to_vis` taking its
 /// page's space there: `None` when it has no words.
-fn line_box(t: &TextData, to_vis: mx::M) -> Option<[f32; 4]> {
+pub(crate) fn line_box(t: &TextData, to_vis: mx::M) -> Option<[f32; 4]> {
     (ordered_words(&[t], to_vis, Reading::Drawn).into_iter())
         .map(|(w, _, _)| w.bbox)
         .reduce(|b, w| {
@@ -2106,9 +2106,28 @@ fn line_box(t: &TextData, to_vis: mx::M) -> Option<[f32; 4]> {
         })
 }
 
+/// Boxes drawn on pages, (page, box in displayed-page points), each box's corners put in order:
+/// left, top, right, bottom. A box with a side that isn't a number is refused.
+pub(crate) fn ordered_areas(areas: &[(usize, [f32; 4])]) -> Result<Vec<(usize, [f32; 4])>> {
+    (areas.iter())
+        .map(|&(p, a)| {
+            if !a.iter().all(|v| v.is_finite()) {
+                bail!("the area {a:?} on page {} isn't a box", p + 1);
+            }
+            let a = [
+                a[0].min(a[2]),
+                a[1].min(a[3]),
+                a[0].max(a[2]),
+                a[1].max(a[3]),
+            ];
+            Ok((p, a))
+        })
+        .collect()
+}
+
 /// Whether a line's box `b` is inside box `area`, as near its edge as a quarter of the
 /// line's height.
-fn within(b: [f32; 4], area: [f32; 4]) -> bool {
+pub(crate) fn within(b: [f32; 4], area: [f32; 4]) -> bool {
     let near = 0.25 * (b[3] - b[1]);
     b[0] >= area[0] - near
         && b[1] >= area[1] - near
@@ -2177,19 +2196,9 @@ impl Pdf {
         areas: &[(usize, [f32; 4])],
         ocr: &Ocr,
     ) -> Result<Vec<(usize, OcrResult)>> {
-        let mut asked = Vec::with_capacity(areas.len());
-        for &(p, a) in areas {
-            if !a.iter().all(|v| v.is_finite()) {
-                bail!("the area {a:?} on page {} isn't a box", p + 1);
-            }
-            let a = [
-                a[0].min(a[2]),
-                a[1].min(a[3]),
-                a[0].max(a[2]),
-                a[1].max(a[3]),
-            ];
-            asked.push((p, Some(a)));
-        }
+        let asked: Vec<_> = (ordered_areas(areas)?.into_iter())
+            .map(|(p, a)| (p, Some(a)))
+            .collect();
         self.ocr_with(&asked, ocr, false)
     }
 
