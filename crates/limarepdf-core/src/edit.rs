@@ -11,6 +11,7 @@ use crate::layout::{Pen, Setter};
 use crate::matrix::{self as mx, mul, M};
 use crate::objects::{reads_as_space, Obj, ObjectKind, Parsed, Run, Show, Span, TextData};
 use crate::own_font::{LineFont, PageFonts};
+use crate::uncertain;
 use crate::{PageObject, Pdf, Result};
 use anyhow::{anyhow, bail};
 use image::metadata::Orientation;
@@ -1279,8 +1280,13 @@ fn plain_show(o: &Operation, show: Show) -> Operation {
 
 impl Pdf {
     pub(crate) fn load_edit(&self, page_index: usize) -> Result<(ObjectId, Parsed)> {
-        let page = self.page_id_at(page_index)?;
-        let parsed = self.parse_page(page_index)?;
+        self.load_edit_of(self.page_id_at(page_index)?)
+    }
+
+    /// [`Pdf::load_edit`] for the page with object `page`, for a loop over many pages
+    /// ([`Pdf::page_ids`]).
+    pub(crate) fn load_edit_of(&self, page: ObjectId) -> Result<(ObjectId, Parsed)> {
+        let parsed = self.parse_page_of(page)?;
         if parsed.ops.iter().any(|o| o.operator == "BI") {
             bail!("this page has an inline image that cannot be preserved on rewrite; editing the page is disabled");
         }
@@ -1615,7 +1621,8 @@ impl Pdf {
                 ObjectKind::Image | ObjectKind::Form => {}
             }
         }
-        Ok(out)
+        // An uncertain word's tag (#353) goes with the word.
+        Ok(uncertain::without_empty(out))
     }
 
     /// Change the text of a text object. Its characters keep the line's own font where it
@@ -1903,6 +1910,8 @@ impl Pdf {
             })
             .collect();
         let mut written = self.written_lines(page, &asked)?.into_iter();
+        // The recognised words marked uncertain on the page.
+        let stretches = uncertain::stretches(&parsed.ops);
         let mut plans = Vec::new();
         // Whether each line is read back, with what it should read.
         let mut check = vec![None; edits.len()];
@@ -1914,15 +1923,26 @@ impl Pdf {
                 // Invisible text (an OCR layer): the line replaced with one invisible show
                 // of the new text, stretched over the line's original extent, so that it
                 // stays invisible and lines up with the image. Style changes do not apply.
-                // Empty text removes the line.
+                // Empty text removes the line. The words marked uncertain that the edit
+                // leaves as they were keep their marks ([`crate::uncertain`]).
                 let mut ops = Vec::new();
                 if !e.text.trim().is_empty() {
                     let (first, last) = (&t.pieces[0], &t.pieces[t.pieces.len() - 1]);
                     let (s, f) = (first.corners[0], last.corners[1]);
                     let width = ((f.0 - s.0) * dx + (f.1 - s.1) * dy).max(0.1);
                     let size = t.size.max(1.0);
+                    let style = t.spans.first().map(|s| (s.size, s.fill, s.rise));
+                    let marks = uncertain::marked(&stretches, t);
+                    let kept = match marks.is_empty() {
+                        true => Default::default(),
+                        false => {
+                            uncertain::kept(&marks, &e.origins(&t.text, style), &t.text, &e.text)
+                        }
+                    };
+                    let pieces = uncertain::pieces(&e.text, &kept);
+                    let texts: Vec<&str> = pieces.iter().map(|p| p.0.as_str()).collect();
                     let setter = self.setter(FontChoice::default(), &e.text);
-                    let (names, pen) = self.text_pen(page, &setter, &[&e.text])?;
+                    let (names, pen) = self.text_pen(page, &setter, &texts)?;
                     let wide = setter.width(&e.text, size).max(0.1);
                     let tz = (100.0 * width / wide).clamp(1.0, 10_000.0);
                     ops.extend([
@@ -1933,7 +1953,15 @@ impl Pdf {
                         op("Tz", vec![r(tz)]),
                         at,
                     ]);
-                    ops.extend(pen.ops(0, size, 0.0, &names));
+                    for (i, (_, unsure)) in pieces.iter().enumerate() {
+                        if *unsure {
+                            ops.push(op("BMC", vec![name(uncertain::TAG)]));
+                        }
+                        ops.extend(pen.ops(i, size, 0.0, &names));
+                        if *unsure {
+                            ops.push(op("EMC", vec![]));
+                        }
+                    }
                     ops.extend([op("ET", vec![]), op("Q", vec![])]);
                 }
                 Plan::OnTop(ops)
@@ -1995,6 +2023,17 @@ impl Pdf {
         for (k, (_, t)) in lines.iter().enumerate() {
             shows.extend(t.runs.iter().map(|r| (r.op, (r.show, k))));
         }
+        // The tags of uncertain words whose shows are all taken out go with them (#353):
+        // what is kept of the line is written anew with its own.
+        let showing = |o: &Operation| matches!(o.operator.as_str(), "Tj" | "TJ" | "'" | "\"");
+        let untagged: HashSet<usize> = (stretches.iter())
+            .filter(|&&(a, b)| {
+                (a + 1..b.min(parsed.ops.len()))
+                    .filter(|&i| showing(&parsed.ops[i]))
+                    .all(|i| shows.contains_key(&i))
+            })
+            .flat_map(|&(a, b)| [a, b])
+            .collect();
         let mut out = Vec::with_capacity(parsed.ops.len() + 8 * edits.len());
         let mut checks = Vec::new();
         let mut places = vec![None; edits.len()];
@@ -2014,6 +2053,7 @@ impl Pdf {
                         }
                     }
                 }
+                None if untagged.contains(&i) => {}
                 None => {
                     if watch.contains(&i) {
                         watched.insert(i, out.len());

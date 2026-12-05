@@ -711,6 +711,9 @@ struct Parts {
     ocr_ready: bool,
     /// See [`Ctx::ocr_fonts`].
     ocr_fonts: EditableFonts,
+    /// The recognised words marked uncertain, left to check (#353): counted only while the
+    /// OCR form is open.
+    uncertain: usize,
 }
 
 /// Draw the task open for `t`, else its selected pages or the document. Returns the button
@@ -748,6 +751,10 @@ pub fn show(ui: &mut Ui, t: &mut Tab, c: &Ctx) -> Option<Apply> {
         ocr_language: c.ocr_language,
         ocr_ready: c.ocr_ready,
         ocr_fonts: c.ocr_fonts,
+        uncertain: match t.forms.task {
+            Some(Section::Ocr) => t.uncertain_left(),
+            _ => 0,
+        },
     };
     let said = match (&t.forms.task, &pages) {
         (Some(_), _) => Vec::new(),
@@ -914,6 +921,21 @@ fn tool_ui(ui: &mut Ui, s: Section, f: &mut Forms, p: &Parts) -> Option<Apply> {
             let remove = egui::Button::new("Remove recognised text");
             if ui.add_enabled(!p.busy, remove).clicked() {
                 apply = Some(Apply::RemoveOcr);
+            }
+            // The words read unsurely, left to check (#353).
+            if p.uncertain > 0 {
+                ui.add_space(4.0);
+                note(
+                    ui,
+                    &match p.uncertain {
+                        1 => "1 recognised word is marked uncertain.".to_string(),
+                        n => format!("{n} recognised words are marked uncertain."),
+                    },
+                );
+                let check = egui::Button::new("Check uncertain words");
+                if ui.add_enabled(!p.busy, check).clicked() {
+                    apply = Some(Apply::Act(Act::CheckUncertain));
+                }
             }
             // Text in a picture or a scan on any page, even one with text of its own (#226).
             ui.add_space(4.0);

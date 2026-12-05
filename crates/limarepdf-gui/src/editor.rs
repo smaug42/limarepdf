@@ -392,6 +392,10 @@ fn writable(a: &Annot) -> bool {
 /// line, by object, its edit, and its underlines and strike-throughs over its new text.
 pub type LineChange = (usize, TextEdit, Vec<Decorated>);
 
+/// A recognised line's words marked uncertain (#353): each one's first and last character,
+/// the last not included.
+pub type Marks = Vec<(usize, usize)>;
+
 /// A click on a scan's print that started editing there (#347): its page, its point (page
 /// points), and whether it was a double-click, which selects the word there once the line
 /// opens; else the caret goes where it was.
@@ -471,6 +475,10 @@ pub enum Action {
     /// Make a scan's page text editable, editing having started on its print (#347): the app
     /// does it in the background, then opens the line clicked ([`Editor::open_scan_line`]).
     MakeEditable(ScanClick),
+    /// Take uncertain words of a recognised line as read: its page, the line, and each
+    /// word's characters ([`limarepdf_core::Pdf::accept_uncertain`]). A change to the line
+    /// queued right after it, typed as the word was checked, joins its undo step.
+    AcceptUncertain(usize, usize, Marks),
     /// A box dragged with the Link tool (displayed-page points): a link there, once the
     /// Insert link window says where it goes (ENH-17).
     NewLink(usize, [f32; 4]),
@@ -1262,6 +1270,16 @@ struct LineEdit {
     caret_at: Option<(Pos2, usize)>,
 }
 
+/// An uncertain recognised word being checked (#353): its page, its line, and its
+/// characters in the line's text; `open` once its line is open with it selected.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Check {
+    page: usize,
+    id: usize,
+    word: (usize, usize),
+    open: bool,
+}
+
 /// Take what an input method was still composing in the line being edited, `le`, whose
 /// text `insp` has, as committed ([`page_text::commit_left`]), as when it loses the
 /// keyboard: in Helvetica for `hidden` (OCR) text, as that is written. Returns the first
@@ -1613,6 +1631,44 @@ fn recognised_pieces(o: &PageObject, text: &str) -> Vec<(TextPart, Wanted<'stati
     vec![(part, Wanted::Standard(FontChoice::default()))]
 }
 
+/// The colour [`marked_pieces`] gives the words OCR was unsure of, which drawing them shows
+/// as [`uncertain_orange`].
+const UNSURE_KEY: [f32; 3] = [1.0, 0.5, 0.0];
+
+/// [`recognised_pieces`] with line `o`'s words marked uncertain (#353) apart, coloured
+/// [`UNSURE_KEY`].
+fn marked_pieces(o: &PageObject, text: &str) -> Vec<(TextPart, Wanted<'static>)> {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut cuts: Vec<usize> = (o.uncertain.iter())
+        .flat_map(|&(a, b)| [a.min(n), b.min(n)])
+        .chain([0, n])
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let piece: String = chars[a..b].iter().collect();
+        for (mut part, wanted) in recognised_pieces(o, &piece) {
+            if o.uncertain.iter().any(|m| m.0 <= a && b <= m.1) {
+                part.color = UNSURE_KEY;
+            }
+            out.push((part, wanted));
+        }
+    }
+    out
+}
+
+/// The colour a recognised word OCR was unsure of (#353) is shown in over the page, in
+/// page colour `mode`: an orange that reads on the paper as [`recognised_blue`] does.
+fn uncertain_orange(mode: PageColours) -> Color32 {
+    match mode {
+        PageColours::Normal | PageColours::Sepia => Color32::from_rgb(195, 80, 0),
+        PageColours::Dark | PageColours::HighContrast => Color32::from_rgb(255, 165, 60),
+    }
+}
+
 /// How long line `o` runs along its direction, in points: recognised text is written
 /// stretched to it, whatever it says.
 fn extent(o: &PageObject) -> f32 {
@@ -1863,6 +1919,12 @@ pub struct Editor {
     scan_ask: Option<(ScanClick, bool)>,
     /// The line to open on its page's next draw, the page's text made editable: the click's.
     scan_line: Option<ScanClick>,
+    /// The uncertain word being checked (#353), its line open with it selected, or to open
+    /// on its page's next draw.
+    check: Option<Check>,
+    /// Enter checked a word: the walk goes on from its page and its line's box, once the
+    /// changes are in ([`Self::take_check_next`]).
+    check_next: Option<(usize, [f32; 4])>,
     words: HashMap<usize, Vec<PageWord>>,
     /// A word selection is being dragged out.
     text_drag: bool,
@@ -2025,6 +2087,8 @@ impl Default for Editor {
             scan_answer: None,
             scan_ask: None,
             scan_line: None,
+            check: None,
+            check_next: None,
             words: HashMap::new(),
             text_drag: false,
             links: HashMap::new(),
@@ -2726,6 +2790,9 @@ impl Editor {
         // Kept with what was typed, to come back with it if the change fails.
         self.commit_insp();
         self.line_edit = None;
+        // Checking uncertain words stops as the word's line closes, but at Enter, which
+        // goes on (#353); the word keeps its mark unless what was typed changed it.
+        self.check = self.check.filter(|c| !c.open);
         let line = Some(line);
         if self.tool != Tool::Select && !self.selection.loose() && self.sel() == line {
             self.selection.clear_object();
@@ -2741,6 +2808,8 @@ impl Editor {
         }
         self.sync_insp();
         self.cover = None;
+        // A word whose line closed otherwise is no longer being checked (#353).
+        self.check = self.check.filter(|c| !c.open);
         self.line_edit = Some(LineEdit {
             page,
             id,
@@ -3364,6 +3433,15 @@ impl Editor {
         // Scrolled out of view, or the keyboard went elsewhere: keep what was typed. A click
         // that ended it still selects what it was on.
         if !edit.has_focus() || !ui.clip_rect().intersects(area) {
+            // Enter on an uncertain word being checked (#353): it is taken as checked, before
+            // what was typed goes in, in the same undo step, and the next one opens.
+            let enter = edit.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+            let check = self.check.filter(|c| c.open && (c.page, c.id) == key);
+            if let Some(c) = check.filter(|_| enter) {
+                (self.actions).push(Action::AcceptUncertain(c.page, c.id, vec![c.word]));
+                self.check = None;
+                self.check_next = Some((c.page, o.bbox));
+            }
             self.end_line_edit();
             return false;
         }
@@ -3690,6 +3768,7 @@ impl Editor {
         self.digital_error = None;
         self.scan_ask = None;
         self.scan_line = None;
+        self.stop_check();
         self.actions.clear();
         self.later.clear();
         self.not_kept = None;
@@ -3713,6 +3792,51 @@ impl Editor {
     /// click would have opened it there.
     pub fn open_scan_line(&mut self, c: ScanClick) {
         self.scan_line = Some(c);
+    }
+
+    /// Check uncertain word `word` (its characters) of recognised line `id` on `page`
+    /// (#353): recognised text shown, the line opens with the word selected on the page's
+    /// next draw. Enter there takes it as checked and goes on ([`Self::take_check_next`]);
+    /// Esc, or leaving the line otherwise, stops.
+    pub fn check_word(&mut self, page: usize, id: usize, word: (usize, usize)) {
+        self.show_hidden = true;
+        self.check = Some(Check {
+            page,
+            id,
+            word,
+            open: false,
+        });
+        self.check_next = None;
+    }
+
+    /// Where the walk through uncertain words goes on from, Enter having checked a word
+    /// there: its page and its line's box (page points), once the changes it made are in.
+    /// Taken.
+    pub fn take_check_next(&mut self) -> Option<(usize, [f32; 4])> {
+        if !self.actions.is_empty() || !self.later.is_empty() {
+            return None;
+        }
+        self.check_next.take()
+    }
+
+    /// Stop checking uncertain words: a change Enter made failed.
+    pub fn stop_check(&mut self) {
+        (self.check, self.check_next) = (None, None);
+    }
+
+    /// The uncertain word selected with the read tool (#353): one word of a recognised line,
+    /// its page, its line and the marks in it (one Chinese or Japanese word may hold
+    /// several, each a character). `None` for a word with none.
+    pub fn uncertain_selected(&self) -> Option<(usize, usize, Marks)> {
+        let (at, last) = self.selection.words()?;
+        let w = self.words.get(&at.0)?.get(at.1)?;
+        let id = w.object.filter(|_| at == last)?;
+        let o = self.objs.get(&at.0)?.get(id).filter(|o| o.hidden)?;
+        let (a, b) = w.chars;
+        let marks: Vec<_> = (o.uncertain.iter().copied())
+            .filter(|m| m.0 < b && a < m.1)
+            .collect();
+        (!marks.is_empty()).then_some((at.0, id, marks))
     }
 
     /// Whether a click at `p` on `page` is on a scan's print, which editing there makes
@@ -4448,7 +4572,9 @@ impl Editor {
 
     /// The recognised (invisible) text on `page`, drawn at `r`, `k` pixels per point: each
     /// line's print faded under it and its text in blue over it, as it is written (the
-    /// line being edited is drawn by its editor), along the line whichever way it runs.
+    /// line being edited is drawn by its editor), along the line whichever way it runs. The
+    /// words OCR was unsure of (#353) are in orange, with a wavy line under them as a word
+    /// spelt wrongly has.
     fn paint_recognised(
         &mut self,
         ui: &egui::Ui,
@@ -4463,7 +4589,8 @@ impl Editor {
             .map(|le| le.id);
         let (painter, ctx) = (ui.painter(), ui.ctx());
         let paper = page_text::shown(mode, [1.0; 3]).gamma_multiply(0.7);
-        let blue = recognised_blue(mode);
+        let (blue, orange) = (recognised_blue(mode), uncertain_orange(mode));
+        let colour = |c: [f32; 3]| if c == UNSURE_KEY { orange } else { blue };
         let to_screen = |x: f32, y: f32| Pos2::new(r.min.x + x * k, r.min.y + y * k);
         let lines = (self.objects(pdf, page).iter().enumerate())
             .filter(|(_, o)| o.hidden && o.kind == ObjectKind::Text);
@@ -4477,8 +4604,8 @@ impl Editor {
             if editing == Some(i) || text.is_empty() {
                 continue;
             }
-            let pieces = recognised_pieces(o, text);
-            let runs = page_text::runs(ctx, &pieces, k, |_| blue, lang.as_deref());
+            let pieces = marked_pieces(o, text);
+            let runs = page_text::runs(ctx, &pieces, k, colour, lang.as_deref());
             let (g, ascent) = page_text::galley(ctx, text, &runs);
             let g = page_text::stretched(g, extent(o) * k);
             let (dx, dy) = o.dir.unwrap_or((1.0, 0.0));
@@ -4486,6 +4613,17 @@ impl Editor {
             let turn = egui::emath::Rot2::from_angle(angle);
             // The first baseline on the line's.
             let pos = to_screen(x, y) - turn * Vec2::new(0.0, ascent);
+            for &(a, b) in &o.uncertain {
+                for (x0, x1, y, height) in crate::spell::rows_of(&g, a..b) {
+                    let wave = crate::spell::wave_points(x0, x1, y, height);
+                    let wave = wave.into_iter().map(|p| pos + turn * p.to_vec2());
+                    let width = (height * 0.06).clamp(1.0, 2.0);
+                    painter.add(egui::Shape::line(
+                        wave.collect(),
+                        Stroke::new(width, orange),
+                    ));
+                }
+            }
             painter.add(egui::epaint::TextShape::new(pos, g, blue).with_angle(angle));
         }
     }
@@ -4772,6 +4910,14 @@ impl Editor {
                 };
                 self.start_text_edit(pdf, page, i, pick);
             }
+        }
+        // The uncertain word to check (#353): its line opens with it selected.
+        let check = self.check.filter(|c| c.page == page && !c.open);
+        if let Some(c) = check.filter(|_| !self.typing_on_page()) {
+            self.objects(pdf, page);
+            let (a, b) = c.word;
+            self.start_line_edit(page, c.id, Pick::Chars(a, b));
+            self.check = Some(Check { open: true, ..c });
         }
         if let Some((c, _)) = self.scan_ask {
             self.scan_question(ui.ctx(), page, to_screen(c.at.x, c.at.y));

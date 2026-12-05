@@ -350,7 +350,7 @@ fn to_chars(text: &str, ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
 
 /// Where the characters `chars` are in `galley`, a piece a row: from, to, the row's bottom
 /// and its height, in the galley's points.
-fn rows_of(galley: &egui::Galley, chars: Range<usize>) -> Vec<(f32, f32, f32, f32)> {
+pub(crate) fn rows_of(galley: &egui::Galley, chars: Range<usize>) -> Vec<(f32, f32, f32, f32)> {
     use egui::epaint::text::CharIndex;
     use egui::text::CCursor;
     let mut out: Vec<(f32, f32, f32, f32)> = Vec::new();
@@ -375,6 +375,14 @@ fn rows_of(galley: &egui::Galley, chars: Range<usize>) -> Vec<(f32, f32, f32, f3
 /// A wavy line from `x0` to `x1` just above `y` (a row's bottom), its waves sized to the
 /// row's `height`, as word processors draw a word spelt wrongly.
 fn wave(painter: &egui::Painter, x0: f32, x1: f32, y: f32, height: f32, ink: egui::Color32) {
+    let points = wave_points(x0, x1, y, height);
+    if points.len() >= 2 {
+        painter.add(egui::Shape::line(points, Stroke::new(1.0, ink)));
+    }
+}
+
+/// The points [`wave`] draws through.
+pub(crate) fn wave_points(x0: f32, x1: f32, y: f32, height: f32) -> Vec<Pos2> {
     let amp = (height * 0.06).clamp(1.0, 2.5);
     let step = amp * 1.5;
     let y = y - amp - 0.5;
@@ -387,9 +395,7 @@ fn wave(painter: &egui::Painter, x0: f32, x1: f32, y: f32, height: f32, ink: egu
         up = !up;
     }
     points.push(Pos2::new(x1, if up { y - amp } else { y + amp }));
-    if points.len() >= 2 {
-        painter.add(egui::Shape::line(points, Stroke::new(1.0, ink)));
-    }
+    points
 }
 
 /// Whether the word under the latest right-click is in the box `id`.

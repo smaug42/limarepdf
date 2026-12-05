@@ -10,6 +10,12 @@ fn make_pdf(dir: &Path) -> PathBuf {
     let content = "BT /F1 12 Tf 10 150 Td (Plain words) Tj ET \
                    BT /F1 12 Tf 10 100 Td (A ) Tj /F2 12 Tf (bold) Tj /F1 12 Tf ( word) Tj ET \
                    BT /F1 12 Tf 10 50 Td (Same ) Tj /F3 12 Tf (look) Tj ET";
+    write_pdf(dir, content)
+}
+
+/// A one-page PDF drawing `content`, whose fonts /F1 and /F3 are Helvetica and /F2
+/// Helvetica-Bold.
+fn write_pdf(dir: &Path, content: &str) -> PathBuf {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -77,4 +83,32 @@ fn a_line_in_more_than_one_style_is_marked_mixed() {
         lines[2].ends_with("\"Same look\" (Helvetica 12.0pt)"),
         "{text}"
     );
+}
+
+/// A recognised line's words marked uncertain (#353) are named on a line of their own after
+/// it; a line with none has no such line.
+#[test]
+fn a_recognised_lines_uncertain_words_are_named() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("objects-uncertain");
+    let tag = |s: &str| format!("/LimareUncertain BMC ({s}) Tj EMC");
+    let content = format!(
+        "BT 3 Tr /F1 12 Tf 10 150 Td (The ) Tj {} (brown ) Tj {} ET \
+         BT 3 Tr /F1 12 Tf 10 100 Td (Read surely) Tj ET",
+        tag("qnick "),
+        tag("f0x")
+    );
+    let pdf = write_pdf(&dir, &content);
+    let out = limarepdf_core::child_seam::output(
+        Command::new(env!("CARGO_BIN_EXE_limarepdf-cli"))
+            .arg("objects")
+            .arg(&pdf),
+    )
+    .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let named: Vec<&str> = text.lines().filter(|l| l.contains("uncertain:")).collect();
+    assert_eq!(named, ["     uncertain: \"qnick\", \"f0x\""], "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| l.contains("uncertain:")).unwrap();
+    assert!(lines[at - 1].contains("The qnick brown f0x"), "{text}");
 }

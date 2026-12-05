@@ -49,6 +49,10 @@ pub struct PageObject {
     /// Invisible text (render mode 3 or 7), such as an OCR layer. It is not drawn, but it
     /// is searched and can be selected and copied in viewers.
     pub hidden: bool,
+    /// For invisible text: the words LimarePDF's OCR was unsure of, marked for checking
+    /// until they are corrected or accepted ([`Pdf::accept_uncertain`]): their characters in
+    /// `text`, from and to, in order.
+    pub uncertain: Vec<(usize, usize)>,
     /// For text: the left end of the line's baseline, where an edited line is written.
     pub baseline: Option<(f32, f32)>,
     /// For text: the way the line runs on the displayed page, as a unit vector.
@@ -1067,6 +1071,7 @@ impl Pdf {
         let to_vis = mx::inv(vd).ok_or_else(|| anyhow!("degenerate page transform"))?;
         let mut decorations: HashMap<usize, Vec<Decoration>> = HashMap::new();
         let mut decorates: HashMap<usize, usize> = HashMap::new();
+        let marks = crate::uncertain::stretches(&parsed.ops);
         for (line, d) in &parsed.decorations {
             decorates.extend(d.paths.iter().map(|&p| (p, *line)));
             decorations.entry(*line).or_default().push(d.clone());
@@ -1092,6 +1097,7 @@ impl Pdf {
                     inline: o.inline,
                     font_reusable: false,
                     hidden: false,
+                    uncertain: Vec::new(),
                     baseline: None,
                     dir: None,
                     stops: Vec::new(),
@@ -1104,6 +1110,9 @@ impl Pdf {
                 };
                 if let Some(t) = &o.text {
                     po.hidden = t.hidden;
+                    if t.hidden && !marks.is_empty() {
+                        po.uncertain = crate::uncertain::marked(&marks, t);
+                    }
                     po.text = Some(t.text.clone());
                     po.font_name = Some(t.base.clone());
                     po.font_size = Some(t.size);

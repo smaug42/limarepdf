@@ -397,6 +397,7 @@ mod tests {
             inline: false,
             font_reusable: false,
             hidden: false,
+            uncertain: Vec::new(),
             baseline: None,
             dir: None,
             stops: Vec::new(),

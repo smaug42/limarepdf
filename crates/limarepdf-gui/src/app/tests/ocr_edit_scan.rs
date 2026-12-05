@@ -147,6 +147,7 @@ fn the_toast_says_what_was_made_editable_and_why_lines_were_left() {
             fonts: Vec::new(),
             left: left(whys),
             tilt: None,
+            unchecked: 0,
         };
         page_editable_summary(&[(1, r)], changed)
     };
@@ -171,6 +172,7 @@ fn the_toast_says_what_was_made_editable_and_why_lines_were_left() {
         fonts: vec!["Crimson Pro".into(), "Times".into()],
         left: left(&[plain]),
         tilt: None,
+        unchecked: 0,
     };
     assert_eq!(
         page_editable_summary(&[(1, r)], true),
@@ -185,6 +187,7 @@ fn the_toast_says_what_was_made_editable_and_why_lines_were_left() {
         fonts: Vec::new(),
         left: Vec::new(),
         tilt: Some(tilt),
+        unchecked: 0,
     };
     let r = tilted(5, Tilt::Straightened(-2.46));
     assert_eq!(

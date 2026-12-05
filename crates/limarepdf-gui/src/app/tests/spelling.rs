@@ -40,7 +40,7 @@ fn one(r: Range<usize>) -> Vec<Range<usize>> {
 }
 
 /// A right-click at `p`, then a pause.
-fn right_click(app: &mut App, ty: &Typist, p: egui::Pos2) -> TreeUpdate {
+pub(super) fn right_click(app: &mut App, ty: &Typist, p: egui::Pos2) -> TreeUpdate {
     let button = |pressed| egui::Event::PointerButton {
         pos: p,
         button: egui::PointerButton::Secondary,
@@ -54,7 +54,7 @@ fn right_click(app: &mut App, ty: &Typist, p: egui::Pos2) -> TreeUpdate {
 }
 
 /// The named items of the menus open, in order down them, with their middles.
-fn menu_items(tree: &TreeUpdate) -> Vec<(String, egui::Pos2)> {
+pub(super) fn menu_items(tree: &TreeUpdate) -> Vec<(String, egui::Pos2)> {
     let nodes: HashMap<NodeId, &Node> = tree.nodes.iter().map(|(id, n)| (*id, n)).collect();
     let menus = tree.nodes.iter().filter(|(_, n)| n.role() == Role::Menu);
     let mut next: Vec<NodeId> = menus.map(|(id, _)| *id).collect();
@@ -74,7 +74,7 @@ fn menu_items(tree: &TreeUpdate) -> Vec<(String, egui::Pos2)> {
     out
 }
 
-fn item(items: &[(String, egui::Pos2)], name: &str) -> egui::Pos2 {
+pub(super) fn item(items: &[(String, egui::Pos2)], name: &str) -> egui::Pos2 {
     let found = items.iter().find(|(n, _)| n == name);
     found
         .map(|(_, p)| *p)
@@ -82,7 +82,7 @@ fn item(items: &[(String, egui::Pos2)], name: &str) -> egui::Pos2 {
 }
 
 /// Whether a label shows `text` (a label's text is its value).
-fn shows(tree: &TreeUpdate, text: &str) -> bool {
+pub(super) fn shows(tree: &TreeUpdate, text: &str) -> bool {
     (tree.nodes.iter()).any(|(_, n)| n.role() == Role::Label && n.value() == Some(text))
 }
 

@@ -233,6 +233,7 @@ static PAGES: &[Entry] = &[
     Sep,
     Cmd(Act::Ocr),
     Cmd(Act::Tool(Tool::OcrArea)),
+    Cmd(Act::CheckUncertain),
     Cmd(Act::Scans),
 ];
 
@@ -360,8 +361,9 @@ static HELP: &[Entry] = &[
 
 /// The commands left out of the menu, with the kind the command search files each under:
 /// what keys alone do (moving and extending the selection, Esc, F6), as word processors
-/// leave it out of their menus; the hyphens' commands and Delete the object, which the
-/// right-click menus offer where they act; and Keep recovery copies, which is in Settings.
+/// leave it out of their menus; the hyphens' commands, Accept word as read and Delete the
+/// object, which the right-click menus offer where they act; and Keep recovery copies, which
+/// is in Settings.
 pub const LEFT_OUT: &[(Act, &str)] = &[
     (Act::Escape, "Edit"),
     (Act::Nudge(-1, 0), "Edit"),
@@ -376,6 +378,7 @@ pub const LEFT_OUT: &[(Act, &str)] = &[
     (Act::Extend(Toward::LineEnd), "Edit"),
     (Act::JoinHyphen, "Edit"),
     (Act::KeepHyphen, "Edit"),
+    (Act::AcceptUncertain, "Edit"),
     (Act::DeleteObject, "Edit"),
     (Act::NextRegion, "View"),
     (Act::PrevRegion, "View"),

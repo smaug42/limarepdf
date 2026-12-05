@@ -1720,6 +1720,7 @@ fn print_ocr(done: &[(usize, OcrResult)], areas: &[String]) -> Result<()> {
             OcrResult::Added {
                 lines,
                 words,
+                uncertain,
                 turned,
                 tilted,
             } => {
@@ -1732,7 +1733,11 @@ fn print_ocr(done: &[(usize, OcrResult)], areas: &[String]) -> Result<()> {
                     .map(|a| format!("tilted {:.1}°, ", a.abs()))
                     .unwrap_or_default();
                 any_tilted |= tilted.is_some();
-                out!("page {page}: {turned}{tilt}{lines} lines, {words} words")
+                let unsure = match uncertain {
+                    0 => String::new(),
+                    n => format!(", {n} uncertain"),
+                };
+                out!("page {page}: {turned}{tilt}{lines} lines, {words} words{unsure}")
             }
             OcrResult::Removed { lines } => out!("page {page}: {lines} lines removed"),
             OcrResult::Converted {
@@ -1740,6 +1745,7 @@ fn print_ocr(done: &[(usize, OcrResult)], areas: &[String]) -> Result<()> {
                 fonts,
                 left,
                 tilt,
+                unchecked,
             } => {
                 let fonts: Vec<&str> = fonts.iter().map(String::as_str).collect();
                 let turned = match tilt {
@@ -1759,6 +1765,9 @@ fn print_ocr(done: &[(usize, OcrResult)], areas: &[String]) -> Result<()> {
                 }
                 for (text, why) in left {
                     out!("page {page}: left recognised: {text:?}: {why}");
+                }
+                if *unchecked > 0 {
+                    out!("page {page}: {unchecked} uncertain words written as read, not checked");
                 }
             }
             OcrResult::Skipped(why) => out!("page {page}: skipped: {why}"),
@@ -4254,6 +4263,17 @@ fn run(cmd: Cmd) -> Result<()> {
                             ))
                             .unwrap_or_default()
                     );
+                    // Recognised words to check (#353), on a line of their own.
+                    if let (false, Some(text)) = (o.uncertain.is_empty(), o.text.as_deref()) {
+                        let chars: Vec<char> = text.chars().collect();
+                        let words: Vec<String> = (o.uncertain.iter())
+                            .map(|&(a, b)| {
+                                let word = chars.get(a..b).unwrap_or_default();
+                                format!("{:?}", word.iter().collect::<String>())
+                            })
+                            .collect();
+                        out!("     uncertain: {}", words.join(", "));
+                    }
                 }
             }
         }

@@ -92,6 +92,15 @@
   starts on it. A note says how many lines were made editable and why any were left, with Undo. The scan notice
   has a **Make text editable** button too (#347)
   ([Scans and OCR](docs/scanning-and-ocr.md#editing-a-scans-text-where-it-is)).
+- Text recognition marks the words it was unsure of, so they can be checked rather than every line read against
+  its print (#353). With **Show recognised text** on they are orange, with a wavy line under them; the report and
+  the Recognise text (OCR) tool count them. **Pages > Recognise text ▾ > Check uncertain words** opens each in
+  turn, selected in its line: type a correction or leave it, and Enter goes on to the next. A right-click offers
+  **Accept word as read**.
+  The marks are kept in the file, unseen by other apps. On the measure, they caught 55% of the words read wrong
+  and marked 3 in 100 of those read right; clean print gets few, faxes and some languages more. `limarepdf-cli
+  ocr` counts them on each page's line and `objects` names them
+  ([Scans and OCR](docs/scanning-and-ocr.md#checking-uncertain-words)).
 
 ### Fixed
 

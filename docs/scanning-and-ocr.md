@@ -265,7 +265,7 @@ left as shown, repeated for more areas.
 text in blue over the print it was read from, the print faded under it. The text is drawn in the font it is
 written in, Helvetica, stretched along the line as it is written, so a word read wrongly shows where it is.
 
-<img src="images/recognised-text.png" width="460" alt="Scanned field notes with Show recognised text on: each line's recognised text in blue over the faded print. The first line, read as “Visited on 1” where the print says “Visited on 12”, is opened for correction in a box along it, its “1” selected and the printed 2 showing beside it, with the text toolbar above">
+<img src="images/recognised-text.png" width="460" alt="Scanned field notes with Show recognised text on: each line's recognised text in blue over the faded print. The first line, read as “Visited on 1” where the print says “Visited on 12”, is opened for correction in a box along it, its “1” selected and the printed 2 showing beside it, with the text toolbar above. “footbridge.”, a word the OCR was unsure of, is orange with a wavy line under it">
 
 - **To correct a line,** double-click it. It opens where it is shown, drawn as it will be written, with the caret
   where you clicked and the word selected. With the arrow tool, selecting a line and choosing **Edit > Edit text**
@@ -284,12 +284,44 @@ With Show recognised text off, recognised text isn't drawn, and a double-click o
 text editable ([Editing a scan's text where it is](#editing-a-scans-text-where-it-is)); after **Not now** it
 selects the word, as on any page. `limarepdf-cli objects` lists these lines as "(hidden)".
 
+### Checking uncertain words
+
+Recognising marks the words the OCR was unsure of, so you can check them rather than read every line against its
+print. With Show recognised text on, they show in orange, with a wavy line under them as a word spelt wrongly has.
+The Recognise report counts them, and the Recognise text (OCR) tool says how many are left. The marks are kept in
+the file but never seen in it: other apps pass over them, and the text reads, searches and copies as it would
+without them.
+
+- **Pages > Recognise text ▾ > Check uncertain words** (also in the Pages menu, command search, and a button in
+  the Recognise text (OCR) tool) goes through them from the page in front. It turns Show recognised text on and
+  opens each word's line with the word selected. Type the correction, or leave the word as it is, and press **Enter**: the word counts as checked, its
+  mark goes, and the next one opens, on through the pages and round to the first. **Esc**, or clicking away,
+  stops; a word you didn't change keeps its mark. Each word checked is one undo step, with what you typed in its
+  line.
+- **Right-click a marked word** and choose **Accept word as read** to clear its mark alone.
+- **A word corrected otherwise,** by double-clicking its line, loses its mark; the line's other words keep theirs.
+  Deleting, redacting, removing or reading the text again takes the marks with their words, and
+  [Remove hidden information](redaction.md#removing-hidden-information) with **Thumbnails and private application
+  data** ticked removes them all.
+- **Which words:** a word is marked when the model was less than 70% sure of one of its letters; Chinese and
+  Japanese characters, which run together without spaces, are marked one by one. On the measure (below), this
+  marked over half of the words read wrong (55%) and about 3 in 100 of those read right: about every other mark
+  is a misread word. Clean print gets few marks (fewer than 2 words in 100), a poor fax many (30 in 100, as about
+  that many of its words are misread). Ukrainian, Serbian, Arabic and Korean print gets more marks on words read
+  right (13 to 18 in 100), as their models are less sure; Greek 8 in 100, Russian 3.
+
+[Make text editable](#making-recognised-text-editable) writes marked words as they were read, without their marks,
+and its report counts the ones not checked first; keeping the marks there is
+[#375](https://github.com/smaug42/limarepdf/issues/375). `limarepdf-cli ocr` adds the count to each page's line
+("…, 3 uncertain"), and `objects` names a recognised line's uncertain words on a line after it.
+
 ### Making recognised text editable
 
 **Make text editable**, beside **Recognise** in the Recognise text (OCR) tool, turns a scan's recognised lines
 into ordinary text, seen and edited as any page's, and takes their print out of the scan. Pages not recognised yet
 are read first. Correct misread words before or after: before with
-[Show recognised text](#seeing-and-correcting-recognised-text), after as any text.
+[Show recognised text](#seeing-and-correcting-recognised-text) and
+[Check uncertain words](#checking-uncertain-words), after as any text.
 
 <img src="images/editable-text.png" width="757" alt="Scanned field notes made editable: the heading in Helvetica bold and the lines in Times, ordinary text over the paper. The third line is opened for editing, “gauge” selected, with the text toolbar below it; the font box shows Times at 12 points, and the inspector shows Selected text, editing one line, font Times, PDF font Times-Roman">
 
@@ -373,7 +405,8 @@ are read first. Correct misread words before or after: before with
   from 4 of 29 to 37 of 69). Straightened, a fax's coarse print matches a font a little less closely: the one
   with 69 lines, tilted 0.3°, left 1 to 4 more of them recognised.
 - **Look the pages over afterwards:** a word written where its print was misread, or in the nearest font, shows
-  now. The whole change is one undo step.
+  now. The report counts the words marked uncertain that weren't checked before
+  ([Checking uncertain words](#checking-uncertain-words)). The whole change is one undo step.
 
 It runs in the background, for the selected pages or all, about 2 seconds a page on a 6-core machine, 4 for a page
 still to be read, and 1 to 2 seconds more for a page straightened. Trying other fonts takes about an eighth longer,
@@ -625,7 +658,8 @@ Importing, optimising and OCR have automated tests. OCR was measured with `tools
 sheet, also tilted and turned, rendered, scanned on a flatbed and printed over made-up patterned backgrounds, public
 scans with known text (old French, Spanish and German books and faxes, also turned, and engraved certificates), real
 office, flatbed and phone scans, and, for the other languages, a test page in each and public scans with known text
-(Russian, Ukrainian, Serbian, Greek, Chinese, Japanese, Korean and Arabic), as above. The app's inspector tools for
+(Russian, Ukrainian, Serbian, Greek, Chinese, Japanese, Korean and Arabic), as above. Where uncertain words are
+marked was chosen on the same pages, each word read lined up with the true text. The app's inspector tools for
 these weren't clicked through. The full record is in [Testing](developer/testing.md#scanning-and-ocr).
 
 ## Licence of the OCR model
