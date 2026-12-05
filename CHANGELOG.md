@@ -106,6 +106,12 @@
   left as it was ([#373](https://github.com/smaug42/limarepdf/issues/373)), and the 508 pages measured, books,
   faxes, forms and sheets in Latin letters and nine other languages, are read as before
   ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
+- Making recognised text editable writes a word or run of words printed in another weight or slant than the rest
+  of its line in that one, such as a bold label before its value (#370). Before, each line was written in one
+  face: "**Name:** Margaret Ellison, 14 Quay Street" all regular, "**Invoice number** 2207-B issued on 14 March
+  2026" all bold. On a test page of seven such lines every word is now written in its own weight, and lines in
+  one style are written as before
+  ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
 - Recognised text no longer splits lines of old print and of large scans into pieces: a letter broken in two, or a
   word whose letters barely touch, made part of a line read as a line of its own.
 - OCR reads the text on a scan with a bar chart or filled boxes. Where the bars held more ink than the letters,

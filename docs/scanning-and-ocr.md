@@ -288,14 +288,15 @@ are read first. Correct misread words before or after: before with
 <img src="images/editable-text.png" width="757" alt="Scanned field notes made editable: the heading in Helvetica bold and the lines in Times, ordinary text over the paper. The third line is opened for editing, “gauge” selected, with the text toolbar below it; the font box shows Times at 12 points, and the inspector shows Selected text, editing one line, font Times, PDF font Times-Roman">
 
 - **The font:** each line is written in the font its print matches most closely, regular, bold, italic or bold
-  italic, at the print's size and colour, each word where it was printed. Helvetica, Times and Courier come first,
-  kept when they match about as closely as any other, as new text is written in them
-  ([Add text](content-editing.md#add-text)): letters they lack in their Liberation face, embedded. Arial, Times
-  New Roman and Courier New are as wide. Otherwise a line is written in an installed font, or in one of three
-  LimarePDF has for old print: Old Standard and Crimson Pro for the serifs of old books, Archivo Narrow for the
-  narrow sans print of faxes and forms. It is embedded cut down to the characters used, as an installed font
-  chosen for new text is; a font whose licence forbids embedding is never used. The lines of a paragraph get one
-  size, so it can be edited as a paragraph ([Edit a paragraph](content-editing.md#edit-a-paragraph)).
+  italic, at the print's size and colour, each word where it was printed, and a word or run of words printed in
+  another weight or slant of it in that one. Helvetica, Times and Courier come first, kept when they match about
+  as closely as any other, as new text is written in them ([Add text](content-editing.md#add-text)): letters
+  they lack in their Liberation face, embedded. Arial, Times New Roman and Courier New are as wide. Otherwise a
+  line is written in an installed font, or in one of three LimarePDF has for old print: Old Standard and Crimson
+  Pro for the serifs of old books, Archivo Narrow for the narrow sans print of faxes and forms. It is embedded
+  cut down to the characters used, as an installed font chosen for new text is; a font whose licence forbids
+  embedding is never used. The lines of a paragraph get one size, so it can be edited as a paragraph
+  ([Edit a paragraph](content-editing.md#edit-a-paragraph)).
 - **Standard fonts only:** **Use fonts besides the standard ones**, in the Recognise text (OCR) tool, is on to
   begin with and holds for every document. Off, lines are written in Helvetica, Times and Courier only, embedding
   none but their Liberation faces, and print in another typeface in the nearest of the three, or left
@@ -311,6 +312,15 @@ are read first. Correct misread words before or after: before with
   40 to 45 in their own weight and slant; with the standard fonts only, 44 to 46, 40 to 44. Old book type
   varies: from more than half of a page's lines written, in a book of 1884, to all of them, in a magazine of
   1849; with the standard fonts only, from a quarter of that book's lines.
+- **Bold and regular in one line,** as forms, invoices and letters print a bold label before its value, are
+  written so: a word or run of words in the weight or slant of the line's font that its print matches clearly
+  better than the line's. On a test page of seven such lines in 11-point Liberation Sans, on white and on a light
+  blue band, scanned at 300 dpi, every word was written in its own weight, where each line was written in one.
+  A figure or a word of one or two letters alone keeps its line's weight and slant: there is too little print to
+  tell. Lines printed in one style are written as before: on the test pages above, with every font installed,
+  every word in the same face. With only the three LimarePDF has, or the standard fonts only, 8 and 11 of their
+  962 lines, of print in a font not installed and written in a weight or slant not its own, have some words in
+  their own now; so have 5 lines of 35 real pages, old book type among them.
 - **Print in Chinese, Japanese or Korean** is written in the installed font that has its characters and matches
   it best, regular or bold, each character where it was printed, or left recognised when none comes close
   enough; LimarePDF has no such font of its own. Noto Sans CJK and Noto Serif CJK match the common gothic and Ming

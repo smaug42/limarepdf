@@ -47,6 +47,21 @@ const INK: f32 = 1.25;
 /// written in, the line written in that one all the same: one face for a page's text, where
 /// its print allows. And than a standard font, the line written in that: nothing embedded.
 const COMMON: f32 = 0.03;
+/// How closely a word's print must match another face of its line's family for the word to be
+/// written in that one ([`Page::word_faces`]): a bold label's print matches the bold face over
+/// 0.9, a word in the line's own weight the other faces mostly under 0.8.
+const WORD: f32 = 0.8;
+/// What a change of face costs within a line ([`faces_along`]), in how closely its words'
+/// print matches their faces: a word or run of words at either end of a line is written in
+/// another face where its print matches that one by this much better in all, one in the middle
+/// by twice as much. Print in one face, a word here and there matches another better. Every
+/// word matching another face closely and better in all, the line is written in that one: its
+/// face as a whole matched less well than word by word, as print in a font not on the computer.
+const CHANGE: f32 = 0.1;
+/// The fewest characters a run of words written in another face than their line's may have
+/// ([`faces_along`]): fewer, a figure or a short word, are too little print to tell faces
+/// apart, and alone in another face they would look picked out.
+const FEWEST: usize = 3;
 /// How far apart lines in one face may be in size, as a share, and be written at one size: a
 /// paragraph's lines.
 const SAME_SIZE: f32 = 0.04;
@@ -226,16 +241,26 @@ struct Done {
 
 /// A line written: which recognised lines it is (one, or a row's pieces, left to right), its
 /// face, size and colour (an operator), its baseline from the page's top, in points, and its
-/// words (or characters, [`WordInk`]), each with the space after it when it has one, where it
-/// starts, in points, how wide it is written, in percent, and the move after it to where the
-/// next starts, in thousandths of an em.
+/// words (or characters, [`WordInk`]).
 struct Written {
     lines: Vec<usize>,
     face: FontChoice,
     size: f32,
     colour: String,
     baseline: f32,
-    words: Vec<(String, f32, f32, f32)>,
+    words: Vec<Word>,
+}
+
+/// A word of a line written ([`Written::words`]), with the space after it when it has one: its
+/// face, the line's or another of its family's ([`Page::word_faces`]), where it starts, in
+/// points, how wide it is written, in percent, and the move after it to where the next starts,
+/// in thousandths of an em.
+struct Word {
+    text: String,
+    face: FontChoice,
+    x: f32,
+    tz: f32,
+    then: f32,
 }
 
 impl Pdf {
@@ -390,20 +415,20 @@ impl Pdf {
         }
 
         // One pen a face for every page's words: each word, with the space after it but the
-        // line's last, written where its print starts.
+        // line's last, written where its print starts, in its own face.
         let mut faces: Vec<FontChoice> = Vec::new();
         let mut words: Vec<Vec<String>> = Vec::new();
         for (_, done) in &kept {
-            for w in &done.written {
-                let f = match faces.iter().position(|&f| f == w.face) {
+            for word in done.written.iter().flat_map(|w| &w.words) {
+                let f = match faces.iter().position(|&f| f == word.face) {
                     Some(f) => f,
                     None => {
-                        faces.push(w.face);
+                        faces.push(word.face);
                         words.push(Vec::new());
                         faces.len() - 1
                     }
                 };
-                words[f].extend(w.words.iter().map(|(text, ..)| text.clone()));
+                words[f].push(word.text.clone());
             }
         }
         let mut pens: Vec<Pen> = Vec::with_capacity(faces.len());
@@ -417,8 +442,8 @@ impl Pdf {
         for (plan, done) in &kept {
             let (m, _, vh) = self.visual_matrix(plan.id);
             let mut names: HashMap<usize, Vec<String>> = HashMap::new();
-            for w in &done.written {
-                let f = pen_of(w.face);
+            for word in done.written.iter().flat_map(|w| &w.words) {
+                let f = pen_of(word.face);
                 if let Entry::Vacant(e) = names.entry(f) {
                     e.insert(self.font_names(plan.id, FONT_PREFIX, pens[f].fonts())?);
                 }
@@ -428,22 +453,38 @@ impl Pdf {
                 m[0], m[1], m[2], m[3], m[4], m[5]
             );
             for w in &done.written {
-                let f = pen_of(w.face);
-                let (pen, Some(names)) = (&pens[f], names.get(&f)) else {
-                    continue;
-                };
-                let _ = writeln!(s, "BT 0 Tr {} /{} {:.2} Tf", w.colour, names[0], w.size);
-                for (_, x, tz, then) in &w.words {
-                    let shows = pen.content_then(next[f], w.size, names, *then);
+                // The font set for the word before, the first word's set with the colour.
+                let mut set = None;
+                for word in &w.words {
+                    let f = pen_of(word.face);
+                    let (pen, Some(names)) = (&pens[f], names.get(&f)) else {
+                        continue;
+                    };
+                    match set {
+                        None => {
+                            let (colour, name) = (&w.colour, &names[0]);
+                            let _ = writeln!(s, "BT 0 Tr {colour} /{name} {:.2} Tf", w.size);
+                        }
+                        Some(was) if was != f => {
+                            let _ = writeln!(s, "/{} {:.2} Tf", names[0], w.size);
+                        }
+                        Some(_) => {}
+                    }
+                    set = Some(f);
+                    let shows = pen.content_then(next[f], w.size, names, word.then);
                     next[f] += 1;
                     let y = vh - w.baseline;
                     let _ = writeln!(
                         s,
-                        "{tz:.1} Tz 1 0 0 1 {x:.2} {y:.2} Tm {}",
+                        "{:.1} Tz 1 0 0 1 {:.2} {y:.2} Tm {}",
+                        word.tz,
+                        word.x,
                         shows.trim_end()
                     );
                 }
-                s.push_str("ET\n");
+                if set.is_some() {
+                    s.push_str("ET\n");
+                }
             }
             s.push_str("Q\n");
             self.wrap_contents(plan.id, None, Some(s.into_bytes()))?;
@@ -1235,6 +1276,65 @@ fn baseline(ink: &[WordInk], boxes: &[[f32; 4]], k: f32) -> f32 {
             .map(|(i, b)| i.bbox[3] as f32 + b[1] * k)
             .collect(),
     )
+}
+
+/// For each word of a line, the other face it is written in, by its place in `others`, or None
+/// for its line's: the faces that match the line's print best in all, each change of face
+/// within the line costing [`CHANGE`], then runs in another face of fewer than [`FEWEST`]
+/// characters put back in the line's. `own` is how each word's print matches the line's face,
+/// `others[j][k]` how word j's matches other face k where it may be written in that one, and
+/// `chars` how many characters each word has.
+fn faces_along(own: &[f32], others: &[Vec<Option<f32>>], chars: &[usize]) -> Vec<Option<usize>> {
+    let n = own.len();
+    let Some(k) = others.first().map(Vec::len) else {
+        return Vec::new();
+    };
+    // The best faces for the words up to each, ending in each face, 0 the line's and k + 1
+    // other face k: their total score, and the face before each word's.
+    let at = |j: usize, s: usize| match s {
+        0 => Some(own[j]),
+        s => others[j][s - 1],
+    };
+    let mut total: Vec<Option<f32>> = (0..=k).map(|s| at(0, s)).collect();
+    let mut from = vec![vec![0; k + 1]; n];
+    for (j, came) in from.iter_mut().enumerate().skip(1) {
+        let mut next = vec![None; k + 1];
+        for s in 0..=k {
+            let Some(here) = at(j, s) else { continue };
+            for (p, t) in total.iter().enumerate() {
+                let Some(t) = t else { continue };
+                let v = t + here - if p == s { 0.0 } else { CHANGE };
+                if next[s].is_none_or(|b| v > b) {
+                    next[s] = Some(v);
+                    came[s] = p;
+                }
+            }
+        }
+        total = next;
+    }
+    let mut s = (0..=k).fold(0, |b, s| match (total[s], total[b]) {
+        (Some(v), Some(w)) if v > w => s,
+        _ => b,
+    });
+    let mut out = vec![None; n];
+    for j in (0..n).rev() {
+        out[j] = s.checked_sub(1);
+        s = from[j][s];
+    }
+    // Runs too short to tell faces apart put back in the line's.
+    let mut j = 0;
+    while j < n {
+        let Some(g) = out[j] else {
+            j += 1;
+            continue;
+        };
+        let end = (j..n).find(|&e| out[e] != Some(g)).unwrap_or(n);
+        if chars[j..end].iter().sum::<usize>() < FEWEST {
+            out[j..end].fill(None);
+        }
+        j = end;
+    }
+    out
 }
 
 /// The colour `rgb` (out of 255) as an operator: black where it is dark grey.
@@ -2694,11 +2794,52 @@ impl Page {
         (2.0 * most as f32 / (n + ink.n).max(1) as f32, n)
     }
 
+    /// For each word of the line `f`, written in face `face` (in [`Page::faces`]), another face
+    /// of its family, bolder, lighter or slanted otherwise, and the box of the word's glyphs in
+    /// it, where its print matches that one better ([`faces_along`]): a line mixing weights or
+    /// slants, as a bold label before its value (#370). A word may be in another face only where
+    /// its print matches that one closely ([`WORD`]), with about as much ink ([`INK`]); in its
+    /// line's, its print matches it as it may. Each face matched at the size the word's own
+    /// print gives it. None for the rest, and for Chinese, Japanese and Korean.
+    fn word_faces(&mut self, f: &Found, face: usize) -> Vec<Option<(usize, [f32; 4])>> {
+        let n = f.ink.len();
+        let family = self.faces[face].family;
+        let others: Vec<usize> = (0..self.cjk_from)
+            .filter(|&g| g != face && !self.off[g] && self.faces[g].family == family)
+            .collect();
+        if others.is_empty() || in_cjk(&f.ink) {
+            return vec![None; n];
+        }
+        // Each word's score in its line's face, the better of its glyphs whatever their ink,
+        // and how it fits each other face its print matches closely.
+        let mut own = Vec::with_capacity(n);
+        let mut fits: Vec<Vec<Option<Fit>>> = Vec::with_capacity(n);
+        for ink in &f.ink {
+            let word = std::slice::from_ref(ink);
+            let score = |x: Option<Fit>| x.map_or(0.0, |x| x.score);
+            let mine =
+                score(self.fit_with(face, word, false)).max(score(self.fit_with(face, word, true)));
+            own.push(mine);
+            fits.push(
+                (others.iter())
+                    .map(|&g| self.fit(g, word).filter(|x| x.score >= WORD))
+                    .collect(),
+            );
+        }
+        let scores: Vec<Vec<Option<f32>>> = (fits.iter())
+            .map(|w| w.iter().map(|x| x.as_ref().map(|x| x.score)).collect())
+            .collect();
+        let chars: Vec<usize> = f.ink.iter().map(|i| i.text.chars().count()).collect();
+        (faces_along(&own, &scores, &chars).into_iter().enumerate())
+            .map(|(j, k)| k.and_then(|k| Some((others[k], fits[j][k].as_ref()?.boxes[0]))))
+            .collect()
+    }
+
     /// The lines `found` written: in the face most of them are, where another doesn't match
     /// clearly better ([`COMMON`]), at one size for lines of one face whose sizes are close
     /// ([`SAME_SIZE`]), each word (or character, [`WordInk`]) from where its print starts,
     /// narrowed to end before the next ([`NARROWEST`]), on the line's baseline.
-    fn written(&self, found: &[Found]) -> Vec<Written> {
+    fn written(&mut self, found: &[Found]) -> Vec<Written> {
         let mut count = vec![0; self.faces.len()];
         for f in found {
             count[f.best] += 1;
@@ -2743,17 +2884,31 @@ impl Page {
         for (&(f, face, fit), &size) in chosen.iter().zip(&sizes) {
             let scale = self.sheet.scale;
             let em = size * scale / 1000.0;
-            let starts: Vec<f32> = (f.ink.iter().zip(&fit.boxes))
-                .map(|(ink, b)| (ink.bbox[0] as f32 - b[0] * em) / scale)
+            // Each word's face and its glyphs' box in it: the line's, or another of its family's
+            // its print matches clearly better.
+            let own = (fit.boxes.iter()).map(|&b| (face, b));
+            let faces: Vec<(usize, [f32; 4])> = (own.zip(self.word_faces(f, face)))
+                .map(|(own, other)| other.unwrap_or(own))
+                .collect();
+            let starts: Vec<f32> = (f.ink.iter().zip(&faces))
+                .map(|(ink, (_, b))| (ink.bbox[0] as f32 - b[0] * em) / scale)
                 .collect();
             let baseline = baseline(&f.ink, &fit.boxes, em) / scale;
             let words = (f.ink.iter().enumerate())
                 .map(|(j, ink)| {
-                    let (word, x) = (&ink.text, starts[j]);
+                    let (word, x, g) = (&ink.text, starts[j], faces[j].0);
+                    let face = self.faces[g];
                     let Some(&next) = starts.get(j + 1) else {
-                        return (word.clone(), x, 100.0, 0.0);
+                        let text = word.clone();
+                        return Word {
+                            text,
+                            face,
+                            x,
+                            tz: 100.0,
+                            then: 0.0,
+                        };
                     };
-                    let natural = self.setters[face].width(word, size);
+                    let natural = self.setters[g].width(word, size);
                     let room = next - x - if ink.space { 0.1 * size } else { 0.0 };
                     let tz = match natural > room {
                         true => (100.0 * room / natural).max(NARROWEST),
@@ -2765,8 +2920,15 @@ impl Page {
                         true => format!("{word} "),
                         false => word.clone(),
                     };
-                    let end = x + self.setters[face].width(&text, size) * wide;
-                    (text, x, tz, (next - end) * 1000.0 / (size * wide))
+                    let end = x + self.setters[g].width(&text, size) * wide;
+                    let then = (next - end) * 1000.0 / (size * wide);
+                    Word {
+                        text,
+                        face,
+                        x,
+                        tz,
+                        then,
+                    }
                 })
                 .collect();
             out.push(Written {
@@ -2893,6 +3055,55 @@ mod tests {
         assert!(smeared.own_ink([0, 0, 200, 60], 30.0).is_none(), "smeared");
         let band = sheet(&|x, y| if rows(y) && x % 12 < 3 { 20 } else { 128 });
         assert!(band.own_ink([0, 0, 200, 60], 30.0).is_some(), "a band");
+    }
+
+    /// [`faces_along`]: a word or run changes face where its print matches the other better
+    /// by more than a change costs, twice that in the middle of a line, and it has three
+    /// characters or more (#370). The scores are as bold labels' and figures' were on the
+    /// weights page and on #349's sheets of other typefaces.
+    #[test]
+    fn a_line_changes_face_where_its_print_says_so() {
+        let along = |own: &[f32], other: &[Option<f32>], chars: &[usize]| {
+            let others: Vec<Vec<Option<f32>>> = other.iter().map(|&x| vec![x]).collect();
+            faces_along(own, &others, chars)
+        };
+        // A bold label before its value, and bold words at the end.
+        let got = along(&[0.78, 0.92, 0.89], &[Some(0.96), None, None], &[5, 8, 8]);
+        assert_eq!(got, [Some(0), None, None], "a label");
+        let got = along(
+            &[0.90, 0.74, 0.78],
+            &[None, Some(0.96), Some(0.94)],
+            &[4, 4, 5],
+        );
+        assert_eq!(got, [None, Some(0), Some(0)], "bold at the end");
+        // A word at the end only a little better, alone and in a run.
+        let got = along(&[0.90, 0.84], &[None, Some(0.90)], &[4, 4]);
+        assert_eq!(got, [None, None], "a little better");
+        let got = along(
+            &[0.90, 0.84, 0.84],
+            &[None, Some(0.90), Some(0.90)],
+            &[4, 4, 4],
+        );
+        assert_eq!(got, [None, Some(0), Some(0)], "a run a little better");
+        // In the middle, a word must be better by twice as much.
+        let got = along(&[0.9, 0.75, 0.9], &[None, Some(0.9), None], &[5, 5, 5]);
+        assert_eq!(got, [None; 3], "in the middle");
+        let got = along(&[0.9, 0.65, 0.9], &[None, Some(0.9), None], &[5, 5, 5]);
+        assert_eq!(got, [None, Some(0), None], "in the middle, much better");
+        // A figure is too little print.
+        let got = along(&[0.9, 0.59, 0.9], &[None, Some(0.9), None], &[5, 2, 5]);
+        assert_eq!(got, [None; 3], "a figure");
+        // A whole line matching another face better word by word, as print in a font not on
+        // the computer; and of two other faces, the better.
+        let got = along(&[0.78, 0.74], &[Some(0.89), Some(0.88)], &[3, 4]);
+        assert_eq!(got, [Some(0), Some(0)], "the whole line");
+        let others = [vec![Some(0.85), Some(0.95)], vec![None, None]];
+        assert_eq!(
+            faces_along(&[0.7, 0.9], &others, &[6, 5]),
+            [Some(1), None],
+            "two others"
+        );
+        assert!(faces_along(&[], &[], &[]).is_empty(), "no words");
     }
 
     /// Chinese, Japanese and Korean are written in the fonts installed: refused where none

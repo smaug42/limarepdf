@@ -1057,6 +1057,103 @@ fn print_in_another_font_is_written_in_it() {
     assert!(files >= 2, "{files} fonts embedded");
 }
 
+/// Lines mixing weights and a slant, as forms, invoices and letters print them: each line's
+/// parts and the standard font each is in, at 11 points from x 24, a line every 24 points
+/// from 40 down.
+const MIXED: [&[(&str, &str)]; 5] = [
+    &[
+        ("Helvetica-Bold", "Name:"),
+        ("Helvetica", " Margaret Ellison, 14 Quay Street"),
+    ],
+    &[
+        ("Helvetica-Bold", "Invoice number"),
+        ("Helvetica", " 2207-B issued on 14 March 2026"),
+    ],
+    &[
+        ("Helvetica-Bold", "Account:"),
+        ("Helvetica", " 4471, "),
+        ("Helvetica-Bold", "Terms:"),
+        ("Helvetica", " net thirty days from the date shown"),
+    ],
+    &[
+        ("Helvetica", "Regular start of the line, then "),
+        ("Helvetica-Bold", "bold words at the end"),
+    ],
+    &[
+        ("Helvetica", "Payment is due "),
+        ("Helvetica-Oblique", "within thirty days"),
+        ("Helvetica", " of the invoice."),
+    ],
+];
+
+/// A line mixing bold and regular, or regular and oblique, is written so: each word in the
+/// weight and slant of its print, the line at one size (#370: each line was written in one
+/// face, "Name: Margaret Ellison, 14 Quay Street" all regular, "Invoice number 2207-B issued on
+/// 14 March 2026" all bold).
+#[test]
+fn a_line_mixing_weights_is_written_in_them() {
+    let mut content = String::from("0 g\n");
+    for (i, parts) in MIXED.iter().enumerate() {
+        let y = 300.0 - (40.0 + 24.0 * i as f32);
+        content.push_str(&format!("BT 24 {y} Td"));
+        for (font, text) in parts.iter() {
+            content.push_str(&format!(" /{font} 11 Tf ({text}) Tj"));
+        }
+        content.push_str(" ET\n");
+    }
+    let fonts = ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique"];
+    let mut page = page_in(400.0, 300.0, &fonts, content);
+    let mut p = scan_of(&gray(&mut page, 0), Kind::Flate);
+    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any);
+    let r = r.unwrap();
+    assert!(
+        matches!(&r[..], [(0, OcrResult::Converted { left, .. })] if left.is_empty()),
+        "{r:?}"
+    );
+    let all = lines(&p);
+    for (i, parts) in MIXED.iter().enumerate() {
+        // The line, written as one line or in pieces, as recognition read it.
+        let mut row = row(&all, 40.0 + 24.0 * i as f32, 11.0);
+        row.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
+        let text = |o: &PageObject| o.text.clone().unwrap_or_default();
+        let texts: Vec<String> = row.iter().map(|o| text(o)).collect();
+        assert!(!row.is_empty(), "line {i} not written: {all:?}");
+        for o in &row {
+            let size = o.font_size.unwrap();
+            assert!((size - 11.0).abs() <= 0.55, "{texts:?} at {size}");
+            let sizes = o.spans.iter().map(|s| s.font_size);
+            assert!(sizes.into_iter().all(|s| s == size), "{texts:?}: {o:?}");
+        }
+        // Each word printed, found in order in what is written, in the face it is written in.
+        let (mut k, mut from, mut words, mut found) = (0, 0, 0, 0);
+        for (font, part) in parts.iter() {
+            for word in part.split_whitespace() {
+                words += 1;
+                let hit = (k..row.len()).find_map(|j| {
+                    let start = if j == k { from } else { 0 };
+                    Some((j, start + text(row[j])[start..].find(word)?))
+                });
+                let Some((j, at)) = hit else {
+                    continue;
+                };
+                (k, from) = (j, at + word.len());
+                found += 1;
+                let c = text(row[j])[..at].chars().count();
+                let span = (row[j].spans.iter()).find(|s| s.chars.0 <= c && c < s.chars.1);
+                let span = span.unwrap_or_else(|| panic!("{word:?} in no part: {:?}", row[j]));
+                assert_eq!(
+                    style(&span.font_name),
+                    style(font),
+                    "{word:?} of {texts:?} in {}",
+                    span.font_name
+                );
+            }
+        }
+        let most = 5 * found >= 4 * words;
+        assert!(most, "{found} of {words} words of {texts:?}");
+    }
+}
+
 /// [`OTHER`] made editable in any font, read by poppler: each family embedded as a subset,
 /// with no message, and the words read.
 /// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
