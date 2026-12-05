@@ -1419,19 +1419,19 @@ const TINT_LINE: (f32, f32, [f32; 2]) = (740.0, 43.0, [737.67, 749.96]);
 /// by another app as printed; and the page as it would be scanned without the text (#351). A
 /// whole page, as the binariser's window is a sixteenth of its long side.
 fn tinted(under: &str, text: &str, dpi: f32) -> (Pdf, GrayImage) {
-    tinted_in(("Helvetica", 11.0, 1.0), under, text, dpi)
+    tinted_in(("Helvetica", 11.0, 1.0), (under, "0 g"), text, dpi)
 }
 
-/// [`tinted`] with the line in `font` at `size` points, recognised `tall` times as tall as
-/// printed and as long, as a recognising app's boxes may be.
+/// [`tinted`] with the line in `font` at `size` points and in `ink` (a colour operator),
+/// recognised `tall` times as tall as printed and as long, as a recognising app's boxes may be.
 fn tinted_in(
     (font, size, tall): (&str, f32, f32),
-    under: &str,
+    (under, ink): (&str, &str),
     text: &str,
     dpi: f32,
 ) -> (Pdf, GrayImage) {
     let (y, x, _) = TINT_LINE;
-    let (mut p, blank) = printed_on((font, size), under, text, dpi);
+    let (mut p, blank) = printed_on((font, size), (under, ink), text, dpi);
     let font = standard(&mut p, font);
     let (said, z) = (size * tall, 100.0 / tall);
     let layer = format!("BT 3 Tr /R {said} Tf {z} Tz {x} {y} Td ({text}) Tj ET\n");
@@ -1439,11 +1439,17 @@ fn tinted_in(
     (p, blank)
 }
 
-/// A letter page of `text` in `font` at `size` points on [`TINT_LINE`] over `under`, scanned at
-/// `dpi` and not read yet; and the page as it would be scanned without the text.
-fn printed_on((font, size): (&str, f32), under: &str, text: &str, dpi: f32) -> (Pdf, GrayImage) {
+/// A letter page of `text` in `font` at `size` points and in `ink` on [`TINT_LINE`] over
+/// `under`, scanned at `dpi` and not read yet; and the page as it would be scanned without the
+/// text.
+fn printed_on(
+    (font, size): (&str, f32),
+    (under, ink): (&str, &str),
+    text: &str,
+    dpi: f32,
+) -> (Pdf, GrayImage) {
     let (y, x, _) = TINT_LINE;
-    let line = format!("0 g BT /{font} {size} Tf {x} {y} Td ({text}) Tj ET");
+    let line = format!("{ink} BT /{font} {size} Tf {x} {y} Td ({text}) Tj ET");
     let page = |content: String| {
         let mut d = page_in(612.0, 792.0, &[font], content);
         let hp = render::load(d.snapshot().unwrap(), None).unwrap();
@@ -1537,8 +1543,38 @@ fn a_bold_heading_on_a_close_band_is_made_editable() {
     let (top, bottom) = (y + 0.905 * 13.0 + 5.2, y - 0.212 * 13.0 - 20.0);
     let under = format!("0.76 g {} {bottom} 525 {} re f", x - 8.0, top - bottom);
     for tall in [1.0, 1.2] {
-        let (mut p, blank) = tinted_in(("Helvetica-Bold", 13.0, tall), &under, text, 300.0);
+        let font = ("Helvetica-Bold", 13.0, tall);
+        let (mut p, blank) = tinted_in(font, (&under, "0 g"), text, 300.0);
         made_editable_on(&mut p, &blank, text, &format!("recognised {tall} as tall"));
+    }
+}
+
+/// A white line on a band of navy's grey, black's and an office blue's, 10 points of it round
+/// the text and 12 before it, and on navy as tall as the line, as a word processor shades a
+/// paragraph: recognised by another app or not read yet, it is made editable, written white,
+/// and its print filled with the band (#365: failed on 90b8ad8, recognised elsewhere left as
+/// "its print isn't on plain paper"; there such lines weren't read at all).
+#[test]
+fn a_white_line_on_a_dark_band_is_made_editable_in_white() {
+    let text = "Band navy: Total $1,284.50 by 30 June.";
+    let (_, x, [b, t]) = TINT_LINE;
+    for (grey, room) in [(0.21, 10.0), (0.07, 10.0), (0.43, 10.0), (0.21, 0.0)] {
+        let (y0, h) = (b - room, t - b + 2.0 * room);
+        let under = format!("{grey} g {} {y0} 525 {h} re f", x - 12.0);
+        for elsewhere in [true, false] {
+            let (mut p, blank) = match elsewhere {
+                true => tinted_in(("Helvetica", 11.0, 1.0), (&under, "1 g"), text, 300.0),
+                false => printed_on(("Helvetica", 11.0), (&under, "1 g"), text, 300.0),
+            };
+            let what = format!("band {grey}, {room} pt round, recognised elsewhere: {elsewhere}");
+            made_editable_on(&mut p, &blank, text, &what);
+            let written = lines(&p).into_iter().find(|o| !o.hidden);
+            let fill = written.and_then(|o| o.fill);
+            assert!(
+                fill.is_some_and(|c| c.iter().all(|&v| v > 0.9)),
+                "{what}: written in {fill:?}"
+            );
+        }
     }
 }
 
@@ -1577,7 +1613,7 @@ fn a_line_in_a_box_read_here_is_made_editable_and_the_box_kept() {
             "{}0.2 G 1 w {x0} {y0} {bw} {bh} re S",
             fill.unwrap_or_default()
         );
-        let (mut p, blank) = printed_on(("Helvetica", 11.0), &under, text, 300.0);
+        let (mut p, blank) = printed_on(("Helvetica", 11.0), (&under, "0 g"), text, 300.0);
         let what = format!("{room} pt of room, tint {tint:?}");
         made_editable_on(&mut p, &blank, text, &what);
     }
@@ -1766,8 +1802,8 @@ fn cross_check_straightened_text_with_poppler() {
 }
 
 /// Lines on a tint made editable (#351), under a highlight over two of its words and on a 50%
-/// grey band: Poppler's `pdftotext` reads each of the line's words once, no recognised copy
-/// under it, and `pdfimages` finds one picture.
+/// grey band, and in white on a band of navy's grey (#365): Poppler's `pdftotext` reads each of
+/// the line's words once, no recognised copy under it, and `pdfimages` finds one picture.
 /// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
 #[test]
 #[ignore]
@@ -1780,8 +1816,10 @@ fn cross_check_tinted_lines_with_poppler() {
     let (y0, h) = (b - 10.0, t - b + 20.0);
     let highlight = format!("0.76 g {x0} {b} {} {} re f", x1 - x0, t - b);
     let band = format!("0.5 g {} {y0} 525 {h} re f", x - 12.0);
-    for under in [highlight, band] {
-        let (mut p, _) = tinted(&under, text, 300.0);
+    let navy = format!("0.21 g {} {y0} 525 {h} re f", x - 12.0);
+    for (under, ink) in [(highlight, "0 g"), (band, "0 g"), (navy, "1 g")] {
+        let font = ("Helvetica", 11.0, 1.0);
+        let (mut p, _) = tinted_in(font, (&under, ink), text, 300.0);
         let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
         assert!(all_converted(&r, 1), "{under}: {r:?}");
         let bytes = p.to_bytes().unwrap();

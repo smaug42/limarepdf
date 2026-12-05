@@ -140,6 +140,12 @@ copied. The page looks the same.
   with the words nor as lines of their own. Before, a border 2 to 4 points from a line was read as part of it
   ("the meeting starts t ine sharp"), a taller one as a garbled line of its own, and a table's grid as a word. A
   heavy border, a box round only a letter or two, and a box or table most of the page wide are read as before.
+- **Light letters on a dark band,** as a heading, a table's header or a notice printed white on navy or black,
+  are read as dark letters on paper are, in their place among the page's lines, on a band level or tilted, as
+  wide as the page or only as tall as its lines. A band is taken for one when it is a flat, dark block holding
+  three letters or more much lighter than it, its letters a third of it at most. Light letters on a photo or a
+  shaded fill, only a little lighter than their band, or filling more of it, as heavy letters on a band barely
+  taller than them, aren't read.
 - **Lines whose letters touch:** two lines set so close that one's letters below the line meet the next one's
   above it, as in closely set italic, are read as two lines. Slanted print set closer still, 12-point lines 10
   points apart, can have two of its lines read as one ([#363](https://github.com/smaug42/limarepdf/issues/363)).
@@ -338,11 +344,10 @@ are read first. Correct misread words before or after: before with
   to nine tenths.
 - **Lines on a tint,** a shaded band, light or dark, or a highlight over some of their words, are written as on
   white paper: each word's print is filled with the tint round it, so the band and the highlight stay, and a box's
-  border round a line stays too, as does a table's ruling. On a test page of 31 lines on bands, highlights, boxes
-  and a ruled table, in grey and in colour, all 31 were written at 300 or 150 dpi, where 23 were before, and 30
-  photocopied, where 27 were; on one with bands only as tall as their lines, 32 of 34, where 26 were: the two left
-  are light letters on a dark band, which aren't read
-  ([#365](https://github.com/smaug42/limarepdf/issues/365)).
+  border round a line stays too, as does a table's ruling. Light letters on a dark band are written in their own
+  colour, such as white on navy, and their print is filled with the band's. On a test page of 37 lines on bands,
+  highlights, boxes and a ruled table, in grey and in colour, all 37 were written at 300 or 150 dpi, where 23 were
+  before, and 31 photocopied, where 27 were; on one with bands only as tall as their lines, all 34, where 26 were.
 - **A tilted page is straightened first,** as Optimise straightens one: turned about its middle by the slope of
   its lines, when that moves a line 3 pixels or more from one end to the other. The picture is turned and its
   print taken out at once, so a JPEG is stored again only once; the corners the turn uncovers are filled with the
@@ -365,7 +370,7 @@ are read first. Correct misread words before or after: before with
   46 to 48 tilted 1° or 2.5°, and 47 or 48 photocopied (tilted a little and blurred). A page left tilted leaves
   more, towards its sides ([Tilted pages](#tilted-pages)).
 - **Faxes** leave more lines: written were from 17 of a fax's 50 lines to 48 of 69 (with the standard fonts only,
-  from 3 of 27 to 37 of 69). Straightened, a fax's coarse print matches a font a little less closely: the one
+  from 4 of 29 to 37 of 69). Straightened, a fax's coarse print matches a font a little less closely: the one
   with 69 lines, tilted 0.3°, left 1 to 4 more of them recognised.
 - **Look the pages over afterwards:** a word written where its print was misread, or in the nearest font, shows
   now. The whole change is one undo step.
@@ -447,15 +452,15 @@ numbers, small raised digits, read as ¹, an apostrophe or another digit, or lef
 
 | | Words found |
 | --- | --- |
-| Recognised as they are | 53–79% |
-| Optimised first, Automatic | 53–79% |
-| Optimised first, Greyscale | 53–79% |
-| Optimised first, Black and white | 33–56% |
+| Recognised as they are | 57–79% |
+| Optimised first, Automatic | 57–79% |
+| Optimised first, Greyscale | 57–79% |
+| Optimised first, Black and white | 35–56% |
 | Tesseract | 56–76% |
 
-On average, 69% of the words were found as they are, and 68% optimised first, Tesseract 64%. Four of the faxes read
-as well as Tesseract or better; on the fifth, 53% against 64%, its light letters on black bands aren't read
-([#365](https://github.com/smaug42/limarepdf/issues/365)).
+On average, 70% of the words were found as they are, and 69% optimised first, Tesseract 64%. Four of the faxes read
+as well as Tesseract or better; on the fifth, 57% against 64%, most of the words missed are its logo's and the
+small print of its address and services.
 
 **Scanners and phones:** letters, bills and forms scanned by their owner. Their true text isn't known, so they were
 scored against Tesseract's reading: the share of its words LimarePDF found too. That says how closely the two agree,

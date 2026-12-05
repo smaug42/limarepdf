@@ -78,6 +78,14 @@
   or 150 dpi, where 23 were, and 29 photocopied, where 27 were; on one with bands only as tall as their lines, 32
   of 34, where 26 were. Lines on plain paper and on the patterns measured are written as before
   ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
+- Text recognition reads light letters on a dark band, such as a heading, a table's header or a notice printed
+  white on navy or black, as it reads dark letters on paper, and making the text editable writes them in their own
+  colour on the band (#365). Before, they weren't read at all. On the tint test page, with its lines on navy and
+  black bands, 37 lines were written at 300 or 150 dpi, where 31 were, and 31 photocopied, where 30 were; on the
+  one with bands only as tall as their lines, all 34, where 32 were. A fax with a black band across it found 57% of
+  its words, where it found 53% (Tesseract 64%); the other pages measured are read as before. Light letters on a
+  photo, or filling more than a third of their band, aren't read
+  ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 - A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
   makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
   in a document a question asks first; after **Make editable**, each page is made editable at once as editing

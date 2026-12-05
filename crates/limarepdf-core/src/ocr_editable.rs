@@ -19,7 +19,7 @@ use crate::installed_fonts::Language;
 use crate::layout::{cjk, cjk_language, Pen, SetIn, Setter};
 use crate::matrix::{self as mx, M};
 use crate::objects::{ordered_words, Obj, ObjectKind, Parsed, Reading, TextData};
-use crate::ocr::{layer_writes, luma, slope, MAX_SIDE, OCR_DPI};
+use crate::ocr::{layer_writes, light_on_dark, luma, slope, MAX_SIDE, OCR_DPI};
 use crate::ocr_fonts::{cjk_candidates, cjk_fonts, profiles, shortlist, CjkFonts, Profiles};
 use crate::overlay::FONT_PREFIX;
 use crate::pictures::drawn_alone;
@@ -1381,6 +1381,9 @@ fn convert_page(
         let is_turned = |d: &Drawn| d.pic.as_ref().is_ok_and(|pic| pic.id == turn.pic);
         turned = plan.drawn.iter().position(is_turned);
     }
+    // Light letters on a dark band are found as dark ones on a tint, as recognition reads them:
+    // their colour and the band's are the page's own (`rgba`) and its picture's.
+    light_on_dark(&mut grey);
     let ink = binarise(&grey);
     if let Tilting::Cannot(why) = &plan.tilting {
         // Measured on the page as it is drawn, as Optimise measures a scan.

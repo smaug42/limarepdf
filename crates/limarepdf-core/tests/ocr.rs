@@ -1063,6 +1063,97 @@ fn lines_in_boxes_and_ruled_tables_are_read_as_on_open_paper() {
     }
 }
 
+/// Lines printed white on dark bands, as headings and table headers are, and on plain paper
+/// round them, as [`REVERSED_AT`] prints them.
+const REVERSED: [&str; 7] = [
+    "Plain line before the bands, for comparison.",
+    "Band navy: amount due by 30 June.",
+    "Band black: total $1,284.50 paid.",
+    "Header on blue: paper, toner and staples.",
+    "Invoice summary on navy, white text",
+    "Total due by 30 June: $1,284.50 including tax.",
+    "Plain line after the bands, for comparison.",
+];
+
+/// A band behind a line: its grey, and how far it reaches above and below the print, in points.
+type BandBehind = (f32, f32);
+
+/// How each of [`REVERSED`]'s lines is printed: its baseline, the band starting behind it, if
+/// one does, and whether the line is white. A band 0 points round its print is as tall as its
+/// lines, as a word processor shades a paragraph: it holds the line after it too.
+const REVERSED_AT: [(f32, Option<BandBehind>, bool); 7] = [
+    (720.0, None, false),
+    (680.0, Some((0.21, 10.0)), true),
+    (630.0, Some((0.07, 10.0)), true),
+    (580.0, Some((0.43, 4.0)), true),
+    (530.0, Some((0.21, 0.0)), true),
+    (517.7, None, true),
+    (470.0, None, false),
+];
+
+/// A letter page of [`REVERSED`]'s lines in 11-point Helvetica on their bands, from 60 points
+/// across, the bands from 12 points before the text and 525 wide, turned `deg` degrees
+/// anticlockwise about its middle, scanned at `dpi` lying `turns` quarter turns clockwise from
+/// upright, and read.
+fn read_reversed(dpi: f32, deg: f32, turns: u8) -> Pdf {
+    let (up, down) = (0.905 * 11.0, 0.212 * 11.0);
+    let (mut bands, mut text) = (String::new(), String::new());
+    for (i, (line, &(y, band, white))) in REVERSED.iter().zip(&REVERSED_AT).enumerate() {
+        if let Some((g, room)) = band {
+            let bottom = match room == 0.0 {
+                true => REVERSED_AT[i + 1].0 - down,
+                false => y - down - room,
+            };
+            let top = y + up + room;
+            bands.push_str(&format!("{g} g 48 {bottom} 525 {} re f\n", top - bottom));
+        }
+        let ink = if white { 1 } else { 0 };
+        text.push_str(&format!("{ink} g BT /F1 11 Tf 60 {y} Td ({line}) Tj ET\n"));
+    }
+    let (s, c) = deg.to_radians().sin_cos();
+    let (cx, cy) = (306.0, 396.0);
+    let (e, f) = (cx - c * cx + s * cy, cy - s * cx - c * cy);
+    let content = format!("q {c} {s} {} {c} {e} {f} cm {bands}{text} Q", -s);
+    let img = gray(&mut helvetica_page(612.0, 792.0, content), dpi / 72.0);
+    let img = match turns {
+        1 => image::imageops::rotate90(&img),
+        2 => image::imageops::rotate180(&img),
+        3 => image::imageops::rotate270(&img),
+        _ => img,
+    };
+    let mut p = scans_at(vec![img], dpi);
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// Light letters on a dark band, navy's grey, black's and an office blue's, are read as dark
+/// ones on paper are, in their place among the page's lines, at 300 and 150 dpi and on the
+/// page tilted 0.6°; so are two lines on a band as tall as they are (#365: none of them were
+/// read, the bands' letters taken for the paper between their ink; a first fix, judging a band
+/// a block by its box, left the bands of the run's photocopied page, turned 0.6°, unread: the
+/// paper past a page-wide band's sloping edges is a seventh of its box).
+#[test]
+fn light_letters_on_dark_bands_are_read() {
+    let want: Vec<String> = REVERSED.iter().map(|l| l.to_string()).collect();
+    for (dpi, deg) in [(300.0, 0.0), (150.0, 0.0), (300.0, 0.6)] {
+        let text = read_reversed(dpi, deg, 0).page_text(0);
+        assert!(words_in_order(&text, &want), "{deg}° at {dpi} dpi: {text}");
+    }
+}
+
+/// [`read_reversed`]'s page tilted 0.6°, scanned lying on its side either way or upside down,
+/// is read as it is upright, to the letter, its bands' lines too (#365: a first fix found the
+/// bands on the page as it lay, before turning it upright, and on its side took a band running
+/// down it, the paper beside its sloping sides in its box, for no band).
+#[test]
+fn light_letters_on_dark_bands_are_read_on_a_turned_scan() {
+    let upright = read_reversed(300.0, 0.6, 0).page_text(0);
+    for turns in [1, 2, 3] {
+        let text = read_reversed(300.0, 0.6, turns).page_text(0);
+        assert_eq!(text, upright, "{turns} quarter turns clockwise");
+    }
+}
+
 /// A table's sizes, each word a letter or a digit.
 const SIZES: [&str; 3] = ["4 x 6 m", "3 x 6 m", "2 x 4 m"];
 
