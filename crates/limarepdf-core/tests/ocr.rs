@@ -954,6 +954,115 @@ fn a_form_table_with_cells_close_together_is_read_a_row_at_a_time() {
     assert!(words_in_order(&copied, &rows), "{copied}");
 }
 
+/// Lines in boxes, each [`BOXED`] line's 1-point border so many points above and below its
+/// print and 6.5 at its ends, one box tinted, as a browser draws them.
+const BOXED: [(&str, f32, Option<f32>); 5] = [
+    ("Box 2 pt: quote order No. 48213 when you write.", 2.0, None),
+    ("Box 4 pt: quote order No. 48213 when you write.", 4.0, None),
+    ("Box 6 pt: please quote order No. 48213 in full.", 6.0, None),
+    ("Box 8 pt: please quote order No. 48213 in full.", 8.0, None),
+    (
+        "Tinted box: the meeting starts at nine sharp.",
+        4.0,
+        Some(0.93),
+    ),
+];
+
+/// A table's rows, ruled in grey as a browser draws one, its header and total rows tinted.
+/// Not "11", which this Helvetica sets wide enough to be read as two words, nor a figure
+/// alone in a cell, which may not be read on open paper either.
+const RULED: [[&str; 3]; 4] = [
+    ["Item", "Qty", "Price"],
+    ["Paper, A4 ream", "40", "$22.00"],
+    ["Toner cartridge", "12", "$96.50"],
+    ["Amount due", "", "$528.50"],
+];
+
+/// A letter page of [`BOXED`]'s lines and [`RULED`]'s table in 11-point Helvetica, with their
+/// tints, and with the boxes' borders and the table's rules if `ruled`, scanned at 300 dpi
+/// and read. A whole page, as the binariser's window is a sixteenth of its long side.
+fn read_boxes(ruled: bool) -> (Pdf, Vec<(usize, OcrResult)>) {
+    // Helvetica's print reaches 0.905 of its size above the baseline and 0.212 below.
+    let (up, down) = (0.905 * 11.0, 0.212 * 11.0);
+    let (mut tints, mut rules, mut text) = (String::new(), String::new(), String::new());
+    for (i, (line, room, tint)) in BOXED.iter().enumerate() {
+        let y = 700.0 - 50.0 * i as f32;
+        let (x0, y0) = (60.0 - 6.5, y - down - room - 0.5);
+        let (w, h) = (text_width(line, 11.0) + 13.0, up + down + 2.0 * room + 1.0);
+        if let Some(g) = tint {
+            tints.push_str(&format!("{g} g {x0} {y0} {w} {h} re f\n"));
+        }
+        rules.push_str(&format!("{x0} {y0} {w} {h} re S\n"));
+        text.push_str(&format!("BT /F1 11 Tf 60 {y} Td ({line}) Tj ET\n"));
+    }
+    // Cells 4 points above and below their print and 12 before it, ruled 0.75 points wide.
+    let (lefts, right) = ([48.0, 152.0, 196.0], 258.0);
+    let base = |r: usize| 420.0 - 21.0 * r as f32;
+    let top = |r: usize| base(r) + up + 4.0;
+    for (r, g) in [(0, 0.83), (3, 0.89)] {
+        tints.push_str(&format!("{g} g 48 {} 210 21 re f\n", top(r) - 21.0));
+    }
+    let mut grid = String::from("Q q 0.47 G 0.75 w\n");
+    for r in 0..=RULED.len() {
+        grid.push_str(&format!("48 {0} m {right} {0} l S\n", top(r)));
+    }
+    for x in lefts.into_iter().chain([right]) {
+        grid.push_str(&format!("{x} {} m {x} {} l S\n", top(0), top(RULED.len())));
+    }
+    rules.push_str(&grid);
+    for (r, row) in RULED.iter().enumerate() {
+        for (x, cell) in lefts.iter().zip(row) {
+            let at = (x + 12.0, base(r));
+            text.push_str(&format!(
+                "BT /F1 11 Tf {} {} Td ({cell}) Tj ET\n",
+                at.0, at.1
+            ));
+        }
+    }
+    let rules = match ruled {
+        true => format!("q 0.2 G 1 w {rules}Q\n"),
+        false => String::new(),
+    };
+    let content = format!("{tints}{rules}0 g\n{text}");
+    let mut p = scanned(gray(
+        &mut helvetica_page(612.0, 792.0, content),
+        300.0 / 72.0,
+    ));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    (p, r)
+}
+
+/// Lines in boxes with their borders close, and a table's ruled cells, as forms print them,
+/// are read as they are on open paper, to the same text in the same place: the borders aren't
+/// taken for print (#371: the borders 2 and 4 points away and the tinted box's made one word
+/// with the words they held, read "Box 4 pt:quote" and "starts t ine sharp"; one 6 points away
+/// was read again as a line of its own, "Ples quot re No. 41 e you writ" on the run's tight
+/// page; and the table's grid as a word, "SE", read with its last two rows as one line).
+#[test]
+fn lines_in_boxes_and_ruled_tables_are_read_as_on_open_paper() {
+    let (open, read) = read_boxes(false);
+    let mut want: Vec<String> = BOXED.iter().map(|b| b.0.to_string()).collect();
+    want.extend(RULED.iter().map(|r| r.join(" ")));
+    let text = open.page_text(0);
+    assert!(words_in_order(&text, &want), "on open paper: {text}");
+    let (boxed, r) = read_boxes(true);
+    assert_eq!(boxed.page_text(0), text);
+    assert_eq!(r, read);
+    let boxes = |p: &Pdf| {
+        hidden_lines(p)
+            .into_iter()
+            .map(|o| o.bbox)
+            .collect::<Vec<_>>()
+    };
+    for (a, b) in boxes(&boxed).into_iter().zip(boxes(&open)) {
+        let off = (0..4).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
+        assert!(
+            off <= 1.0,
+            "a line's box {a:?} where it is {b:?} on open paper"
+        );
+    }
+}
+
 /// A table's sizes, each word a letter or a digit.
 const SIZES: [&str; 3] = ["4 x 6 m", "3 x 6 m", "2 x 4 m"];
 

@@ -1334,17 +1334,25 @@ fn tinted_in(
     dpi: f32,
 ) -> (Pdf, GrayImage) {
     let (y, x, _) = TINT_LINE;
+    let (mut p, blank) = printed_on((font, size), under, text, dpi);
+    let font = standard(&mut p, font);
+    let (said, z) = (size * tall, 100.0 / tall);
+    let layer = format!("BT 3 Tr /R {said} Tf {z} Tz {x} {y} Td ({text}) Tj ET\n");
+    recognised(&mut p, &layer, &[("R", font)]);
+    (p, blank)
+}
+
+/// A letter page of `text` in `font` at `size` points on [`TINT_LINE`] over `under`, scanned at
+/// `dpi` and not read yet; and the page as it would be scanned without the text.
+fn printed_on((font, size): (&str, f32), under: &str, text: &str, dpi: f32) -> (Pdf, GrayImage) {
+    let (y, x, _) = TINT_LINE;
     let line = format!("0 g BT /{font} {size} Tf {x} {y} Td ({text}) Tj ET");
     let page = |content: String| {
         let mut d = page_in(612.0, 792.0, &[font], content);
         let hp = render::load(d.snapshot().unwrap(), None).unwrap();
         luma(&render::Renderer::new(&hp).render(0, dpi / 72.0).unwrap())
     };
-    let mut p = scan_at(&page(format!("{under}\n{line}")), Kind::Flate, dpi);
-    let font = standard(&mut p, font);
-    let (said, z) = (size * tall, 100.0 / tall);
-    let layer = format!("BT 3 Tr /R {said} Tf {z} Tz {x} {y} Td ({text}) Tj ET\n");
-    recognised(&mut p, &layer, &[("R", font)]);
+    let p = scan_at(&page(format!("{under}\n{line}")), Kind::Flate, dpi);
     (p, page(under.to_string()))
 }
 
@@ -1451,6 +1459,30 @@ fn a_line_in_a_box_is_made_editable_and_the_box_kept() {
         let under = format!("0.2 G 1 w {x0} {y0} {bw} {bh} re S");
         let (mut p, blank) = tinted(&under, text, 300.0);
         made_editable_on(&mut p, &blank, text, &format!("{room} pt of room"));
+    }
+}
+
+/// A line in a box not read yet, as [`a_line_in_a_box_is_made_editable_and_the_box_kept`]'s
+/// and in a tinted one: Make text editable reads it as on open paper, and writes it, the box
+/// left in the scan (#371: the border was made one word with the line's, and the line was
+/// misread or written nowhere near its print, "doesn't match a font closely enough"). Not
+/// "11", which this Helvetica sets wide enough to be read as two words on open paper too.
+#[test]
+fn a_line_in_a_box_read_here_is_made_editable_and_the_box_kept() {
+    let text = "Box: quote order No. 48213 when you write.";
+    let (_, x, [b, t]) = TINT_LINE;
+    let w = text_width(text, 11.0);
+    for (room, tint) in [(2.0, None), (4.0, None), (4.0, Some(0.93))] {
+        let (x0, y0) = (x - 6.5, b - room - 0.5);
+        let (bw, bh) = (w + 13.0, t - b + 2.0 * room + 1.0);
+        let fill = tint.map(|g| format!("{g} g {x0} {y0} {bw} {bh} re f\n"));
+        let under = format!(
+            "{}0.2 G 1 w {x0} {y0} {bw} {bh} re S",
+            fill.unwrap_or_default()
+        );
+        let (mut p, blank) = printed_on(("Helvetica", 11.0), &under, text, 300.0);
+        let what = format!("{room} pt of room, tint {tint:?}");
+        made_editable_on(&mut p, &blank, text, &what);
     }
 }
 

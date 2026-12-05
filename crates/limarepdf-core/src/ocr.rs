@@ -476,6 +476,10 @@ impl Ocr {
             true => straightened(img, slope),
             false => (img, [1.0, each, 0.0, 1.0, 0.0, 0.0]),
         };
+        // Tilted more than a little, rules round print may not have shown as rules: level, they do.
+        if slope.abs() >= LITTLE_TILT {
+            rules_painted_out(&mut img);
+        }
         let mut turns = down as u8;
         let mut found = self.find_lines(&img, each)?;
         let mut read = vec![None; found.pictures.len()];
@@ -1239,15 +1243,27 @@ fn turned_round(read: &[Read], round: &[Read]) -> bool {
     let turned = counted.iter().map(|c| c.1).sum::<f32>() / n;
     turned > as_read + UPSIDE_DOWN
 }
-/// The groups of ink of the page `g`, with any fine print painted out of it first
-/// ([`without_fine_print`]).
+/// The groups of ink of the page `g`, with any fine print and rules round print painted out of
+/// it first ([`without_fine_print`], [`without_rules`]).
 fn ink_groups(g: &mut GrayImage) -> Vec<Comp> {
+    let mut stack = Vec::new();
     let mut bits = binarise(g);
-    let comps = components(&bits, g);
-    match without_fine_print(g, &mut bits, &comps, &mut Vec::new()) {
+    let mut comps = components(&bits, g);
+    if without_fine_print(g, &mut bits, &comps, &mut stack) {
+        bits = binarise(g);
+        comps = components(&bits, g);
+    }
+    match without_rules(g, &mut bits, &comps, &mut stack) {
         true => components(&binarise(g), g),
         false => comps,
     }
+}
+
+/// [`without_rules`] on the page `g`, its groups found afresh.
+fn rules_painted_out(g: &mut GrayImage) -> bool {
+    let mut bits = binarise(g);
+    let comps = components(&bits, g);
+    without_rules(g, &mut bits, &comps, &mut Vec::new())
 }
 
 /// How much the lines of the page `g` slope, in radians (y down: y grows with x by its
@@ -2657,6 +2673,169 @@ fn without_fine_print(
     true
 }
 
+/// Rules round print, as a box's border close round a line or a table's grid, among the page's
+/// groups `comps`, found in `bits` from `g`: a group three letter heights wide or more, closed
+/// by long runs (in its top half across nine tenths of it, and in its lower half; down half
+/// its left half and half its right, as a page tilted a little leaves a wide box's sides
+/// short of its corners), three quarters of the pixels on them on thin ones: letters touching
+/// a border are no part of its runs. A run is long from two letter heights, and thin up to
+/// half a letter height across: a letter's strokes are shorter, a heading's wide letters
+/// aren't closed, and a filled box or a heavy border isn't thin. Not nearly empty and smaller
+/// than the page, such a group was taken for a letter: a border close round a line made one
+/// word with the line's words and was read with them, and a taller one or a table's grid was
+/// read as a line of its own (#371). Others are left: finding words erases a nearly empty group
+/// and drops one the page's size ([`words_at`]), and painted out, a fax's box left the groups
+/// its small print is measured on a little different, enough for its notice to be read worse.
+/// Their thin runs, where they cross and what of them is two pixels from those are painted out
+/// of `g` with the paper's grey, and a pixel round them of no other ink: whatever else of them
+/// stays, as a letter touching a rule, but for its two pixels nearest the rule. Whether there
+/// were any.
+fn without_rules(
+    g: &mut GrayImage,
+    bits: &mut GrayImage,
+    comps: &[Comp],
+    stack: &mut Vec<usize>,
+) -> bool {
+    let (w, h) = g.dimensions();
+    let Some(th) = letter_height(comps, |c| !page_sized(c, w, h)) else {
+        return false;
+    };
+    let (long, thin) = (2.0 * th, 0.5 * th);
+    let width = w as usize;
+    let mut found = Vec::new();
+    let taken = |c: &&Comp| {
+        let big = c.w() as f32 >= 3.0 * th && c.h() as f32 >= long;
+        big && !nearly_empty(c) && !page_sized(c, w, h)
+    };
+    for c in comps.iter().filter(taken) {
+        paint(bits, c.seed, 1, stack);
+        let (x0, y0, cw, ch) = (c.x0 as usize, c.y0 as usize, c.w() as usize, c.h() as usize);
+        let raw: &mut [u8] = bits;
+        let at = |x: usize, y: usize| (y0 + y) * width + x0 + x;
+        // How long a run each of its pixels is on, along its row and down its column.
+        let (mut along, mut down) = (vec![0u16; cw * ch], vec![0u16; cw * ch]);
+        let run = |n: usize| n.min(u16::MAX as usize) as u16;
+        for y in 0..ch {
+            let mut x = 0;
+            while x < cw {
+                let s = x;
+                while x < cw && raw[at(x, y)] == 1 {
+                    x += 1;
+                }
+                along[y * cw + s..y * cw + x].fill(run(x - s));
+                x += 1;
+            }
+        }
+        for x in 0..cw {
+            let mut y = 0;
+            while y < ch {
+                let s = y;
+                while y < ch && raw[at(x, y)] == 1 {
+                    y += 1;
+                }
+                (s..y).for_each(|r| down[r * cw + x] = run(y - s));
+                y += 1;
+            }
+        }
+        // Whether a pixel is on a long run across and on one down, and on a rule: on a long
+        // thin run, or where two cross.
+        let long_at = |k: usize| (along[k] as f32 >= long, down[k] as f32 >= long);
+        let rule_at = |k: usize| {
+            let ((across, upright), (a, d)) = (long_at(k), (along[k] as f32, down[k] as f32));
+            let on_thin = (across && d <= thin) || (upright && a <= thin);
+            (on_thin, on_thin || (across && upright))
+        };
+        let (mut on_runs, mut on_thin) = (0usize, 0usize);
+        let (mut top, mut foot) = (vec![false; cw], vec![false; cw]);
+        let (mut left, mut right) = (vec![false; ch], vec![false; ch]);
+        for (y, x) in (0..ch).flat_map(|y| (0..cw).map(move |x| (y, x))) {
+            if raw[at(x, y)] != 1 {
+                continue;
+            }
+            let k = y * cw + x;
+            let (across, upright) = long_at(k);
+            on_runs += usize::from(across || upright);
+            on_thin += usize::from(rule_at(k).0);
+            if across {
+                match 2 * y < ch {
+                    true => top[x] = true,
+                    false => foot[x] = true,
+                }
+            }
+            if upright {
+                match 2 * x < cw {
+                    true => left[y] = true,
+                    false => right[y] = true,
+                }
+            }
+        }
+        let share =
+            |side: &[bool]| side.iter().filter(|&&on| on).count() as f32 / side.len() as f32;
+        let closed = share(&top).min(share(&foot)) >= 0.9 && share(&left).min(share(&right)) >= 0.5;
+        let rules = closed && 4 * on_thin >= 3 * on_runs;
+        // Marked 3 to be painted out, or 2: either way no longer the group being looked at.
+        let cells = || (0..ch).flat_map(|y| (0..cw).map(move |x| (y, x)));
+        for (y, x) in cells() {
+            let i = at(x, y);
+            if raw[i] == 1 {
+                raw[i] = if rules && rule_at(y * cw + x).1 { 3 } else { 2 };
+            }
+        }
+        if !rules {
+            continue;
+        }
+        // A tilted rule's rows and columns step: their ends at its corners, and pieces of its
+        // sides, are too short for long runs, but a pixel or two from them. Only its own
+        // pixels touch it.
+        for _ in 0..2 {
+            let near = |x: usize, y: usize| {
+                let (xs, ys) = (
+                    x.saturating_sub(1)..(x + 2).min(cw),
+                    y.saturating_sub(1)..(y + 2).min(ch),
+                );
+                ys.flat_map(|v| xs.clone().map(move |u| (u, v)))
+                    .any(|(u, v)| raw[at(u, v)] == 3)
+            };
+            let grown: Vec<usize> = (cells())
+                .filter(|&(y, x)| raw[at(x, y)] == 2 && near(x, y))
+                .map(|(y, x)| at(x, y))
+                .collect();
+            grown.into_iter().for_each(|i| raw[i] = 3);
+        }
+        found.push(*c);
+    }
+    if found.is_empty() {
+        return false;
+    }
+    let n = (4.0 * th).round().max(1.0) as usize;
+    let paper = paper_greys(g, n);
+    let cols = width.div_ceil(n);
+    let (marks, grey): (&[u8], &mut [u8]) = (bits, g);
+    let ruled = |x: usize, y: usize| marks[y * width + x] == 3;
+    for c in &found {
+        let (x0, y0) = (
+            c.x0.saturating_sub(1) as usize,
+            c.y0.saturating_sub(1) as usize,
+        );
+        let (x1, y1) = ((c.x1 + 1).min(w) as usize, (c.y1 + 1).min(h) as usize);
+        for (y, x) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (y, x))) {
+            let i = y * width + x;
+            let beside = || {
+                let (ys, xs) = (
+                    y.saturating_sub(1)..(y + 2).min(h as usize),
+                    x.saturating_sub(1),
+                );
+                ys.flat_map(|v| (xs..(x + 2).min(width)).map(move |u| (u, v)))
+                    .any(|(u, v)| ruled(u, v))
+            };
+            if marks[i] == 3 || (marks[i] == 255 && beside()) {
+                grey[i] = grey[i].max(paper[y / n * cols + x / n]);
+            }
+        }
+    }
+    true
+}
+
 /// The paper's grey in `g`, in cells `n` pixels square, row by row: in each, the grey a tenth
 /// of its pixels are at least as light as. Print covers less of a few letters' square.
 fn paper_greys(g: &GrayImage, n: usize) -> Vec<u8> {
@@ -2735,6 +2914,13 @@ fn letter_size(
 /// lines of letters tied together.
 fn page_sized(c: &Comp, w: u32, h: u32) -> bool {
     c.h() as f32 >= 0.15 * h as f32 || c.w() as f32 >= 0.6 * w as f32
+}
+
+/// Whether `c` is nearly empty, under 6% of its box inked: a frame or an outline, which finding
+/// words erases ([`words_at`]); blurred letters touching across lines make big groups too, but
+/// fuller ones.
+fn nearly_empty(c: &Comp) -> bool {
+    c.pixels as f32 / (c.w() as f32 * c.h() as f32) < 0.06
 }
 
 /// Typical height in pixels of the letters of the grey page `g`, across its lines when they
@@ -3040,19 +3226,17 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
         cw.max(ch) > 3.0 * th && c.pixels as f32 <= 0.15 * th * (cw + ch) && in_pattern(c)
     };
     for c in &comps {
-        let (cw, ch) = (c.w() as f32, c.h() as f32);
         if rule(c) {
             paint(&mut bits, c.seed, 255, &mut stack);
             continue;
         }
-        if ch < 0.4 * th {
+        if (c.h() as f32) < 0.4 * th {
             continue;
         }
-        let fill = c.pixels as f32 / (cw * ch);
-        if fill >= 0.06 {
-            letters += 1;
-        } else {
+        if nearly_empty(c) {
             paint(&mut bits, c.seed, 255, &mut stack);
+        } else {
+            letters += 1;
         }
     }
     if letters < 3 {
@@ -4605,6 +4789,141 @@ mod tests {
         assert_eq!(cleaned(band.clone()), (false, band));
         let beside = page(&[50, 84, 170, 204, 290, 324], 120);
         assert_eq!(cleaned(beside.clone()), (false, beside));
+    }
+
+    /// Five lines of 30 letters, 80 pixels apart from 60 down, on paper of 250, 1000 pixels
+    /// wide: a box round a line is less than the page's width ([`in_letter`]).
+    fn lettered() -> GrayImage {
+        let mut img = GrayImage::from_pixel(1000, 500, image::Luma([250]));
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            if in_letter(x, y) {
+                *p = image::Luma([0]);
+            }
+        }
+        img
+    }
+
+    /// Whether `x`, `y` is on a letter of [`lettered`]: rings 12 by 20, 18 pixels apart from
+    /// 40 across, their strokes 3 pixels wide and 4 high. Solid, they were no letters to
+    /// [`letter_height`] beside a box's border.
+    fn in_letter(x: u32, y: u32) -> bool {
+        let top = (60..400).step_by(80).find(|&t| (t..t + 20).contains(&y));
+        let (Some(top), true) = (top, (40..580).contains(&x)) else {
+            return false;
+        };
+        let (across, down) = ((x - 40) % 18, y - top);
+        let hole = (3..9).contains(&across) && (4..16).contains(&down);
+        across < 12 && !hole
+    }
+
+    /// The outline of the box from `x0`, `y0` to before `x1`, `y1`, `t` pixels wide.
+    fn outline(img: &mut GrayImage, [x0, y0, x1, y1]: [u32; 4], t: u32) {
+        ink(img, x0, y0, x1, y0 + t);
+        ink(img, x0, y1 - t, x1, y1);
+        ink(img, x0, y0, x0 + t, y1);
+        ink(img, x1 - t, y0, x1, y1);
+    }
+
+    /// `g` with [`rules_painted_out`] run on it, and whether it found any.
+    fn without_rules_on(mut g: GrayImage) -> (bool, GrayImage) {
+        let found = rules_painted_out(&mut g);
+        (found, g)
+    }
+
+    /// [`outline`] turned `a` radians clockwise about its top left corner, as on a page tilted
+    /// a little.
+    fn turned_outline(img: &mut GrayImage, [x0, y0, x1, y1]: [u32; 4], t: u32, a: f32) {
+        let (s, c) = a.sin_cos();
+        let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
+        let mut dot = |u: f32, v: f32| {
+            let (x, y) = (x0 as f32 + u * c - v * s, y0 as f32 + u * s + v * c);
+            img.put_pixel(x.round() as u32, y.round() as u32, image::Luma([0]));
+        };
+        let t = t as f32;
+        let steps = |n: f32| (0..(2.0 * n) as u32).map(|i| i as f32 / 2.0);
+        for (u, v) in steps(w).flat_map(|u| steps(t).map(move |v| (u, v))) {
+            dot(u, v);
+            dot(u, h - 1.0 - v);
+        }
+        for (u, v) in steps(t).flat_map(|u| steps(h).map(move |v| (u, v))) {
+            dot(u, v);
+            dot(w - 1.0 - u, v);
+        }
+    }
+
+    /// A box's border round a line, 14 pixels from it, and a table's grid round another, its
+    /// cells parted between letters, are painted out with the paper's grey, and the letters
+    /// kept; so is a box turned 0.8°, its sides short of its corners and stepping, and one
+    /// touched by a word, its letters joined by the blur of a copy, the first's tail reaching
+    /// the border: the word stays, but for the two rows of its tail nearest the rule.
+    #[test]
+    fn rules_round_print_are_painted_out() {
+        let mut img = lettered();
+        outline(&mut img, [30, 46, 584, 94], 2);
+        turned_outline(&mut img, [30, 124, 584, 176], 2, 0.8f32.to_radians());
+        outline(&mut img, [30, 206, 584, 254], 3);
+        ink(&mut img, 198, 206, 200, 254);
+        ink(&mut img, 396, 206, 398, 254);
+        outline(&mut img, [30, 366, 584, 414], 2);
+        ink(&mut img, 40, 400, 52, 413);
+        ink(&mut img, 52, 384, 58, 386);
+        ink(&mut img, 70, 394, 76, 396);
+        let (found, g) = without_rules_on(img);
+        assert!(found);
+        let letter = in_letter;
+        let join = |x: u32, y: u32| {
+            ((52..58).contains(&x) && (384..386).contains(&y))
+                || ((70..76).contains(&x) && (394..396).contains(&y))
+        };
+        // The tail, and the rule where it runs into it: a stroke's width of it a little longer.
+        let tail = |x: u32, y: u32| (40..52).contains(&x) && (400..414).contains(&y);
+        let ink = |x: u32, y: u32| g.get_pixel(x, y).0[0] == 0;
+        let whole = |of: &dyn Fn(u32, u32) -> bool| {
+            let at = (0..1000).flat_map(|x| (0..500).map(move |y| (x, y)));
+            at.filter(|&(x, y)| of(x, y)).all(|(x, y)| ink(x, y))
+        };
+        assert!(whole(&letter) && whole(&join), "letters or joins painted");
+        let tail_kept = (40..52).flat_map(|x| (400..410).map(move |y| (x, y)));
+        assert!(
+            tail_kept.filter(|&(x, y)| ink(x, y)).count() >= 8 * 10,
+            "the tail painted"
+        );
+        let left: Vec<(u32, u32)> = (g.enumerate_pixels())
+            .filter(|&(x, y, p)| p.0[0] < 250 && !(letter(x, y) || join(x, y) || tail(x, y)))
+            .map(|(x, y, _)| (x, y))
+            .collect();
+        assert_eq!(left, [], "ink left of the rules");
+    }
+
+    /// Not rules round print: a wide heading's letter, as an E; a filled box; a box open at its
+    /// top; a square character's outline a letter high, as 口; and a border wider than half a
+    /// letter height, as a heavy frame or a scanner's edge. Nor, left to finding words, a box
+    /// round a line most of the page wide, or one nearly empty.
+    #[test]
+    fn letters_and_shapes_are_no_rules_round_print() {
+        let shapes: [&dyn Fn(&mut GrayImage); 7] = [
+            &|img| {
+                ink(img, 100, 410, 108, 490);
+                for y in [410, 446, 482] {
+                    ink(img, 100, y, 170, y + 8);
+                }
+            },
+            &|img| ink(img, 100, 410, 180, 460),
+            &|img| {
+                ink(img, 100, 410, 102, 460);
+                ink(img, 100, 458, 300, 460);
+                ink(img, 298, 410, 300, 460);
+            },
+            &|img| outline(img, [100, 420, 120, 440], 2),
+            &|img| outline(img, [16, 46, 598, 106], 12),
+            &|img| outline(img, [30, 46, 640, 94], 2),
+            &|img| outline(img, [30, 46, 584, 116], 1),
+        ];
+        for (i, shape) in shapes.iter().enumerate() {
+            let mut img = lettered();
+            shape(&mut img);
+            assert_eq!(without_rules_on(img.clone()), (false, img), "shape {i}");
+        }
     }
 
     /// A point of a picture goes where turning the picture a quarter at a time takes it.

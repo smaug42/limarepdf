@@ -74,9 +74,9 @@
   over some of their words. Each word's print is filled with the tint round it, so the band and the highlight
   stay; a line on a photo or a pattern, such as a dot screen, is still left recognised (#351). Before, a line was
   left when any of the paper round it was another shade, and on a band darker than about 40% grey its print
-  wasn't found. On a test page of 32 lines on bands, highlights and boxes, 28 were written at 300 or 150 dpi,
-  where 23 were, and 29 photocopied, where 27 were; on one with bands only as tall as their lines, 32 of 36,
-  where 26 were. Lines on plain paper and on the patterns measured are written as before
+  wasn't found. On a test page of 31 lines on bands, highlights, boxes and a ruled table, 28 were written at 300
+  or 150 dpi, where 23 were, and 29 photocopied, where 27 were; on one with bands only as tall as their lines, 32
+  of 34, where 26 were. Lines on plain paper and on the patterns measured are written as before
   ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
 - A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
   makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
@@ -97,6 +97,15 @@
   one tilted 2.5° was turned 2.65°; and a page with 400,000 to 600,000 dark pixels was measured on every second
   one, picked in a pattern that made the level page look straightest, so pages tilted 2.5° to 5° were left
   (#352). Each of 65 real pages measured, books, faxes and flatbed scans, is straightened as before.
+- Text recognition reads a line in a box whose border runs close round it, as on forms, and the cells of a ruled
+  table, as it reads them on open paper (#371). Before, a border 2 to 4 points from a line was read as part of
+  it, "the meeting starts at nine sharp" as "starts t ine sharp", and the line's words were placed on the border,
+  so making the text editable left the line; a taller border was read again as a garbled line of its own, "Please
+  quote order No. 48113" as "Ples quot re No. 41", and a table's grid as a word. Making text editable now writes
+  all 31 lines of the tint test page, 30 photocopied, where 28 and 29 were. A box or table most of the page wide is
+  left as it was ([#373](https://github.com/smaug42/limarepdf/issues/373)), and the 508 pages measured, books,
+  faxes, forms and sheets in Latin letters and nine other languages, are read as before
+  ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 - Recognised text no longer splits lines of old print and of large scans into pieces: a letter broken in two, or a
   word whose letters barely touch, made part of a line read as a line of its own.
 - OCR reads the text on a scan with a bar chart or filled boxes. Where the bars held more ink than the letters,

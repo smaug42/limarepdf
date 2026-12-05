@@ -135,6 +135,11 @@ copied. The page looks the same.
   and as pale as it goes with it; larger grey print, such as a heading or a caption, stays. A band of fine print
   under only part of the text is read with it, as rows of words that aren't the page's text; blurred a little, as in
   a phone scan, neither is read.
+- **Boxes and tables:** a line in a box whose border runs close round it, as on forms, and the cells of a ruled
+  table are read as on open paper: the borders and rules are left out of what is read, so they are neither read
+  with the words nor as lines of their own. Before, a border 2 to 4 points from a line was read as part of it
+  ("the meeting starts t ine sharp"), a taller one as a garbled line of its own, and a table's grid as a word. A
+  heavy border, a box round only a letter or two, and a box or table most of the page wide are read as before.
 - **Lines whose letters touch:** two lines set so close that one's letters below the line meet the next one's
   above it, as in closely set italic, are read as two lines. Slanted print set closer still, 12-point lines 10
   points apart, can have two of its lines read as one ([#363](https://github.com/smaug42/limarepdf/issues/363)).
@@ -323,9 +328,11 @@ are read first. Correct misread words before or after: before with
   to nine tenths.
 - **Lines on a tint,** a shaded band, light or dark, or a highlight over some of their words, are written as on
   white paper: each word's print is filled with the tint round it, so the band and the highlight stay, and a box's
-  border round a line stays too. On a test page of 32 lines on bands, highlights and boxes, in grey and in colour,
-  28 were written at 300 or 150 dpi, where 23 were before, and 29 photocopied, where 27 were; on one with bands
-  only as tall as their lines, 32 of 36, where 26 were.
+  border round a line stays too, as does a table's ruling. On a test page of 31 lines on bands, highlights, boxes
+  and a ruled table, in grey and in colour, all 31 were written at 300 or 150 dpi, where 23 were before, and 30
+  photocopied, where 27 were; on one with bands only as tall as their lines, 32 of 34, where 26 were: the two left
+  are light letters on a dark band, which aren't read
+  ([#365](https://github.com/smaug42/limarepdf/issues/365)).
 - **A tilted page is straightened first,** as Optimise straightens one: turned about its middle by the slope of
   its lines, when that moves a line 3 pixels or more from one end to the other. The picture is turned and its
   print taken out at once, so a JPEG is stored again only once; the corners the turn uncovers are filled with the
