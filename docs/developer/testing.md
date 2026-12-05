@@ -2166,6 +2166,48 @@ blocks fewer, the run sharing the machine with the test suite. Its timings aren'
   one line of the URW sheet tilted 2.5°, 8-point Nimbus Roman bold, now written in Times-Bold, its own, where
   #349's build wrote Old Standard TT Bold (its own face 34 of 35 lines, was 33); with `--standard-fonts`, every
   sheet the same.
+- Straightening first (#352, 2026-12-04): `runs/ocr-tints-tilt`'s `tilt.sh`, #229's three sheets tilted 1°, 2.5°,
+  4° and 5° and made editable: on ac9f090 36 to 42 lines of 48 at 2.5°, 12 to 17 at 4°, 1 to 3 at 5°, pieces of
+  their print left beside them ("T e e ry", "Ques io"); straightened, 48 at each, 47 or 48 at 1°, each within 0.1°
+  of its tilt, the ink left as at 0° but for a line recognition misread. Found on the way: Optimise left the
+  Liberation and URW sheets tilted at 2.5° to 5°, and URW and Other at 1°: the every-second sampling's hash
+  followed rows and columns, inflating the level page's score (the gain from straightening 1.18 sampled, 1.83
+  whole), and the direction picked by
+  raw score took the margin's edge on pages of short lines (2.65° for 2.5°); SplitMix64's mix and the direction
+  by unevenness over the ink's span, each with a test failing first (`tests/scan.rs`), and Optimise's angle on
+  the 35 real pages and #321's fax, lie and books-and-faxes sets as before. #229's sheets and the open sheet made
+  editable in #349's font sets: clean pages as before; tilted 1° or 2.5°, the three sheets 46 to 48 lines of 48
+  in each (27 to 48 before), the open sheet 32 to 45 (22 to 44); the photocopies, tilted 0.6°, −2 to +2 a sheet.
+  #229's 35 real pages: crooked flatbed scans 16, 14, 17 and 5 lines to 46, 47, 46 and 26, their ink left 2–30%
+  to 0–11%; the sheet tilted 2.5° and 4°, 21 and 12 to 46. Under a degree: FUNSD fax 83553333 (0.3°) 51 lines to
+  50 with every font, to 48 with none, 41 to 37 with the standard fonts, the lines lost ("212-450-4785", "450
+  Lexington Avenue") its 90-dpi grey picture softened by the cubic turn; a flatbed scan at 0.64°, 47 lines found
+  to 46. A floor of 1°, tried, would keep the fax's
+  lines and give up the CJK photocopies' 20, so it was dropped (a guard test pins it). The CJK measures: the Noto
+  Sans sheets 305 to 311 of 312 lines, Noto Serif and the held-out faces 331 to 378, the real pages 31 to 32 of
+  471, nothing lost. #322's 54 forms, as they are and optimised: all 108 readings as before (the user's fourteen
+  phone scans were deleted after #335, not measured). Time (median of 3): level pages as before; straightened, 1.2
+  to 1.7 s more (the sheet at 2.5° 6.2 to 7.5 s; the flatbed page at 3.3° 4.9 to 7.1, 30 lines more matched):
+  the picture drawn alone to measure the turn, the drawn page turned, the picture turned at full size. Optimise
+  straightens the same page in 0.45 s.
+- Lines on tints (#351, 2026-12-04): `runs/ocr-tints-tilt`'s tint page (bands of 10 pt of grey 10, 20, 35 and
+  50%, light blue, yellow, steel, green, navy and black, three highlights in a line, boxes and a ruled table, in
+  Liberation Sans 11 pt, printed by Chromium) and tight page (bands only as tall as their lines, by LibreOffice)
+  made editable: at 300 and 150 dpi, colour and grey, 23 lines to 28; photocopied (turned 0.6°, blurred and
+  levelled) 27 to 29; the tight page 26 to 32 of 36; the pictures looked at, fills clean, highlights and bands
+  kept. Causes, each confirmed before its fix: on a band darker than about 40% grey a binarising window half on
+  white near its edge takes the band for ink, within 42 pixels of a 50% band's edge at 300 dpi (a probe
+  binarising a drawn band), so its lines' print isn't found; a highlight's line was judged whole, white and
+  highlight together, so it isn't on plain paper. A first full run judging each word's paper alone changed #322's
+  forms both ways: fewer lines on light screens (fine print 46 to 22, the rosette phone scan 38 to 24), the
+  microtext a tenth of the paper beside a word's letters, and lines written over patterns main left (the dark
+  waves 0 to 3), the waves' blurred edges 14–16% of the line's rows; so a line is judged whole first, as before,
+  and word by word only when its rows hold nothing but its words' papers. A dark tint must be flat too: without
+  it FUNSD fax 82562350's smeared bold print, wider than the closing, counted as tint and "CONFIDENTIALITY NOTE"
+  was written slanted. #322's 54 forms made editable: every field as before, sizes and reasons too. #349's sheets
+  and #229's 35 real pages: as before but for times, two book pages 0.01 MB smaller. The CJK sheets and real
+  pages: as before. Time (median of 3): plain pages as before; the tint page 3.12 to 3.34 s and the tight page
+  3.86 to 4.22, with 5 and 6 lines more written.
 - Boxes and tables (#371, 2026-12-04): `tools/ocr-accuracy.py` over every set (18 sets, 508 pages), read back by
   Poppler, against 585ef2e: every score the same, as they are and optimised. A first version, painting out every
   closed border, those most of the page wide too, lost FUNSD fax 83443897 79.5% of its words to 70.8%, 83772145
