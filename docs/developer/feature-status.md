@@ -598,7 +598,8 @@ built from exactly the versions in `Cargo.lock`; security problems are reported 
   can run in a build or review pipeline.
 - **Recipes for batches.** Describe a sequence of steps in a file (for example: recognise text, watermark,
   Bates-number, encrypt) and run it on many documents from the command line.
-- **Better OCR.** Correcting recognised Arabic (#342); finding smaller pictures of text on pages that also have text by
+- **Better OCR.** Correcting recognised Arabic (#342), which waits for right-to-left typing in the editor (#308) and
+  comes with it; finding smaller pictures of text on pages that also have text by
   itself (today a page with text is read whole only when a picture covers at least half of it, and a scanned figure
   or a pasted screenshot in a normal document is read as an area, #226); and matching the original fonts when
   scanned text is edited.
