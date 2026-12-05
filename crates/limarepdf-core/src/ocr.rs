@@ -90,14 +90,28 @@ pub enum OcrResult {
     /// written in the font, size and colour of their print, where it was, and the print
     /// taken out of the scan under them. `fonts`: the families they are written in, as font
     /// lists name them, those of the most lines first. `left`: each line left recognised, its
-    /// print kept, as its text and why.
+    /// print kept, as its text and why. `tilt`: how a tilted page was, straightened first or
+    /// not; `None` for a level page.
     Converted {
         lines: usize,
         fonts: Vec<String>,
         left: Vec<(String, String)>,
+        tilt: Option<Tilt>,
     },
     /// The page was left as it was, for the reason given.
     Skipped(String),
+}
+
+/// A tilted page whose text was made editable ([`OcrResult::Converted`]), by how much, in
+/// degrees: positive, it is tilted clockwise (its lines run down to the right).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tilt {
+    /// It was straightened first, as Optimise straightens a scan, its recognised text moved
+    /// with its print.
+    Straightened(f32),
+    /// It was left tilted, for the reason given (the page has text of its own, say): its lines
+    /// are written level, and found less often towards its sides.
+    Left(f32, String),
 }
 
 /// A text recogniser. Loading the model takes a moment, so keep one and reuse it.
@@ -426,6 +440,7 @@ impl Ocr {
     pub fn read(&self, luma: &[u8], width: u32, height: u32) -> Result<Vec<OcrLine>> {
         let mut img = GrayImage::from_raw(width, height, luma.to_vec())
             .ok_or_else(|| anyhow!("image data does not match its size"))?;
+        light_on_dark(&mut img);
         ink_groups(&mut img);
         let found = self.find_lines(&img, 0.0)?;
         let read = self.read_pictures(&found.pictures())?;
@@ -462,6 +477,17 @@ impl Ocr {
             true => straightened(img, slope),
             false => (img, [1.0, each, 0.0, 1.0, 0.0, 0.0]),
         };
+        // Tilted more than a little, rules round print may not have shown as rules: level, they do.
+        if slope.abs() >= LITTLE_TILT {
+            rules_painted_out(&mut img);
+        }
+        // Light letters on dark bands are turned dark on the page upright, as it is read; the
+        // page as it was is kept to turn them on again should it be upside down.
+        let mut turned = img.clone();
+        let plain = match light_on_dark(&mut turned) {
+            true => Some(std::mem::replace(&mut img, turned)),
+            false => None,
+        };
         let mut turns = down as u8;
         let mut found = self.find_lines(&img, each)?;
         let mut read = vec![None; found.pictures.len()];
@@ -476,7 +502,10 @@ impl Ocr {
             Err(()) if !turn => return Ok(unread(2)),
             Err(()) => {
                 // Turned round, the lines slope as they did.
-                img = imageops::rotate180(&img);
+                img = imageops::rotate180(plain.as_ref().unwrap_or(&img));
+                if plain.is_some() {
+                    light_on_dark(&mut img);
+                }
                 found = self.find_lines(&img, each)?;
                 read = vec![None; found.pictures.len()];
                 turns += 2;
@@ -1225,15 +1254,254 @@ fn turned_round(read: &[Read], round: &[Read]) -> bool {
     let turned = counted.iter().map(|c| c.1).sum::<f32>() / n;
     turned > as_read + UPSIDE_DOWN
 }
-/// The groups of ink of the page `g`, with any fine print painted out of it first
-/// ([`without_fine_print`]).
+
+/// Darker than this, half the grey range, a group of pixels may be a band printed under light
+/// letters ([`light_on_dark`]).
+const DARK_GROUND: u8 = 128;
+/// The grey a band of light letters is turned to ([`light_on_dark`]): a tint, so that the white
+/// paper past its edges is lighter than it, as past a highlight's, and isn't taken for it.
+const TURNED_GROUND: u8 = 200;
+/// Fewest letters a band holds to be turned ([`light_on_dark`]).
+const BAND_LETTERS: usize = 3;
+/// Least height of a band's letter in pixels: fewer, a light speck, as a fax's dark areas hold.
+const BAND_LETTER_PX: usize = 6;
+/// How much of its box a band's middle letter fills at most: a letter's strokes fill about half
+/// of it, where the light cells a square character's strokes close round, as 田's or 曲's, are
+/// solid, nearly all of theirs.
+const BAND_LETTER_FILL: f32 = 0.8;
+/// How much of a band is dark between its edges at least: its letters' strokes take a third at
+/// most (the run's pages' bands, 0.77 to 0.96), where a square character whose strokes close
+/// round cells, as 四's made black and white at 150 dpi, is about half (0.52 to 0.56).
+const BAND_DARK: f32 = 2.0 / 3.0;
+/// How much lighter a band's letters are than it, at least: three eighths of the grey range.
+const BAND_CONTRAST: u8 = 96;
+/// How flat a band is: the greys of nearly all its pixels (from a tenth to nine tenths) within
+/// this, as a photo's dark areas aren't.
+const BAND_FLAT: u8 = 40;
+/// How many pixels round a band's edge are its soft edge, not turned where lighter than halfway
+/// to its letters.
+const BAND_EDGE: u32 = 2;
+
+/// Light letters on the dark bands of the page `g` turned dark on light, as headings, table
+/// headers and notices are printed reversed (#365): each band mapped from its grey to
+/// [`TURNED_GROUND`] and from its letters' to black, in proportion between, so that the page is
+/// read and its print found as on a tint; but for its soft edge ([`BAND_EDGE`]) and the paper
+/// past its edges. Whether any was. A band ([`band`]) is found as a group of pixels darker than
+/// [`DARK_GROUND`] filling half its box or more, by its top and bottom edges: `g` is upright,
+/// as [`Ocr::read_upright`] turns a page before this.
+pub(crate) fn light_on_dark(g: &mut GrayImage) -> bool {
+    let (w, h) = g.dimensions();
+    let dark: Vec<u8> = (g.as_raw().iter())
+        .map(|&v| if v < DARK_GROUND { 0 } else { 255 })
+        .collect();
+    let dark = GrayImage::from_raw(w, h, dark).expect("the page's size");
+    let least = 2 * BAND_LETTER_PX as u32;
+    let bands: Vec<Band> = (components(&dark, g).into_iter())
+        .filter(|c| c.w() >= least && c.h() >= least)
+        .filter(|c| 2 * c.pixels >= (c.w() * c.h()) as usize)
+        .filter_map(|c| band(g, c))
+        .collect();
+    for b in &bands {
+        let c = b.c;
+        let half = (b.ground as u16 + b.letters as u16) / 2;
+        let span = (b.letters - b.ground) as f32;
+        for x in c.x0..c.x1 {
+            let at = (x - c.x0) as f32;
+            let (top, bottom) = (b.top.0 + b.top.1 * at, b.bottom.0 + b.bottom.1 * at);
+            let side = (x - c.x0).min(c.x1 - 1 - x) as f32;
+            let rows = (top.floor().max(c.y0 as f32) as u32)..(bottom.ceil() as u32 + 1).min(c.y1);
+            for y in rows {
+                let v = g.get_pixel(x, y)[0];
+                let edge = (y as f32 - top).min(bottom - y as f32).min(side);
+                if edge < BAND_EDGE as f32 && v as u16 >= half {
+                    continue;
+                }
+                let t = ((b.letters as f32 - v as f32) / span).clamp(0.0, 1.0);
+                g.put_pixel(x, y, Luma([(TURNED_GROUND as f32 * t).round() as u8]));
+            }
+        }
+    }
+    !bands.is_empty()
+}
+
+/// A band of light letters ([`band`]): its group of dark pixels, its grey and its letters', and
+/// its top and bottom edges, each a line: its row at the group's box's left and how far it
+/// drops a column.
+struct Band {
+    c: Comp,
+    ground: u8,
+    letters: u8,
+    top: (f32, f32),
+    bottom: (f32, f32),
+}
+
+/// The group `c` of `g`'s pixels darker than [`DARK_GROUND`] as a band of light letters, if it
+/// is one ([`light_on_dark`]): a block between its edges, each a line through the middle rows
+/// its top and bottom reach in either half of its columns, as a band's, level or tilted, are;
+/// little of it past them or open between them (a heavy word, its letters touching, isn't), and
+/// mostly dark between them ([`BAND_DARK`]); flat ([`BAND_FLAT`]); holding [`BAND_LETTERS`]
+/// light groups or more, closed round, as tall as letters ([`BAND_LETTER_PX`]) and from half to
+/// twice the middle one's height, shaped as letters, not as solid cells ([`BAND_LETTER_FILL`]);
+/// and those [`BAND_CONTRAST`] lighter than it or more (the grey a tenth of their pixels are
+/// lighter than).
+fn band(g: &GrayImage, c: Comp) -> Option<Band> {
+    let (bw, bh) = (c.w() as usize, c.h() as usize);
+    let grey = |i: usize| g.get_pixel(c.x0 + (i % bw) as u32, c.y0 + (i / bw) as u32)[0];
+    // 0 dark; light: 1 not reached yet, 2 reached from the box's edge, 3 closed round.
+    let mut state: Vec<u8> = (0..bw * bh)
+        .map(|i| (grey(i) >= DARK_GROUND) as u8)
+        .collect();
+    let mut stack = Vec::new();
+    // Open: the paper round the band, its soft edge, and its letters that touch its edge.
+    let rows = (0..bw).flat_map(|x| [x, (bh - 1) * bw + x]);
+    let sides = (0..bh).flat_map(|y| [y * bw, y * bw + bw - 1]);
+    for i in rows.chain(sides) {
+        if state[i] == 1 {
+            flood(&mut state, bw, i, 2, &mut stack);
+        }
+    }
+    // Each column's first and last rows not open, and the band's edges through the middle of
+    // those of either half.
+    let ends: Vec<Option<(u32, u32)>> = (0..bw)
+        .map(|x| {
+            let mut shut = (0..bh).filter(|&y| state[y * bw + x] != 2);
+            let first = shut.next()?;
+            Some((first as u32, shut.next_back().unwrap_or(first) as u32))
+        })
+        .collect();
+    let edge = |half: &[Option<(u32, u32)>], bottom: bool| {
+        let rows = (half.iter().flatten()).map(|e| if bottom { e.1 } else { e.0 });
+        median(rows.collect())
+    };
+    let (left, right) = ends.split_at(bw / 2);
+    let (xl, xr) = (bw as f32 / 4.0, 3.0 * bw as f32 / 4.0);
+    let line = |bottom: bool| -> Option<(f32, f32)> {
+        let (yl, yr) = (edge(left, bottom)?, edge(right, bottom)?);
+        let drop = (yr - yl) / (xr - xl);
+        Some((yl - drop * xl, drop))
+    };
+    let (top, bottom) = (line(false)?, line(true)?);
+    // Between its edges, a pixel's leeway, all but a tenth shut and mostly dark; past them, a
+    // tenth of what is.
+    let (mut between, mut open, mut dark, mut shut, mut past) = (0, 0, 0, 0, 0);
+    for (i, &s) in state.iter().enumerate() {
+        let (x, y) = ((i % bw) as f32, (i / bw) as f32);
+        let inside = (top.0 + top.1 * x - 1.0..=bottom.0 + bottom.1 * x + 1.0).contains(&y);
+        between += inside as usize;
+        open += (inside && s == 2) as usize;
+        dark += (inside && s == 0) as usize;
+        shut += (s != 2) as usize;
+        past += (!inside && s != 2) as usize;
+    }
+    if 10 * open > between || 10 * past > shut || (dark as f32) < BAND_DARK * between as f32 {
+        return None;
+    }
+    // The light groups it closes round, each's height and how much of its box it fills.
+    let mut holes = Vec::new();
+    for i in 0..bw * bh {
+        if state[i] == 1 {
+            let (n, w, h) = flood(&mut state, bw, i, 3, &mut stack);
+            if h >= BAND_LETTER_PX {
+                holes.push((h, n as f32 / (w * h) as f32));
+            }
+        }
+    }
+    let mut heights: Vec<usize> = holes.iter().map(|l| l.0).collect();
+    heights.sort_unstable();
+    let middle = *heights.get(heights.len() / 2)?;
+    let mut fills: Vec<f32> = (holes.iter())
+        .filter(|l| 2 * l.0 >= middle && l.0 <= 2 * middle)
+        .map(|l| l.1)
+        .collect();
+    fills.sort_by(f32::total_cmp);
+    if fills.len() < BAND_LETTERS || fills[fills.len() / 2] > BAND_LETTER_FILL {
+        return None;
+    }
+    let (mut ground, mut light) = ([0usize; 256], [0usize; 256]);
+    for (i, &s) in state.iter().enumerate() {
+        match s {
+            0 => ground[grey(i) as usize] += 1,
+            3 => light[grey(i) as usize] += 1,
+            _ => {}
+        }
+    }
+    let at = |hist: &[usize; 256], share: f32| {
+        let n = (share * hist.iter().sum::<usize>() as f32) as usize;
+        let mut seen = 0;
+        (0..=u8::MAX)
+            .find(|&v| {
+                seen += hist[v as usize];
+                seen > n
+            })
+            .unwrap_or(u8::MAX)
+    };
+    if at(&ground, 0.9) - at(&ground, 0.1) > BAND_FLAT {
+        return None;
+    }
+    let (ground, letters) = (at(&ground, 0.5), at(&light, 0.9));
+    let on_page = |(y, drop): (f32, f32)| (c.y0 as f32 + y, drop);
+    (letters >= ground.saturating_add(BAND_CONTRAST)).then_some(Band {
+        c,
+        ground,
+        letters,
+        top: on_page(top),
+        bottom: on_page(bottom),
+    })
+}
+
+/// Mark the light pixels (1) of `state`, `w` wide, 4-connected to pixel `start` with `mark`:
+/// how many there are, and how many columns and rows they span.
+fn flood(
+    state: &mut [u8],
+    w: usize,
+    start: usize,
+    mark: u8,
+    stack: &mut Vec<usize>,
+) -> (usize, usize, usize) {
+    let (mut n, mut b) = (0, [usize::MAX, usize::MAX, 0, 0]);
+    state[start] = mark;
+    stack.push(start);
+    while let Some(i) = stack.pop() {
+        let (x, y) = (i % w, i / w);
+        n += 1;
+        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        let next = [
+            (x > 0).then(|| i - 1),
+            (x + 1 < w).then(|| i + 1),
+            (y > 0).then(|| i - w),
+            (i + w < state.len()).then(|| i + w),
+        ];
+        for j in next.into_iter().flatten() {
+            if state[j] == 1 {
+                state[j] = mark;
+                stack.push(j);
+            }
+        }
+    }
+    (n, b[2] + 1 - b[0], b[3] + 1 - b[1])
+}
+
+/// The groups of ink of the page `g`, with any fine print and rules round print painted out of
+/// it first ([`without_fine_print`], [`without_rules`]).
 fn ink_groups(g: &mut GrayImage) -> Vec<Comp> {
+    let mut stack = Vec::new();
     let mut bits = binarise(g);
-    let comps = components(&bits, g);
-    match without_fine_print(g, &mut bits, &comps, &mut Vec::new()) {
+    let mut comps = components(&bits, g);
+    if without_fine_print(g, &mut bits, &comps, &mut stack) {
+        bits = binarise(g);
+        comps = components(&bits, g);
+    }
+    match without_rules(g, &mut bits, &comps, &mut stack) {
         true => components(&binarise(g), g),
         false => comps,
     }
+}
+
+/// [`without_rules`] on the page `g`, its groups found afresh.
+fn rules_painted_out(g: &mut GrayImage) -> bool {
+    let mut bits = binarise(g);
+    let comps = components(&bits, g);
+    without_rules(g, &mut bits, &comps, &mut Vec::new())
 }
 
 /// How much the lines of the page `g` slope, in radians (y down: y grows with x by its
@@ -2643,6 +2911,169 @@ fn without_fine_print(
     true
 }
 
+/// Rules round print, as a box's border close round a line or a table's grid, among the page's
+/// groups `comps`, found in `bits` from `g`: a group three letter heights wide or more, closed
+/// by long runs (in its top half across nine tenths of it, and in its lower half; down half
+/// its left half and half its right, as a page tilted a little leaves a wide box's sides
+/// short of its corners), three quarters of the pixels on them on thin ones: letters touching
+/// a border are no part of its runs. A run is long from two letter heights, and thin up to
+/// half a letter height across: a letter's strokes are shorter, a heading's wide letters
+/// aren't closed, and a filled box or a heavy border isn't thin. Not nearly empty and smaller
+/// than the page, such a group was taken for a letter: a border close round a line made one
+/// word with the line's words and was read with them, and a taller one or a table's grid was
+/// read as a line of its own (#371). Others are left: finding words erases a nearly empty group
+/// and drops one the page's size ([`words_at`]), and painted out, a fax's box left the groups
+/// its small print is measured on a little different, enough for its notice to be read worse.
+/// Their thin runs, where they cross and what of them is two pixels from those are painted out
+/// of `g` with the paper's grey, and a pixel round them of no other ink: whatever else of them
+/// stays, as a letter touching a rule, but for its two pixels nearest the rule. Whether there
+/// were any.
+fn without_rules(
+    g: &mut GrayImage,
+    bits: &mut GrayImage,
+    comps: &[Comp],
+    stack: &mut Vec<usize>,
+) -> bool {
+    let (w, h) = g.dimensions();
+    let Some(th) = letter_height(comps, |c| !page_sized(c, w, h)) else {
+        return false;
+    };
+    let (long, thin) = (2.0 * th, 0.5 * th);
+    let width = w as usize;
+    let mut found = Vec::new();
+    let taken = |c: &&Comp| {
+        let big = c.w() as f32 >= 3.0 * th && c.h() as f32 >= long;
+        big && !nearly_empty(c) && !page_sized(c, w, h)
+    };
+    for c in comps.iter().filter(taken) {
+        paint(bits, c.seed, 1, stack);
+        let (x0, y0, cw, ch) = (c.x0 as usize, c.y0 as usize, c.w() as usize, c.h() as usize);
+        let raw: &mut [u8] = bits;
+        let at = |x: usize, y: usize| (y0 + y) * width + x0 + x;
+        // How long a run each of its pixels is on, along its row and down its column.
+        let (mut along, mut down) = (vec![0u16; cw * ch], vec![0u16; cw * ch]);
+        let run = |n: usize| n.min(u16::MAX as usize) as u16;
+        for y in 0..ch {
+            let mut x = 0;
+            while x < cw {
+                let s = x;
+                while x < cw && raw[at(x, y)] == 1 {
+                    x += 1;
+                }
+                along[y * cw + s..y * cw + x].fill(run(x - s));
+                x += 1;
+            }
+        }
+        for x in 0..cw {
+            let mut y = 0;
+            while y < ch {
+                let s = y;
+                while y < ch && raw[at(x, y)] == 1 {
+                    y += 1;
+                }
+                (s..y).for_each(|r| down[r * cw + x] = run(y - s));
+                y += 1;
+            }
+        }
+        // Whether a pixel is on a long run across and on one down, and on a rule: on a long
+        // thin run, or where two cross.
+        let long_at = |k: usize| (along[k] as f32 >= long, down[k] as f32 >= long);
+        let rule_at = |k: usize| {
+            let ((across, upright), (a, d)) = (long_at(k), (along[k] as f32, down[k] as f32));
+            let on_thin = (across && d <= thin) || (upright && a <= thin);
+            (on_thin, on_thin || (across && upright))
+        };
+        let (mut on_runs, mut on_thin) = (0usize, 0usize);
+        let (mut top, mut foot) = (vec![false; cw], vec![false; cw]);
+        let (mut left, mut right) = (vec![false; ch], vec![false; ch]);
+        for (y, x) in (0..ch).flat_map(|y| (0..cw).map(move |x| (y, x))) {
+            if raw[at(x, y)] != 1 {
+                continue;
+            }
+            let k = y * cw + x;
+            let (across, upright) = long_at(k);
+            on_runs += usize::from(across || upright);
+            on_thin += usize::from(rule_at(k).0);
+            if across {
+                match 2 * y < ch {
+                    true => top[x] = true,
+                    false => foot[x] = true,
+                }
+            }
+            if upright {
+                match 2 * x < cw {
+                    true => left[y] = true,
+                    false => right[y] = true,
+                }
+            }
+        }
+        let share =
+            |side: &[bool]| side.iter().filter(|&&on| on).count() as f32 / side.len() as f32;
+        let closed = share(&top).min(share(&foot)) >= 0.9 && share(&left).min(share(&right)) >= 0.5;
+        let rules = closed && 4 * on_thin >= 3 * on_runs;
+        // Marked 3 to be painted out, or 2: either way no longer the group being looked at.
+        let cells = || (0..ch).flat_map(|y| (0..cw).map(move |x| (y, x)));
+        for (y, x) in cells() {
+            let i = at(x, y);
+            if raw[i] == 1 {
+                raw[i] = if rules && rule_at(y * cw + x).1 { 3 } else { 2 };
+            }
+        }
+        if !rules {
+            continue;
+        }
+        // A tilted rule's rows and columns step: their ends at its corners, and pieces of its
+        // sides, are too short for long runs, but a pixel or two from them. Only its own
+        // pixels touch it.
+        for _ in 0..2 {
+            let near = |x: usize, y: usize| {
+                let (xs, ys) = (
+                    x.saturating_sub(1)..(x + 2).min(cw),
+                    y.saturating_sub(1)..(y + 2).min(ch),
+                );
+                ys.flat_map(|v| xs.clone().map(move |u| (u, v)))
+                    .any(|(u, v)| raw[at(u, v)] == 3)
+            };
+            let grown: Vec<usize> = (cells())
+                .filter(|&(y, x)| raw[at(x, y)] == 2 && near(x, y))
+                .map(|(y, x)| at(x, y))
+                .collect();
+            grown.into_iter().for_each(|i| raw[i] = 3);
+        }
+        found.push(*c);
+    }
+    if found.is_empty() {
+        return false;
+    }
+    let n = (4.0 * th).round().max(1.0) as usize;
+    let paper = paper_greys(g, n);
+    let cols = width.div_ceil(n);
+    let (marks, grey): (&[u8], &mut [u8]) = (bits, g);
+    let ruled = |x: usize, y: usize| marks[y * width + x] == 3;
+    for c in &found {
+        let (x0, y0) = (
+            c.x0.saturating_sub(1) as usize,
+            c.y0.saturating_sub(1) as usize,
+        );
+        let (x1, y1) = ((c.x1 + 1).min(w) as usize, (c.y1 + 1).min(h) as usize);
+        for (y, x) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (y, x))) {
+            let i = y * width + x;
+            let beside = || {
+                let (ys, xs) = (
+                    y.saturating_sub(1)..(y + 2).min(h as usize),
+                    x.saturating_sub(1),
+                );
+                ys.flat_map(|v| (xs..(x + 2).min(width)).map(move |u| (u, v)))
+                    .any(|(u, v)| ruled(u, v))
+            };
+            if marks[i] == 3 || (marks[i] == 255 && beside()) {
+                grey[i] = grey[i].max(paper[y / n * cols + x / n]);
+            }
+        }
+    }
+    true
+}
+
 /// The paper's grey in `g`, in cells `n` pixels square, row by row: in each, the grey a tenth
 /// of its pixels are at least as light as. Print covers less of a few letters' square.
 fn paper_greys(g: &GrayImage, n: usize) -> Vec<u8> {
@@ -2721,6 +3152,13 @@ fn letter_size(
 /// lines of letters tied together.
 fn page_sized(c: &Comp, w: u32, h: u32) -> bool {
     c.h() as f32 >= 0.15 * h as f32 || c.w() as f32 >= 0.6 * w as f32
+}
+
+/// Whether `c` is nearly empty, under 6% of its box inked: a frame or an outline, which finding
+/// words erases ([`words_at`]); blurred letters touching across lines make big groups too, but
+/// fuller ones.
+fn nearly_empty(c: &Comp) -> bool {
+    c.pixels as f32 / (c.w() as f32 * c.h() as f32) < 0.06
 }
 
 /// Typical height in pixels of the letters of the grey page `g`, across its lines when they
@@ -3026,19 +3464,17 @@ fn words_at(g: &GrayImage, language: OcrLanguage, bits: Option<GrayImage>) -> Op
         cw.max(ch) > 3.0 * th && c.pixels as f32 <= 0.15 * th * (cw + ch) && in_pattern(c)
     };
     for c in &comps {
-        let (cw, ch) = (c.w() as f32, c.h() as f32);
         if rule(c) {
             paint(&mut bits, c.seed, 255, &mut stack);
             continue;
         }
-        if ch < 0.4 * th {
+        if (c.h() as f32) < 0.4 * th {
             continue;
         }
-        let fill = c.pixels as f32 / (cw * ch);
-        if fill >= 0.06 {
-            letters += 1;
-        } else {
+        if nearly_empty(c) {
             paint(&mut bits, c.seed, 255, &mut stack);
+        } else {
+            letters += 1;
         }
     }
     if letters < 3 {
@@ -4591,6 +5027,293 @@ mod tests {
         assert_eq!(cleaned(band.clone()), (false, band));
         let beside = page(&[50, 84, 170, 204, 290, 324], 120);
         assert_eq!(cleaned(beside.clone()), (false, beside));
+    }
+
+    /// Five lines of 30 letters, 80 pixels apart from 60 down, on paper of 250, 1000 pixels
+    /// wide: a box round a line is less than the page's width ([`in_letter`]).
+    fn lettered() -> GrayImage {
+        let mut img = GrayImage::from_pixel(1000, 500, image::Luma([250]));
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            if in_letter(x, y) {
+                *p = image::Luma([0]);
+            }
+        }
+        img
+    }
+
+    /// Whether `x`, `y` is on a letter of [`lettered`]: rings 12 by 20, 18 pixels apart from
+    /// 40 across, their strokes 3 pixels wide and 4 high. Solid, they were no letters to
+    /// [`letter_height`] beside a box's border.
+    fn in_letter(x: u32, y: u32) -> bool {
+        let top = (60..400).step_by(80).find(|&t| (t..t + 20).contains(&y));
+        let (Some(top), true) = (top, (40..580).contains(&x)) else {
+            return false;
+        };
+        let (across, down) = ((x - 40) % 18, y - top);
+        let hole = (3..9).contains(&across) && (4..16).contains(&down);
+        across < 12 && !hole
+    }
+
+    /// The outline of the box from `x0`, `y0` to before `x1`, `y1`, `t` pixels wide.
+    fn outline(img: &mut GrayImage, [x0, y0, x1, y1]: [u32; 4], t: u32) {
+        ink(img, x0, y0, x1, y0 + t);
+        ink(img, x0, y1 - t, x1, y1);
+        ink(img, x0, y0, x0 + t, y1);
+        ink(img, x1 - t, y0, x1, y1);
+    }
+
+    /// `g` with [`rules_painted_out`] run on it, and whether it found any.
+    fn without_rules_on(mut g: GrayImage) -> (bool, GrayImage) {
+        let found = rules_painted_out(&mut g);
+        (found, g)
+    }
+
+    /// [`outline`] turned `a` radians clockwise about its top left corner, as on a page tilted
+    /// a little.
+    fn turned_outline(img: &mut GrayImage, [x0, y0, x1, y1]: [u32; 4], t: u32, a: f32) {
+        let (s, c) = a.sin_cos();
+        let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
+        let mut dot = |u: f32, v: f32| {
+            let (x, y) = (x0 as f32 + u * c - v * s, y0 as f32 + u * s + v * c);
+            img.put_pixel(x.round() as u32, y.round() as u32, image::Luma([0]));
+        };
+        let t = t as f32;
+        let steps = |n: f32| (0..(2.0 * n) as u32).map(|i| i as f32 / 2.0);
+        for (u, v) in steps(w).flat_map(|u| steps(t).map(move |v| (u, v))) {
+            dot(u, v);
+            dot(u, h - 1.0 - v);
+        }
+        for (u, v) in steps(t).flat_map(|u| steps(h).map(move |v| (u, v))) {
+            dot(u, v);
+            dot(w - 1.0 - u, v);
+        }
+    }
+
+    /// A box's border round a line, 14 pixels from it, and a table's grid round another, its
+    /// cells parted between letters, are painted out with the paper's grey, and the letters
+    /// kept; so is a box turned 0.8°, its sides short of its corners and stepping, and one
+    /// touched by a word, its letters joined by the blur of a copy, the first's tail reaching
+    /// the border: the word stays, but for the two rows of its tail nearest the rule.
+    #[test]
+    fn rules_round_print_are_painted_out() {
+        let mut img = lettered();
+        outline(&mut img, [30, 46, 584, 94], 2);
+        turned_outline(&mut img, [30, 124, 584, 176], 2, 0.8f32.to_radians());
+        outline(&mut img, [30, 206, 584, 254], 3);
+        ink(&mut img, 198, 206, 200, 254);
+        ink(&mut img, 396, 206, 398, 254);
+        outline(&mut img, [30, 366, 584, 414], 2);
+        ink(&mut img, 40, 400, 52, 413);
+        ink(&mut img, 52, 384, 58, 386);
+        ink(&mut img, 70, 394, 76, 396);
+        let (found, g) = without_rules_on(img);
+        assert!(found);
+        let letter = in_letter;
+        let join = |x: u32, y: u32| {
+            ((52..58).contains(&x) && (384..386).contains(&y))
+                || ((70..76).contains(&x) && (394..396).contains(&y))
+        };
+        // The tail, and the rule where it runs into it: a stroke's width of it a little longer.
+        let tail = |x: u32, y: u32| (40..52).contains(&x) && (400..414).contains(&y);
+        let ink = |x: u32, y: u32| g.get_pixel(x, y).0[0] == 0;
+        let whole = |of: &dyn Fn(u32, u32) -> bool| {
+            let at = (0..1000).flat_map(|x| (0..500).map(move |y| (x, y)));
+            at.filter(|&(x, y)| of(x, y)).all(|(x, y)| ink(x, y))
+        };
+        assert!(whole(&letter) && whole(&join), "letters or joins painted");
+        let tail_kept = (40..52).flat_map(|x| (400..410).map(move |y| (x, y)));
+        assert!(
+            tail_kept.filter(|&(x, y)| ink(x, y)).count() >= 8 * 10,
+            "the tail painted"
+        );
+        let left: Vec<(u32, u32)> = (g.enumerate_pixels())
+            .filter(|&(x, y, p)| p.0[0] < 250 && !(letter(x, y) || join(x, y) || tail(x, y)))
+            .map(|(x, y, _)| (x, y))
+            .collect();
+        assert_eq!(left, [], "ink left of the rules");
+    }
+
+    /// Not rules round print: a wide heading's letter, as an E; a filled box; a box open at its
+    /// top; a square character's outline a letter high, as 口; and a border wider than half a
+    /// letter height, as a heavy frame or a scanner's edge. Nor, left to finding words, a box
+    /// round a line most of the page wide, or one nearly empty.
+    #[test]
+    fn letters_and_shapes_are_no_rules_round_print() {
+        let shapes: [&dyn Fn(&mut GrayImage); 7] = [
+            &|img| {
+                ink(img, 100, 410, 108, 490);
+                for y in [410, 446, 482] {
+                    ink(img, 100, y, 170, y + 8);
+                }
+            },
+            &|img| ink(img, 100, 410, 180, 460),
+            &|img| {
+                ink(img, 100, 410, 102, 460);
+                ink(img, 100, 458, 300, 460);
+                ink(img, 298, 410, 300, 460);
+            },
+            &|img| outline(img, [100, 420, 120, 440], 2),
+            &|img| outline(img, [16, 46, 598, 106], 12),
+            &|img| outline(img, [30, 46, 640, 94], 2),
+            &|img| outline(img, [30, 46, 584, 116], 1),
+        ];
+        for (i, shape) in shapes.iter().enumerate() {
+            let mut img = lettered();
+            shape(&mut img);
+            assert_eq!(without_rules_on(img.clone()), (false, img), "shape {i}");
+        }
+    }
+
+    /// The box from `x0`, `y0` to before `x1`, `y1` in grey `v`.
+    fn grey_box(img: &mut GrayImage, [x0, y0, x1, y1]: [u32; 4], v: u8) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x, y, image::Luma([v]));
+            }
+        }
+    }
+
+    /// `n` rings as [`lettered`]'s letters, 18 pixels apart from `x` across and `y` down, in
+    /// grey `v`.
+    fn rings(img: &mut GrayImage, (x, y): (u32, u32), n: u32, v: u8) {
+        for k in 0..n {
+            for (dx, dy) in (0..12).flat_map(|dx| (0..20).map(move |dy| (dx, dy))) {
+                if !((3..9).contains(&dx) && (4..16).contains(&dy)) {
+                    img.put_pixel(x + 18 * k + dx, y + dy, image::Luma([v]));
+                }
+            }
+        }
+    }
+
+    /// A square character 30 pixels across from `x`, `y`, divided into three cells by two by
+    /// strokes 3 pixels wide, as 曲 made black and white at 150 dpi is.
+    fn cells(img: &mut GrayImage, x: u32, y: u32) {
+        grey_box(img, [x, y, x + 30, y + 30], 0);
+        for (dx, dy) in [(3, 3), (12, 3), (21, 3), (3, 16), (12, 16), (21, 16)] {
+            grey_box(img, [x + dx, y + dy, x + dx + 6, y + dy + 11], 250);
+        }
+    }
+
+    /// A square character 42 pixels across from `x`, `y`, divided into three cells by two
+    /// strokes, a hook in each, as 四 made black and white at 150 dpi is: three fifths of it
+    /// dark, each cell filling three quarters of its box.
+    fn split(img: &mut GrayImage, x: u32, y: u32) {
+        grey_box(img, [x, y, x + 42, y + 40], 0);
+        for dx in [3, 16, 29] {
+            grey_box(img, [x + dx, y + 5, x + dx + 10, y + 35], 250);
+            grey_box(img, [x + dx + 5, y + 5, x + dx + 10, y + 19], 0);
+        }
+    }
+
+    /// Light letters on a dark band, 20 pixels of it round them, its edge a pixel of a lighter
+    /// grey, and on a black one 5 pixels round them, are turned black on a tint, the soft edge
+    /// kept; the paper and the black letters beside them are left as they are.
+    #[test]
+    fn light_letters_on_a_dark_band_are_turned_dark() {
+        let mut img = GrayImage::from_pixel(1000, 500, image::Luma([250]));
+        let (wide, tight) = ([20, 40, 600, 100], [20, 295, 600, 325]);
+        grey_box(&mut img, wide, 230);
+        grey_box(&mut img, [21, 41, 599, 99], 54);
+        rings(&mut img, (40, 60), 30, 250);
+        rings(&mut img, (40, 200), 30, 0);
+        grey_box(&mut img, tight, 15);
+        rings(&mut img, (40, 300), 30, 250);
+        let before = img.clone();
+        assert!(light_on_dark(&mut img));
+        let inside = |[x0, y0, x1, y1]: [u32; 4], x: u32, y: u32| {
+            (x0..x1).contains(&x) && (y0..y1).contains(&y)
+        };
+        for (x, y, p) in img.enumerate_pixels() {
+            let was = before.get_pixel(x, y)[0];
+            let edge = inside(wide, x, y) && !inside([21, 41, 599, 99], x, y);
+            let want = match was {
+                _ if edge => 230,
+                250 if inside(wide, x, y) || inside(tight, x, y) => 0,
+                54 | 15 => TURNED_GROUND,
+                v => v,
+            };
+            assert_eq!(p[0], want, "at {x}, {y}, {was} before");
+        }
+    }
+
+    /// A band 60 pixels tall across most of the page, tilted 1°, the paper past its edges a
+    /// fifth of its box: its letters are turned black and the rest of it the tint, and the
+    /// paper past its edges is left as it is.
+    #[test]
+    fn a_tilted_band_is_turned_and_the_paper_past_it_kept() {
+        let drop = 1f32.to_radians().tan();
+        let top = |x: u32| 40.0 + drop * x as f32;
+        let on_band =
+            |x: u32, y: u32| (20..980).contains(&x) && (0.0..60.0).contains(&(y as f32 - top(x)));
+        let mut img = GrayImage::from_pixel(1000, 500, image::Luma([250]));
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            if on_band(x, y) {
+                *p = image::Luma([54]);
+            }
+        }
+        for x in (40..940).step_by(18) {
+            rings(&mut img, (x, top(x + 6).round() as u32 + 20), 1, 250);
+        }
+        let before = img.clone();
+        assert!(light_on_dark(&mut img));
+        for (x, y, p) in img.enumerate_pixels() {
+            let inner = (22..978).contains(&x) && (2.0..58.0).contains(&(y as f32 - top(x)));
+            let want = match before.get_pixel(x, y)[0] {
+                250 if !on_band(x, y) => 250,
+                250 => 0,
+                _ if inner => TURNED_GROUND,
+                _ => continue,
+            };
+            assert_eq!(p[0], want, "at {x}, {y}");
+        }
+    }
+
+    /// Not light letters on a dark band: a filled box; a heavy frame round a line; dark letters
+    /// on a mid-grey band; two light letters alone on a dark one; light letters on a dark ground
+    /// that isn't flat, as a photo's, or only a little darker than them; square characters
+    /// divided into cells ([`cells`]), one alone and eleven in a row touching (the run's
+    /// optimised Chinese sheets lost 四, 由 and 曲 to the band test before it asked for letters'
+    /// shapes: the one alone failed there); one divided into three cells with a hook in each
+    /// ([`split`]; they still lost 四 and 围 before a band had to be mostly dark between its
+    /// edges: it failed there). Nor black letters on paper, [`lettered`]'s.
+    #[test]
+    fn dark_shapes_without_light_letters_on_them_are_not_turned() {
+        let at = [620, 40, 980, 120];
+        let shapes: [&dyn Fn(&mut GrayImage); 10] = [
+            &|_| {},
+            &|img| grey_box(img, at, 0),
+            &|img| outline(img, [620, 40, 980, 140], 12),
+            &|img| {
+                grey_box(img, at, 110);
+                rings(img, (640, 70), 18, 0);
+            },
+            &|img| {
+                grey_box(img, at, 54);
+                rings(img, (640, 70), 2, 250);
+            },
+            &|img| {
+                for (x, y, p) in img.enumerate_pixels_mut() {
+                    if (620..980).contains(&x) && (40..120).contains(&y) {
+                        *p = image::Luma([10 + ((x - 620) * 100 / 360) as u8]);
+                    }
+                }
+                rings(img, (640, 70), 18, 250);
+            },
+            &|img| {
+                grey_box(img, at, 54);
+                rings(img, (640, 70), 18, 140);
+            },
+            &|img| cells(img, 640, 60),
+            &|img| (0..11).for_each(|k| cells(img, 640 + 30 * k, 60)),
+            &|img| split(img, 640, 60),
+        ];
+        for (i, shape) in shapes.iter().enumerate() {
+            let mut img = lettered();
+            shape(&mut img);
+            let mut turned = img.clone();
+            assert!(!light_on_dark(&mut turned), "shape {i}");
+            assert!(turned == img, "shape {i} changed");
+        }
     }
 
     /// A point of a picture goes where turning the picture a quarter at a time takes it.

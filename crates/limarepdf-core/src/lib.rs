@@ -146,7 +146,7 @@ pub use labels::{LabelRange, LabelStyle};
 pub use layout::{fallback_faces, fallbacks, set_in, warm_fallbacks, SetIn};
 pub use links::{email_link, web_link, Link, LinkId, LinkTarget, Unfollowed};
 pub use objects::{words_text, ObjectKind, PageObject, PageWord, TextSpan};
-pub use ocr::{Ocr, OcrLine, OcrResult, OcrWord};
+pub use ocr::{Ocr, OcrLine, OcrResult, OcrWord, Tilt};
 pub use ocr_editable::EditableFonts;
 pub use ocr_languages::{LanguageFile, LanguageFiles, OcrLanguage};
 #[cfg(any(test, feature = "test-seams"))]

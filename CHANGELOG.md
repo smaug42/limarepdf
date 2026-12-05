@@ -61,6 +61,31 @@
   kanji, not kana alone as Symbola has. On a test page in each language in Noto Sans CJK, clean, tilted 2.5° and
   photocopied, 305 of 312 lines were written; in Noto Serif CJK, 152 of 159 clean; of 17 real scans in other
   typefaces, 31 of 471 lines.
+- Making a scan's text editable straightens a tilted page first, as Optimise does, and turns its recognised text
+  with it: lines left recognised stay on their print and keep their corrections, and nothing is read again. The
+  report says by how much ("straightened 2.5°"), and gives the tilt and the reason for a page left as it lies,
+  such as one with text of its own (#352). On the test pages tilted 2.5° to 5°, all 48 lines were written, where
+  1 to 42 were before, with no print left beside them; on flatbed scans tilted about 3°, all of a page's lines or
+  all but one, where 5 to 17 were; on Chinese, Japanese and Korean test pages tilted 2.5°, all but one, where 87%
+  were.
+  A fax tilted 0.3° leaves 1 to 4 lines more of its 69, its coarse print a little softer once turned
+  ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
+- Making a scan's text editable writes lines on a tint too: on a shaded band, light or dark, or under a highlight
+  over some of their words. Each word's print is filled with the tint round it, so the band and the highlight
+  stay; a line on a photo or a pattern, such as a dot screen, is still left recognised (#351). Before, a line was
+  left when any of the paper round it was another shade, and on a band darker than about 40% grey its print
+  wasn't found. On a test page of 31 lines on bands, highlights, boxes and a ruled table, 28 were written at 300
+  or 150 dpi, where 23 were, and 29 photocopied, where 27 were; on one with bands only as tall as their lines, 32
+  of 34, where 26 were. Lines on plain paper and on the patterns measured are written as before
+  ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
+- Text recognition reads light letters on a dark band, such as a heading, a table's header or a notice printed
+  white on navy or black, as it reads dark letters on paper, and making the text editable writes them in their own
+  colour on the band (#365). Before, they weren't read at all. On the tint test page, with its lines on navy and
+  black bands, 37 lines were written at 300 or 150 dpi, where 31 were, and 31 photocopied, where 30 were; on the
+  one with bands only as tall as their lines, all 34, where 32 were. A fax with a black band across it found 57% of
+  its words, where it found 53% (Tesseract 64%); the other pages measured are read as before. Light letters on a
+  photo, or filling more than a third of their band, aren't read
+  ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 - A scan's text is edited where it is: a double-click on its print, or **Edit > Edit text** and a click on it,
   makes the page's text editable and opens the line clicked, the word selected or the caret there. The first time
   in a document a question asks first; after **Make editable**, each page is made editable at once as editing
@@ -75,6 +100,26 @@
 - LimarePDF isn't on the AUR, though 0.14.1's notes said it was: the AUR isn't taking new accounts for now. On Arch
   Linux, x86_64, install the release's `limarepdf-<version>-1-x86_64.pkg.tar.zst` with `sudo pacman -U`
   ([Install](docs/install.md#arch-linux)).
+- Optimise straightens pages of short lines, such as lists and forms, that it left tilted or turned a little
+  off: measured along the column their lines make, by its edge, test pages tilted 1° were left as they were and
+  one tilted 2.5° was turned 2.65°; and a page with 400,000 to 600,000 dark pixels was measured on every second
+  one, picked in a pattern that made the level page look straightest, so pages tilted 2.5° to 5° were left
+  (#352). Each of 65 real pages measured, books, faxes and flatbed scans, is straightened as before.
+- Text recognition reads a line in a box whose border runs close round it, as on forms, and the cells of a ruled
+  table, as it reads them on open paper (#371). Before, a border 2 to 4 points from a line was read as part of
+  it, "the meeting starts at nine sharp" as "starts t ine sharp", and the line's words were placed on the border,
+  so making the text editable left the line; a taller border was read again as a garbled line of its own, "Please
+  quote order No. 48113" as "Ples quot re No. 41", and a table's grid as a word. Making text editable now writes
+  all 31 lines of the tint test page, 30 photocopied, where 28 and 29 were. A box or table most of the page wide is
+  left as it was ([#373](https://github.com/smaug42/limarepdf/issues/373)), and the 508 pages measured, books,
+  faxes, forms and sheets in Latin letters and nine other languages, are read as before
+  ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
+- Making recognised text editable writes a word or run of words printed in another weight or slant than the rest
+  of its line in that one, such as a bold label before its value (#370). Before, each line was written in one
+  face: "**Name:** Margaret Ellison, 14 Quay Street" all regular, "**Invoice number** 2207-B issued on 14 March
+  2026" all bold. On a test page of seven such lines every word is now written in its own weight, and lines in
+  one style are written as before
+  ([Scans and OCR](docs/scanning-and-ocr.md#making-recognised-text-editable)).
 - Recognised text no longer splits lines of old print and of large scans into pieces: a letter broken in two, or a
   word whose letters barely touch, made part of a line read as a line of its own.
 - OCR reads the text on a scan with a bar chart or filled boxes. Where the bars held more ink than the letters,

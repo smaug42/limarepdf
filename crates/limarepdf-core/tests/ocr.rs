@@ -954,6 +954,206 @@ fn a_form_table_with_cells_close_together_is_read_a_row_at_a_time() {
     assert!(words_in_order(&copied, &rows), "{copied}");
 }
 
+/// Lines in boxes, each [`BOXED`] line's 1-point border so many points above and below its
+/// print and 6.5 at its ends, one box tinted, as a browser draws them.
+const BOXED: [(&str, f32, Option<f32>); 5] = [
+    ("Box 2 pt: quote order No. 48213 when you write.", 2.0, None),
+    ("Box 4 pt: quote order No. 48213 when you write.", 4.0, None),
+    ("Box 6 pt: please quote order No. 48213 in full.", 6.0, None),
+    ("Box 8 pt: please quote order No. 48213 in full.", 8.0, None),
+    (
+        "Tinted box: the meeting starts at nine sharp.",
+        4.0,
+        Some(0.93),
+    ),
+];
+
+/// A table's rows, ruled in grey as a browser draws one, its header and total rows tinted.
+/// Not "11", which this Helvetica sets wide enough to be read as two words, nor a figure
+/// alone in a cell, which may not be read on open paper either.
+const RULED: [[&str; 3]; 4] = [
+    ["Item", "Qty", "Price"],
+    ["Paper, A4 ream", "40", "$22.00"],
+    ["Toner cartridge", "12", "$96.50"],
+    ["Amount due", "", "$528.50"],
+];
+
+/// A letter page of [`BOXED`]'s lines and [`RULED`]'s table in 11-point Helvetica, with their
+/// tints, and with the boxes' borders and the table's rules if `ruled`, scanned at 300 dpi
+/// and read. A whole page, as the binariser's window is a sixteenth of its long side.
+fn read_boxes(ruled: bool) -> (Pdf, Vec<(usize, OcrResult)>) {
+    // Helvetica's print reaches 0.905 of its size above the baseline and 0.212 below.
+    let (up, down) = (0.905 * 11.0, 0.212 * 11.0);
+    let (mut tints, mut rules, mut text) = (String::new(), String::new(), String::new());
+    for (i, (line, room, tint)) in BOXED.iter().enumerate() {
+        let y = 700.0 - 50.0 * i as f32;
+        let (x0, y0) = (60.0 - 6.5, y - down - room - 0.5);
+        let (w, h) = (text_width(line, 11.0) + 13.0, up + down + 2.0 * room + 1.0);
+        if let Some(g) = tint {
+            tints.push_str(&format!("{g} g {x0} {y0} {w} {h} re f\n"));
+        }
+        rules.push_str(&format!("{x0} {y0} {w} {h} re S\n"));
+        text.push_str(&format!("BT /F1 11 Tf 60 {y} Td ({line}) Tj ET\n"));
+    }
+    // Cells 4 points above and below their print and 12 before it, ruled 0.75 points wide.
+    let (lefts, right) = ([48.0, 152.0, 196.0], 258.0);
+    let base = |r: usize| 420.0 - 21.0 * r as f32;
+    let top = |r: usize| base(r) + up + 4.0;
+    for (r, g) in [(0, 0.83), (3, 0.89)] {
+        tints.push_str(&format!("{g} g 48 {} 210 21 re f\n", top(r) - 21.0));
+    }
+    let mut grid = String::from("Q q 0.47 G 0.75 w\n");
+    for r in 0..=RULED.len() {
+        grid.push_str(&format!("48 {0} m {right} {0} l S\n", top(r)));
+    }
+    for x in lefts.into_iter().chain([right]) {
+        grid.push_str(&format!("{x} {} m {x} {} l S\n", top(0), top(RULED.len())));
+    }
+    rules.push_str(&grid);
+    for (r, row) in RULED.iter().enumerate() {
+        for (x, cell) in lefts.iter().zip(row) {
+            let at = (x + 12.0, base(r));
+            text.push_str(&format!(
+                "BT /F1 11 Tf {} {} Td ({cell}) Tj ET\n",
+                at.0, at.1
+            ));
+        }
+    }
+    let rules = match ruled {
+        true => format!("q 0.2 G 1 w {rules}Q\n"),
+        false => String::new(),
+    };
+    let content = format!("{tints}{rules}0 g\n{text}");
+    let mut p = scanned(gray(
+        &mut helvetica_page(612.0, 792.0, content),
+        300.0 / 72.0,
+    ));
+    let r = p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    (p, r)
+}
+
+/// Lines in boxes with their borders close, and a table's ruled cells, as forms print them,
+/// are read as they are on open paper, to the same text in the same place: the borders aren't
+/// taken for print (#371: the borders 2 and 4 points away and the tinted box's made one word
+/// with the words they held, read "Box 4 pt:quote" and "starts t ine sharp"; one 6 points away
+/// was read again as a line of its own, "Ples quot re No. 41 e you writ" on the run's tight
+/// page; and the table's grid as a word, "SE", read with its last two rows as one line).
+#[test]
+fn lines_in_boxes_and_ruled_tables_are_read_as_on_open_paper() {
+    let (open, read) = read_boxes(false);
+    let mut want: Vec<String> = BOXED.iter().map(|b| b.0.to_string()).collect();
+    want.extend(RULED.iter().map(|r| r.join(" ")));
+    let text = open.page_text(0);
+    assert!(words_in_order(&text, &want), "on open paper: {text}");
+    let (boxed, r) = read_boxes(true);
+    assert_eq!(boxed.page_text(0), text);
+    assert_eq!(r, read);
+    let boxes = |p: &Pdf| {
+        hidden_lines(p)
+            .into_iter()
+            .map(|o| o.bbox)
+            .collect::<Vec<_>>()
+    };
+    for (a, b) in boxes(&boxed).into_iter().zip(boxes(&open)) {
+        let off = (0..4).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
+        assert!(
+            off <= 1.0,
+            "a line's box {a:?} where it is {b:?} on open paper"
+        );
+    }
+}
+
+/// Lines printed white on dark bands, as headings and table headers are, and on plain paper
+/// round them, as [`REVERSED_AT`] prints them.
+const REVERSED: [&str; 7] = [
+    "Plain line before the bands, for comparison.",
+    "Band navy: amount due by 30 June.",
+    "Band black: total $1,284.50 paid.",
+    "Header on blue: paper, toner and staples.",
+    "Invoice summary on navy, white text",
+    "Total due by 30 June: $1,284.50 including tax.",
+    "Plain line after the bands, for comparison.",
+];
+
+/// A band behind a line: its grey, and how far it reaches above and below the print, in points.
+type BandBehind = (f32, f32);
+
+/// How each of [`REVERSED`]'s lines is printed: its baseline, the band starting behind it, if
+/// one does, and whether the line is white. A band 0 points round its print is as tall as its
+/// lines, as a word processor shades a paragraph: it holds the line after it too.
+const REVERSED_AT: [(f32, Option<BandBehind>, bool); 7] = [
+    (720.0, None, false),
+    (680.0, Some((0.21, 10.0)), true),
+    (630.0, Some((0.07, 10.0)), true),
+    (580.0, Some((0.43, 4.0)), true),
+    (530.0, Some((0.21, 0.0)), true),
+    (517.7, None, true),
+    (470.0, None, false),
+];
+
+/// A letter page of [`REVERSED`]'s lines in 11-point Helvetica on their bands, from 60 points
+/// across, the bands from 12 points before the text and 525 wide, turned `deg` degrees
+/// anticlockwise about its middle, scanned at `dpi` lying `turns` quarter turns clockwise from
+/// upright, and read.
+fn read_reversed(dpi: f32, deg: f32, turns: u8) -> Pdf {
+    let (up, down) = (0.905 * 11.0, 0.212 * 11.0);
+    let (mut bands, mut text) = (String::new(), String::new());
+    for (i, (line, &(y, band, white))) in REVERSED.iter().zip(&REVERSED_AT).enumerate() {
+        if let Some((g, room)) = band {
+            let bottom = match room == 0.0 {
+                true => REVERSED_AT[i + 1].0 - down,
+                false => y - down - room,
+            };
+            let top = y + up + room;
+            bands.push_str(&format!("{g} g 48 {bottom} 525 {} re f\n", top - bottom));
+        }
+        let ink = if white { 1 } else { 0 };
+        text.push_str(&format!("{ink} g BT /F1 11 Tf 60 {y} Td ({line}) Tj ET\n"));
+    }
+    let (s, c) = deg.to_radians().sin_cos();
+    let (cx, cy) = (306.0, 396.0);
+    let (e, f) = (cx - c * cx + s * cy, cy - s * cx - c * cy);
+    let content = format!("q {c} {s} {} {c} {e} {f} cm {bands}{text} Q", -s);
+    let img = gray(&mut helvetica_page(612.0, 792.0, content), dpi / 72.0);
+    let img = match turns {
+        1 => image::imageops::rotate90(&img),
+        2 => image::imageops::rotate180(&img),
+        3 => image::imageops::rotate270(&img),
+        _ => img,
+    };
+    let mut p = scans_at(vec![img], dpi);
+    p.ocr_pages(&[0], &Ocr::bundled().unwrap()).unwrap();
+    p
+}
+
+/// Light letters on a dark band, navy's grey, black's and an office blue's, are read as dark
+/// ones on paper are, in their place among the page's lines, at 300 and 150 dpi and on the
+/// page tilted 0.6°; so are two lines on a band as tall as they are (#365: none of them were
+/// read, the bands' letters taken for the paper between their ink; a first fix, judging a band
+/// a block by its box, left the bands of the run's photocopied page, turned 0.6°, unread: the
+/// paper past a page-wide band's sloping edges is a seventh of its box).
+#[test]
+fn light_letters_on_dark_bands_are_read() {
+    let want: Vec<String> = REVERSED.iter().map(|l| l.to_string()).collect();
+    for (dpi, deg) in [(300.0, 0.0), (150.0, 0.0), (300.0, 0.6)] {
+        let text = read_reversed(dpi, deg, 0).page_text(0);
+        assert!(words_in_order(&text, &want), "{deg}° at {dpi} dpi: {text}");
+    }
+}
+
+/// [`read_reversed`]'s page tilted 0.6°, scanned lying on its side either way or upside down,
+/// is read as it is upright, to the letter, its bands' lines too (#365: a first fix found the
+/// bands on the page as it lay, before turning it upright, and on its side took a band running
+/// down it, the paper beside its sloping sides in its box, for no band).
+#[test]
+fn light_letters_on_dark_bands_are_read_on_a_turned_scan() {
+    let upright = read_reversed(300.0, 0.6, 0).page_text(0);
+    for turns in [1, 2, 3] {
+        let text = read_reversed(300.0, 0.6, turns).page_text(0);
+        assert_eq!(text, upright, "{turns} quarter turns clockwise");
+    }
+}
+
 /// A table's sizes, each word a letter or a digit.
 const SIZES: [&str; 3] = ["4 x 6 m", "3 x 6 m", "2 x 4 m"];
 

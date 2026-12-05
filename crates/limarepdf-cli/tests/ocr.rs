@@ -2,7 +2,8 @@
 //! `--again`; recognised text taken out, the page's own text kept. Turned scans turned
 //! upright and reported (#225), tilted ones reported (#320). Areas read with `--area`
 //! (#226). Languages chosen with `--lang`, their files added with `ocr-language` (#228).
-//! `ocr-to-text` makes the text editable, read first where it wasn't (#229).
+//! `ocr-to-text` makes the text editable, read first where it wasn't (#229), a tilted scan
+//! straightened first (#352).
 
 use limarepdf_core::render::{self, encode, ImageFormat, Renderer};
 use limarepdf_core::{FontChoice, ImageImport, Pdf};
@@ -124,6 +125,26 @@ fn recognised_text_is_made_editable() {
         "{objs:?}"
     );
     assert!(!objs.iter().any(|o| o.hidden), "{objs:?}");
+}
+
+/// A tilted scan is straightened as its text is made editable (#352), and the report says
+/// by how much; the input is left as it was.
+#[test]
+fn a_tilted_scan_is_straightened_made_editable() {
+    let dir = folder("to-text-tilted");
+    let input = scan(0, 3.0).to_bytes().unwrap();
+    std::fs::write(dir.join("in.pdf"), &input).unwrap();
+    let out = ok(&dir, "ocr-to-text in.pdf -o text.pdf");
+    let by = out.split_once("page 1: straightened ");
+    let (by, rest) = (by.and_then(|(_, a)| a.split_once("°, "))).expect(&out);
+    let by: f32 = by.parse().expect(&out);
+    assert!((by - 3.0).abs() <= 0.15, "{out}");
+    assert!(rest.starts_with("2 lines made editable"), "{out}");
+    let now = std::fs::read(dir.join("in.pdf")).unwrap();
+    assert!(now == input, "the input changed");
+    let text = text(&dir, "text.pdf");
+    let read = text.contains("Ottawa") && text.contains("kilograms");
+    assert!(read, "{text}");
 }
 
 /// `--area` reads a box, and read again in a larger box its line is replaced, not doubled;

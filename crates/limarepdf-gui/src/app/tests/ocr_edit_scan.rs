@@ -146,6 +146,7 @@ fn the_toast_says_what_was_made_editable_and_why_lines_were_left() {
             lines,
             fonts: Vec::new(),
             left: left(whys),
+            tilt: None,
         };
         page_editable_summary(&[(1, r)], changed)
     };
@@ -169,6 +170,7 @@ fn the_toast_says_what_was_made_editable_and_why_lines_were_left() {
         lines: 5,
         fonts: vec!["Crimson Pro".into(), "Times".into()],
         left: left(&[plain]),
+        tilt: None,
     };
     assert_eq!(
         page_editable_summary(&[(1, r)], true),
@@ -176,6 +178,24 @@ fn the_toast_says_what_was_made_editable_and_why_lines_were_left() {
             "Page 2's text made editable: 5 lines in Crimson Pro and Times; one left as \
              scanned because {plain}"
         )
+    );
+    // A tilted page straightened first, or left tilted with why (#352).
+    let tilted = |lines, tilt| OcrResult::Converted {
+        lines,
+        fonts: Vec::new(),
+        left: Vec::new(),
+        tilt: Some(tilt),
+    };
+    let r = tilted(5, Tilt::Straightened(-2.46));
+    assert_eq!(
+        page_editable_summary(&[(1, r)], true),
+        "Page 2's text made editable: 5 lines; the page was straightened 2.5°"
+    );
+    let own = "the page has text of its own";
+    let r = tilted(5, Tilt::Left(1.04, own.into()));
+    assert_eq!(
+        page_editable_summary(&[(1, r)], true),
+        format!("Page 2's text made editable: 5 lines; the page was tilted 1.0°, not straightened: {own}")
     );
     assert_eq!(
         says(0, &[font], false),

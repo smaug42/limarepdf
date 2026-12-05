@@ -1,12 +1,12 @@
 //! #229: a scan's text made editable, Make text editable in the OCR section: read first, as
-//! a background task, one step to undo; its lines edited after as any page's, a line and its
-//! paragraph. With app.rs's helpers.
+//! a background task, one step to undo, a tilted scan straightened first (#352); its lines
+//! edited after as any page's, a line and its paragraph. With app.rs's helpers.
 
 use super::ocr_area::{task_done, test_ctx};
 use super::paragraphs::{content, double_click_word, key, status_says, type_in};
 use super::*;
 use limarepdf_core::render::{self, encode, ImageFormat, Renderer};
-use limarepdf_core::ImageImport;
+use limarepdf_core::{ImageImport, ObjectKind};
 
 /// The paragraph of [`prose_scan`], its lines 15 points apart.
 const PROSE: [&str; 4] = [
@@ -117,5 +117,54 @@ fn a_scans_text_made_editable_is_edited_as_a_line_and_a_paragraph() {
     }
     settled_at(&mut app, &ctx, 1400.0);
     assert_eq!(content(&app.tabs[0].pdf), was, "three Undos, byte for byte");
+    assert_eq!(app.tabs[0].pdf.page_text(0), "", "text left");
+}
+
+/// The pixels of page 1's picture.
+fn picture(pdf: &Pdf) -> Vec<u8> {
+    let objs = pdf.page_objects(0).unwrap();
+    let pic = objs.iter().find(|o| o.kind == ObjectKind::Image);
+    let drawn = pdf.picture_pixels(0, pic.expect("the scan").id).unwrap();
+    drawn.rgba
+}
+
+/// A scan tilted 2.5° is straightened as its text is made editable (#352), and the message
+/// says by how much; one Undo takes the page back to the tilted scan, byte for byte, its
+/// picture too.
+#[test]
+fn a_tilted_scan_is_straightened_and_one_undo_takes_it_back() {
+    let ctx = test_ctx();
+    let mut page = prose_page();
+    // About the page's middle, in displayed-page space (y down).
+    let (s, c) = 2.5f32.to_radians().sin_cos();
+    let (cx, cy) = (306.0, 108.0);
+    let m = [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy];
+    let all: Vec<_> = (0..page.page_objects(0).unwrap().len())
+        .map(|i| (i, m))
+        .collect();
+    page.transform_objects(0, &all).unwrap();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    assert!(app.add_tab(&ctx, scanned(&page, 1), None, None, false));
+    settle(&mut app, &ctx);
+    let (was, pic) = (content(&app.tabs[0].pdf), picture(&app.tabs[0].pdf));
+    let before = steps(&app);
+    app.reveal(Section::Ocr);
+    click_named(&mut app, &ctx, "Make text editable");
+    assert!(app.busy, "nothing started");
+    task_done(&mut app, &ctx);
+    assert_eq!(steps(&app), before + 1, "one step");
+    let (_, said) = message(&app);
+    let by = said.split_once("Page 1: straightened ");
+    let by: f32 = (by.and_then(|(_, a)| a.split_once('°')))
+        .and_then(|(a, _)| a.parse().ok())
+        .expect(said);
+    assert!((by - 2.5).abs() <= 0.15, "{said}");
+    assert_ne!(picture(&app.tabs[0].pdf), pic, "not straightened");
+    app.dialog = Dialog::None;
+
+    app.act(&ctx, Act::Undo);
+    settled_at(&mut app, &ctx, 1400.0);
+    assert_eq!(content(&app.tabs[0].pdf), was, "one Undo, byte for byte");
+    assert!(picture(&app.tabs[0].pdf) == pic, "its picture");
     assert_eq!(app.tabs[0].pdf.page_text(0), "", "text left");
 }

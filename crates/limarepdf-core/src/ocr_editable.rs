@@ -19,15 +19,16 @@ use crate::installed_fonts::Language;
 use crate::layout::{cjk, cjk_language, Pen, SetIn, Setter};
 use crate::matrix::{self as mx, M};
 use crate::objects::{ordered_words, Obj, ObjectKind, Parsed, Reading, TextData};
-use crate::ocr::{layer_writes, luma, slope, MAX_SIDE, OCR_DPI};
+use crate::ocr::{layer_writes, light_on_dark, luma, slope, MAX_SIDE, OCR_DPI};
 use crate::ocr_fonts::{cjk_candidates, cjk_fonts, profiles, shortlist, CjkFonts, Profiles};
 use crate::overlay::FONT_PREFIX;
+use crate::pictures::drawn_alone;
 use crate::redact_img::{decode_scan, encode_scan, Samples};
-use crate::scan::binarise;
-use crate::{render, Family, FontChoice, Ocr, OcrResult, Pdf, Result};
+use crate::scan::{binarise, estimate_skew, tilt, warp, worth_turning, Img, Resample};
+use crate::{render, Family, FontChoice, Ocr, OcrResult, Pdf, Result, Tilt};
 use anyhow::bail;
 use hayro::hayro_syntax::Pdf as HPdf;
-use image::GrayImage;
+use image::{GrayImage, Luma};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use rayon::prelude::*;
 use std::collections::hash_map::Entry;
@@ -46,14 +47,37 @@ const INK: f32 = 1.25;
 /// written in, the line written in that one all the same: one face for a page's text, where
 /// its print allows. And than a standard font, the line written in that: nothing embedded.
 const COMMON: f32 = 0.03;
+/// How closely a word's print must match another face of its line's family for the word to be
+/// written in that one ([`Page::word_faces`]): a bold label's print matches the bold face over
+/// 0.9, a word in the line's own weight the other faces mostly under 0.8.
+const WORD: f32 = 0.8;
+/// What a change of face costs within a line ([`faces_along`]), in how closely its words'
+/// print matches their faces: a word or run of words at either end of a line is written in
+/// another face where its print matches that one by this much better in all, one in the middle
+/// by twice as much. Print in one face, a word here and there matches another better. Every
+/// word matching another face closely and better in all, the line is written in that one: its
+/// face as a whole matched less well than word by word, as print in a font not on the computer.
+const CHANGE: f32 = 0.1;
+/// The fewest characters a run of words written in another face than their line's may have
+/// ([`faces_along`]): fewer, a figure or a short word, are too little print to tell faces
+/// apart, and alone in another face they would look picked out.
+const FEWEST: usize = 3;
 /// How far apart lines in one face may be in size, as a share, and be written at one size: a
 /// paragraph's lines.
 const SAME_SIZE: f32 = 0.04;
 /// How far a size may be from a half point, as a share, and be written at it.
 const HALF_POINT: f32 = 0.03;
-/// Most the greys of the paper round a line may spread, from its lightest tenth to its darkest
+/// Most the greys of the paper round a word may spread, from its lightest tenth to its darkest
 /// tenth, for its print to be filled with them.
 const PLAIN: u8 = 40;
+/// The lightest grey of a tint whose edge the page's black and white ([`binarise`]) takes for
+/// ink within its window: from about 155 a window half on paper and half on it makes it
+/// black, 10 points into a band of 50% grey (128) on a page at 300 dpi (#351). A line on so
+/// dark a tint has its ink found against its own background ([`Sheet::own_ink`]).
+const DARK_TINT: u8 = 175;
+/// Least a line's print must be darker than its background, in greys out of 255, to be found
+/// against it ([`Sheet::own_ink`]).
+const CONTRAST: u8 = 48;
 /// Narrowest a word is written, in percent of its width (`Tz`), to end before the next one.
 const NARROWEST: f32 = 85.0;
 /// Most pixels of a line's print sampled to tell whether it is in the picture under it.
@@ -145,6 +169,39 @@ struct Plan {
     /// Japanese or Korean ([`Line::cjk`]), and of the others.
     cjk: String,
     text: String,
+    tilting: Tilting,
+}
+
+/// How a page stood to be straightened before its text is made editable.
+enum Tilting {
+    /// It is level.
+    Level,
+    /// It was straightened.
+    Turned(Turn),
+    /// It isn't a scan LimarePDF can straighten, for the reason given: a tilt is told with it.
+    Cannot(String),
+}
+
+/// A tilted scan straightened ([`measured`]): by how much ([`Tilt`]'s degrees), its picture,
+/// and the turn, in the picture's pixels (`pixels`: from a point of the picture straightened to
+/// the one of it as it was that it is worked out from) and in displayed-page points (`shown`:
+/// from where a point was to where it is), y down.
+struct Turn {
+    degrees: f32,
+    pic: ObjectId,
+    pixels: M,
+    shown: M,
+}
+
+/// A scan to straighten, before it is measured ([`Pdf::straightenable`]): its picture, the
+/// page's colour spaces, which it may name, from its pixels to displayed-page points (y down),
+/// its size in pixels, and the share of them it is measured at.
+struct Scan {
+    pic: ObjectId,
+    spaces: Dictionary,
+    to_shown: M,
+    size: (u32, u32),
+    scale: f32,
 }
 
 /// A recognised line: its text, its words with their boxes in displayed-page points, left to
@@ -173,25 +230,37 @@ struct Pic {
 }
 
 /// A page made editable, not yet put: the lines written, those left with why (by their place
-/// in [`Plan::lines`]), and each picture written again: its name, its object and the new one.
+/// in [`Plan::lines`]), each picture written again (its name, its object and the new one), and
+/// how it was tilted.
 struct Done {
     written: Vec<Written>,
     left: Vec<(usize, String)>,
     pictures: Vec<(Vec<u8>, ObjectId, Stream)>,
+    tilt: Option<Tilt>,
 }
 
 /// A line written: which recognised lines it is (one, or a row's pieces, left to right), its
 /// face, size and colour (an operator), its baseline from the page's top, in points, and its
-/// words (or characters, [`WordInk`]), each with the space after it when it has one, where it
-/// starts, in points, how wide it is written, in percent, and the move after it to where the
-/// next starts, in thousandths of an em.
+/// words (or characters, [`WordInk`]).
 struct Written {
     lines: Vec<usize>,
     face: FontChoice,
     size: f32,
     colour: String,
     baseline: f32,
-    words: Vec<(String, f32, f32, f32)>,
+    words: Vec<Word>,
+}
+
+/// A word of a line written ([`Written::words`]), with the space after it when it has one: its
+/// face, the line's or another of its family's ([`Page::word_faces`]), where it starts, in
+/// points, how wide it is written, in percent, and the move after it to where the next starts,
+/// in thousandths of an em.
+struct Word {
+    text: String,
+    face: FontChoice,
+    x: f32,
+    tz: f32,
+    then: f32,
 }
 
 impl Pdf {
@@ -244,11 +313,48 @@ impl Pdf {
             .copied()
             .filter(|p| !out.contains_key(p))
             .collect();
+
+        // Each tilted scan straightened first, as Optimise straightens one, its recognised text
+        // moved with its print: its lines are then found and written level. Measured on the
+        // pictures alone, at once; the pictures are turned as their pages are made editable.
+        let scans: Vec<_> = (left.iter())
+            .map(|&p| (p, self.straightenable(ids[p])))
+            .collect();
+        let doc = &self.doc;
+        let measure = |scan: Option<Scan>| scan.map_or(Ok(None), |s| measured(doc, &s));
+        let measures: Vec<_> = (scans.into_par_iter())
+            .map(|(p, scan)| (p, scan.and_then(measure)))
+            .collect();
+        // Each page straightened as it was before, to put back when it is left after all.
+        let mut was: HashMap<usize, Dictionary> = HashMap::new();
+        let mut tilting: HashMap<usize, Tilting> = HashMap::new();
+        for (p, measure) in measures {
+            let t = match measure {
+                Ok(None) => Tilting::Level,
+                Err(why) => Tilting::Cannot(why),
+                Ok(Some(turn)) => {
+                    let before = self.doc.get_dictionary(ids[p])?.clone();
+                    match self.move_recognised(p, ids[p], &turn) {
+                        Ok(()) => {
+                            was.insert(p, before);
+                            Tilting::Turned(turn)
+                        }
+                        Err(why) => Tilting::Cannot(why),
+                    }
+                }
+            };
+            tilting.insert(p, t);
+        }
+
         let lang = self.language();
         for p in left {
             match self.editable_plan(p, ids[p], fonts, lang.as_deref()) {
-                Ok(plan) => plans.push(plan),
+                Ok(mut plan) => {
+                    plan.tilting = tilting.remove(&p).unwrap_or(Tilting::Level);
+                    plans.push(plan);
+                }
                 Err(why) => {
+                    self.put_back(ids[p], was.remove(&p))?;
                     out.insert(p, OcrResult::Skipped(why));
                 }
             }
@@ -272,52 +378,57 @@ impl Pdf {
             let mut done = match done {
                 Ok(d) => d,
                 Err(why) => {
+                    self.put_back(plan.id, was.remove(&plan.p))?;
                     out.insert(plan.p, OcrResult::Skipped(why));
                     continue;
                 }
             };
-            if done.written.is_empty() {
-                out.insert(plan.p, outcome(plan, &[], done.left));
-                continue;
-            }
-            let keys: HashSet<&Key> = (done.written.iter())
-                .flat_map(|w| w.lines.iter().map(|&l| &plan.lines[l].key))
-                .collect();
-            match self.stripped(plan.id, &|t: &TextData| keys.contains(&key(t))) {
-                Ok(Some(s)) => self.put_stripped(plan.id, s)?,
-                Ok(None) => {
-                    let why = "its recognised text wasn't found again".to_string();
+            if !done.written.is_empty() {
+                let keys: HashSet<&Key> = (done.written.iter())
+                    .flat_map(|w| w.lines.iter().map(|&l| &plan.lines[l].key))
+                    .collect();
+                let why = match self.stripped(plan.id, &|t: &TextData| keys.contains(&key(t))) {
+                    Ok(Some(s)) => {
+                        self.put_stripped(plan.id, s)?;
+                        None
+                    }
+                    Ok(None) => Some("its recognised text wasn't found again".to_string()),
+                    Err(why) => Some(why),
+                };
+                if let Some(why) = why {
+                    self.put_back(plan.id, was.remove(&plan.p))?;
                     out.insert(plan.p, OcrResult::Skipped(why));
                     continue;
                 }
-                Err(why) => {
-                    out.insert(plan.p, OcrResult::Skipped(why));
-                    continue;
-                }
             }
+            // A picture straightened is written again whether or not any line is.
             for (name, was, s) in std::mem::take(&mut done.pictures) {
                 let to = self.doc.add_object(Object::Stream(s));
                 self.point_image(plan.p, plan.id, &name, to)?;
                 old.push(was);
             }
+            if done.written.is_empty() {
+                out.insert(plan.p, outcome(plan, &[], done.left, done.tilt));
+                continue;
+            }
             kept.push((plan, done));
         }
 
         // One pen a face for every page's words: each word, with the space after it but the
-        // line's last, written where its print starts.
+        // line's last, written where its print starts, in its own face.
         let mut faces: Vec<FontChoice> = Vec::new();
         let mut words: Vec<Vec<String>> = Vec::new();
         for (_, done) in &kept {
-            for w in &done.written {
-                let f = match faces.iter().position(|&f| f == w.face) {
+            for word in done.written.iter().flat_map(|w| &w.words) {
+                let f = match faces.iter().position(|&f| f == word.face) {
                     Some(f) => f,
                     None => {
-                        faces.push(w.face);
+                        faces.push(word.face);
                         words.push(Vec::new());
                         faces.len() - 1
                     }
                 };
-                words[f].extend(w.words.iter().map(|(text, ..)| text.clone()));
+                words[f].push(word.text.clone());
             }
         }
         let mut pens: Vec<Pen> = Vec::with_capacity(faces.len());
@@ -331,8 +442,8 @@ impl Pdf {
         for (plan, done) in &kept {
             let (m, _, vh) = self.visual_matrix(plan.id);
             let mut names: HashMap<usize, Vec<String>> = HashMap::new();
-            for w in &done.written {
-                let f = pen_of(w.face);
+            for word in done.written.iter().flat_map(|w| &w.words) {
+                let f = pen_of(word.face);
                 if let Entry::Vacant(e) = names.entry(f) {
                     e.insert(self.font_names(plan.id, FONT_PREFIX, pens[f].fonts())?);
                 }
@@ -342,26 +453,43 @@ impl Pdf {
                 m[0], m[1], m[2], m[3], m[4], m[5]
             );
             for w in &done.written {
-                let f = pen_of(w.face);
-                let (pen, Some(names)) = (&pens[f], names.get(&f)) else {
-                    continue;
-                };
-                let _ = writeln!(s, "BT 0 Tr {} /{} {:.2} Tf", w.colour, names[0], w.size);
-                for (_, x, tz, then) in &w.words {
-                    let shows = pen.content_then(next[f], w.size, names, *then);
+                // The font set for the word before, the first word's set with the colour.
+                let mut set = None;
+                for word in &w.words {
+                    let f = pen_of(word.face);
+                    let (pen, Some(names)) = (&pens[f], names.get(&f)) else {
+                        continue;
+                    };
+                    match set {
+                        None => {
+                            let (colour, name) = (&w.colour, &names[0]);
+                            let _ = writeln!(s, "BT 0 Tr {colour} /{name} {:.2} Tf", w.size);
+                        }
+                        Some(was) if was != f => {
+                            let _ = writeln!(s, "/{} {:.2} Tf", names[0], w.size);
+                        }
+                        Some(_) => {}
+                    }
+                    set = Some(f);
+                    let shows = pen.content_then(next[f], w.size, names, word.then);
                     next[f] += 1;
                     let y = vh - w.baseline;
                     let _ = writeln!(
                         s,
-                        "{tz:.1} Tz 1 0 0 1 {x:.2} {y:.2} Tm {}",
+                        "{:.1} Tz 1 0 0 1 {:.2} {y:.2} Tm {}",
+                        word.tz,
+                        word.x,
                         shows.trim_end()
                     );
                 }
-                s.push_str("ET\n");
+                if set.is_some() {
+                    s.push_str("ET\n");
+                }
             }
             s.push_str("Q\n");
             self.wrap_contents(plan.id, None, Some(s.into_bytes()))?;
-            out.insert(plan.p, outcome(plan, &done.written, done.left.clone()));
+            let (left, tilt) = (done.left.clone(), done.tilt.clone());
+            out.insert(plan.p, outcome(plan, &done.written, left, tilt));
         }
 
         // A picture nothing draws now goes; one another page draws stays there.
@@ -448,7 +576,91 @@ impl Pdf {
             spaces: self.resolved_dict(res.get(b"ColorSpace").ok()),
             cjk: cjk_text,
             text,
+            tilting: Tilting::Level,
         })
+    }
+
+    /// The scan of the page with object `id` to straighten before its text is made editable,
+    /// one Optimise would straighten ([`Pdf::scan_target`]) and LimarePDF can write again; not
+    /// yet measured. `None` when the page has no recognised text; why not when it can't be
+    /// straightened: its recognised text is in a group, the page has text of its own, or it
+    /// isn't one such picture covering the page.
+    fn straightenable(&self, id: ObjectId) -> std::result::Result<Option<Scan>, String> {
+        let parsed = (self.parse_page_of(id)).map_err(|e| format!("cannot read the page: {e}"))?;
+        if !parsed.text_lines().any(|t| t.recognised()) {
+            return Ok(None);
+        }
+        if parsed.form_text.iter().any(|t| t.recognised()) {
+            return Err("its recognised text is in a group".into());
+        }
+        if parsed.text_lines().any(|t| !t.recognised()) {
+            return Err("the page has text of its own".into());
+        }
+        let target = self.scan_target(id)?;
+        let img = (parsed.objs.iter())
+            .find(|o| o.kind == ObjectKind::Image)
+            .ok_or("cannot find the image")?;
+        let res = self.resolved_dict(self.inherited(id, b"Resources").as_ref());
+        let xobjects = self.resolved_dict(res.get(b"XObject").ok());
+        (self.picture(&parsed, img, &xobjects))
+            .map_err(|why| format!("its picture can't be changed: {why}"))?;
+        let s = (self.doc.get_object(target.id))
+            .and_then(Object::as_stream)
+            .map_err(|_| "its picture can't be read")?;
+        let side = |k: &[u8]| s.dict.get(k).ok()?.as_i64().ok().filter(|&v| v > 0);
+        let (Some(w), Some(h)) = (side(b"Width"), side(b"Height")) else {
+            return Err("its picture has no size".into());
+        };
+        let unit = [1.0 / w as f32, 0.0, 0.0, -1.0 / h as f32, 0.0, 1.0];
+        Ok(Some(Scan {
+            pic: target.id,
+            spaces: target.spaces,
+            to_shown: mx::mul(mx::mul(unit, img.ctm), self.to_shown(id)?),
+            size: (w as u32, h as u32),
+            scale: (OCR_DPI / target.dpi).min(1.0),
+        }))
+    }
+
+    /// The recognised lines of page `p`, the object `id`, moved with their print as `turn`
+    /// straightens it ([`line_moves`]).
+    fn move_recognised(
+        &mut self,
+        p: usize,
+        id: ObjectId,
+        turn: &Turn,
+    ) -> std::result::Result<(), String> {
+        let parsed = (self.parse_page_of(id)).map_err(|e| format!("cannot read the page: {e}"))?;
+        let to_shown = self.to_shown(id)?;
+        let lines: Vec<(usize, &TextData, [f32; 4])> = (parsed.objs.iter().enumerate())
+            .filter_map(|(i, o)| {
+                let t = o.text.as_ref().filter(|t| t.recognised())?;
+                Some((i, t, mx::transform_rect(to_shown, o.bbox)))
+            })
+            .collect();
+        let placed: Vec<LinePlace> = (lines.iter())
+            .map(|&(_, t, b)| {
+                let o = mx::apply(to_shown, t.origin.0, t.origin.1);
+                let d = t.dir;
+                let d = (
+                    to_shown[0] * d.0 + to_shown[2] * d.1,
+                    to_shown[1] * d.0 + to_shown[3] * d.1,
+                );
+                (o, d, b)
+            })
+            .collect();
+        let moves: Vec<(usize, M)> = (lines.iter().map(|l| l.0))
+            .zip(line_moves(turn, &placed))
+            .collect();
+        (self.transform_objects(p, &moves)).map_err(|e| format!("{e:#}"))
+    }
+
+    /// The page with object `id` put back as it was, `was` its dictionary then, when it was
+    /// straightened.
+    fn put_back(&mut self, id: ObjectId, was: Option<Dictionary>) -> Result<()> {
+        if let Some(was) = was {
+            *self.doc.get_dictionary_mut(id)? = was;
+        }
+        Ok(())
     }
 
     /// The picture the image `o` of `parsed` draws, through the page's `xobjects`, or why its
@@ -558,6 +770,104 @@ fn unwritable(
         ));
     }
     None
+}
+
+/// The turn that straightens `scan` as Optimise straightens a scan (`scan.rs`): its lines'
+/// slope measured on its picture as it shows ([`tilt`]), at most at the resolution a page is
+/// read at ([`OCR_DPI`]), and the picture turned about its middle, if the lines move 3 of its
+/// pixels or more along them ([`worth_turning`]). `None` when it is level or tilted too little.
+fn measured(doc: &Document, scan: &Scan) -> std::result::Result<Option<Turn>, String> {
+    let s = (doc.get_object(scan.pic))
+        .and_then(Object::as_stream)
+        .map_err(|_| "its picture can't be read")?;
+    let mut alone = s.clone();
+    if let Ok(cs) = s.dict.get(b"ColorSpace") {
+        if let Some(cs) = crate::imgs::followed(doc, cs, &scan.spaces) {
+            alone.dict.set("ColorSpace", cs.clone());
+        }
+    }
+    let (w, h) = scan.size;
+    let at = |v: u32| ((v as f32 * scan.scale).round() as u32).max(1);
+    let (pw, ph) = (at(w), at(h));
+    let place = [pw as f32, 0.0, 0.0, ph as f32, 0.0, 0.0];
+    let drawn = drawn_alone(doc, &alone, place, pw, ph)
+        .and_then(luma)
+        .map_err(|e| format!("its picture can't be drawn: {e:#}"))?;
+    let Some((a, len)) = tilt(&Img::Gray(drawn)) else {
+        return Ok(None);
+    };
+    let len = match len == pw {
+        true => len as f32 * w as f32 / pw as f32,
+        false => len as f32 * h as f32 / ph as f32,
+    };
+    if !worth_turning(a, len) {
+        return Ok(None);
+    }
+    let (sn, cs) = a.sin_cos();
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let turned = mx::mul(mx::translate(-cx, -cy), [cs, sn, -sn, cs, 0.0, 0.0]);
+    let pixels = mx::mul(turned, mx::translate(cx, cy));
+    let unturn = || "its picture can't be straightened".to_string();
+    let from_shown = mx::inv(scan.to_shown).ok_or_else(unturn)?;
+    let shown = mx::mul(
+        mx::mul(from_shown, mx::inv(pixels).ok_or_else(unturn)?),
+        scan.to_shown,
+    );
+    // How its lines slope on the page as it shows: along what the turn makes level.
+    let (ux, uy) = along(shown).ok_or_else(unturn)?;
+    Ok(Some(Turn {
+        degrees: uy.atan2(ux).to_degrees(),
+        pic: scan.pic,
+        pixels,
+        shown,
+    }))
+}
+
+/// The way along which lines run that the turn `m` makes level, from left to right: so that
+/// `m` takes it to one point to the right, no further.
+fn along(m: M) -> Option<(f32, f32)> {
+    let back = mx::inv([m[0], m[1], m[2], m[3], 0.0, 0.0])?;
+    let (x, y) = mx::apply(back, 1.0, 0.0);
+    (x > 0.0).then_some((x, y))
+}
+
+/// A recognised line, as [`line_moves`] takes it: where its baseline starts, its direction and
+/// its box, in displayed-page points (y down).
+type LinePlace = ((f32, f32), (f32, f32), [f32; 4]);
+
+/// Where `turn` takes each of a page's recognised lines ([`LinePlace`]) as it straightens the
+/// page: a turn in displayed-page points a line ([`Pdf::transform_objects`]). A line written
+/// level, as LimarePDF writes a tilted page's lines (`ocr.rs`'s `text_layer`), is on its print
+/// where the print crosses the middle of the page's text, across it, and from there along it:
+/// it goes level to where the print goes, from that point, as long as its print is then. Any
+/// other line turns with the page.
+fn line_moves(turn: &Turn, lines: &[LinePlace]) -> Vec<M> {
+    let r = turn.shown;
+    let Some((ux, uy)) = along(r) else {
+        return vec![r; lines.len()];
+    };
+    let (t, k) = (uy / ux, 1.0 / ux);
+    let level = |d: (f32, f32)| d.0 > 0.0 && d.1.abs() <= 1e-3 * d.0;
+    // The middle of the page's text, along its print.
+    let (lo, hi) = (lines.iter())
+        .filter(|l| level(l.1))
+        .flat_map(|&((_, y), _, b)| [b[0] + t * y, b[2] + t * y])
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let middle = (lo + hi) / 2.0;
+    (lines.iter())
+        .map(|&((_, y), d, _)| {
+            if !level(d) {
+                return r;
+            }
+            let (x, y) = (middle - t * y, y);
+            let to = mx::apply(r, x, y);
+            let stretched = [k, 0.0, 0.0, 1.0, 0.0, 0.0];
+            mx::mul(
+                mx::mul(mx::translate(-x, -y), stretched),
+                mx::translate(to.0, to.1),
+            )
+        })
+        .collect()
 }
 
 /// A glyph a line's print is matched with: its face's, or the one LimarePDF draws a
@@ -861,18 +1171,33 @@ struct Fit {
 }
 
 /// A line's print found: which recognised lines it is ([`Written::lines`]), in which picture
-/// ([`Plan::drawn`]), the places of the paper round it, its colour (red, green and blue out of
-/// 255), its pixels to take out, its words' print, and how it matches each face, the best of
+/// ([`Plan::drawn`]), its colour (red, green and blue out of 255), each word's pixels to take
+/// out and the paper round it, its words' print, and how it matches each face, the best of
 /// them `best`.
 struct Found {
     lines: Vec<usize>,
     pic: usize,
-    paper_at: Vec<(usize, usize)>,
     rgb: [f32; 3],
-    removal: Vec<(usize, usize)>,
+    parts: Vec<Part>,
     ink: Vec<WordInk>,
     fits: Vec<Option<Fit>>,
     best: usize,
+}
+
+/// Print to take out of its picture, its pixels, and the paper round it to fill them with, its
+/// grey and its places: a line's, its paper judged whole, or a word's, judged word by word, as
+/// where a highlight is behind some of a line's words.
+struct Part {
+    removal: Vec<(usize, usize)>,
+    paper: u8,
+    paper_at: Vec<(usize, usize)>,
+}
+
+impl Found {
+    /// How many pixels of print it takes out.
+    fn removed(&self) -> usize {
+        self.parts.iter().map(|p| p.removal.len()).sum()
+    }
 }
 
 /// A line's print found ([`Sheet::find_at`]), its words' print not yet in it: each word's
@@ -953,6 +1278,65 @@ fn baseline(ink: &[WordInk], boxes: &[[f32; 4]], k: f32) -> f32 {
     )
 }
 
+/// For each word of a line, the other face it is written in, by its place in `others`, or None
+/// for its line's: the faces that match the line's print best in all, each change of face
+/// within the line costing [`CHANGE`], then runs in another face of fewer than [`FEWEST`]
+/// characters put back in the line's. `own` is how each word's print matches the line's face,
+/// `others[j][k]` how word j's matches other face k where it may be written in that one, and
+/// `chars` how many characters each word has.
+fn faces_along(own: &[f32], others: &[Vec<Option<f32>>], chars: &[usize]) -> Vec<Option<usize>> {
+    let n = own.len();
+    let Some(k) = others.first().map(Vec::len) else {
+        return Vec::new();
+    };
+    // The best faces for the words up to each, ending in each face, 0 the line's and k + 1
+    // other face k: their total score, and the face before each word's.
+    let at = |j: usize, s: usize| match s {
+        0 => Some(own[j]),
+        s => others[j][s - 1],
+    };
+    let mut total: Vec<Option<f32>> = (0..=k).map(|s| at(0, s)).collect();
+    let mut from = vec![vec![0; k + 1]; n];
+    for (j, came) in from.iter_mut().enumerate().skip(1) {
+        let mut next = vec![None; k + 1];
+        for s in 0..=k {
+            let Some(here) = at(j, s) else { continue };
+            for (p, t) in total.iter().enumerate() {
+                let Some(t) = t else { continue };
+                let v = t + here - if p == s { 0.0 } else { CHANGE };
+                if next[s].is_none_or(|b| v > b) {
+                    next[s] = Some(v);
+                    came[s] = p;
+                }
+            }
+        }
+        total = next;
+    }
+    let mut s = (0..=k).fold(0, |b, s| match (total[s], total[b]) {
+        (Some(v), Some(w)) if v > w => s,
+        _ => b,
+    });
+    let mut out = vec![None; n];
+    for j in (0..n).rev() {
+        out[j] = s.checked_sub(1);
+        s = from[j][s];
+    }
+    // Runs too short to tell faces apart put back in the line's.
+    let mut j = 0;
+    while j < n {
+        let Some(g) = out[j] else {
+            j += 1;
+            continue;
+        };
+        let end = (j..n).find(|&e| out[e] != Some(g)).unwrap_or(n);
+        if chars[j..end].iter().sum::<usize>() < FEWEST {
+            out[j..end].fill(None);
+        }
+        j = end;
+    }
+    out
+}
+
 /// The colour `rgb` (out of 255) as an operator: black where it is dark grey.
 fn colour(rgb: [f32; 3]) -> String {
     let [r, g, b] = rgb;
@@ -979,15 +1363,41 @@ fn convert_page(
     let (w, h) = r.page_size(plan.p).map_err(unread)?;
     let scale = (OCR_DPI / 72.0).min(MAX_SIDE / w.max(h).max(1.0));
     let bitmap = r.render(plan.p, scale).map_err(unread)?;
-    let rgba = bitmap.rgba.clone();
-    let grey = luma(bitmap).map_err(unread)?;
+    let mut rgba = bitmap.rgba.clone();
+    let mut grey = luma(bitmap).map_err(unread)?;
+    let mut tilt = None;
+    let mut turned = None;
+    if let Tilting::Turned(turn) = &plan.tilting {
+        // The page as it shows straightened, its picture turned as it will be.
+        let size = grey.dimensions();
+        let to_px = [scale, 0.0, 0.0, scale, 0.0, 0.0];
+        let from_px = mx::inv(to_px).ok_or("the page is drawn with no size")?;
+        let m = mx::inv(mx::mul(mx::mul(from_px, turn.shown), to_px))
+            .ok_or("its picture can't be straightened")?;
+        let level = warp(grey.as_raw(), size, 1, m, Resample::Cubic, size, &[255]);
+        grey = GrayImage::from_raw(size.0, size.1, level).ok_or("the page can't be drawn")?;
+        rgba = warp(&rgba, size, 4, m, Resample::Cubic, size, &[255; 4]);
+        tilt = Some(Tilt::Straightened(turn.degrees));
+        let is_turned = |d: &Drawn| d.pic.as_ref().is_ok_and(|pic| pic.id == turn.pic);
+        turned = plan.drawn.iter().position(is_turned);
+    }
+    // Light letters on a dark band are found as dark ones on a tint, as recognition reads them:
+    // their colour and the band's are the page's own (`rgba`) and its picture's.
+    light_on_dark(&mut grey);
+    let ink = binarise(&grey);
+    if let Tilting::Cannot(why) = &plan.tilting {
+        // Measured on the page as it is drawn, as Optimise measures a scan.
+        if let Some(a) = estimate_skew(&Img::Bits(ink.clone())) {
+            tilt = Some(Tilt::Left(a.to_degrees(), why.clone()));
+        }
+    }
     let (x0, x1) = (plan.lines.iter().flat_map(|l| &l.words))
         .fold((f32::MAX, f32::MIN), |(l, r), w| {
             (l.min(w.1[0]), r.max(w.1[2]))
         });
     let mut page = Page {
         sheet: Sheet {
-            ink: binarise(&grey),
+            ink,
             grey,
             rgba,
             scale,
@@ -1051,8 +1461,12 @@ fn convert_page(
     }
     let found = page.joined(plan, found);
 
-    // Each picture's lines' print taken out.
+    // Each picture's lines' print taken out, and a picture straightened written again with or
+    // without any.
     let mut by_picture: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    if let Some(d) = turned {
+        by_picture.insert(d, Vec::new());
+    }
     for (k, f) in found.iter().enumerate() {
         by_picture.entry(f.pic).or_default().push(k);
     }
@@ -1067,7 +1481,11 @@ fn convert_page(
             continue;
         };
         let lines: Vec<(usize, &Found)> = ks.iter().map(|&k| (k, &found[k])).collect();
-        match take_out(doc, plan, pic, &page, &lines) {
+        let turn = match &plan.tilting {
+            Tilting::Turned(turn) if turned == Some(d) => Some(turn),
+            _ => None,
+        };
+        match take_out(doc, plan, pic, &page, &lines, turn) {
             Ok((s, refused)) => {
                 for (k, why) in refused {
                     refuse(k, &why, &mut left);
@@ -1075,6 +1493,10 @@ fn convert_page(
                 if let Some(s) = s {
                     pictures.push((pic.name.clone(), pic.id, s));
                 }
+            }
+            // The page isn't left half straightened.
+            Err(why) if turn.is_some() => {
+                return Err(format!("its picture can't be straightened: {why}"));
             }
             Err(why) => {
                 for k in ks {
@@ -1090,6 +1512,7 @@ fn convert_page(
         written: page.written(&found),
         left,
         pictures,
+        tilt,
     })
 }
 
@@ -1100,18 +1523,32 @@ type TakenOut = std::result::Result<(Option<Stream>, Vec<(usize, String)>), Stri
 /// Each of `lines`' print (with its place among the page's lines found) taken out of the
 /// picture `pic` and filled with the paper round it, in the picture's own samples: the
 /// picture written again, when any was, and the lines whose print isn't in it, with why. Why
-/// not, when the picture can't be read or written again.
+/// not, when the picture can't be read or written again. A picture `turn` straightens is
+/// turned first, as the page was drawn to find its lines' print, the corners it uncovers
+/// given its paper's colour, and written again with or without any line's print, once.
 fn take_out(
     doc: &Document,
     plan: &Plan,
     pic: &Pic,
     page: &Page,
     lines: &[(usize, &Found)],
+    turn: Option<&Turn>,
 ) -> TakenOut {
     let s = (doc.get_object(pic.id))
         .and_then(Object::as_stream)
         .map_err(|_| "it can't be read")?;
     let mut px = decode_scan(doc, s, &plan.spaces)?;
+    // Samples that are codes, not amounts: an indexed picture's, or a few bits'.
+    let codes = px.bpc < 8 || indexed(doc, s, &plan.spaces);
+    if let Some(turn) = turn {
+        let step = (px.w * px.h / PAPER_PLACES).isqrt().max(1);
+        let at: Vec<(usize, usize)> = (step / 2..px.h)
+            .step_by(step)
+            .flat_map(|y| (step / 2..px.w).step_by(step).map(move |x| (x, y)))
+            .collect();
+        let paper = px.paper(&at, codes);
+        px = px.turned(turn.pixels, codes, &paper);
+    }
     let (w, h, n) = (px.w, px.h, px.n);
     let unit = [1.0 / w as f32, 0.0, 0.0, -1.0 / h as f32, 0.0, 1.0];
     let to_px = mx::mul(
@@ -1119,8 +1556,6 @@ fn take_out(
         [page.sheet.scale, 0.0, 0.0, page.sheet.scale, 0.0, 0.0],
     );
     let from_px = mx::inv(to_px).ok_or("the picture is drawn with no size")?;
-    // Samples that are codes, not amounts: an indexed picture's, or a few bits'.
-    let codes = px.bpc < 8 || indexed(doc, s, &plan.spaces);
     let top = ((1u32 << px.bpc) - 1) as f32;
     let sample_at = |x: usize, y: usize| {
         let (sx, sy) = mx::apply(from_px, x as f32 + 0.5, y as f32 + 0.5);
@@ -1132,52 +1567,39 @@ fn take_out(
         page.sheet.grey.height() as usize,
     );
     let mut refused = Vec::new();
-    let mut changed = false;
+    let mut changed = turn.is_some();
     for &(k, f) in lines {
         let tuple = |px: &Samples, (sx, sy): (usize, usize)| -> Vec<u16> {
             (0..n).map(|c| px.sample(sx, sy, c)).collect()
         };
-        // The paper's colour in the picture: each component's middle, or the commonest
-        // tuple of codes.
-        let at: Vec<(usize, usize)> = (f.paper_at.iter())
-            .filter_map(|&(x, y)| sample_at(x, y))
+        // The paper's colour in the picture round each word.
+        let papers: Option<Vec<Vec<u16>>> = (f.parts.iter())
+            .map(|part| {
+                let at: Vec<(usize, usize)> = (part.paper_at.iter())
+                    .filter_map(|&(x, y)| sample_at(x, y))
+                    .collect();
+                (!at.is_empty()).then(|| px.paper(&at, codes))
+            })
             .collect();
-        if at.is_empty() {
+        let Some(papers) = papers else {
             refused.push((k, NOT_IN_PICTURE.to_string()));
             continue;
-        }
-        let paper: Vec<u16> = match codes {
-            true => {
-                let mut seen: HashMap<Vec<u16>, usize> = HashMap::new();
-                for &p in &at {
-                    *seen.entry(tuple(&px, p)).or_default() += 1;
-                }
-                let most = seen
-                    .into_iter()
-                    .max_by_key(|(t, c)| (*c, std::cmp::Reverse(t.clone())));
-                most.map(|(t, _)| t).unwrap_or_default()
-            }
-            false => (0..n)
-                .map(|c| {
-                    let mut v: Vec<u16> = at.iter().map(|&(sx, sy)| px.sample(sx, sy, c)).collect();
-                    v.sort_unstable();
-                    v[v.len() / 2]
-                })
-                .collect(),
         };
-        // Its print is in the picture when most of it differs there from the paper.
-        let step = f.removal.len().div_ceil(SAMPLED).max(1);
+        // Its print is in the picture when most of it differs there from its paper.
+        let step = f.removed().div_ceil(SAMPLED).max(1);
         let (mut all, mut differ) = (0, 0);
-        for &(x, y) in f.removal.iter().step_by(step) {
+        let printed = (f.parts.iter().zip(&papers))
+            .flat_map(|(part, paper)| part.removal.iter().map(move |&at| (at, paper)));
+        for ((x, y), paper) in printed.step_by(step) {
             let Some(p) = sample_at(x, y) else {
                 continue;
             };
             all += 1;
             let t = tuple(&px, p);
             let off = match codes {
-                true => t != paper,
+                true => t != *paper,
                 false => {
-                    (t.iter().zip(&paper)).any(|(&v, &p)| (v as f32 - p as f32).abs() > 0.25 * top)
+                    (t.iter().zip(paper)).any(|(&v, &p)| (v as f32 - p as f32).abs() > 0.25 * top)
                 }
             };
             differ += off as usize;
@@ -1186,47 +1608,54 @@ fn take_out(
             refused.push((k, NOT_IN_PICTURE.to_string()));
             continue;
         }
-        // Every sample over its print, or partly over it, given the paper's colour.
+        // Every sample over a word's print, or partly over it, given its paper's colour; not
+        // paper lighter than its own, past the edge of a highlight it is on.
         let g = 2 + (to_px[0].hypot(to_px[1]).max(to_px[2].hypot(to_px[3])) / 2.0).ceil() as usize;
-        let b = f
-            .removal
-            .iter()
-            .fold([usize::MAX, usize::MAX, 0, 0], |b, &(x, y)| {
+        let lighter = |x: usize, y: usize, part: &Part| {
+            page.sheet.grey_at(x, y) as u16 > part.paper as u16 + PLAIN as u16
+        };
+        for (part, paper) in f.parts.iter().zip(&papers) {
+            if part.removal.is_empty() {
+                continue;
+            }
+            let b = (part.removal.iter()).fold([usize::MAX, usize::MAX, 0, 0], |b, &(x, y)| {
                 [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)]
             });
-        let b = [
-            b[0].saturating_sub(g),
-            b[1].saturating_sub(g),
-            (b[2] + g).min(pw),
-            (b[3] + g).min(ph),
-        ];
-        let bw = b[2] - b[0];
-        let mut mask = vec![false; bw * (b[3] - b[1])];
-        for &(x, y) in &f.removal {
-            mask[(y - b[1]) * bw + x - b[0]] = true;
-        }
-        let mask = grown(&mask, bw, g);
-        let corners = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])];
-        let r = mx::aabb(corners.map(|(x, y)| mx::apply(from_px, x as f32, y as f32)));
-        let (sx0, sy0) = (
-            r[0].floor().max(0.0) as usize,
-            r[1].floor().max(0.0) as usize,
-        );
-        let (sx1, sy1) = (
-            (r[2].ceil().max(0.0) as usize).min(w),
-            (r[3].ceil().max(0.0) as usize).min(h),
-        );
-        for sy in sy0..sy1 {
-            for sx in sx0..sx1 {
-                let (x, y) = mx::apply(to_px, sx as f32 + 0.5, sy as f32 + 0.5);
-                if x < b[0] as f32 || y < b[1] as f32 || x >= b[2] as f32 || y >= b[3] as f32 {
-                    continue;
-                }
-                if mask[(y as usize - b[1]) * bw + x as usize - b[0]] {
-                    for (c, &v) in paper.iter().enumerate() {
-                        px.set_sample(sx, sy, c, v);
+            let b = [
+                b[0].saturating_sub(g),
+                b[1].saturating_sub(g),
+                (b[2] + g).min(pw),
+                (b[3] + g).min(ph),
+            ];
+            let bw = b[2] - b[0];
+            let mut mask = vec![false; bw * (b[3] - b[1])];
+            for &(x, y) in &part.removal {
+                mask[(y - b[1]) * bw + x - b[0]] = true;
+            }
+            let mask = grown(&mask, bw, g);
+            let corners = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])];
+            let r = mx::aabb(corners.map(|(x, y)| mx::apply(from_px, x as f32, y as f32)));
+            let (sx0, sy0) = (
+                r[0].floor().max(0.0) as usize,
+                r[1].floor().max(0.0) as usize,
+            );
+            let (sx1, sy1) = (
+                (r[2].ceil().max(0.0) as usize).min(w),
+                (r[3].ceil().max(0.0) as usize).min(h),
+            );
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let (x, y) = mx::apply(to_px, sx as f32 + 0.5, sy as f32 + 0.5);
+                    if x < b[0] as f32 || y < b[1] as f32 || x >= b[2] as f32 || y >= b[3] as f32 {
+                        continue;
                     }
-                    changed = true;
+                    let (x, y) = (x as usize, y as usize);
+                    if mask[(y - b[1]) * bw + x - b[0]] && !lighter(x, y, part) {
+                        for (c, &v) in paper.iter().enumerate() {
+                            px.set_sample(sx, sy, c, v);
+                        }
+                        changed = true;
+                    }
                 }
             }
         }
@@ -1261,8 +1690,13 @@ fn indexed(doc: &Document, s: &Stream, spaces: &Dictionary) -> bool {
 }
 
 /// What became of page `plan`: `lines` of its lines written, the rest left, with why, in the
-/// order they are on it.
-fn outcome(plan: &Plan, written: &[Written], mut left: Vec<(usize, String)>) -> OcrResult {
+/// order they are on it, and how it was tilted.
+fn outcome(
+    plan: &Plan,
+    written: &[Written],
+    mut left: Vec<(usize, String)>,
+    tilt: Option<Tilt>,
+) -> OcrResult {
     let refused = plan.lines.iter().enumerate();
     left.extend(refused.filter_map(|(li, l)| Some((li, l.why.clone()?))));
     left.sort_by_key(|l| l.0);
@@ -1282,13 +1716,33 @@ fn outcome(plan: &Plan, written: &[Written], mut left: Vec<(usize, String)>) -> 
         lines: written.len(),
         fonts: fonts.into_iter().map(|f| f.0).collect(),
         left,
+        tilt,
     }
 }
 
-/// The 8-connected pieces of black in `ink` (0 black) inside `r` (x0, y0, x1, y1).
-fn pieces(ink: &GrayImage, r: [usize; 4]) -> Vec<Piece> {
+/// Black and white to find a line's print in: the page's ([`binarise`]: 0 black) and, over
+/// `own`'s area from its top left, the line's own against its background ([`Sheet::own_ink`]).
+struct InkMap<'a> {
+    page: &'a GrayImage,
+    own: Option<(GrayImage, [usize; 2])>,
+}
+
+impl InkMap<'_> {
+    fn black(&self, x: usize, y: usize) -> bool {
+        if let Some((own, [ox, oy])) = &self.own {
+            let (w, h) = (own.width() as usize, own.height() as usize);
+            if x >= *ox && y >= *oy && x - ox < w && y - oy < h {
+                return own.get_pixel((x - ox) as u32, (y - oy) as u32)[0] == 0;
+            }
+        }
+        self.page.get_pixel(x as u32, y as u32)[0] == 0
+    }
+}
+
+/// The 8-connected pieces of black in `ink` inside `r` (x0, y0, x1, y1).
+fn pieces(ink: &InkMap, r: [usize; 4]) -> Vec<Piece> {
     let (w, h) = (r[2].saturating_sub(r[0]), r[3].saturating_sub(r[1]));
-    let black = |x: usize, y: usize| ink.get_pixel((r[0] + x) as u32, (r[1] + y) as u32)[0] == 0;
+    let black = |x: usize, y: usize| ink.black(r[0] + x, r[1] + y);
     let mut seen = vec![false; w * h];
     let mut out = Vec::new();
     for start in 0..w * h {
@@ -1335,6 +1789,73 @@ fn pieces(ink: &GrayImage, r: [usize; 4]) -> Vec<Piece> {
             }
         }
         out.push(piece);
+    }
+    out
+}
+
+/// The greys `v`, `w` wide, each the lightest (`light`) or the darkest within `by` pixels of it
+/// every way, a square, by rows and then by columns; each in a time of its own whatever `by`,
+/// by van Herk and Gil-Werman's running blocks.
+fn extreme(v: &[u8], w: usize, by: usize, light: bool) -> Vec<u8> {
+    let h = v.len() / w;
+    let pick = |a: u8, b: u8| if light { a.max(b) } else { a.min(b) };
+    let none = if light { u8::MIN } else { u8::MAX };
+    let k = 2 * by + 1;
+    // Along one line of `n`: running from each block's start and from its end, `by` of `none`
+    // before it and after.
+    let along = |line: &[u8], out: &mut [u8]| {
+        let n = line.len();
+        let m = (n + 2 * by).div_ceil(k) * k;
+        let at = |i: usize| match i >= by && i < by + n {
+            true => line[i - by],
+            false => none,
+        };
+        let mut from_start = vec![none; m];
+        let mut from_end = vec![none; m];
+        for i in 0..m {
+            from_start[i] = match i % k {
+                0 => at(i),
+                _ => pick(from_start[i - 1], at(i)),
+            };
+        }
+        for i in (0..m).rev() {
+            from_end[i] = match i % k == k - 1 {
+                true => at(i),
+                false => pick(from_end[i + 1], at(i)),
+            };
+        }
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = pick(from_end[i], from_start[i + k - 1]);
+        }
+    };
+    let mut rows = vec![0u8; v.len()];
+    for (line, out) in v.chunks(w).zip(rows.chunks_mut(w)) {
+        along(line, out);
+    }
+    let mut out = vec![0u8; v.len()];
+    let (mut line, mut done) = (vec![0u8; h], vec![0u8; h]);
+    for x in 0..w {
+        for y in 0..h {
+            line[y] = rows[y * w + x];
+        }
+        along(&line, &mut done);
+        for y in 0..h {
+            out[y * w + x] = done[y];
+        }
+    }
+    out
+}
+
+/// `mask`, `w` wide, grown by `by` pixels along its rows, by running counts.
+fn widened(mask: &[bool], w: usize, by: usize) -> Vec<bool> {
+    let mut out = Vec::with_capacity(mask.len());
+    for row in mask.chunks(w.max(1)) {
+        let mut before = vec![0usize; row.len() + 1];
+        for (i, &m) in row.iter().enumerate() {
+            before[i + 1] = before[i] + m as usize;
+        }
+        let n = row.len();
+        out.extend((0..n).map(|i| before[(i + by + 1).min(n)] > before[i.saturating_sub(by)]));
     }
     out
 }
@@ -1401,7 +1922,7 @@ impl Sheet {
         }
         let tilted = self.find_at(plan, li, t);
         let ink =
-            |f: &std::result::Result<Located, String>| f.as_ref().map_or(0, |f| f.0.removal.len());
+            |f: &std::result::Result<Located, String>| f.as_ref().map_or(0, |f| f.0.removed());
         match ink(&tilted) > ink(&level) {
             true => tilted.map(|f| cut(f, t)),
             false => level.map(|f| cut(f, 0.0)),
@@ -1450,19 +1971,58 @@ impl Sheet {
         let reach = (0.3 * h).round() as i32;
         let pad = (0.25 * h).max(4.0);
         let r = reach as f32;
-        let region = self.clamp([u[0] - pad, u[1] - pad - r, u[2] + pad, u[3] + pad + r]);
-        let (paper, paper_at) = self.paper(region)?;
-
-        // Each word's print: its letters, the pieces of ink whose middles are in its box, moved
-        // up or down as far as a third of its height to where most of their ink is, the least
-        // when that ties. A word without letters, as a dash, is found by its marks.
+        // Where its print is looked for, and its black and white there: the page's, or on a dark
+        // tint its own.
         let crop = self.clamp([
             u[0] - 0.3 * h,
             u[1] - 0.8 * h,
             u[2] + 0.3 * h,
             u[3] + 0.8 * h,
         ]);
-        let pieces = pieces(&self.ink, crop);
+        let edge = 2.0 + pad.max(0.3 * h);
+        let around = self.clamp([
+            u[0] - edge,
+            u[1] - edge - r.max(0.5 * h),
+            u[2] + edge,
+            u[3] + edge + r.max(0.5 * h),
+        ]);
+        let map = InkMap {
+            page: &self.ink,
+            own: self.own_ink(around, h),
+        };
+        // The paper round it: the line's, judged whole, where that is plain; else each word's,
+        // as where a highlight is behind some of them or a band is drawn close round it, when
+        // the line's own rows hold nothing else (a pattern's strokes between its words leave
+        // it).
+        let region = self.clamp([u[0] - pad, u[1] - pad - r, u[2] + pad, u[3] + pad + r]);
+        let papers = match self.line_paper(&map, region) {
+            Ok(paper) => vec![paper],
+            Err(_) => {
+                let side = (0.1 * h).max(2.0);
+                let by = (0.2 * h).round().max(3.0) as usize;
+                let papers = (boxes.iter())
+                    .map(|b| {
+                        let (a, c) = (lift(b[0]), lift(b[2]));
+                        let at = [
+                            b[0] - side,
+                            b[1] + a.min(c) - pad - r,
+                            b[2] + side,
+                            b[3] + a.max(c) + pad + r,
+                        ];
+                        let own = self.clamp([b[0], b[1] + a.min(c), b[2], b[3] + a.max(c)]);
+                        self.word_paper(&map, self.clamp(at), (by, own[1]..own[3]))
+                    })
+                    .collect::<std::result::Result<Vec<_>, String>>()?;
+                let greys: Vec<u8> = papers.iter().map(|p| p.0).collect();
+                self.only_papers(&map, self.clamp(u), &greys)?;
+                papers
+            }
+        };
+
+        // Each word's print: its letters, the pieces of ink whose middles are in its box, moved
+        // up or down as far as a third of its height to where most of their ink is, the least
+        // when that ties. A word without letters, as a dash, is found by its marks.
+        let pieces = pieces(&map, crop);
         let usable: Vec<bool> = (pieces.iter())
             .map(|c| !c.edge && (c.bbox[3] - c.bbox[1]) as f32 <= 1.6 * h)
             .collect();
@@ -1587,11 +2147,14 @@ impl Sheet {
         }
 
         // Its ink: the darker half of its pixels, in grey and in colour.
-        let removal: Vec<(usize, usize)> = (words.iter().flatten())
-            .flat_map(|&k| pieces[k].pixels.iter().copied())
+        let removals: Vec<Vec<(usize, usize)>> = (words.iter())
+            .map(|mine| {
+                (mine.iter())
+                    .flat_map(|&k| pieces[k].pixels.iter().copied())
+                    .collect()
+            })
             .collect();
-        let mut dark: Vec<(u8, usize, usize)> = removal
-            .iter()
+        let mut dark: Vec<(u8, usize, usize)> = (removals.iter().flatten())
             .map(|&(x, y)| (self.grey_at(x, y), x, y))
             .collect();
         dark.sort_unstable_by_key(|d| d.0);
@@ -1605,9 +2168,11 @@ impl Sheet {
                 *v += self.rgba[at + c] as f32 / n;
             }
         }
-        let mid = (paper as f32 + ink) / 2.0;
+        // Each word's print: its pixels darker than halfway from the paper round it to the ink.
         let mut px = Vec::with_capacity(words.len());
-        for mine in &words {
+        for (j, mine) in words.iter().enumerate() {
+            let paper = papers[j.min(papers.len() - 1)].0;
+            let mid = (paper as f32 + ink) / 2.0;
             let dark: Vec<(usize, usize)> = (mine.iter())
                 .flat_map(|&k| pieces[k].pixels.iter().copied())
                 .filter(|&(x, y)| (self.grey_at(x, y) as f32) < mid)
@@ -1617,14 +2182,25 @@ impl Sheet {
             }
             px.push(dark);
         }
+        // A part for each paper: the line's print, or each word's.
+        let removals = match papers.len() == removals.len() {
+            true => removals,
+            false => vec![removals.concat()],
+        };
+        let parts = (removals.into_iter().zip(papers))
+            .map(|(removal, (paper, paper_at))| Part {
+                removal,
+                paper,
+                paper_at,
+            })
+            .collect();
 
         // Matched once the page's faces are chosen (`convert_page`).
         let found = Found {
             lines: vec![li],
             pic: d,
-            paper_at,
             rgb,
-            removal,
+            parts,
             ink: Vec::new(),
             fits: Vec::new(),
             best: 0,
@@ -1632,38 +2208,207 @@ impl Sheet {
         Ok((found, px))
     }
 
-    /// The paper round a line in `r` (x0, y0, x1, y1): its grey and where it is, the pixels
-    /// with no ink within 2; why not when there is too little of it or it isn't plain.
-    fn paper(&self, r: [usize; 4]) -> std::result::Result<(u8, Vec<(usize, usize)>), String> {
-        let (w, h) = (self.grey.width() as usize, self.grey.height() as usize);
-        let e = [
-            r[0].saturating_sub(2),
-            r[1].saturating_sub(2),
-            (r[2] + 2).min(w),
-            (r[3] + 2).min(h),
-        ];
-        let ew = e[2] - e[0];
-        let black: Vec<bool> = (0..ew * (e[3] - e[1]))
-            .map(|i| {
-                self.ink
-                    .get_pixel((e[0] + i % ew) as u32, (e[1] + i / ew) as u32)[0]
-                    == 0
-            })
+    /// The black and white of `r` (x0, y0, x1, y1) against its own background, for print `h`
+    /// pixels tall, when that background is a tint over a fiftieth of it or more: darker than
+    /// [`DARK_TINT`], lighter than the print's darkest by twice [`CONTRAST`], as a solid mark
+    /// wider than a stroke isn't, and flat. The background is the grey with its print closed over
+    /// (the lightest within a sixth of `h` every way, then the darkest), which follows a band's
+    /// or a highlight's edges; print on a tint is what is darker than halfway from it to the
+    /// print's darkest, and [`CONTRAST`] darker at least, and elsewhere what the page's is.
+    /// `None` on paper lighter than that, where the page's own black and white ([`binarise`])
+    /// finds print as well.
+    fn own_ink(&self, r: [usize; 4], h: f32) -> Option<(GrayImage, [usize; 2])> {
+        let (w, rows) = (r[2].saturating_sub(r[0]), r[3].saturating_sub(r[1]));
+        if w == 0 || rows == 0 {
+            return None;
+        }
+        let grey: Vec<u8> = (r[1]..r[3])
+            .flat_map(|y| (r[0]..r[2]).map(move |x| (x, y)))
+            .map(|(x, y)| self.grey_at(x, y))
             .collect();
-        let near = grown(&black, ew, 2);
-        // How many of the paper's pixels are of each grey.
-        let (mut greys, mut at) = ([0usize; 256], Vec::new());
-        for y in r[1]..r[3] {
+        // The print's darkest: the grey a twentieth of the pixels are darker than.
+        let mut greys = [0usize; 256];
+        for &g in &grey {
+            greys[g as usize] += 1;
+        }
+        let mut seen = 0;
+        let darkest = (0..=u8::MAX)
+            .find(|&g| {
+                seen += greys[g as usize];
+                seen > grey.len() / 20
+            })
+            .unwrap_or(0);
+        let by = ((h / 6.0).round() as usize).max(1);
+        let background = extreme(&extreme(&grey, w, by, true), w, by, false);
+        let lightest_ink = darkest.saturating_add(2 * CONTRAST);
+        // A tint is flat: nothing within a sixth of `h` of it much darker, as the dark middle
+        // of a stroke is beside its edges, where a smeared stroke wider than the closing
+        // leaves its background dark (a fax's bold print).
+        let darker = extreme(&grey, w, by, false);
+        let tint =
+            |b: u8, d: u8| b < DARK_TINT && b >= lightest_ink && d.saturating_add(CONTRAST) >= b;
+        let tinted = (background.iter().zip(&darker))
+            .filter(|&(&b, &d)| tint(b, d))
+            .count();
+        if tinted * 50 < background.len() {
+            return None;
+        }
+        let own = GrayImage::from_fn(w as u32, rows as u32, |x, y| {
+            let i = y as usize * w + x as usize;
+            let (g, b) = (grey[i] as u16, background[i] as u16);
+            let black = match b >= lightest_ink as u16 {
+                true => 2 * g < b + darkest as u16 && g + CONTRAST as u16 <= b,
+                false => self.ink.get_pixel(r[0] as u32 + x, r[1] as u32 + y)[0] == 0,
+            };
+            Luma([if black { 0 } else { 255 }])
+        });
+        Some((own, [r[0], r[1]]))
+    }
+
+    /// The paper round a word in `r` (x0, y0, x1, y1): its grey and where it is, the pixels
+    /// with no ink in `ink` within 2 and some within `by` along their row, between its print's
+    /// ends in its own `rows`, as a highlight is only as tall and as long as its words, a
+    /// descender may reach past it, and the line above may be on another; with too little of
+    /// that, as where its letters are close together, all with no ink within 2 between those
+    /// ends; and with too little of that, all with no ink within 2. Why not when there is too
+    /// little of it or it isn't plain.
+    fn word_paper(
+        &self,
+        ink: &InkMap,
+        r: [usize; 4],
+        (by, rows): (usize, std::ops::Range<usize>),
+    ) -> std::result::Result<(u8, Vec<(usize, usize)>), String> {
+        let (e, black) = self.black_round(ink, r, by);
+        let ew = e[2] - e[0];
+        let (near, round) = (grown(&black, ew, 2), widened(&black, ew, by));
+        // Where its print is in its own rows, its first and last column and row: past them the
+        // paper may be another's, as just past a highlight's last word, or under a highlight
+        // drawn tighter than its recognised box.
+        let (mut first, mut last, mut top, mut bottom) = (usize::MAX, 0, usize::MAX, 0);
+        for y in rows.start.max(r[1])..rows.end.min(r[3]) {
             for x in r[0]..r[2] {
-                if !near[(y - e[1]) * ew + x - e[0]] {
-                    greys[self.grey_at(x, y) as usize] += 1;
-                    at.push((x, y));
+                if black[(y - e[1]) * ew + x - e[0]] {
+                    (first, last) = (first.min(x), last.max(x));
+                    (top, bottom) = (top.min(y), bottom.max(y));
                 }
             }
         }
-        let n = at.len();
-        if n < 20.max((r[2] - r[0]) * (r[3] - r[1]) / 10) {
+        let (mut all, mut own, mut touched) = (Vec::new(), Vec::new(), Vec::new());
+        for y in r[1]..r[3] {
+            for x in r[0]..r[2] {
+                let i = (y - e[1]) * ew + x - e[0];
+                if !near[i] {
+                    all.push((x, y));
+                    if (top..=bottom).contains(&y) && (first..=last).contains(&x) {
+                        own.push((x, y));
+                        if round[i] {
+                            touched.push((x, y));
+                        }
+                    }
+                }
+            }
+        }
+        // Enough to judge: of what its print touches a fortieth of `r`, else of what is between
+        // its ends a twentieth of that, as bold letters leave little, else of all a tenth.
+        let area = (r[2] - r[0]) * (r[3] - r[1]);
+        let spans = (bottom + 1).saturating_sub(top) * (last + 1).saturating_sub(first);
+        if touched.len() >= 20.max(area / 40) {
+            self.plain(touched)
+        } else if own.len() >= 20.max(spans / 20) {
+            self.plain(own)
+        } else if all.len() >= 20.max(area / 10) {
+            self.plain(all)
+        } else {
+            Err(NOT_PLAIN.into())
+        }
+    }
+
+    /// The paper round a line in `r` (x0, y0, x1, y1), judged whole: its grey and where it
+    /// is, the pixels with no ink in `ink` within 2; why not when there is too little of it or
+    /// it isn't plain.
+    fn line_paper(
+        &self,
+        ink: &InkMap,
+        r: [usize; 4],
+    ) -> std::result::Result<(u8, Vec<(usize, usize)>), String> {
+        let (e, black) = self.black_round(ink, r, 2);
+        let ew = e[2] - e[0];
+        let near = grown(&black, ew, 2);
+        let at: Vec<(usize, usize)> = (r[1]..r[3])
+            .flat_map(|y| (r[0]..r[2]).map(move |x| (x, y)))
+            .filter(|&(x, y)| !near[(y - e[1]) * ew + x - e[0]])
+            .collect();
+        if at.len() < 20.max((r[2] - r[0]) * (r[3] - r[1]) / 10) {
             return Err(NOT_PLAIN.into());
+        }
+        self.plain(at)
+    }
+
+    /// Whether a line's own rows in `u` (x0, y0, x1, y1), from its print's first column to its
+    /// last, hold nothing but its words' `papers` but for a tenth, as where a highlight is
+    /// behind some of them; a pattern's strokes between them don't.
+    fn only_papers(
+        &self,
+        ink: &InkMap,
+        u: [usize; 4],
+        papers: &[u8],
+    ) -> std::result::Result<(), String> {
+        let (e, black) = self.black_round(ink, u, 2);
+        let ew = e[2] - e[0];
+        let near = grown(&black, ew, 2);
+        let (mut first, mut last, mut top, mut bottom) = (usize::MAX, 0, usize::MAX, 0);
+        for y in u[1]..u[3] {
+            for x in u[0]..u[2] {
+                if black[(y - e[1]) * ew + x - e[0]] {
+                    (first, last) = (first.min(x), last.max(x));
+                    (top, bottom) = (top.min(y), bottom.max(y));
+                }
+            }
+        }
+        let (mut n, mut other) = (0, 0);
+        for y in top..=bottom {
+            for x in first..=last {
+                if !near[(y - e[1]) * ew + x - e[0]] {
+                    let g = self.grey_at(x, y);
+                    n += 1;
+                    other += papers.iter().all(|&p| g.abs_diff(p) > PLAIN / 2) as usize;
+                }
+            }
+        }
+        match n > 0 && other * 10 <= n {
+            true => Ok(()),
+            false => Err(NOT_PLAIN.into()),
+        }
+    }
+
+    /// `r` (x0, y0, x1, y1) grown by `by` across and 2 up and down, inside the page, and which
+    /// of its pixels are black in `ink`, row by row.
+    fn black_round(&self, ink: &InkMap, r: [usize; 4], by: usize) -> ([usize; 4], Vec<bool>) {
+        let (w, h) = (self.grey.width() as usize, self.grey.height() as usize);
+        let e = [
+            r[0].saturating_sub(by),
+            r[1].saturating_sub(2),
+            (r[2] + by).min(w),
+            (r[3] + 2).min(h),
+        ];
+        let ew = e[2] - e[0];
+        let black = (0..ew * (e[3] - e[1]))
+            .map(|i| ink.black(e[0] + i % ew, e[1] + i / ew))
+            .collect();
+        (e, black)
+    }
+
+    /// The grey of the paper at `at` and a sample of its places, its median; why not when it
+    /// isn't plain, a tenth of it on either side more than [`PLAIN`] apart.
+    fn plain(
+        &self,
+        at: Vec<(usize, usize)>,
+    ) -> std::result::Result<(u8, Vec<(usize, usize)>), String> {
+        let n = at.len();
+        // How many of the paper's pixels are of each grey.
+        let mut greys = [0usize; 256];
+        for &(x, y) in &at {
+            greys[self.grey_at(x, y) as usize] += 1;
         }
         // The `i`th grey of the paper's, from the darkest.
         let nth = |i: usize| {
@@ -1793,12 +2538,16 @@ impl Page {
         let best = closest(&fits, close(&ink))?;
         let (m, n) = (row.weight(), f.weight());
         let rgb = [0, 1, 2].map(|c| (row.rgb[c] * m + f.rgb[c] * n) / (m + n));
+        let part = |p: &Part| Part {
+            removal: p.removal.clone(),
+            paper: p.paper,
+            paper_at: p.paper_at.clone(),
+        };
         Some(Found {
             lines,
             pic: row.pic,
-            paper_at: row.paper_at.iter().chain(&f.paper_at).copied().collect(),
             rgb,
-            removal: row.removal.iter().chain(&f.removal).copied().collect(),
+            parts: row.parts.iter().chain(&f.parts).map(part).collect(),
             ink,
             fits,
             best,
@@ -2048,11 +2797,52 @@ impl Page {
         (2.0 * most as f32 / (n + ink.n).max(1) as f32, n)
     }
 
+    /// For each word of the line `f`, written in face `face` (in [`Page::faces`]), another face
+    /// of its family, bolder, lighter or slanted otherwise, and the box of the word's glyphs in
+    /// it, where its print matches that one better ([`faces_along`]): a line mixing weights or
+    /// slants, as a bold label before its value (#370). A word may be in another face only where
+    /// its print matches that one closely ([`WORD`]), with about as much ink ([`INK`]); in its
+    /// line's, its print matches it as it may. Each face matched at the size the word's own
+    /// print gives it. None for the rest, and for Chinese, Japanese and Korean.
+    fn word_faces(&mut self, f: &Found, face: usize) -> Vec<Option<(usize, [f32; 4])>> {
+        let n = f.ink.len();
+        let family = self.faces[face].family;
+        let others: Vec<usize> = (0..self.cjk_from)
+            .filter(|&g| g != face && !self.off[g] && self.faces[g].family == family)
+            .collect();
+        if others.is_empty() || in_cjk(&f.ink) {
+            return vec![None; n];
+        }
+        // Each word's score in its line's face, the better of its glyphs whatever their ink,
+        // and how it fits each other face its print matches closely.
+        let mut own = Vec::with_capacity(n);
+        let mut fits: Vec<Vec<Option<Fit>>> = Vec::with_capacity(n);
+        for ink in &f.ink {
+            let word = std::slice::from_ref(ink);
+            let score = |x: Option<Fit>| x.map_or(0.0, |x| x.score);
+            let mine =
+                score(self.fit_with(face, word, false)).max(score(self.fit_with(face, word, true)));
+            own.push(mine);
+            fits.push(
+                (others.iter())
+                    .map(|&g| self.fit(g, word).filter(|x| x.score >= WORD))
+                    .collect(),
+            );
+        }
+        let scores: Vec<Vec<Option<f32>>> = (fits.iter())
+            .map(|w| w.iter().map(|x| x.as_ref().map(|x| x.score)).collect())
+            .collect();
+        let chars: Vec<usize> = f.ink.iter().map(|i| i.text.chars().count()).collect();
+        (faces_along(&own, &scores, &chars).into_iter().enumerate())
+            .map(|(j, k)| k.and_then(|k| Some((others[k], fits[j][k].as_ref()?.boxes[0]))))
+            .collect()
+    }
+
     /// The lines `found` written: in the face most of them are, where another doesn't match
     /// clearly better ([`COMMON`]), at one size for lines of one face whose sizes are close
     /// ([`SAME_SIZE`]), each word (or character, [`WordInk`]) from where its print starts,
     /// narrowed to end before the next ([`NARROWEST`]), on the line's baseline.
-    fn written(&self, found: &[Found]) -> Vec<Written> {
+    fn written(&mut self, found: &[Found]) -> Vec<Written> {
         let mut count = vec![0; self.faces.len()];
         for f in found {
             count[f.best] += 1;
@@ -2097,17 +2887,31 @@ impl Page {
         for (&(f, face, fit), &size) in chosen.iter().zip(&sizes) {
             let scale = self.sheet.scale;
             let em = size * scale / 1000.0;
-            let starts: Vec<f32> = (f.ink.iter().zip(&fit.boxes))
-                .map(|(ink, b)| (ink.bbox[0] as f32 - b[0] * em) / scale)
+            // Each word's face and its glyphs' box in it: the line's, or another of its family's
+            // its print matches clearly better.
+            let own = (fit.boxes.iter()).map(|&b| (face, b));
+            let faces: Vec<(usize, [f32; 4])> = (own.zip(self.word_faces(f, face)))
+                .map(|(own, other)| other.unwrap_or(own))
+                .collect();
+            let starts: Vec<f32> = (f.ink.iter().zip(&faces))
+                .map(|(ink, (_, b))| (ink.bbox[0] as f32 - b[0] * em) / scale)
                 .collect();
             let baseline = baseline(&f.ink, &fit.boxes, em) / scale;
             let words = (f.ink.iter().enumerate())
                 .map(|(j, ink)| {
-                    let (word, x) = (&ink.text, starts[j]);
+                    let (word, x, g) = (&ink.text, starts[j], faces[j].0);
+                    let face = self.faces[g];
                     let Some(&next) = starts.get(j + 1) else {
-                        return (word.clone(), x, 100.0, 0.0);
+                        let text = word.clone();
+                        return Word {
+                            text,
+                            face,
+                            x,
+                            tz: 100.0,
+                            then: 0.0,
+                        };
                     };
-                    let natural = self.setters[face].width(word, size);
+                    let natural = self.setters[g].width(word, size);
                     let room = next - x - if ink.space { 0.1 * size } else { 0.0 };
                     let tz = match natural > room {
                         true => (100.0 * room / natural).max(NARROWEST),
@@ -2119,8 +2923,15 @@ impl Page {
                         true => format!("{word} "),
                         false => word.clone(),
                     };
-                    let end = x + self.setters[face].width(&text, size) * wide;
-                    (text, x, tz, (next - end) * 1000.0 / (size * wide))
+                    let end = x + self.setters[g].width(&text, size) * wide;
+                    let then = (next - end) * 1000.0 / (size * wide);
+                    Word {
+                        text,
+                        face,
+                        x,
+                        tz,
+                        then,
+                    }
                 })
                 .collect();
             out.push(Written {
@@ -2139,6 +2950,164 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`extreme`] and [`widened`] give what looking at each pixel's neighbours does, on
+    /// greys picked at random, sizes not a multiple of the window, and windows wider than them.
+    #[test]
+    fn running_extremes_are_each_pixels_neighbours() {
+        let (w, h) = (37, 23);
+        let v: Vec<u8> = (0..w * h)
+            .map(|i| ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8)
+            .collect();
+        for by in [1, 2, 5, 30] {
+            for light in [true, false] {
+                let got = extreme(&v, w, by, light);
+                let v = &v;
+                for y in 0..h {
+                    for x in 0..w {
+                        let near = (y.saturating_sub(by)..(y + by + 1).min(h)).flat_map(|yy| {
+                            (x.saturating_sub(by)..(x + by + 1).min(w))
+                                .map(move |xx| v[yy * w + xx])
+                        });
+                        let want = match light {
+                            true => near.max(),
+                            false => near.min(),
+                        };
+                        assert_eq!(Some(got[y * w + x]), want, "{x}, {y} within {by}, {light}");
+                    }
+                }
+            }
+            let mask: Vec<bool> = v.iter().map(|&g| g < 20).collect();
+            let got = widened(&mask, w, by);
+            for y in 0..h {
+                for x in 0..w {
+                    let want =
+                        (x.saturating_sub(by)..(x + by + 1).min(w)).any(|xx| mask[y * w + xx]);
+                    assert_eq!(got[y * w + x], want, "{x}, {y} widened by {by}");
+                }
+            }
+        }
+    }
+
+    /// [`Sheet::only_papers`]: a line of two words, black bars 3 pixels wide every 10, takes a
+    /// highlight behind its second word, its words' papers 255 and 193, and a faint screen of
+    /// grey 240 every fourth column, but not a screen of 225, the papers judged white round
+    /// each word (#351: the run's patterned forms, a security pattern's waves, wrote three
+    /// lines over it without this, the pattern filled white round them).
+    #[test]
+    fn a_line_holds_only_its_words_papers() {
+        let (w, h) = (200u32, 40u32);
+        let sheet = |grey: &dyn Fn(u32, u32) -> u8| {
+            let bar = |x: u32, y: u32| {
+                let word = (20..63).contains(&x) || (110..153).contains(&x);
+                word && (x - 20) % 10 < 3 && (10..30).contains(&y)
+            };
+            Sheet {
+                grey: GrayImage::from_fn(w, h, |x, y| match bar(x, y) {
+                    true => Luma([0]),
+                    false => Luma([grey(x, y)]),
+                }),
+                ink: GrayImage::from_fn(w, h, |x, y| Luma([if bar(x, y) { 0 } else { 255 }])),
+                rgba: vec![0; (w * h * 4) as usize],
+                scale: 1.0,
+                slope: OnceLock::new(),
+                middle: 0.0,
+            }
+        };
+        let holds = |s: &Sheet, papers: &[u8]| {
+            let ink = InkMap {
+                page: &s.ink,
+                own: None,
+            };
+            s.only_papers(&ink, [15, 8, 158, 32], papers).is_ok()
+        };
+        let on = |x: u32, y: u32| (100..160).contains(&x) && (5..35).contains(&y);
+        let highlight = sheet(&|x, y| if on(x, y) { 193 } else { 255 });
+        assert!(holds(&highlight, &[255, 193]), "a highlight");
+        assert!(!holds(&highlight, &[255, 255]), "not a word's paper");
+        let screen = |g: u8| sheet(&move |x, _| if x % 4 == 0 { g } else { 255 });
+        assert!(holds(&screen(240), &[255, 255]), "a faint screen");
+        assert!(!holds(&screen(225), &[255, 255]), "a screen");
+    }
+
+    /// [`Sheet::own_ink`] is for print on a tint: thin strokes on a flat 50% band have it,
+    /// smeared strokes on white wider than its closing don't, their edges' background mid-grey
+    /// beside their dark middles (#351: a fax's bold print, 82562350 of FUNSD, matched
+    /// otherwise, "CONFIDENTIALITY NOTE" written slanted).
+    #[test]
+    fn own_ink_is_for_a_tint_not_smeared_strokes() {
+        let (w, h) = (200u32, 60u32);
+        let sheet = |grey: &dyn Fn(u32, u32) -> u8| Sheet {
+            grey: GrayImage::from_fn(w, h, |x, y| Luma([grey(x, y)])),
+            ink: GrayImage::new(w, h),
+            rgba: vec![0; (w * h * 4) as usize],
+            scale: 1.0,
+            slope: OnceLock::new(),
+            middle: 0.0,
+        };
+        let rows = |y: u32| (15..45).contains(&y);
+        // A stroke 8 wide, its edges fading to white over 6, every 40.
+        let smeared = sheet(&|x, y| {
+            let off = (x % 40).abs_diff(20);
+            match (rows(y), off) {
+                (true, 0..=4) => 20,
+                (true, 5..=10) => (20 + (off - 4) * 235 / 6) as u8,
+                _ => 255,
+            }
+        });
+        assert!(smeared.own_ink([0, 0, 200, 60], 30.0).is_none(), "smeared");
+        let band = sheet(&|x, y| if rows(y) && x % 12 < 3 { 20 } else { 128 });
+        assert!(band.own_ink([0, 0, 200, 60], 30.0).is_some(), "a band");
+    }
+
+    /// [`faces_along`]: a word or run changes face where its print matches the other better
+    /// by more than a change costs, twice that in the middle of a line, and it has three
+    /// characters or more (#370). The scores are as bold labels' and figures' were on the
+    /// weights page and on #349's sheets of other typefaces.
+    #[test]
+    fn a_line_changes_face_where_its_print_says_so() {
+        let along = |own: &[f32], other: &[Option<f32>], chars: &[usize]| {
+            let others: Vec<Vec<Option<f32>>> = other.iter().map(|&x| vec![x]).collect();
+            faces_along(own, &others, chars)
+        };
+        // A bold label before its value, and bold words at the end.
+        let got = along(&[0.78, 0.92, 0.89], &[Some(0.96), None, None], &[5, 8, 8]);
+        assert_eq!(got, [Some(0), None, None], "a label");
+        let got = along(
+            &[0.90, 0.74, 0.78],
+            &[None, Some(0.96), Some(0.94)],
+            &[4, 4, 5],
+        );
+        assert_eq!(got, [None, Some(0), Some(0)], "bold at the end");
+        // A word at the end only a little better, alone and in a run.
+        let got = along(&[0.90, 0.84], &[None, Some(0.90)], &[4, 4]);
+        assert_eq!(got, [None, None], "a little better");
+        let got = along(
+            &[0.90, 0.84, 0.84],
+            &[None, Some(0.90), Some(0.90)],
+            &[4, 4, 4],
+        );
+        assert_eq!(got, [None, Some(0), Some(0)], "a run a little better");
+        // In the middle, a word must be better by twice as much.
+        let got = along(&[0.9, 0.75, 0.9], &[None, Some(0.9), None], &[5, 5, 5]);
+        assert_eq!(got, [None; 3], "in the middle");
+        let got = along(&[0.9, 0.65, 0.9], &[None, Some(0.9), None], &[5, 5, 5]);
+        assert_eq!(got, [None, Some(0), None], "in the middle, much better");
+        // A figure is too little print.
+        let got = along(&[0.9, 0.59, 0.9], &[None, Some(0.9), None], &[5, 2, 5]);
+        assert_eq!(got, [None; 3], "a figure");
+        // A whole line matching another face better word by word, as print in a font not on
+        // the computer; and of two other faces, the better.
+        let got = along(&[0.78, 0.74], &[Some(0.89), Some(0.88)], &[3, 4]);
+        assert_eq!(got, [Some(0), Some(0)], "the whole line");
+        let others = [vec![Some(0.85), Some(0.95)], vec![None, None]];
+        assert_eq!(
+            faces_along(&[0.7, 0.9], &others, &[6, 5]),
+            [Some(1), None],
+            "two others"
+        );
+        assert!(faces_along(&[], &[], &[]).is_empty(), "no words");
+    }
 
     /// Chinese, Japanese and Korean are written in the fonts installed: refused where none
     /// has them, naming a font for the text's language, and in the standard fonts only.

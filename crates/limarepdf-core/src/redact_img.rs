@@ -6,10 +6,12 @@
 //! picture's soft mask and stencil mask are cut the same way, as they can show shapes.
 
 use crate::matrix::{self as mx, M};
+use crate::scan::{warp, Resample};
 use image::codecs::jpeg::JpegEncoder;
 use image::ExtendedColorType;
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, Stream};
+use std::collections::HashMap;
 
 /// The most decoded sample bytes a picture may have.
 const MAX_SAMPLES: usize = 1 << 30;
@@ -98,6 +100,89 @@ impl Samples {
                 let mask = (((1u16 << b) - 1) << shift) as u8;
                 self.data[at] = (self.data[at] & !mask) | (((v << shift) as u8) & mask);
             }
+        }
+    }
+
+    /// The colour of the paper at `at`, pixels of the picture, in its samples: the commonest
+    /// tuple of them for `codes` (an indexed picture's, or a few bits'), else each component's
+    /// middle. Nothing when `at` is empty.
+    pub(crate) fn paper(&self, at: &[(usize, usize)], codes: bool) -> Vec<u16> {
+        if at.is_empty() {
+            return Vec::new();
+        }
+        let tuple = |&(x, y): &(usize, usize)| -> Vec<u16> {
+            (0..self.n).map(|c| self.sample(x, y, c)).collect()
+        };
+        match codes {
+            true => {
+                let mut seen: HashMap<Vec<u16>, usize> = HashMap::new();
+                for p in at {
+                    *seen.entry(tuple(p)).or_default() += 1;
+                }
+                let most = seen
+                    .into_iter()
+                    .max_by_key(|(t, c)| (*c, std::cmp::Reverse(t.clone())));
+                most.map(|(t, _)| t).unwrap_or_default()
+            }
+            false => (0..self.n)
+                .map(|c| {
+                    let mut v: Vec<u16> = at.iter().map(|&(x, y)| self.sample(x, y, c)).collect();
+                    v.sort_unstable();
+                    v[v.len() / 2]
+                })
+                .collect(),
+        }
+    }
+
+    /// These samples turned by `m`, from a point of the new picture to the one of these it is
+    /// worked out from, both in pixels ([`warp`]), onto a picture of their size, as Optimise
+    /// turns a scan: 8-bit amounts worked out in curves; codes (`codes`: an indexed picture's,
+    /// or a few bits') and 16-bit samples taken from the nearest pixel. Where `m` takes a
+    /// pixel outside them, it is `fill`, a sample a component.
+    pub(crate) fn turned(&self, m: M, codes: bool, fill: &[u16]) -> Samples {
+        let (w, h, n) = (self.w, self.h, self.n);
+        let size = (w as u32, h as u32);
+        let bytes: Vec<u8> = fill.iter().map(|&v| v as u8).collect();
+        let data = match self.bpc {
+            8 => {
+                let how = if codes {
+                    Resample::Nearest
+                } else {
+                    Resample::Cubic
+                };
+                warp(&self.data, size, n, m, how, size, &bytes)
+            }
+            16 => {
+                let wide: Vec<u8> = fill.iter().flat_map(|v| v.to_be_bytes()).collect();
+                warp(&self.data, size, 2 * n, m, Resample::Nearest, size, &wide)
+            }
+            // A byte a sample, and packed again.
+            _ => {
+                let mut each = Vec::with_capacity(w * h * n);
+                for y in 0..h {
+                    for x in 0..w {
+                        each.extend((0..n).map(|c| self.sample(x, y, c) as u8));
+                    }
+                }
+                let each = warp(&each, size, n, m, Resample::Nearest, size, &bytes);
+                let mut out = Samples {
+                    data: vec![0; self.stride() * h],
+                    ..*self
+                };
+                for (i, &v) in each.iter().enumerate() {
+                    let (px, c) = (i / n, i % n);
+                    out.set_sample(px % w, px / w, c, v as u16);
+                }
+                out.data
+            }
+        };
+        Samples {
+            w,
+            h,
+            n,
+            bpc: self.bpc,
+            data,
+            codec: self.codec,
         }
     }
 

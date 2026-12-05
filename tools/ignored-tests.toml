@@ -572,6 +572,22 @@ group = "G6"
 needs = ["pdftotext", "pdfimages"]
 
 [[test]]
+name = "ocr_editable::cross_check_straightened_text_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/ocr_editable.rs"
+group = "G6"
+needs = ["pdftotext", "pdfimages"]
+
+[[test]]
+name = "ocr_editable::cross_check_tinted_lines_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/ocr_editable.rs"
+group = "G6"
+needs = ["pdftotext", "pdfimages"]
+
+[[test]]
 name = "ocr_editable::cross_check_embedded_fonts_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

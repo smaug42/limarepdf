@@ -13,7 +13,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, GrayImage, Luma};
 use limarepdf_core::{
     add_font_files, render, text_width, typeface, EditableFonts, Family, FontChoice, LanguageFiles,
-    ObjectKind, Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit,
+    ObjectKind, Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit, Tilt,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 use std::io::Write;
@@ -120,6 +120,11 @@ fn sheet_scan(kind: Kind) -> Pdf {
 
 /// `img` scanned at 300 dpi: a page drawing it alone, as a picture of `kind`.
 fn scan_of(img: &GrayImage, kind: Kind) -> Pdf {
+    scan_at(img, kind, 300.0)
+}
+
+/// `img` scanned at `dpi`, as [`scan_of`].
+fn scan_at(img: &GrayImage, kind: Kind, dpi: f32) -> Pdf {
     let (w, h) = img.dimensions();
     let mut dict = dictionary! {
         "Type" => "XObject", "Subtype" => "Image", "Width" => w as i64, "Height" => h as i64,
@@ -154,12 +159,12 @@ fn scan_of(img: &GrayImage, kind: Kind) -> Pdf {
             jbig2(w, h, &mmr(img, black))
         }
     };
-    picture_page(w, h, Stream::new(dict, data))
+    picture_page(w, h, dpi, Stream::new(dict, data))
 }
 
-/// A page drawing `picture`, `w` x `h` pixels, alone at 300 dpi, named Im1 in its resources.
-fn picture_page(w: u32, h: u32, picture: Stream) -> Pdf {
-    let (pw, ph) = (w as f32 * 72.0 / 300.0, h as f32 * 72.0 / 300.0);
+/// A page drawing `picture`, `w` x `h` pixels, alone at `dpi`, named Im1 in its resources.
+fn picture_page(w: u32, h: u32, dpi: f32, picture: Stream) -> Pdf {
+    let (pw, ph) = (w as f32 * 72.0 / dpi, h as f32 * 72.0 / dpi);
     let mut p = Pdf::new();
     p.insert_blank(0, pw, ph).unwrap();
     let pic = p.doc.add_object(picture);
@@ -308,21 +313,33 @@ fn glyph_boxes(o: &PageObject) -> Vec<[f32; 4]> {
 /// when `exact` (a picture stored without loss), else within JPEG's error.
 fn print_gone(p: &Pdf, before: &GrayImage, exact: bool) {
     let now = picture(p);
-    assert_eq!(now.dimensions(), before.dimensions());
     let seen: Vec<PageObject> = lines(p).into_iter().filter(|o| !o.hidden).collect();
     let glyphs: Vec<[f32; 4]> = seen.iter().flat_map(glyph_boxes).collect();
+    let ink = (now.enumerate_pixels())
+        .filter(|&(x, y, px)| px[0] < 128 && inside(&glyphs, x, y, 0.0))
+        .count();
+    assert_eq!(ink, 0, "ink left in the lines' boxes");
+    same_away(p, before, exact);
+}
+
+/// Whether the pixel `x`, `y` of a picture drawn at 300 dpi over a page is in one of `boxes`
+/// (points) grown by `grow` points.
+fn inside(boxes: &[[f32; 4]], x: u32, y: u32, grow: f32) -> bool {
     let k = 300.0 / 72.0;
-    let inside = |boxes: &[[f32; 4]], x: u32, y: u32, grow: f32| {
-        let (x, y) = (x as f32 / k, y as f32 / k);
-        (boxes.iter())
-            .any(|b| x >= b[0] - grow && x <= b[2] + grow && y >= b[1] - grow && y <= b[3] + grow)
-    };
+    let (x, y) = (x as f32 / k, y as f32 / k);
+    (boxes.iter())
+        .any(|b| x >= b[0] - grow && x <= b[2] + grow && y >= b[1] - grow && y <= b[3] + grow)
+}
+
+/// That page 1's picture, which was `before`, is as it was away from the lines of text seen
+/// by 2 points: exactly when `exact`, else within JPEG's error.
+fn same_away(p: &Pdf, before: &GrayImage, exact: bool) {
+    let now = picture(p);
+    assert_eq!(now.dimensions(), before.dimensions());
+    let seen: Vec<PageObject> = lines(p).into_iter().filter(|o| !o.hidden).collect();
     let lines: Vec<[f32; 4]> = seen.iter().map(|o| o.bbox).collect();
-    let (mut ink, mut away, mut off, mut most) = (0, 0u64, 0u64, 0u8);
+    let (mut away, mut off, mut most) = (0u64, 0u64, 0u8);
     for (x, y, px) in now.enumerate_pixels() {
-        if px[0] < 128 && inside(&glyphs, x, y, 0.0) {
-            ink += 1;
-        }
         if !inside(&lines, x, y, 2.0) {
             let d = px[0].abs_diff(before.get_pixel(x, y)[0]);
             away += 1;
@@ -330,7 +347,6 @@ fn print_gone(p: &Pdf, before: &GrayImage, exact: bool) {
             most = most.max(d);
         }
     }
-    assert_eq!(ink, 0, "ink left in the lines' boxes");
     match exact {
         true => assert_eq!(most, 0, "the picture changed away from the lines"),
         false => {
@@ -608,6 +624,310 @@ fn fixed_width_rows(tilt: f32) {
     }
 }
 
+/// The lines of [`wide_page`], as [`SHEET`]'s: each one's font, size, baseline from the page's
+/// top and text, from x 24, across most of the page.
+const WIDE: [(&str, f32, f32, &str); 6] = [
+    (
+        "Helvetica-Bold",
+        14.0,
+        36.0,
+        "Harbour Office Notice for the Summer Season",
+    ),
+    (
+        "Times-Roman",
+        12.0,
+        64.0,
+        "The harbour office opens at seven every morning, and the first ferry leaves at eight.",
+    ),
+    (
+        "Times-Roman",
+        12.0,
+        80.0,
+        "Tickets bought on board cost two euros more than those bought at the office window.",
+    ),
+    (
+        "Times-Roman",
+        12.0,
+        96.0,
+        "Bicycles travel free on the morning ferries, but they must stay on the lower deck.",
+    ),
+    (
+        "Helvetica",
+        11.0,
+        124.0,
+        "Lost property is kept at the office for a month, then given to the island school.",
+    ),
+    (
+        "Helvetica",
+        11.0,
+        140.0,
+        "Timetables for the winter are printed in October and posted on the quay.",
+    ),
+];
+
+/// An 8 x 2.5 inch page of [`WIDE`], turned `tilt` degrees anticlockwise about its middle.
+fn wide_page(tilt: f32) -> Pdf {
+    let mut content = String::new();
+    for (font, size, y, text) in WIDE {
+        let y = 180.0 - y;
+        content.push_str(&format!("BT /{font} {size} Tf 24 {y} Td ({text}) Tj ET\n"));
+    }
+    let fonts = ["Helvetica-Bold", "Times-Roman", "Helvetica"];
+    let mut p = page_in(576.0, 180.0, &fonts, content);
+    turned(&mut p, tilt);
+    p
+}
+
+/// That page 1 of `p` has each of [`WIDE`] written as one line seen where it was printed before
+/// its page was turned: from x 24 on its baseline, within a point, its words as printed.
+fn wide_lines_level(p: &Pdf, what: &str) {
+    let all = lines(p);
+    for (_, size, y, text) in WIDE {
+        let row = row(&all, y, size);
+        let [o] = &row[..] else {
+            panic!("{what}, {text:?}: {row:?}");
+        };
+        let read = o.text.as_deref().unwrap_or("");
+        let found = recall_of(&[text], read) >= 0.8;
+        assert!(found, "{what}: {text:?} read {read:?}");
+        let (x, b) = o.baseline.unwrap();
+        assert!(
+            (x - 24.0).abs() <= 1.0 && (b - y).abs() <= 1.0,
+            "{what}: {text:?} written from {x}, {b}, not 24, {y}"
+        );
+    }
+}
+
+/// How page 1 was tilted, as `r` tells it made editable.
+fn tilt_of(r: &[(usize, OcrResult)]) -> Option<Tilt> {
+    match r {
+        [(0, OcrResult::Converted { tilt, .. })] => tilt.clone(),
+        _ => None,
+    }
+}
+
+/// The quantisation tables of the JPEG `data`: its DQT segments' contents.
+fn quantisation(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 2;
+    while i + 4 <= data.len() && data[i] == 0xFF && data[i + 1] != 0xDA {
+        let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        if data[i + 1] == 0xDB {
+            out.push(data[i + 4..i + 2 + len].to_vec());
+        }
+        i += 2 + len;
+    }
+    out
+}
+
+/// The quantisation tables of a grey JPEG written at `quality`.
+fn tables_at(quality: u8) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, quality)
+        .encode(&[128; 64], 8, 8, ExtendedColorType::L8)
+        .unwrap();
+    quantisation(&out)
+}
+
+/// [`wide_page`] tilted `tilt` degrees and scanned as a picture of `kind`, read and made
+/// editable: straightened first, each line is written where its print is then, level, where it
+/// was printed before the page was turned, and no print is left in the picture, a piece of a
+/// line's beside it, say. The picture is written once, as it was stored: a JPEG at the quality a
+/// JPEG of its own is written back at, 5 more than its 75, CCITT as CCITT. Saved, it is the
+/// only picture in the file.
+fn straightened(kind: Kind, tilt: f32) {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scan_of(&gray(&mut wide_page(tilt), 0), kind);
+    let what = format!("{kind:?}, {tilt}°");
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    assert!(all_converted(&r, 6), "{what}: {r:?}");
+    // Tilted anticlockwise, its lines run up to the right.
+    match tilt_of(&r) {
+        Some(Tilt::Straightened(a)) => assert!((a + tilt).abs() <= 0.15, "{what}: {a}°"),
+        t => panic!("{what}: {t:?}"),
+    }
+    wide_lines_level(&p, &what);
+    let ink = picture(&p).pixels().filter(|px| px[0] < 128).count();
+    assert_eq!(ink, 0, "{what}: print left");
+    let pic = pictures(&p, 0)[0];
+    let stored = &p.doc.get_object(pic).unwrap().as_stream().unwrap().content;
+    match kind {
+        Kind::Jpeg => {
+            assert_eq!(filter(&p), "DCTDecode", "{what}");
+            let once = quantisation(stored) == tables_at(80);
+            assert!(once, "{what}: written twice");
+        }
+        _ => assert_eq!(filter(&p), "CCITTFaxDecode", "{what}"),
+    }
+    let saved = Saved::of(&mut p);
+    assert_eq!(saved.unreachable(), [], "{what}");
+    let image = |s: &&Stream| {
+        let subtype = s.dict.get(b"Subtype").and_then(Object::as_name);
+        subtype.is_ok_and(|n| n == b"Image")
+    };
+    let images = (saved.doc.objects.values())
+        .filter_map(|o| o.as_stream().ok())
+        .filter(image)
+        .count();
+    assert_eq!(images, 1, "{what}: pictures in the file");
+}
+
+/// #352: a scan tilted 2.5° either way, its lines across most of the page, is straightened as
+/// Optimise straightens it before its text is made editable.
+#[test]
+fn a_tilted_scan_is_straightened_and_its_lines_written_level() {
+    straightened(Kind::Jpeg, 2.5);
+    straightened(Kind::Ccitt, -2.5);
+}
+
+/// [`wide_page`] tilted 2.5° and scanned lying on its side, read and made editable: turned
+/// upright on screen when it is read, it is straightened too, and each line written level where
+/// it was printed.
+#[test]
+fn a_tilted_scan_on_its_side_is_straightened() {
+    let ocr = Ocr::bundled().unwrap();
+    let side = image::imageops::rotate90(&gray(&mut wide_page(2.5), 0));
+    let mut p = scan_of(&side, Kind::Flate);
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    let straightened =
+        matches!(tilt_of(&r), Some(Tilt::Straightened(a)) if (a + 2.5).abs() <= 0.15);
+    assert!(straightened, "{r:?}");
+    let (w, h) = p.page_size(0).unwrap();
+    let kept = (w - 576.0).abs() < 0.5 && (h - 180.0).abs() < 0.5;
+    assert!(kept, "{w} x {h}");
+    wide_lines_level(&p, "on its side");
+    let ink = picture(&p).pixels().filter(|px| px[0] < 128).count();
+    assert_eq!(ink, 0, "print left");
+}
+
+/// [`wide_page`] tilted 2.5°, with a line of text of its own, as a page number, isn't
+/// straightened: its own text would no longer be where it shows. It is made editable as it is,
+/// its picture not turned and its own text where it was, and the report says how far it is
+/// tilted and why it was left so.
+#[test]
+fn a_tilted_page_with_text_of_its_own_is_left_tilted() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scan_of(&gray(&mut wide_page(2.5), 0), Kind::Flate);
+    let font = FontChoice::default();
+    p.add_text(0, (520.0, 170.0), "Page 3", font, 8.0, [0.0; 3])
+        .unwrap();
+    let before = picture(&p);
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    match tilt_of(&r) {
+        Some(Tilt::Left(a, why)) => {
+            assert!((a + 2.5).abs() <= 0.15, "{a}°");
+            assert_eq!(why, "the page has text of its own");
+        }
+        t => panic!("{t:?}: {r:?}"),
+    }
+    not_turned(&p, &before);
+    let all = lines(&p);
+    let own = all.iter().find(|o| o.text.as_deref() == Some("Page 3"));
+    let (x, y) = own.and_then(|o| o.baseline).expect("its own text");
+    let kept = (x - 520.0).abs() < 0.1 && (y - 170.0).abs() < 0.1;
+    assert!(kept, "moved to {x}, {y}");
+}
+
+/// That page 1's picture, which was `before`, wasn't turned: print was taken out of it, and
+/// nothing is dark where nothing was.
+fn not_turned(p: &Pdf, before: &GrayImage) {
+    let now = picture(p);
+    assert_eq!(now.dimensions(), before.dimensions());
+    let dark = |px: &Luma<u8>| px[0] < 128;
+    let new = (now.enumerate_pixels())
+        .filter(|&(x, y, px)| dark(px) && !dark(before.get_pixel(x, y)))
+        .count();
+    assert_eq!(new, 0, "ink where there was none");
+}
+
+/// [`wide_page`] tilted 0.6°, under the tilt recognition straightens a page at, is straightened
+/// all the same, as Optimise would: measured, a 0.6° turn written level gains more lines than
+/// the turn's resampling costs (photocopies of the CJK sheets, 20 more; a 100-dpi fax tilted 0.3°,
+/// 1 to 3 fewer) (#352).
+#[test]
+fn a_page_tilted_under_a_degree_is_straightened_too() {
+    straightened(Kind::Jpeg, 0.6);
+}
+
+/// [`wide_page`] tilted 2.5° and recognised by another app as LimarePDF writes a tilted page's
+/// lines, each level where it crosses the middle of the page's text, its fifth line in a font
+/// that reads as Arabic, which LimarePDF can't write seen. Straightened, that line is left
+/// recognised, its text as it was (nothing is read again, so a correction made to it stays), and
+/// moved with its print, on it where it was printed; the others are written there.
+#[test]
+fn a_line_left_recognised_moves_with_its_print() {
+    let tilt = 2.5f32;
+    let mut p = scan_of(&gray(&mut wide_page(tilt), 0), Kind::Flate);
+    let (latin, arabic) = (standard(&mut p, "Helvetica"), reads_arabic(&mut p));
+    // Where a point of the page, from its top, is printed turned: in PDF's space, y up.
+    let (s, c) = tilt.to_radians().sin_cos();
+    let at = |x: f32, y: f32| {
+        let (dx, dy) = (x - 288.0, 90.0 - y);
+        (288.0 + c * dx - s * dy, 90.0 + s * dx + c * dy)
+    };
+    // Where each line's print starts and ends on the page level, as a recogniser finds it.
+    let level = gray(&mut wide_page(0.0), 0);
+    let k = 300.0 / 72.0;
+    let ends = WIDE.map(|(_, size, y, _)| {
+        let rows = ((y - size) * k) as u32..((y + 0.3 * size) * k) as u32;
+        (level.enumerate_pixels())
+            .filter(|&(_, py, px)| rows.contains(&py) && px[0] < 128)
+            .fold((f32::MAX, f32::MIN), |(lo, hi), (x, ..)| {
+                (lo.min(x as f32 / k), hi.max((x + 1) as f32 / k))
+            })
+    });
+    let middle = (ends.iter().map(|e| e.0).fold(f32::MAX, f32::min)
+        + ends.iter().map(|e| e.1).fold(f32::MIN, f32::max))
+        / 2.0;
+    let mut layer = String::new();
+    for (i, ((_, size, y, text), (x0, x1))) in WIDE.into_iter().zip(ends).enumerate() {
+        // Level, across its print as the print runs, where it crosses the middle.
+        let ((from, _), (to, _), (_, crosses)) = (at(x0, y), at(x1, y), at(middle, y));
+        let (font, text) = match i {
+            4 => ("A", "abcde dfa"),
+            _ => ("L", text),
+        };
+        let tz = 100.0 * (to - from) / text_width(text, size);
+        layer.push_str(&format!(
+            "BT 3 Tr /{font} {size} Tf {tz} Tz {from} {crosses} Td ({text}) Tj ET\n"
+        ));
+    }
+    recognised(&mut p, &layer, &[("L", latin), ("A", arabic)]);
+    let r = (p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any)).unwrap();
+    let [(0, OcrResult::Converted { lines: 5, left, .. })] = &r[..] else {
+        panic!("{r:?}");
+    };
+    assert!(
+        matches!(&left[..], [(text, why)] if text.contains('م') && why.contains("right-to-left")),
+        "{left:?}"
+    );
+    let all = lines(&p);
+    let kept: Vec<&PageObject> = all.iter().filter(|o| o.hidden).collect();
+    let [o] = &kept[..] else {
+        panic!("{kept:?}");
+    };
+    assert!(o.text.as_deref().unwrap_or("").contains('م'), "{o:?}");
+    let (x, b) = o.baseline.unwrap();
+    let (x0, y) = (ends[4].0, WIDE[4].2);
+    assert!(
+        (x - x0).abs() <= 1.0 && (b - y).abs() <= 1.0,
+        "left from {x}, {b}, not {x0}, {y}"
+    );
+    let seen: Vec<&PageObject> = all.iter().filter(|o| !o.hidden).collect();
+    for (i, (_, size, y, text)) in WIDE.into_iter().enumerate().filter(|&(i, _)| i != 4) {
+        let row = row(&all, y, size);
+        let [o] = &row[..] else {
+            panic!("{text:?} ({i}): {row:?}, {seen:?}");
+        };
+        let (x, b) = o.baseline.unwrap();
+        assert!(
+            (x - 24.0).abs() <= 1.0 && (b - y).abs() <= 1.0,
+            "{text:?} written from {x}, {b}"
+        );
+    }
+}
+
 /// The test font `name`, added to the computer's own as tests/text_pipeline.rs adds them.
 fn installed(name: &str) -> Family {
     static NUMBERS: OnceLock<Vec<u16>> = OnceLock::new();
@@ -737,6 +1057,103 @@ fn print_in_another_font_is_written_in_it() {
     assert!(files >= 2, "{files} fonts embedded");
 }
 
+/// Lines mixing weights and a slant, as forms, invoices and letters print them: each line's
+/// parts and the standard font each is in, at 11 points from x 24, a line every 24 points
+/// from 40 down.
+const MIXED: [&[(&str, &str)]; 5] = [
+    &[
+        ("Helvetica-Bold", "Name:"),
+        ("Helvetica", " Margaret Ellison, 14 Quay Street"),
+    ],
+    &[
+        ("Helvetica-Bold", "Invoice number"),
+        ("Helvetica", " 2207-B issued on 14 March 2026"),
+    ],
+    &[
+        ("Helvetica-Bold", "Account:"),
+        ("Helvetica", " 4471, "),
+        ("Helvetica-Bold", "Terms:"),
+        ("Helvetica", " net thirty days from the date shown"),
+    ],
+    &[
+        ("Helvetica", "Regular start of the line, then "),
+        ("Helvetica-Bold", "bold words at the end"),
+    ],
+    &[
+        ("Helvetica", "Payment is due "),
+        ("Helvetica-Oblique", "within thirty days"),
+        ("Helvetica", " of the invoice."),
+    ],
+];
+
+/// A line mixing bold and regular, or regular and oblique, is written so: each word in the
+/// weight and slant of its print, the line at one size (#370: each line was written in one
+/// face, "Name: Margaret Ellison, 14 Quay Street" all regular, "Invoice number 2207-B issued on
+/// 14 March 2026" all bold).
+#[test]
+fn a_line_mixing_weights_is_written_in_them() {
+    let mut content = String::from("0 g\n");
+    for (i, parts) in MIXED.iter().enumerate() {
+        let y = 300.0 - (40.0 + 24.0 * i as f32);
+        content.push_str(&format!("BT 24 {y} Td"));
+        for (font, text) in parts.iter() {
+            content.push_str(&format!(" /{font} 11 Tf ({text}) Tj"));
+        }
+        content.push_str(" ET\n");
+    }
+    let fonts = ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique"];
+    let mut page = page_in(400.0, 300.0, &fonts, content);
+    let mut p = scan_of(&gray(&mut page, 0), Kind::Flate);
+    let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any);
+    let r = r.unwrap();
+    assert!(
+        matches!(&r[..], [(0, OcrResult::Converted { left, .. })] if left.is_empty()),
+        "{r:?}"
+    );
+    let all = lines(&p);
+    for (i, parts) in MIXED.iter().enumerate() {
+        // The line, written as one line or in pieces, as recognition read it.
+        let mut row = row(&all, 40.0 + 24.0 * i as f32, 11.0);
+        row.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
+        let text = |o: &PageObject| o.text.clone().unwrap_or_default();
+        let texts: Vec<String> = row.iter().map(|o| text(o)).collect();
+        assert!(!row.is_empty(), "line {i} not written: {all:?}");
+        for o in &row {
+            let size = o.font_size.unwrap();
+            assert!((size - 11.0).abs() <= 0.55, "{texts:?} at {size}");
+            let sizes = o.spans.iter().map(|s| s.font_size);
+            assert!(sizes.into_iter().all(|s| s == size), "{texts:?}: {o:?}");
+        }
+        // Each word printed, found in order in what is written, in the face it is written in.
+        let (mut k, mut from, mut words, mut found) = (0, 0, 0, 0);
+        for (font, part) in parts.iter() {
+            for word in part.split_whitespace() {
+                words += 1;
+                let hit = (k..row.len()).find_map(|j| {
+                    let start = if j == k { from } else { 0 };
+                    Some((j, start + text(row[j])[start..].find(word)?))
+                });
+                let Some((j, at)) = hit else {
+                    continue;
+                };
+                (k, from) = (j, at + word.len());
+                found += 1;
+                let c = text(row[j])[..at].chars().count();
+                let span = (row[j].spans.iter()).find(|s| s.chars.0 <= c && c < s.chars.1);
+                let span = span.unwrap_or_else(|| panic!("{word:?} in no part: {:?}", row[j]));
+                assert_eq!(
+                    style(&span.font_name),
+                    style(font),
+                    "{word:?} of {texts:?} in {}",
+                    span.font_name
+                );
+            }
+        }
+        let most = 5 * found >= 4 * words;
+        assert!(most, "{found} of {words} words of {texts:?}");
+    }
+}
+
 /// [`OTHER`] made editable in any font, read by poppler: each family embedded as a subset,
 /// with no message, and the words read.
 /// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
@@ -823,7 +1240,8 @@ fn a_jpeg_2000_scan_is_written_back_as_jpeg() {
         "Type" => "XObject", "Subtype" => "Image", "Width" => 1200, "Height" => 300,
         "Filter" => "JPXDecode",
     };
-    let mut p = picture_page(1200, 300, Stream::new(dict, std::fs::read(path).unwrap()));
+    let data = std::fs::read(path).unwrap();
+    let mut p = picture_page(1200, 300, 300.0, Stream::new(dict, data));
     let before = picture(&p);
     let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
     assert!(all_converted(&r, 2), "{r:?}");
@@ -991,6 +1409,244 @@ fn a_line_over_a_photo_is_left_recognised() {
     );
 }
 
+/// The baseline of [`tinted`]'s line, from the page's bottom, where it starts, and its print's
+/// top and bottom as a browser draws a background behind it (Liberation Sans' ascent and
+/// descent, 0.905 and 0.212 of 11 points).
+const TINT_LINE: (f32, f32, [f32; 2]) = (740.0, 43.0, [737.67, 749.96]);
+
+/// A letter page of `text` in 11-point Helvetica on [`TINT_LINE`], about 0.6 inch from its top
+/// left, over `under` (content drawn first: a tint, a box), scanned at `dpi` and recognised
+/// by another app as printed; and the page as it would be scanned without the text (#351). A
+/// whole page, as the binariser's window is a sixteenth of its long side.
+fn tinted(under: &str, text: &str, dpi: f32) -> (Pdf, GrayImage) {
+    tinted_in(("Helvetica", 11.0, 1.0), (under, "0 g"), text, dpi)
+}
+
+/// [`tinted`] with the line in `font` at `size` points and in `ink` (a colour operator),
+/// recognised `tall` times as tall as printed and as long, as a recognising app's boxes may be.
+fn tinted_in(
+    (font, size, tall): (&str, f32, f32),
+    (under, ink): (&str, &str),
+    text: &str,
+    dpi: f32,
+) -> (Pdf, GrayImage) {
+    let (y, x, _) = TINT_LINE;
+    let (mut p, blank) = printed_on((font, size), (under, ink), text, dpi);
+    let font = standard(&mut p, font);
+    let (said, z) = (size * tall, 100.0 / tall);
+    let layer = format!("BT 3 Tr /R {said} Tf {z} Tz {x} {y} Td ({text}) Tj ET\n");
+    recognised(&mut p, &layer, &[("R", font)]);
+    (p, blank)
+}
+
+/// A letter page of `text` in `font` at `size` points and in `ink` on [`TINT_LINE`] over
+/// `under`, scanned at `dpi` and not read yet; and the page as it would be scanned without the
+/// text.
+fn printed_on(
+    (font, size): (&str, f32),
+    (under, ink): (&str, &str),
+    text: &str,
+    dpi: f32,
+) -> (Pdf, GrayImage) {
+    let (y, x, _) = TINT_LINE;
+    let line = format!("{ink} BT /{font} {size} Tf {x} {y} Td ({text}) Tj ET");
+    let page = |content: String| {
+        let mut d = page_in(612.0, 792.0, &[font], content);
+        let hp = render::load(d.snapshot().unwrap(), None).unwrap();
+        luma(&render::Renderer::new(&hp).render(0, dpi / 72.0).unwrap())
+    };
+    let p = scan_at(&page(format!("{under}\n{line}")), Kind::Flate, dpi);
+    (p, page(under.to_string()))
+}
+
+/// That `p`'s line, recognised as `text`, was made editable and its print filled with the
+/// paper under it: its picture is `blank`, the page scanned without the text, within 40 of a
+/// 255 a pixel, and the tint or box it was on still there. But for where `blank` has an edge
+/// within 2 pixels, up or down: a letter reaching past the edge of the tint it is on, as a g's
+/// tail past a highlight, is filled with its word's paper. Saved, the file passes the checker
+/// with no recognised text left and nothing unreachable.
+fn made_editable_on(p: &mut Pdf, blank: &GrayImage, text: &str, what: &str) {
+    let ocr = Ocr::bundled().unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    assert!(all_converted(&r, 1), "{what}: {r:?}");
+    let seen = lines(p).into_iter().filter(|o| !o.hidden);
+    let seen: Vec<String> = seen.filter_map(|o| o.text).collect();
+    assert_eq!(seen, [text], "{what}");
+    let now = picture(p);
+    let edge = |x: u32, y: u32, b: u8| {
+        let (y0, y1) = (y.saturating_sub(2), (y + 2).min(blank.height() - 1));
+        (y0..=y1).any(|y| blank.get_pixel(x, y)[0].abs_diff(b) > 40)
+    };
+    let off: Vec<(u32, u32, u8, u8)> = (now.enumerate_pixels())
+        .map(|(x, y, px)| (x, y, px[0], blank.get_pixel(x, y)[0]))
+        .filter(|&(x, y, a, b)| a.abs_diff(b) > 40 && !edge(x, y, b))
+        .collect();
+    assert!(
+        off.is_empty(),
+        "{what}: {} pixels not as on the page without its text (x, y, now, without), such as {:?}",
+        off.len(),
+        &off[..off.len().min(12)]
+    );
+    let saved = Saved::of(p);
+    assert_eq!(shown_invisibly(&saved), Vec::<Vec<u8>>::new(), "{what}");
+    assert_eq!(saved.unreachable(), [], "{what}");
+}
+
+/// A highlight behind some of a line's words, 20%, 24% (light steel blue's grey) and 35% grey,
+/// from the first's advance to the last's, as a browser draws one, scanned at 300 and 150 dpi:
+/// the paper is judged word by word, each word's print filled with the paper round it, the
+/// highlight's or the page's (#351; all failed on f680341, left "its print isn't on plain
+/// paper"; the highlight's last word failed on the first fix too, the white just past it taken
+/// for its paper, and at 150 dpi 24% on the next, its letters too close together to judge
+/// between, the white over the highlight taken with it).
+#[test]
+fn a_line_with_a_highlight_is_made_editable() {
+    let text = "Plain text with a highlight steel over these words in it.";
+    let (_, x, [b, t]) = TINT_LINE;
+    let x0 = x + text_width("Plain text with a ", 11.0);
+    let x1 = x + text_width("Plain text with a highlight steel over these words", 11.0);
+    for dpi in [300.0, 150.0] {
+        for grey in [0.8, 0.76, 0.65] {
+            let under = format!("{grey} g {x0} {b} {} {} re f", x1 - x0, t - b);
+            let (mut p, blank) = tinted(&under, text, dpi);
+            made_editable_on(&mut p, &blank, text, &format!("grey {grey} at {dpi} dpi"));
+        }
+    }
+}
+
+/// A line on a band of 35%, 50% and 60% grey across the page, 10 points of it round the text
+/// and 12 before it: its ink found against the band, which the binariser, its window across
+/// the band's edge, takes for ink within about 10 points of it (#351; 50% and 60% failed on
+/// f680341, "its print isn't on plain paper").
+#[test]
+fn a_line_on_a_dark_band_is_made_editable() {
+    let text = "Band grey 50: Total $1,284.50 by 30 June.";
+    let (_, x, [b, t]) = TINT_LINE;
+    for grey in [0.65, 0.5, 0.4] {
+        let (y0, h) = (b - 10.0, t - b + 20.0);
+        let under = format!("{grey} g {} {y0} 525 {h} re f", x - 12.0);
+        let (mut p, blank) = tinted(&under, text, 300.0);
+        made_editable_on(&mut p, &blank, text, &format!("band grey {grey}"));
+    }
+}
+
+/// A bold 13-point heading on a band of 24% grey reaching 5 points above it, as a browser draws
+/// a band's padding, recognised as tall as printed and a fifth taller: its bold letters close
+/// together leave little paper between them, and round them, too far for a word's paper, is
+/// the white above the band (#351; a guard, passing on the fix before it too: a browser's
+/// heading of this on the run's tight tint page failed there, the paper between its "steel"'s
+/// ends a twelfth of its box where a tenth was asked, and wrote with a twentieth).
+#[test]
+fn a_bold_heading_on_a_close_band_is_made_editable() {
+    let text = "Invoice summary on steel";
+    let (y, x, _) = TINT_LINE;
+    let (top, bottom) = (y + 0.905 * 13.0 + 5.2, y - 0.212 * 13.0 - 20.0);
+    let under = format!("0.76 g {} {bottom} 525 {} re f", x - 8.0, top - bottom);
+    for tall in [1.0, 1.2] {
+        let font = ("Helvetica-Bold", 13.0, tall);
+        let (mut p, blank) = tinted_in(font, (&under, "0 g"), text, 300.0);
+        made_editable_on(&mut p, &blank, text, &format!("recognised {tall} as tall"));
+    }
+}
+
+/// A white line on a band of navy's grey, black's and an office blue's, 10 points of it round
+/// the text and 12 before it, and on navy as tall as the line, as a word processor shades a
+/// paragraph: recognised by another app or not read yet, it is made editable, written white,
+/// and its print filled with the band (#365: failed on 90b8ad8, recognised elsewhere left as
+/// "its print isn't on plain paper"; there such lines weren't read at all).
+#[test]
+fn a_white_line_on_a_dark_band_is_made_editable_in_white() {
+    let text = "Band navy: Total $1,284.50 by 30 June.";
+    let (_, x, [b, t]) = TINT_LINE;
+    for (grey, room) in [(0.21, 10.0), (0.07, 10.0), (0.43, 10.0), (0.21, 0.0)] {
+        let (y0, h) = (b - room, t - b + 2.0 * room);
+        let under = format!("{grey} g {} {y0} 525 {h} re f", x - 12.0);
+        for elsewhere in [true, false] {
+            let (mut p, blank) = match elsewhere {
+                true => tinted_in(("Helvetica", 11.0, 1.0), (&under, "1 g"), text, 300.0),
+                false => printed_on(("Helvetica", 11.0), (&under, "1 g"), text, 300.0),
+            };
+            let what = format!("band {grey}, {room} pt round, recognised elsewhere: {elsewhere}");
+            made_editable_on(&mut p, &blank, text, &what);
+            let written = lines(&p).into_iter().find(|o| !o.hidden);
+            let fill = written.and_then(|o| o.fill);
+            assert!(
+                fill.is_some_and(|c| c.iter().all(|&v| v > 0.9)),
+                "{what}: written in {fill:?}"
+            );
+        }
+    }
+}
+
+/// A line in a box, its 1-point border 2 and 4 points above and below the text and 6 at its
+/// ends: the border is left in the scan, not taken for the line's print (#351; a guard, passed
+/// on f680341: a line in a box recognised right is written, and #371's misreads leave it).
+#[test]
+fn a_line_in_a_box_is_made_editable_and_the_box_kept() {
+    let text = "Box: quote order No. 48113 when you write.";
+    let (_, x, [b, t]) = TINT_LINE;
+    let w = text_width(text, 11.0);
+    for room in [2.0, 4.0] {
+        let (x0, y0) = (x - 6.5, b - room - 0.5);
+        let (bw, bh) = (w + 13.0, t - b + 2.0 * room + 1.0);
+        let under = format!("0.2 G 1 w {x0} {y0} {bw} {bh} re S");
+        let (mut p, blank) = tinted(&under, text, 300.0);
+        made_editable_on(&mut p, &blank, text, &format!("{room} pt of room"));
+    }
+}
+
+/// A line in a box not read yet, as [`a_line_in_a_box_is_made_editable_and_the_box_kept`]'s
+/// and in a tinted one: Make text editable reads it as on open paper, and writes it, the box
+/// left in the scan (#371: the border was made one word with the line's, and the line was
+/// misread or written nowhere near its print, "doesn't match a font closely enough"). Not
+/// "11", which this Helvetica sets wide enough to be read as two words on open paper too.
+#[test]
+fn a_line_in_a_box_read_here_is_made_editable_and_the_box_kept() {
+    let text = "Box: quote order No. 48213 when you write.";
+    let (_, x, [b, t]) = TINT_LINE;
+    let w = text_width(text, 11.0);
+    for (room, tint) in [(2.0, None), (4.0, None), (4.0, Some(0.93))] {
+        let (x0, y0) = (x - 6.5, b - room - 0.5);
+        let (bw, bh) = (w + 13.0, t - b + 2.0 * room + 1.0);
+        let fill = tint.map(|g| format!("{g} g {x0} {y0} {bw} {bh} re f\n"));
+        let under = format!(
+            "{}0.2 G 1 w {x0} {y0} {bw} {bh} re S",
+            fill.unwrap_or_default()
+        );
+        let (mut p, blank) = printed_on(("Helvetica", 11.0), (&under, "0 g"), text, 300.0);
+        let what = format!("{room} pt of room, tint {tint:?}");
+        made_editable_on(&mut p, &blank, text, &what);
+    }
+}
+
+/// A line over a light dot screen, 25% grey dots a point across every 2 points, lighter than
+/// ink: no plain paper beside its letters to fill their print with, so it is left recognised,
+/// its picture as it was (#351: a pattern still left with the paper judged word by word; a
+/// guard, written with the code).
+#[test]
+fn a_line_on_a_pattern_is_left_recognised() {
+    let text = "Pay to the order of Margaret Ellison.";
+    let mut dots = String::from("0.75 g");
+    for i in 0..306 {
+        for j in 350..396 {
+            dots.push_str(&format!(" {} {} 1 1 re", i * 2, j * 2));
+        }
+    }
+    dots.push_str(" f");
+    let (mut p, _) = tinted(&dots, text, 300.0);
+    let before = picture(&p);
+    let ocr = Ocr::bundled().unwrap();
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    let [(0, OcrResult::Converted { lines: 0, left, .. })] = &r[..] else {
+        panic!("{r:?}");
+    };
+    assert!(
+        matches!(&left[..], [(t, why)] if t == text && why.contains("plain paper")),
+        "{left:?}"
+    );
+    assert_eq!(picture(&p), before, "the picture changed");
+}
+
 /// [`two_lines`] with `marks` drawn black, each as x and y ranges in pixels, recognised by
 /// another app at 15 points, as wide as its 12-point print and taller: a line at the size its
 /// page's text shares, as LimarePDF writes it (#338). Made editable: what it did, and the
@@ -1123,6 +1779,58 @@ fn cross_check_converted_text_with_poppler() {
     }
 }
 
+/// Poppler reads a tilted scan's text straightened and made editable (#352) once, line by line
+/// in order, and finds one picture.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_straightened_text_with_poppler() {
+    let ocr = Ocr::bundled().unwrap();
+    let mut p = scan_of(&gray(&mut wide_page(2.5), 0), Kind::Jpeg);
+    let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+    assert!(all_converted(&r, 6), "{r:?}");
+    let bytes = p.to_bytes().unwrap();
+    let text = tools::pdftotext(&bytes);
+    let mut from = 0;
+    for word in ["Notice", "seven", "Tickets", "Bicycles", "Lost", "winter"] {
+        assert_eq!(text.matches(word).count(), 1, "{word}: {text}");
+        let at = text.find(word).unwrap();
+        assert!(at > from, "{word} out of order: {text}");
+        from = at;
+    }
+    assert_eq!(tools::pdfimages(&bytes, 1).len(), 1, "pictures");
+}
+
+/// Lines on a tint made editable (#351), under a highlight over two of its words and on a 50%
+/// grey band, and in white on a band of navy's grey (#365): Poppler's `pdftotext` reads each of
+/// the line's words once, no recognised copy under it, and `pdfimages` finds one picture.
+/// `cargo test -p limarepdf-core --test all -- --ignored ocr_editable::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_tinted_lines_with_poppler() {
+    let ocr = Ocr::bundled().unwrap();
+    let text = "Plain text with a highlight steel over these words in it.";
+    let (_, x, [b, t]) = TINT_LINE;
+    let x0 = x + text_width("Plain text with a ", 11.0);
+    let x1 = x + text_width("Plain text with a highlight steel", 11.0);
+    let (y0, h) = (b - 10.0, t - b + 20.0);
+    let highlight = format!("0.76 g {x0} {b} {} {} re f", x1 - x0, t - b);
+    let band = format!("0.5 g {} {y0} 525 {h} re f", x - 12.0);
+    let navy = format!("0.21 g {} {y0} 525 {h} re f", x - 12.0);
+    for (under, ink) in [(highlight, "0 g"), (band, "0 g"), (navy, "1 g")] {
+        let font = ("Helvetica", 11.0, 1.0);
+        let (mut p, _) = tinted_in(font, (&under, ink), text, 300.0);
+        let r = p.ocr_to_text(&[0], &ocr, EditableFonts::Any).unwrap();
+        assert!(all_converted(&r, 1), "{under}: {r:?}");
+        let bytes = p.to_bytes().unwrap();
+        let read = tools::pdftotext(&bytes);
+        for word in ["Plain", "highlight", "steel", "words"] {
+            assert_eq!(read.matches(word).count(), 1, "{under}: {word}: {read}");
+        }
+        assert_eq!(tools::pdfimages(&bytes, 1).len(), 1, "{under}: pictures");
+    }
+}
+
 /// The CJK test fonts' families, cut from Noto Sans CJK and Noto Serif CJK
 /// (`tests/data/fonts/README.md`).
 const SANS_CJK: &str = "Limare Sans CJK Test";
@@ -1189,18 +1897,11 @@ fn cjk_editable(
 }
 
 /// That `r`, page 1 of `p` made editable, wrote each of `printed` as one line where it was
-/// printed, the page turned `tilt` degrees ([`turned`]): from x 24, turned, in the face it was
-/// printed in, regular (as the CJK test fonts or Noto's, which they are cut from, name it),
-/// within 5% of its size, its text as printed but for `misread` of its characters at most, with
-/// no space put in where it has none. No recognised text is left, and the report names both
-/// families.
-fn written_as_printed(
-    p: &Pdf,
-    r: &[(usize, OcrResult)],
-    printed: &[Printed],
-    tilt: f32,
-    misread: f32,
-) {
+/// printed: from x 24, in the face it was printed in, regular (as the CJK test fonts or Noto's,
+/// which they are cut from, name it), within 5% of its size, its text as printed but for
+/// `misread` of its characters at most, with no space put in where it has none. No recognised
+/// text is left, and the report names both families.
+fn written_as_printed(p: &Pdf, r: &[(usize, OcrResult)], printed: &[Printed], misread: f32) {
     assert!(all_converted(r, printed.len()), "{r:?}");
     assert_eq!(still_recognised(p), Vec::<String>::new());
     let all = lines(p);
@@ -1219,13 +1920,8 @@ fn written_as_printed(
             font.contains(design) && !font.contains("Bold"),
             "{text:?} in {name} written in {font}"
         );
-        let (s, c) = tilt.to_radians().sin_cos();
-        let from = 180.0 + c * (24.0 - 180.0) - s * (90.0 - y);
         let x = o.baseline.unwrap().0;
-        assert!(
-            (x - from).abs() <= 1.0,
-            "{text:?} written from {x}, not {from}"
-        );
+        assert!((x - 24.0).abs() <= 1.0, "{text:?} written from {x}, not 24");
         let written = o.font_size.unwrap_or(0.0);
         assert!(
             (written - size).abs() <= 0.05 * size,
@@ -1274,7 +1970,7 @@ fn reads_back(p: &mut Pdf) {
 fn chinese_print_is_written_in_its_font() {
     let page = &mut cjk_print(&CHINESE);
     let (mut p, before, r) = cjk_editable(page, OcrLanguage::Chinese, EditableFonts::Any);
-    written_as_printed(&p, &r, &CHINESE, 0.0, 0.1);
+    written_as_printed(&p, &r, &CHINESE, 0.1);
     print_gone(&p, &before, true);
     reads_back(&mut p);
 }
@@ -1284,7 +1980,7 @@ fn chinese_print_is_written_in_its_font() {
 fn japanese_print_is_written_in_its_font() {
     let page = &mut cjk_print(&JAPANESE);
     let (mut p, before, r) = cjk_editable(page, OcrLanguage::Japanese, EditableFonts::Any);
-    written_as_printed(&p, &r, &JAPANESE, 0.0, 0.1);
+    written_as_printed(&p, &r, &JAPANESE, 0.1);
     print_gone(&p, &before, true);
     reads_back(&mut p);
 }
@@ -1305,10 +2001,12 @@ const LONG: [Printed; 2] = [
     ),
 ];
 
-/// Page 1 of `p`, 5 x 2.5 inches, drawn turned `degrees` anticlockwise about its middle.
+/// Page 1 of `p` drawn turned `degrees` anticlockwise about its middle.
 fn turned(p: &mut Pdf, degrees: f32) {
+    let (w, h) = p.page_size(0).unwrap();
+    let (cx, cy) = (w / 2.0, h / 2.0);
     let (s, c) = degrees.to_radians().sin_cos();
-    let (tx, ty) = (180.0 - 180.0 * c + 90.0 * s, 90.0 - 180.0 * s - 90.0 * c);
+    let (tx, ty) = (cx - cx * c + cy * s, cy - cx * s - cy * c);
     let mut stream =
         |content: String| (p.doc).add_object(Stream::new(Dictionary::new(), content.into_bytes()));
     let (open, close) = (
@@ -1327,13 +2025,17 @@ fn turned(p: &mut Pdf, degrees: f32) {
 }
 
 /// [`LONG`] printed tilted `tilt` degrees, up to the right: the text layer writes each line
-/// level, so its ends are off their print by most of an em. Made editable, each line is
-/// written as printed, and no print is left.
+/// level, so its ends are off their print by most of an em. Made editable, the page is
+/// straightened first (#352), each line written where it was printed before the page was
+/// turned, and no print is left.
 fn tilted_chinese(tilt: f32) {
     let page = &mut cjk_print(&LONG);
     turned(page, tilt);
     let (p, _, r) = cjk_editable(page, OcrLanguage::Chinese, EditableFonts::Any);
-    written_as_printed(&p, &r, &LONG, tilt, 0.1);
+    written_as_printed(&p, &r, &LONG, 0.1);
+    let straightened =
+        matches!(tilt_of(&r), Some(Tilt::Straightened(a)) if (a + tilt).abs() <= 0.15);
+    assert!(straightened, "{tilt}°: {r:?}");
     let ink = picture(&p).pixels().filter(|px| px[0] < 128).count();
     assert_eq!(ink, 0, "{tilt}°: ink left");
 }
@@ -1426,7 +2128,7 @@ fn korean_print_is_written_word_by_word() {
     let before = picture(&p);
     let r = p.ocr_to_text(&[0], &Ocr::bundled().unwrap(), EditableFonts::Any);
     let r = r.unwrap();
-    written_as_printed(&p, &r, &KOREAN, 0.0, 0.0);
+    written_as_printed(&p, &r, &KOREAN, 0.0);
     print_gone(&p, &before, true);
 }
 

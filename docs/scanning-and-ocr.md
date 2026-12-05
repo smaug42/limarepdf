@@ -26,7 +26,7 @@ To straighten tilted pages, optimise before recognising text: pages with text ov
 aren't straightened. To straighten a page that was recognised already, remove its recognised text, optimise it,
 then recognise it again ([Reading again and removing recognised text](#reading-again-and-removing-recognised-text)).
 Recognising text doesn't need straight pages: a tilted page is read as well as a straight one
-([Tilted pages](#tilted-pages)).
+([Tilted pages](#tilted-pages)). Making its text editable straightens it.
 
 ## Importing images
 
@@ -135,6 +135,17 @@ copied. The page looks the same.
   and as pale as it goes with it; larger grey print, such as a heading or a caption, stays. A band of fine print
   under only part of the text is read with it, as rows of words that aren't the page's text; blurred a little, as in
   a phone scan, neither is read.
+- **Boxes and tables:** a line in a box whose border runs close round it, as on forms, and the cells of a ruled
+  table are read as on open paper: the borders and rules are left out of what is read, so they are neither read
+  with the words nor as lines of their own. Before, a border 2 to 4 points from a line was read as part of it
+  ("the meeting starts t ine sharp"), a taller one as a garbled line of its own, and a table's grid as a word. A
+  heavy border, a box round only a letter or two, and a box or table most of the page wide are read as before.
+- **Light letters on a dark band,** as a heading, a table's header or a notice printed white on navy or black,
+  are read as dark letters on paper are, in their place among the page's lines, on a band level or tilted, as
+  wide as the page or only as tall as its lines. A band is taken for one when it is a flat, dark block holding
+  three letters or more much lighter than it, its letters a third of it at most. Light letters on a photo or a
+  shaded fill, only a little lighter than their band, or filling more of it, as heavy letters on a band barely
+  taller than them, aren't read.
 - **Lines whose letters touch:** two lines set so close that one's letters below the line meet the next one's
   above it, as in closely set italic, are read as two lines. Slanted print set closer still, 12-point lines 10
   points apart, can have two of its lines read as one ([#363](https://github.com/smaug42/limarepdf/issues/363)).
@@ -176,7 +187,8 @@ one. The app and the command line share the folder.
 ### Tilted pages
 
 A page scanned a little crooked, tilted by up to 5°, is read line by line as it is, as well as a straight page. The
-page itself isn't straightened: it still shows as it was scanned.
+page itself isn't straightened: it still shows as it was scanned, until its text is made editable, which
+straightens it ([Making recognised text editable](#making-recognised-text-editable)).
 
 - **Its text is written level.** Each line's recognised text runs straight across the page, at the height where
   the printed line crosses the middle of the page's text. The lines keep their order and spacing, as on a straight
@@ -195,10 +207,10 @@ page itself isn't straightened: it still shows as it was scanned.
 - **To straighten a page,** remove its recognised text (**Remove recognised text** in the Recognise text (OCR)
   tool), optimise it with **Straighten tilted pages** on (**Pages > Optimise**), then recognise it again. On the
   command line: `remove-ocr`, `optimize-scans`, then `ocr`. Optimising before recognising text does the same in
-  one go. The page and its text are then level, and highlights sit on the words. It hardly changes how well the
-  text is read: the test sheet tilted 1–5° read with 0.1–0.2% character errors as it was and optimised first,
-  and scanned on a flatbed tilted about 3°, with 0.1–0.7% and 0.1–0.4%
-  ([Accuracy and speed](#accuracy-and-speed)).
+  one go. The page and its text are then level, and highlights sit on the words. Making its text editable
+  straightens it too, its recognised text moved with it. Straightening hardly changes how well the text is
+  read: the test sheet tilted 1–5° read with 0.1–0.2% character errors as it was and optimised first, and
+  scanned on a flatbed tilted about 3°, with 0.1–0.7% and 0.1–0.4% ([Accuracy and speed](#accuracy-and-speed)).
 
 ### Reading again and removing recognised text
 
@@ -210,7 +222,8 @@ page itself isn't straightened: it still shows as it was scanned.
 - **In a group:** a group (a form XObject) holding recognised text and more is drawn as a copy without the text.
   The group itself stays for anything else drawing it, such as another page, and goes when the file is saved if
   nothing does. A group holding only recognised text goes.
-- **To straighten a recognised page:** remove its recognised text, optimise it, then recognise it.
+- **To straighten a recognised page:** remove its recognised text, optimise it, then recognise it; or make its text
+  editable, which straightens it.
 - **Left as it is,** with the reason given: a page whose recognised text would be rewritten with a picture written
   inside its content (an inline image), which would be lost.
 
@@ -281,14 +294,15 @@ are read first. Correct misread words before or after: before with
 <img src="images/editable-text.png" width="757" alt="Scanned field notes made editable: the heading in Helvetica bold and the lines in Times, ordinary text over the paper. The third line is opened for editing, “gauge” selected, with the text toolbar below it; the font box shows Times at 12 points, and the inspector shows Selected text, editing one line, font Times, PDF font Times-Roman">
 
 - **The font:** each line is written in the font its print matches most closely, regular, bold, italic or bold
-  italic, at the print's size and colour, each word where it was printed. Helvetica, Times and Courier come first,
-  kept when they match about as closely as any other, as new text is written in them
-  ([Add text](content-editing.md#add-text)): letters they lack in their Liberation face, embedded. Arial, Times
-  New Roman and Courier New are as wide. Otherwise a line is written in an installed font, or in one of three
-  LimarePDF has for old print: Old Standard and Crimson Pro for the serifs of old books, Archivo Narrow for the
-  narrow sans print of faxes and forms. It is embedded cut down to the characters used, as an installed font
-  chosen for new text is; a font whose licence forbids embedding is never used. The lines of a paragraph get one
-  size, so it can be edited as a paragraph ([Edit a paragraph](content-editing.md#edit-a-paragraph)).
+  italic, at the print's size and colour, each word where it was printed, and a word or run of words printed in
+  another weight or slant of it in that one. Helvetica, Times and Courier come first, kept when they match about
+  as closely as any other, as new text is written in them ([Add text](content-editing.md#add-text)): letters
+  they lack in their Liberation face, embedded. Arial, Times New Roman and Courier New are as wide. Otherwise a
+  line is written in an installed font, or in one of three LimarePDF has for old print: Old Standard and Crimson
+  Pro for the serifs of old books, Archivo Narrow for the narrow sans print of faxes and forms. It is embedded
+  cut down to the characters used, as an installed font chosen for new text is; a font whose licence forbids
+  embedding is never used. The lines of a paragraph get one size, so it can be edited as a paragraph
+  ([Edit a paragraph](content-editing.md#edit-a-paragraph)).
 - **Standard fonts only:** **Use fonts besides the standard ones**, in the Recognise text (OCR) tool, is on to
   begin with and holds for every document. Off, lines are written in Helvetica, Times and Courier only, embedding
   none but their Liberation faces, and print in another typeface in the nearest of the three, or left
@@ -304,40 +318,66 @@ are read first. Correct misread words before or after: before with
   40 to 45 in their own weight and slant; with the standard fonts only, 44 to 46, 40 to 44. Old book type
   varies: from more than half of a page's lines written, in a book of 1884, to all of them, in a magazine of
   1849; with the standard fonts only, from a quarter of that book's lines.
+- **Bold and regular in one line,** as forms, invoices and letters print a bold label before its value, are
+  written so: a word or run of words in the weight or slant of the line's font that its print matches clearly
+  better than the line's. On a test page of seven such lines in 11-point Liberation Sans, on white and on a light
+  blue band, scanned at 300 dpi, every word was written in its own weight, where each line was written in one.
+  A figure or a word of one or two letters alone keeps its line's weight and slant: there is too little print to
+  tell. Lines printed in one style are written as before: on the test pages above, with every font installed,
+  every word in the same face. With only the three LimarePDF has, or the standard fonts only, 8 and 11 of their
+  962 lines, of print in a font not installed and written in a weight or slant not its own, have some words in
+  their own now; so have 5 lines of 35 real pages, old book type among them.
 - **Print in Chinese, Japanese or Korean** is written in the installed font that has its characters and matches
   it best, regular or bold, each character where it was printed, or left recognised when none comes close
   enough; LimarePDF has no such font of its own. Noto Sans CJK and Noto Serif CJK match the common gothic and Ming
   print. On a test page in each language in Noto Sans CJK, scanned clean at 300 or 150 dpi, tilted 2.5° or
-  photocopied, 305 of the 312 lines were written with it installed. The same pages in Noto Serif CJK with it
-  installed: 152 of 159 clean, 65 of 79 tilted, and photocopied, their thin strokes broken, 11 of 86. Print in
+  photocopied, 311 of the 312 lines were written with it installed. The same pages in Noto Serif CJK with it
+  installed: 152 of 159 clean, 78 of 79 tilted, and photocopied, their thin strokes broken, 20 of 85. Print in
   other typefaces, such as Kai and FangSong, matches neither closely, and so did most of 17 real notices, laws and
-  leaflets: 31 of their 471 lines were written. With no font installed that has the language's characters, pages
+  leaflets: 32 of their 471 lines were written. With no font installed that has the language's characters, pages
   still to be read aren't read, and the message names one to install.
-- **The scan:** each written line's print is filled with the colour of the paper around it, and the picture is
+- **The scan:** each written word's print is filled with the colour of the paper round it, and the picture is
   stored again as it was (JPEG as JPEG, black and white as CCITT G4), or JBIG2 as CCITT G4 and JPEG 2000 as JPEG.
   The rest of the page stays as it was scanned: pictures, signatures, stamps, rules, and the lines left. A
   picture that another page shows too is kept as it was there. A JPEG is stored a little above its own quality,
   so a page with most of its lines left can grow, by up to a fifth; the pages measured otherwise shrank, by up
   to nine tenths.
+- **Lines on a tint,** a shaded band, light or dark, or a highlight over some of their words, are written as on
+  white paper: each word's print is filled with the tint round it, so the band and the highlight stay, and a box's
+  border round a line stays too, as does a table's ruling. Light letters on a dark band are written in their own
+  colour, such as white on navy, and their print is filled with the band's. On a test page of 37 lines on bands,
+  highlights, boxes and a ruled table, in grey and in colour, all 37 were written at 300 or 150 dpi, where 23 were
+  before, and 31 photocopied, where 27 were; on one with bands only as tall as their lines, all 34, where 26 were.
+- **A tilted page is straightened first,** as Optimise straightens one: turned about its middle by the slope of
+  its lines, when that moves a line 3 pixels or more from one end to the other. The picture is turned and its
+  print taken out at once, so a JPEG is stored again only once; the corners the turn uncovers are filled with the
+  colour of the paper, where Optimise fills them white. The recognised text turns with the print: a line left
+  recognised stays on its print, a correction made to it is kept, and nothing is read again. The report says by
+  how much: "Page 3: straightened 2.5°." in the app, "page 3: straightened 2.5°, 46 lines made editable" on the
+  command line. A page is left tilted, its lines written level as before, when its picture doesn't cover it or
+  can't be changed, when it has text of its own, such as a Bates number, which would no longer be where it
+  shows, or when its recognised text is in a group (a form XObject); the report gives its tilt and why
+  ("tilted 2.5°, not straightened: the page has text of its own"). Recognising text doesn't straighten a page.
 - **Lines left recognised** stay invisible over their print, searchable as before. The report gives each with its
-  reason: printed on a photo or a tinted box ("its print isn't on plain paper"), in a typeface no font matches
-  ("its print doesn't match a font closely enough"), its print not found under its recognised text, most
-  often on a tilted page ("its print wasn't found under its recognised text"), too small to match, running into
-  other marks, running down the page or not straight across it, in a script written right to left or with joined
-  letters, such as Arabic, with characters Liberation's fonts don't have, in Chinese, Japanese or Korean with no
-  installed font that has its characters ("no font on this computer has …, such as Noto Sans CJK SC"), or
-  printed in a picture LimarePDF can't change, such as one inside a group (a form XObject).
-- **Faxes and tilted pages** leave more lines. Written were from 17 of a fax's 50 lines to 51 of 69 (with the
-  standard fonts only, from 3 of 27 to 41 of 69), and from two fifths to five sixths of a page's lines tilted
-  2.5°, all of them or all but one tilted 1°; of the test page's 48 photocopied, 45 to 48. Lines are written
-  level, so on a page tilted 2° or more
-  ([Tilted pages](#tilted-pages)), straighten it first: remove its recognised text, optimise it with
-  **Straighten tilted pages** on, then make its text editable.
+  reason: printed on a photo or a pattern, such as a dot screen ("its print isn't on plain paper"), in a
+  typeface no font matches ("its print doesn't match a font closely enough"), its print not found under its
+  recognised text, most often on a page left tilted ("its print wasn't found under its recognised text"), too
+  small to match, running into other marks, running down the page or not straight across it, in a script written
+  right to left or with joined letters, such as Arabic, with characters Liberation's fonts don't have, in Chinese,
+  Japanese or Korean with no installed font that has its characters ("no font on this computer has …, such as
+  Noto Sans CJK SC"), or printed in a picture LimarePDF can't change, such as one inside a group (a form XObject).
+- **Tilted pages,** straightened first, have their lines written as a straight page's: of the test page's 48,
+  46 to 48 tilted 1° or 2.5°, and 47 or 48 photocopied (tilted a little and blurred). A page left tilted leaves
+  more, towards its sides ([Tilted pages](#tilted-pages)).
+- **Faxes** leave more lines: written were from 17 of a fax's 50 lines to 48 of 69 (with the standard fonts only,
+  from 4 of 29 to 37 of 69). Straightened, a fax's coarse print matches a font a little less closely: the one
+  with 69 lines, tilted 0.3°, left 1 to 4 more of them recognised.
 - **Look the pages over afterwards:** a word written where its print was misread, or in the nearest font, shows
   now. The whole change is one undo step.
 
 It runs in the background, for the selected pages or all, about 2 seconds a page on a 6-core machine, 4 for a page
-still to be read. Trying other fonts takes about an eighth longer, a third with many installed. Chinese, Japanese
+still to be read, and 1 to 2 seconds more for a page straightened. Trying other fonts takes about an eighth longer,
+a third with many installed. Chinese, Japanese
 and Korean take about 2 seconds a page too, 4 to 5 for a page still to be read. On the command line:
 `limarepdf-cli ocr-to-text`.
 
@@ -362,10 +402,10 @@ text, a click anywhere on it.
 
 ### Getting good results
 
-- **Tilted pages:** optimising first isn't needed for the text: a tilted page is read as well as a straight one,
-  and other apps read its text in order too. Optimise first, with Straighten tilted pages on, for a straight page
-  and highlights exactly on the words, worth it from about 2°, where the report says a page is tilted
-  ([Tilted pages](#tilted-pages)).
+- **Tilted pages:** optimising first isn't needed: a tilted page is read as well as a straight one, other apps read
+  its text in order too, and making its text editable straightens it. To keep a page as an image with
+  searchable text, straight and its highlights exactly on the words, optimise it first with Straighten tilted
+  pages on, worth it from about 2°, where the report says a page is tilted ([Tilted pages](#tilted-pages)).
 - **Small print:** scan at 300 dpi, and optimise with **Store as** Automatic: it keeps letters too small for black
   and white greyscale at their resolution. A page all in 5-point print read 99.3% of its words optimised, against
   99.6% as it was. Stored as Greyscale, a page is made smaller to the **Image resolution**, 200 dpi by default: for
@@ -412,15 +452,15 @@ numbers, small raised digits, read as ¹, an apostrophe or another digit, or lef
 
 | | Words found |
 | --- | --- |
-| Recognised as they are | 53–79% |
-| Optimised first, Automatic | 53–79% |
-| Optimised first, Greyscale | 53–79% |
-| Optimised first, Black and white | 33–56% |
+| Recognised as they are | 57–79% |
+| Optimised first, Automatic | 57–79% |
+| Optimised first, Greyscale | 57–79% |
+| Optimised first, Black and white | 35–56% |
 | Tesseract | 56–76% |
 
-On average, 69% of the words were found as they are, and 68% optimised first, Tesseract 64%. Four of the faxes read
-as well as Tesseract or better; on the fifth, 53% against 64%, its light letters on black bands aren't read
-([#365](https://github.com/smaug42/limarepdf/issues/365)).
+On average, 70% of the words were found as they are, and 69% optimised first, Tesseract 64%. Four of the faxes read
+as well as Tesseract or better; on the fifth, 57% against 64%, most of the words missed are its logo's and the
+small print of its address and services.
 
 **Scanners and phones:** letters, bills and forms scanned by their owner. Their true text isn't known, so they were
 scored against Tesseract's reading: the share of its words LimarePDF found too. That says how closely the two agree,
