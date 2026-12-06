@@ -153,7 +153,10 @@ fn id_ui(ui: &mut Ui, id: &DigitalId) {
         dialogs::fact(
             ui,
             "With",
-            format!("{} more certificate(s): its authorities", id.chain.len()),
+            match id.chain.len() {
+                1 => "1 more certificate: its authority's".to_string(),
+                n => format!("{n} more certificates: its authorities"),
+            },
         );
     }
     dialogs::fact(ui, "Key", c.key.clone());

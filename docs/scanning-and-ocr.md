@@ -20,7 +20,8 @@ the pictures in LimarePDF.
 
 A PDF that is already a scan works the same way: start at step 3. When a document's pages are scans without text,
 a notice above the pages says so, with **Recognise text** and **Make text editable** buttons
-([Making recognised text editable](#making-recognised-text-editable)).
+([Making recognised text editable](#making-recognised-text-editable)). It goes once no page is a scan without text,
+and comes back when an undo or Remove recognised text leaves scans without text again, unless you dismissed it.
 
 To straighten tilted pages, optimise before recognising text: pages with text over them, such as recognised text,
 aren't straightened. To straighten a page that was recognised already, remove its recognised text, optimise it,
@@ -279,8 +280,9 @@ written in, Helvetica, stretched along the line as it is written, so a word read
 - **A line on its side or upside down** is corrected along it in the same way, drawn turned as it is written; ↓
   and ↑ go on to the lines below and above it as it reads. **A tilted line,** as some other OCR programs write it
   over a tilted scan, opens in a box over the line instead.
-- **A line of Arabic** shows and opens as it is written, left to right, its letters unjoined, and Arabic can't be
-  typed yet: a line read wrongly can be cleared, not corrected
+- **A line of Arabic** shows and opens in the order it is written, left to right, so its words read reversed, in a
+  font installed on your computer that has Arabic letters, and Arabic can't be typed yet: a line read wrongly can be
+  cleared, not corrected
   ([#342](https://github.com/smaug42/limarepdf/issues/342)).
 
 With Show recognised text off, recognised text isn't drawn, and a double-click on a word offers to make the page's

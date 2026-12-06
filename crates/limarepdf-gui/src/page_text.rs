@@ -922,6 +922,34 @@ pub fn runs(
     color: impl Fn([f32; 3]) -> Color32,
     lang: Option<&str>,
 ) -> Vec<Run> {
+    runs_set(ctx, parts, (k, color), lang, limarepdf_core::set_in)
+}
+
+/// [`runs`] for recognised text, drawn over its scan in the fonts its invisible layer is
+/// written in ([`limarepdf_core::set_unseen`]): right-to-left scripts too, letter by letter,
+/// which text that is seen isn't written in yet.
+pub fn recognised_runs(
+    ctx: &egui::Context,
+    parts: &[(TextPart, Wanted)],
+    k: f32,
+    color: impl Fn([f32; 3]) -> Color32,
+    lang: Option<&str>,
+) -> Vec<Run> {
+    runs_set(ctx, parts, (k, color), lang, limarepdf_core::set_unseen)
+}
+
+/// Each stretch of text in a standard font, in a document whose language is `lang`, with the
+/// font core writes it in.
+type Sets = fn(FontChoice, &str, Option<&str>) -> Vec<((usize, usize), Option<SetIn>)>;
+
+/// [`runs`], the words a standard font lacks in the fonts `sets` gives them.
+fn runs_set(
+    ctx: &egui::Context,
+    parts: &[(TextPart, Wanted)],
+    (k, color): (f32, impl Fn([f32; 3]) -> Color32),
+    lang: Option<&str>,
+    sets: Sets,
+) -> Vec<Run> {
     let mut out = Vec::new();
     for (p, wanted) in parts {
         let run = |chars: usize, wanted: Wanted, place: Place| Run {
@@ -954,7 +982,7 @@ pub fn runs(
             // set in another font are written, and decorated, in it; a standard font's in
             // its embedded face (when it can't write all it sets as itself), as that face.
             Wanted::Standard(f) if n > 0 => {
-                for ((a, b), set) in limarepdf_core::set_in(f, &p.text, lang) {
+                for ((a, b), set) in sets(f, &p.text, lang) {
                     let set = set.unwrap_or(SetIn::of(f));
                     let place = match place {
                         Place::Set(_) => Place::Set(set),
@@ -2911,6 +2939,53 @@ mod tests {
             ctx.run_ui(Default::default(), |_| {})
                 .textures_delta
                 .clear();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Recognised text is drawn over its scan in the fonts its invisible layer is written in
+    /// (core's `Setter::invisible`): right-to-left scripts too, which text that is seen
+    /// isn't written in yet. Arabic shows letter by letter, left to right, as the guide
+    /// says, not as boxes in Helvetica's stand-in (#355).
+    #[test]
+    fn recognised_arabic_is_drawn_in_a_font_that_has_it() {
+        crate::font_list::test_family("Limare Arabic Test");
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let frame = |ctx: &egui::Context| {
+            (ctx.run_ui(Default::default(), |_| {}).textures_delta).clear();
+        };
+        frame(&ctx);
+        let text = "كتب كتابا";
+        let part = TextPart {
+            text: text.into(),
+            font: PartFont::Choice(FontChoice::default()),
+            size: 12.0,
+            color: [0.0; 3],
+            rise: 0.0,
+            from: None,
+            origins: Vec::new(),
+        };
+        let parts = [(part, Wanted::Standard(FontChoice::default()))];
+        let chars: Vec<char> = text.chars().collect();
+        // Each face loads on another thread: drawn in it once it is in.
+        let done = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let got = recognised_runs(&ctx, &parts, 1.0, |_| Color32::BLACK, None);
+            assert_eq!(got.iter().map(|r| r.chars).sum::<usize>(), chars.len());
+            // Each stretch in a face that has its letters.
+            let mut at = 0;
+            let drawn = got.iter().all(|r| {
+                let s: String = chars[at..at + r.chars].iter().collect();
+                at += r.chars;
+                ctx.fonts_mut(|f| f.has_glyphs(&r.font, &s))
+            });
+            if drawn || std::time::Instant::now() > done {
+                let families: Vec<_> = got.iter().map(|r| &r.font.family).collect();
+                assert!(drawn, "{families:?}");
+                break;
+            }
+            frame(&ctx);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }

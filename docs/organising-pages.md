@@ -20,8 +20,9 @@ such as "12 pages · 4 selected", and so does the status bar ("4 of 12 pages sel
 - **Back to reading:** **Page view** in the status bar, or **Pages > Organise** again, shows the pages where you
   were reading. A double-click on a card shows its page instead. Choosing a tool (Edit text, say), Crop, Fit width
   or a page layout goes back to the pages too, at the first page selected.
-- **Card size:** the cards have a zoom of their own, from 8% to 60%: Ctrl+scroll, Ctrl+= and Ctrl+-, or the zoom
-  in the status bar; Ctrl+1 sets it back to 20%. The size is remembered. Every card is the size of most of the
+- **Card size:** the cards have a zoom of their own, from 8% to 60%: Ctrl+scroll, Ctrl+= (or Ctrl and +) and
+  Ctrl+-, or the zoom in the status bar; Ctrl+1 sets it back to 20%. The row at the top stays there as the size
+  changes. The size is remembered. Every card is the size of most of the
   document's pages, and a page of another size is fitted inside its card.
 - **Long documents:** only the cards in view are drawn, so the grid of a long document opens and scrolls quickly.
 - **Bookmarks and search results** still work: the page they go to comes into view in the grid.

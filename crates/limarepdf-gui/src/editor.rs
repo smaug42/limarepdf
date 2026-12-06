@@ -484,8 +484,9 @@ pub enum Action {
     /// Mark an area (displayed-page points) for redaction.
     AddRedactMark(usize, [f32; 4]),
     /// Recognise the text in an area (displayed-page points), a box dragged with the area
-    /// tool or a selected picture's (#226): the app reads it in the background.
-    RecogniseArea(usize, [f32; 4]),
+    /// tool or a picture's (#226), `true` for a picture's: the app reads it in the
+    /// background.
+    RecogniseArea(usize, [f32; 4], bool),
     /// Make a scan's page text editable, editing having started on its print (#347), or a
     /// picture's, editing having started on it (#369): the app does it in the background,
     /// then opens the line clicked ([`Editor::open_scan_line`]).
@@ -3261,7 +3262,9 @@ impl Editor {
             let others: Vec<_> = others.iter().map(|&(s, why)| (upright(s), why)).collect();
             let warn = |rows: &[Rect]| page_text::overflow(upright(r), rows, &others);
             let runs = |t: &str| match o.hidden {
-                true => page_text::runs(&ctx, &recognised_pieces(&o, t), k, |_| blue, lang),
+                true => {
+                    page_text::recognised_runs(&ctx, &recognised_pieces(&o, t), k, |_| blue, lang)
+                }
                 false => runs(t, k, &|c| page_text::shown(mode, c)),
             };
             let decos = |t: &str| insp.text.preview(t).drawn_decos();
@@ -3921,6 +3924,26 @@ impl Editor {
         true
     }
 
+    /// Where the note `id` by the pointer at `at` goes: just under it, or, where it would
+    /// cover the floating bar of a picture the click selected, under the bar, or over it when
+    /// there is no room under it (#355). By the note's size as last shown.
+    fn note_place(&self, ctx: &egui::Context, id: egui::Id, at: Pos2) -> Pos2 {
+        let size = ctx.data(|d| d.get_temp(id.with("size")));
+        let size = size.unwrap_or(Vec2::new(320.0, 60.0));
+        let note = |p: Pos2| Rect::from_min_size(p, size);
+        let place = at + egui::vec2(0.0, 12.0);
+        let bar = drawn_at(ctx, self.bar_rect);
+        if !note(place).intersects(bar) {
+            return place;
+        }
+        let under = Pos2::new(place.x, bar.bottom() + 6.0);
+        if ctx.content_rect().contains_rect(note(under)) {
+            under
+        } else {
+            Pos2::new(place.x, bar.top() - 6.0 - size.y)
+        }
+    }
+
     /// The question by the click on a scan's print (#347), or a picture's (#369), on its page:
     /// Make editable makes the page's text editable, or the picture's, and every other's at
     /// once as editing starts on it; Not now changes nothing, and it isn't asked again in the
@@ -3936,9 +3959,10 @@ impl Editor {
             None => "This page is a scan. Make its text editable?",
             Some(_) => "Make this picture's text editable?",
         };
-        let area = egui::Area::new(self.scope.with("scan-question"))
+        let id = self.scope.with("scan-question");
+        let area = egui::Area::new(id)
             .order(egui::Order::Foreground)
-            .fixed_pos(at + egui::vec2(0.0, 12.0))
+            .fixed_pos(self.note_place(ctx, id, at))
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_max_width(320.0);
@@ -3959,6 +3983,8 @@ impl Editor {
                     });
                 });
             });
+        let size = area.response.rect.size();
+        ctx.data_mut(|d| d.insert_temp(id.with("size"), size));
         let esc = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if answer.is_some() || (!first && (area.response.clicked_elsewhere() || esc())) {
             self.scan_ask = None;
@@ -3980,9 +4006,10 @@ impl Editor {
         };
         let (bbox, first) = (n.bbox, std::mem::take(&mut n.fresh));
         let mut read = false;
-        let area = egui::Area::new(self.scope.with("picture-note"))
+        let id = self.scope.with("picture-note");
+        let area = egui::Area::new(id)
             .order(egui::Order::Foreground)
-            .fixed_pos(at + egui::vec2(0.0, 12.0))
+            .fixed_pos(self.note_place(ctx, id, at))
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_max_width(320.0);
@@ -3990,12 +4017,14 @@ impl Editor {
                     read = theme::glyph_button(ui, icon::SCAN, "Recognise text").clicked();
                 });
             });
+        let size = area.response.rect.size();
+        ctx.data_mut(|d| d.insert_temp(id.with("size"), size));
         let esc = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if read || (!first && (area.response.clicked_elsewhere() || esc())) {
             self.picture_note = None;
         }
         if read {
-            self.actions.push(Action::RecogniseArea(page, bbox));
+            self.actions.push(Action::RecogniseArea(page, bbox, true));
         }
     }
 
@@ -4686,7 +4715,7 @@ impl Editor {
                 continue;
             }
             let pieces = marked_pieces(o, text);
-            let runs = page_text::runs(ctx, &pieces, k, colour, lang.as_deref());
+            let runs = page_text::recognised_runs(ctx, &pieces, k, colour, lang.as_deref());
             let (g, ascent) = page_text::galley(ctx, text, &runs);
             let g = page_text::stretched(g, extent(o) * k);
             let (dx, dy) = o.dir.unwrap_or((1.0, 0.0));
@@ -5504,7 +5533,9 @@ impl Editor {
                                 .actions
                                 .push(Action::AddStamp(page, StampPlace::Fill(n))),
                             Tool::Redact => self.actions.push(Action::AddRedactMark(page, n)),
-                            Tool::OcrArea => self.actions.push(Action::RecogniseArea(page, n)),
+                            Tool::OcrArea => {
+                                self.actions.push(Action::RecogniseArea(page, n, false))
+                            }
                             Tool::Sign => self.place_sign(page, StampPlace::Fill(n)),
                             Tool::DigitalSign => {
                                 if n[2] - n[0] >= MIN_SIGNATURE_BOX
@@ -7887,7 +7918,8 @@ impl Editor {
                     // Its text, even on a page with text of its own, which recognising
                     // pages leaves alone (#226).
                     if theme::glyph_button(ui, icon::SCAN, "Recognise text").clicked() {
-                        self.actions.push(Action::RecogniseArea(page, obj.bbox));
+                        self.actions
+                            .push(Action::RecogniseArea(page, obj.bbox, true));
                     }
                     // And written as text that can be edited, its print taken out of it,
                     // read first if need be (#369); not a picture written into the page's

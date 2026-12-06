@@ -448,6 +448,45 @@ mod tests {
         assert_eq!(acts, [Act::Ocr, Act::OcrToText]);
     }
 
+    /// #355: the scan notice follows the pages: gone once they have text, back when Undo
+    /// leaves them scans again, gone again on Redo, saying so when some are left; not back
+    /// once dismissed.
+    #[test]
+    fn the_scan_notice_comes_back_when_pages_are_scans_again() {
+        let ctx = eframe::egui::Context::default();
+        let png = || PNG.to_vec();
+        let pdf = Pdf::from_images(&[png(), png()], &ImageImport::default()).unwrap();
+        let colours = crate::worker::Colours::default();
+        let mut t = crate::tab::Tab::new(&ctx, 1, pdf, None, colours).unwrap();
+        let said = |t: &crate::tab::Tab| {
+            (t.banners.iter())
+                .find(|b| b.kind == Kind::Scanned)
+                .map(|b| b.text.clone())
+        };
+        let all = |s: Option<String>| s.is_some_and(|s| s.starts_with("Its pages are"));
+        assert!(all(said(&t)));
+        // Text on the pages, as recognising it adds.
+        let f = limarepdf_core::FontChoice::default();
+        let text = |p: &mut Pdf, i| p.add_text(i, (0.1, 0.5), "Seal", f, 0.2, [0.0; 3]);
+        assert!(t.edit(&ctx, |p| text(p, 0).and_then(|_| text(p, 1))));
+        t.rescan(true);
+        assert_eq!(said(&t), None);
+        t.undo(&ctx);
+        assert!(all(said(&t)), "{:?}", said(&t));
+        t.redo(&ctx);
+        assert_eq!(said(&t), None);
+        // One page left a scan.
+        t.undo(&ctx);
+        assert!(t.edit(&ctx, |p| text(p, 0)));
+        t.rescan(true);
+        let some = said(&t).unwrap_or_default();
+        assert!(some.starts_with("Some of its pages are"), "{some}");
+        let i = (t.banners.iter().position(|b| b.kind == Kind::Scanned)).unwrap();
+        t.dismiss(i);
+        t.undo(&ctx);
+        assert_eq!(said(&t), None);
+    }
+
     #[test]
     fn pages_with_unreadable_pictures_are_not_scans() {
         let mut p = Pdf::from_images(&[PNG.to_vec()], &ImageImport::default()).unwrap();

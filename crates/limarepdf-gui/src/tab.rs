@@ -424,9 +424,9 @@ pub struct Tab {
     stale: HashSet<usize>,
     /// Commands chosen from a right-click menu, run by the app after the frame.
     pub requested: Vec<Act>,
-    /// An area whose text is to be recognised (page, box in displayed-page points), read by
-    /// the app in the background after the frame (#226).
-    pub read_area: Option<(usize, [f32; 4])>,
+    /// An area whose text is to be recognised (page, box in displayed-page points, whether
+    /// it is a picture's), read by the app in the background after the frame (#226).
+    pub read_area: Option<(usize, [f32; 4], bool)>,
     /// A scan's page whose text is to be made editable, editing having started on its print
     /// there, or a picture's (#369), made by the app in the background after the frame (#347).
     pub make_editable: Option<ScanClick>,
@@ -460,6 +460,12 @@ pub struct Tab {
     /// The same for the fill-and-sign banner and its items (counted into
     /// `ed.sign_items`).
     signs_hidden: usize,
+    /// The document has had pages that are scans without text, so undo, redo and text
+    /// recognition count them again for the scan notice ([`Tab::rescan`]); a document
+    /// that never had any isn't read for them after each change.
+    scans: bool,
+    /// The scan notice was dismissed: it stays hidden.
+    scans_hidden: bool,
     /// The Bookmarks view.
     outline: bookmarks::Outline,
     /// The annotations, read when the Comments tab is first shown and again after the
@@ -533,6 +539,8 @@ impl Tab {
             thumb_seek: None,
             grid_zoom: crate::settings::ORGANISE_ZOOM,
             labels,
+            scans: banners.iter().any(|b| b.kind == banners::Kind::Scanned),
+            scans_hidden: false,
             banners,
             banners_at: None,
             page_ring: false,
@@ -1461,7 +1469,9 @@ impl Tab {
                         self.after_annot(p, new);
                     }
                 }
-                Action::RecogniseArea(p, rect) => self.read_area = Some((p, rect)),
+                Action::RecogniseArea(p, rect, picture) => {
+                    self.read_area = Some((p, rect, picture))
+                }
                 Action::MakeEditable(c) => self.make_editable = Some(c),
                 Action::MakeAreaEditable(p, rect) => self.edit_area = Some((p, rect)),
                 Action::AddStamp(p, place) => {
@@ -2059,6 +2069,7 @@ impl Tab {
                 self.put_pictures(kept);
             }
             self.place_drafts();
+            self.rescan(false);
         }
         Step {
             doc,
@@ -2329,6 +2340,20 @@ impl Tab {
 
     pub fn drop_banner(&mut self, kind: banners::Kind) {
         self.banners.retain(|b| b.kind != kind);
+    }
+
+    /// After text recognition (`ocr`, which shows the document has had scans), an undo or
+    /// a redo: the scan notice shows while pages are scans without text, saying how many,
+    /// and goes when none is (#355); not once dismissed.
+    pub fn rescan(&mut self, ocr: bool) {
+        self.scans |= ocr;
+        if !self.scans || self.scans_hidden {
+            return;
+        }
+        match banners::scanned(&self.pdf) {
+            Some(b) => self.show_banner(b),
+            None => self.drop_banner(banners::Kind::Scanned),
+        }
     }
 
     /// The report of the last finished signature check, if any.
@@ -3205,13 +3230,20 @@ impl Tab {
         let shown = ui.scope_builder(notices, |ui| self.banner_rows(ui));
         self.banners_at = Some(shown.response.rect);
         if let Some(i) = shown.inner {
-            match self.banners[i].kind {
-                banners::Kind::Redactions => self.marks_hidden = self.ed.redact_marks,
-                banners::Kind::Signing => self.signs_hidden = self.ed.sign_items,
-                _ => {}
-            }
-            self.banners.remove(i);
+            self.dismiss(i);
         }
+    }
+
+    /// Notice `i` was dismissed: it goes, and one that comes back as the document changes
+    /// stays hidden (the redaction and fill-and-sign ones until there are more items).
+    pub fn dismiss(&mut self, i: usize) {
+        match self.banners[i].kind {
+            banners::Kind::Redactions => self.marks_hidden = self.ed.redact_marks,
+            banners::Kind::Signing => self.signs_hidden = self.ed.sign_items,
+            banners::Kind::Scanned => self.scans_hidden = true,
+            _ => {}
+        }
+        self.banners.remove(i);
     }
 
     /// The first two notices, each with its action and Dismiss. Returns the one dismissed.
@@ -3403,7 +3435,7 @@ impl Tab {
             .id_salt(("pages", self.id))
             .auto_shrink([false, false]);
         let rezoom = self.rezoom.take();
-        if let Some(p) = self.goto.take() {
+        let placed = if let Some(p) = self.goto.take() {
             // Within the page, keep a little context above the target.
             let top = match self.goto_y.take() {
                 Some(y) => page_top(p).unwrap_or(0.0) - GAP + (y * scale - 80.0).max(0.0),
@@ -3412,26 +3444,28 @@ impl Tab {
                     .and_then(|&r| row_top.get(r))
                     .map_or(0.0, |t| t - GAP),
             };
-            area = area.vertical_scroll_offset(top.max(0.0));
+            Some(top)
         } else if let Some((p, y)) = rezoom {
             // After a zoom change, put the same place back at the top of the view.
             let top = row_of.get(p).and_then(|&r| row_top.get(r)).copied();
-            area = area.vertical_scroll_offset((top.unwrap_or(0.0) + y * scale).max(0.0));
+            Some(top.unwrap_or(0.0) + y * scale)
         } else if let Some((p, b)) = self.reveal.take() {
             // Only as far as it must, with a little of the page beyond it.
-            if let Some((top, view)) = page_top(p).zip(self.last_view) {
+            page_top(p).zip(self.last_view).and_then(|(top, view)| {
                 let (y0, y1) = (top + b[1] * scale, top + b[3] * scale);
-                let to = if y0 < view.min.y {
+                if y0 < view.min.y {
                     Some(y0 - 40.0)
                 } else if y1 > view.max.y {
                     Some(y1 + 40.0 - view.height())
                 } else {
                     None
-                };
-                if let Some(to) = to {
-                    area = area.vertical_scroll_offset(to.max(0.0));
                 }
-            }
+            })
+        } else {
+            None
+        };
+        if let Some(top) = placed {
+            area = put_view(ui, area, top);
         }
         let current = (self.hit_idx < self.hits.len()).then_some(self.hit_idx);
         let mut wanted: Vec<(Key, f32)> = Vec::new();
@@ -4054,6 +4088,15 @@ fn edge_speed(d: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// `area`, shown in `ui`, with its view put `top` points down its content this frame. egui
+/// moves the view by its scrolling physics before the content is laid out, within the last
+/// frame's bounds: a place below the content's old end (near the end of the pages, zoomed
+/// in) would spring back to it, as if pulled past the end (#355). Not in this frame.
+fn put_view(ui: &mut egui::Ui, area: egui::ScrollArea, top: f32) -> egui::ScrollArea {
+    ui.spacing_mut().scroll.kinetic.rubber_band = false;
+    area.vertical_scroll_offset(top.max(0.0))
 }
 
 /// While a text selection is dragged: scroll when the pointer is near or past an edge of

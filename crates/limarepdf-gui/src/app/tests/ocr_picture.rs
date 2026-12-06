@@ -129,7 +129,8 @@ fn click_in_note(app: &mut App, ctx: &egui::Context, note: &str, name: &str) {
 /// The toast's next step: the area it offers to make editable.
 fn offered(app: &App) -> Option<(usize, [f32; 4])> {
     let front = app.tabs[app.active].id;
-    app.toasts.iter().find(|t| t.tab == front)?.then
+    let (page, area, _) = app.toasts.iter().find(|t| t.tab == front)?.then?;
+    Some((page, area))
 }
 
 /// A selected picture's Make text editable reads it first, as it has no recognised text, and
@@ -207,6 +208,36 @@ fn recognising_a_picture_or_an_area_offers_to_make_it_editable() {
         toast(&app).is_none() && offered(&app).is_none(),
         "the offer stayed"
     );
+}
+
+/// A picture's text recognised, by its panel or by the drag's note, is said to be the
+/// picture's, in the toast and in the one after its Make text editable (#355).
+#[test]
+fn a_pictures_toasts_speak_of_the_picture() {
+    let ctx = test_ctx();
+    let mut app = tab_with(&ctx, picture_page());
+    app.act(&ctx, Act::Tool(Tool::Select));
+    let picture = picture(&app);
+    select(&mut app, &ctx, &[picture]);
+    click_named(&mut app, &ctx, "Recognise text");
+    task_done(&mut app, &ctx);
+    let said = toast(&app).expect("no toast");
+    assert!(said.contains("words recognised in the picture"), "{said}");
+    click_named(&mut app, &ctx, "Make text editable");
+    task_done(&mut app, &ctx);
+    let said = toast(&app).expect("no toast");
+    assert!(
+        said.starts_with("The picture's text made editable: 2 lines"),
+        "{said}"
+    );
+
+    let note = "Its text can't be selected until it is recognised.";
+    let mut app = tab_with(&ctx, picture_page());
+    drag_on(&mut app, &ctx, (100.0, 131.0), (300.0, 131.0));
+    click_in_note(&mut app, &ctx, note, "Recognise text");
+    task_done(&mut app, &ctx);
+    let said = toast(&app).expect("no toast");
+    assert!(said.contains("words recognised in the picture"), "{said}");
 }
 
 /// Edit text and a click on a picture whose text isn't recognised ask first, as on a scan;
@@ -316,6 +347,56 @@ fn a_drag_over_a_picture_without_text_offers_to_recognise_it() {
     );
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(!status_says(&tree, note), "a note over recognised text");
+}
+
+/// The drag's note doesn't cover the floating bar of the picture the drag's press selected
+/// (#355): with a caption right above the picture, the bar goes under it, where the note of a
+/// drag ending low in the picture went too. A drag higher up keeps the note by the pointer.
+#[test]
+fn the_drag_note_leaves_the_pictures_bar_clear() {
+    let ctx = test_ctx();
+    let note = "Its text can't be selected until it is recognised.";
+    let mut pdf = picture_page();
+    let caption = "Figure 2. The gauge log, as kept at the weir";
+    pdf.add_text(
+        0,
+        (72.0, 90.0),
+        caption,
+        FontChoice::default(),
+        11.0,
+        [0.0; 3],
+    )
+    .unwrap();
+    for (from, to) in [
+        ((340.0, 226.0), (150.0, 226.0)),
+        ((340.0, 131.0), (150.0, 131.0)),
+    ] {
+        let mut app = tab_with(&ctx, pdf.clone());
+        drag_on(&mut app, &ctx, from, to);
+        let tree = settled_at(&mut app, &ctx, 1400.0);
+        let bar = app.tabs[0].ed.bar_rect.0;
+        assert!(bar.is_positive(), "no floating bar");
+        let rect = |b: egui::accesskit::Rect| {
+            egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            )
+        };
+        let said = (tree.nodes.iter())
+            .find(|(_, n)| n.value() == Some(note))
+            .and_then(|(_, n)| n.bounds())
+            .map(rect)
+            .expect("no note");
+        let button = (tree.nodes.iter())
+            .filter(|(_, n)| n.label() == Some("Recognise text"))
+            .filter_map(|(_, n)| n.bounds().map(rect))
+            .find(|b| b.min.y >= said.max.y - 1.0)
+            .expect("no Recognise text in the note");
+        let margin = ctx.global_style().spacing.menu_margin.left as f32;
+        let shown = said.union(button).expand(margin);
+        assert!(!shown.intersects(bar), "{shown:?} over the bar at {bar:?}");
+        assert!(status_says(&tree, note), "no note");
+    }
 }
 
 /// A scan with a line of the page's own text, a stamped number, which #347's way in leaves

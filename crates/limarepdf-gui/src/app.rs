@@ -2,7 +2,7 @@ use crate::about;
 use crate::accent;
 use crate::actions::{self, menu_item, tooltip, Act, Action, Ctx, ACTIONS};
 use crate::band::{self, Band};
-use crate::banners::{self, Kind as BannerKind};
+use crate::banners::Kind as BannerKind;
 use crate::dialogs::{self as dlg, Ask, Btn, Choice, Outcome, Shell};
 use crate::digital::{self, IdsWindow, SignOut, SignWindow};
 use crate::editor::{self, Action as EdAction, Parked, Prepared, ScanClick, Tool};
@@ -340,7 +340,11 @@ fn ocr_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
             OcrResult::Skipped(why) => skipped.push(format!("Page {}: {why}", p + 1)),
         }
     }
-    let mut text = format!("Text added to {pages} page(s): {words} words.");
+    let mut text = format!(
+        "Text added to {}: {}.",
+        plural(pages, "1 page", "{n} pages"),
+        plural(words, "1 word", "{n} words")
+    );
     match unsure {
         0 => {}
         1 => text.push_str(" 1 of them was read unsurely, and is marked for checking."),
@@ -381,15 +385,16 @@ fn ocr_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
     (pages > 0, text)
 }
 
-/// Summary of reading one area (#226) for the user, and whether it added text: a toast's
-/// when it did, else a message's saying why not.
-fn area_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
+/// Summary of reading one area (#226), a picture's when `picture`, for the user, and whether
+/// it added text: a toast's when it did, else a message's saying why not.
+fn area_summary(report: &[(usize, OcrResult)], picture: bool) -> (bool, String) {
     match report.first().map(|(_, r)| r) {
         Some(OcrResult::Added {
             words, uncertain, ..
         }) => {
             let s = if *words == 1 { "" } else { "s" };
-            let mut text = format!("{words} word{s} recognised in the area, as invisible text");
+            let area = if picture { "picture" } else { "area" };
+            let mut text = format!("{words} word{s} recognised in the {area}, as invisible text");
             if *uncertain > 0 {
                 text.push_str(&format!(", {uncertain} read unsurely"));
             }
@@ -414,7 +419,11 @@ fn removal_summary(report: &[(usize, OcrResult)]) -> (bool, String) {
             OcrResult::Skipped(why) => skipped.push(format!("Page {}: {why}", p + 1)),
         }
     }
-    let mut text = format!("Recognised text removed from {pages} page(s): {lines} lines.");
+    let mut text = format!(
+        "Recognised text removed from {}: {}.",
+        plural(pages, "1 page", "{n} pages"),
+        plural(lines, "1 line", "{n} lines")
+    );
     push_skipped(&mut text, &skipped);
     (pages > 0, text)
 }
@@ -455,7 +464,11 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
             OcrResult::Skipped(why) => skipped.push(format!("Page {}: {why}", p + 1)),
         }
     }
-    let mut text = format!("Text made editable on {pages} page(s): {lines} lines");
+    let mut text = format!(
+        "Text made editable on {}: {}",
+        plural(pages, "1 page", "{n} pages"),
+        plural(lines, "1 line", "{n} lines")
+    );
     if !fonts.is_empty() {
         text.push_str(&format!(", in {}", short_list(&fonts)));
     }
@@ -469,10 +482,13 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
         ));
     }
     if unchecked > 0 {
+        let (words, they, them) = match unchecked {
+            1 => ("1 word".to_string(), "it is", "it"),
+            n => (format!("{n} words"), "they are", "them"),
+        };
         text.push_str(&format!(
-            "\n\n{unchecked} word(s) that recognising text was unsure of hadn't been checked: \
-             they are written as read, so read the text over, or undo and check them first \
-             ({}).",
+            "\n\n{words} that recognising text was unsure of hadn't been checked: {they} \
+             written as read, so read the text over, or undo and check {them} first ({}).",
             menu::way(Act::CheckUncertain)
         ));
     }
@@ -488,8 +504,8 @@ fn editable_summary(report: &[(usize, OcrResult)]) -> String {
     }
     if !left.is_empty() {
         text.push_str(&format!(
-            "\n\n{} line(s) left recognised, invisible over the scan:",
-            left.len()
+            "\n\n{} left recognised, invisible over the scan:",
+            plural(left.len(), "1 line", "{n} lines")
         ));
         for s in left.iter().take(12) {
             text.push('\n');
@@ -641,7 +657,12 @@ fn push_skipped(text: &mut String, skipped: &[String]) {
     if skipped.is_empty() {
         return;
     }
-    text.push_str(&format!("\n\n{} page(s) left as they were:", skipped.len()));
+    text.push_str("\n\n");
+    text.push_str(&plural(
+        skipped.len(),
+        "1 page left as it was:",
+        "{n} pages left as they were:",
+    ));
     for s in skipped.iter().take(12) {
         text.push('\n');
         text.push_str(s);
@@ -698,7 +719,8 @@ fn scan_summary(report: &[(usize, ScanResult)]) -> (bool, String) {
     }
     let mb = |b: usize| b as f64 / 1e6;
     let mut text = format!(
-        "{n} page(s) optimised: images {:.1} MB -> {:.1} MB.",
+        "{} optimised: images {:.1} MB -> {:.1} MB.",
+        plural(n, "1 page", "{n} pages"),
         mb(before),
         mb(after)
     );
@@ -1106,6 +1128,8 @@ const OCR_AREA_JOB: &str = "Recognise text in an area";
 /// Title of the job making an area's text editable, a picture's (#369): said in a toast, the
 /// line clicked opened after it when editing started on the picture.
 const OCR_AREA_EDIT_JOB: &str = "Make text editable in an area";
+/// Title of Remove recognised text's job, which leaves scans without text again.
+const OCR_REMOVE_JOB: &str = "Remove recognised text";
 /// Title of the printing background job: quitting waits for it (PB-88).
 const PRINT_JOB: &str = "Print";
 /// Title of Reduce file size's background job (ENH-19).
@@ -1177,9 +1201,9 @@ struct Toast {
     text: String,
     /// The tab's [`Tab::history`] just after the change, for a change Undo takes back.
     undo: Option<(u64, usize, usize)>,
-    /// The area whose text was just recognised (page, box in displayed-page points), which
-    /// Make text editable makes editable next (#369).
-    then: Option<(usize, [f32; 4])>,
+    /// The area whose text was just recognised (page, box in displayed-page points, whether
+    /// it is a picture's), which Make text editable makes editable next (#369).
+    then: Option<(usize, [f32; 4], bool)>,
     /// When it goes away (egui input time), while its tab is in front.
     until: f64,
     /// While its tab is behind another: since when, and the seconds it had left.
@@ -1213,9 +1237,9 @@ pub struct App {
     /// The click on a scan's print whose page's text is being made editable (#347), or on a
     /// picture's (#369): its line opens when the job is done.
     scan_click: Option<ScanClick>,
-    /// The area whose text is being recognised (page, box in displayed-page points): the
-    /// toast saying it was offers to make it editable (#369).
-    area_read: Option<(usize, [f32; 4])>,
+    /// The area whose text is being recognised (page, box in displayed-page points, whether
+    /// it is a picture's): the toast saying it was offers to make it editable (#369).
+    area_read: Option<(usize, [f32; 4], bool)>,
     palette: Option<Palette>,
     /// The inspector at the right (else collapsed to its strip).
     inspector: Panel,
@@ -2521,22 +2545,17 @@ impl App {
                             *p = pdf;
                             Ok(())
                         });
-                        // Text was recognised: the scan banner has done its job.
-                        if title == OCR_JOB || title == OCR_TEXT_JOB {
-                            t.banners.retain(|b| b.kind != BannerKind::Scanned);
+                        // Text recognised or taken away: the scan notice shows while pages
+                        // without text are left (#347, #355). An area's leaves it, the rest of
+                        // the scan to read, but for a page clicked.
+                        let pages = [OCR_JOB, OCR_TEXT_JOB, OCR_EDIT_JOB, OCR_REMOVE_JOB];
+                        if pages.contains(&title) || click.is_some() {
+                            t.rescan(true);
                         }
                         // One page's (#347): the line clicked opens, if its text was made
-                        // editable, and the banner stays while pages without text are left.
+                        // editable.
                         if let Some(c) = click {
                             t.ed.open_scan_line(c);
-                            match banners::scanned(&t.pdf) {
-                                Some(b) => {
-                                    if t.banners.iter().any(|s| s.kind == BannerKind::Scanned) {
-                                        t.show_banner(b);
-                                    }
-                                }
-                                None => t.drop_banner(BannerKind::Scanned),
-                            }
                         }
                     }
                     // An area's text, added in the tab in front, is said in a toast with Undo,
@@ -2920,23 +2939,31 @@ impl App {
     }
 
     /// Recognise the text in an area of the active tab's page (displayed-page points), a box
-    /// dragged with the area tool or a selected picture's (#226), in the background. While a
-    /// task runs the area isn't read, and a toast says to try again.
-    fn recognise_area(&mut self, ctx: &egui::Context, (page, rect): (usize, [f32; 4])) {
+    /// dragged with the area tool or a picture's (`picture`, #226), in the background. While
+    /// a task runs the area isn't read, and a toast says to try again.
+    fn recognise_area(
+        &mut self,
+        ctx: &egui::Context,
+        (page, rect, picture): (usize, [f32; 4], bool),
+    ) {
         if self.busy {
-            let text = "The area wasn't read: wait for the task under way to finish, then try \
-                        again"
-                .into();
+            let area = if picture { "picture" } else { "area" };
+            let text = format!(
+                "The {area} wasn't read: wait for the task under way to finish, then try again"
+            );
             self.notify(ctx, self.active, text, false);
             return;
         }
         let s = &self.settings;
         let ocr = ocr_maker(s.ocr_language, s.ocr_languages_folder());
         self.spawn_job(ctx, OCR_AREA_JOB, Vec::new(), move |p| {
-            Ok(area_summary(&p.ocr_areas(&[(page, rect)], &ocr()?)?))
+            Ok(area_summary(
+                &p.ocr_areas(&[(page, rect)], &ocr()?)?,
+                picture,
+            ))
         });
         if self.busy {
-            self.area_read = Some((page, rect));
+            self.area_read = Some((page, rect, picture));
         }
     }
 
@@ -3122,7 +3149,8 @@ impl App {
         self.spawn_job(ctx, PRINT_JOB, Vec::new(), move |p| {
             let reply = p.print(&pages, &opts)?;
             let n = pages.len();
-            Ok((false, format!("Sent {n} page(s) to {printer}.\n{reply}")))
+            let pages = plural(n, "1 page", "{n} pages");
+            Ok((false, format!("Sent {pages} to {printer}.\n{reply}")))
         });
     }
 
@@ -3149,10 +3177,10 @@ impl App {
                 .collect();
             match written {
                 Ok(files) => {
-                    let n = files.len();
+                    let images = plural(files.len(), "1 image", "{n} images");
                     Ok((
                         false,
-                        format!("Wrote {n} image(s) to {}.{lacking}", e.dir.display()),
+                        format!("Wrote {images} to {}.{lacking}", e.dir.display()),
                     ))
                 }
                 Err(err) if not_confirmed(&err) => Ok((
@@ -4530,8 +4558,12 @@ impl App {
                 let gone = p.remove_blank_pages(limarepdf_core::BLANK_TOLERANCE)?;
                 let text = match gone.len() {
                     0 => "No blank pages were found.".to_string(),
+                    1 => format!(
+                        "Removed 1 blank page: {}. Undo brings it back.",
+                        limarepdf_core::format_page_range(&gone)
+                    ),
                     n => format!(
-                        "Removed {n} blank page(s): {}. Undo brings them back.",
+                        "Removed {n} blank pages: {}. Undo brings them back.",
                         limarepdf_core::format_page_range(&gone)
                     ),
                 };
@@ -5041,13 +5073,13 @@ impl App {
                             ui.label(&toast.text);
                             ui.add_space(8.0);
                             // The next step for the area just recognised (#369).
-                            if let Some(area) = toast.then {
+                            if let Some((page, rect, picture)) = toast.then {
                                 let b = egui::Button::new("Make text editable");
                                 let tip = "Write its recognised lines as text that can be \
                                            edited, in the font their print matches, and take \
                                            their print out of the picture";
                                 if ui.add(b).on_hover_text(tip).clicked() {
-                                    (edit, close) = (Some(area), true);
+                                    (edit, close) = (Some(((page, rect), picture)), true);
                                 }
                             }
                             if toast.undo.is_some() {
@@ -5075,9 +5107,9 @@ impl App {
                 app.act(ctx, Act::Undo)
             });
         }
-        if let Some(area) = edit {
+        if let Some((area, picture)) = edit {
             self.run_command(ctx, OCR_AREA_EDIT_JOB, |app, ctx| {
-                app.make_area_editable(ctx, area, false, None)
+                app.make_area_editable(ctx, area, picture, None)
             });
         }
     }
@@ -5096,7 +5128,7 @@ impl App {
         i: usize,
         text: String,
         undo: bool,
-        then: Option<(usize, [f32; 4])>,
+        then: Option<(usize, [f32; 4], bool)>,
     ) {
         let t = &self.tabs[i];
         let seconds = then.map_or(TOAST_SECONDS, |_| TOAST_NEXT_SECONDS);
@@ -5628,7 +5660,7 @@ impl App {
                 Err(e) => self.tabs[active].error = Some(e.to_string()),
             },
             Apply::RemoveOcr => match parse_page_range(&self.tabs[active].forms.ocr, n) {
-                Ok(idx) => self.spawn_job(ctx, "Remove recognised text", Vec::new(), move |p| {
+                Ok(idx) => self.spawn_job(ctx, OCR_REMOVE_JOB, Vec::new(), move |p| {
                     Ok(removal_summary(&p.remove_recognised_text(&idx)?))
                 }),
                 Err(e) => self.tabs[active].error = Some(e.to_string()),
@@ -12944,6 +12976,157 @@ mod tests {
         }
     }
 
+    /// #355: Ctrl and + zooms the pages in as Ctrl and = does (+ is a key of its own on many
+    /// keyboards, and the keypad's), and the interface keeps its size: egui's own zoom keys
+    /// scaled it, and nothing scaled it back.
+    #[test]
+    fn ctrl_plus_zooms_the_pages_not_the_interface() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let mut app = app_with(&ctx, 1);
+        app.tabs[0].set_zoom(1.0);
+        settled_at(&mut app, &ctx, 1400.0);
+        let ctrl = egui::Modifiers::COMMAND;
+        window(&mut app, &ctx, 1400.0, vec![key_with(Key::Plus, ctrl)]);
+        settled_at(&mut app, &ctx, 1400.0);
+        assert!(
+            (app.tabs[0].zoom - 1.2).abs() < 1e-3,
+            "{}",
+            app.tabs[0].zoom
+        );
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        for key in [Key::Minus, Key::Equals, Key::Num0] {
+            window(&mut app, &ctx, 1400.0, vec![key_with(key, ctrl)]);
+            settled_at(&mut app, &ctx, 1400.0);
+            assert_eq!(ctx.zoom_factor(), 1.0, "{key:?}");
+        }
+    }
+
+    /// #355: zooming with the keys keeps the place at the top of the view where the mouse
+    /// wheel scrolled the pages to.
+    #[test]
+    fn zooming_keeps_the_place_the_wheel_scrolled_to() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let mut app = app_with(&ctx, 1);
+        let t = &mut app.tabs[0];
+        for i in 2..8 {
+            assert!(t.edit(&ctx, |p| p.insert_blank(i, 612.0, 792.0)));
+        }
+        app.tabs[0].set_zoom(0.5);
+        settled_at(&mut app, &ctx, 1400.0);
+        let over = egui::pos2(500.0, 400.0);
+        let wheel = || egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        window(
+            &mut app,
+            &ctx,
+            1400.0,
+            vec![egui::Event::PointerMoved(over)],
+        );
+        // To the end of the document, where the place is further down than the pages
+        // reached before they grew.
+        for _ in 0..40 {
+            window(&mut app, &ctx, 1400.0, vec![wheel()]);
+        }
+        for _ in 0..200 {
+            window(&mut app, &ctx, 1400.0, vec![]);
+        }
+        let before = app.tabs[0].place();
+        assert!(before.0 >= 2, "scrolled down: {before:?}");
+        app.act(&ctx, Act::ZoomIn);
+        settled_at(&mut app, &ctx, 1400.0);
+        let after = app.tabs[0].place();
+        assert_eq!(after.0, before.0, "{before:?} then {after:?}");
+        assert!(
+            (after.1 - before.1).abs() < 1.0,
+            "{before:?} then {after:?}"
+        );
+    }
+
+    /// #355: the same in Organise: zooming the cards keeps the first card at the top where
+    /// the wheel scrolled to in the top row, at the end of the document too, and zooming
+    /// again doesn't take the view back a row each time.
+    #[test]
+    fn zooming_the_cards_keeps_the_first_card_the_wheel_scrolled_to() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let mut app = app_with(&ctx, 1);
+        let t = &mut app.tabs[0];
+        for i in 2..40 {
+            assert!(t.edit(&ctx, |p| p.insert_blank(i, 612.0, 792.0)));
+        }
+        app.act(&ctx, Act::Organise);
+        settled_at(&mut app, &ctx, 1400.0);
+        assert!(app.tabs[0].organising());
+        let over = egui::pos2(500.0, 400.0);
+        let wheel = || egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        window(
+            &mut app,
+            &ctx,
+            1400.0,
+            vec![egui::Event::PointerMoved(over)],
+        );
+        for _ in 0..60 {
+            window(&mut app, &ctx, 1400.0, vec![wheel()]);
+        }
+        for _ in 0..200 {
+            window(&mut app, &ctx, 1400.0, vec![]);
+        }
+        let (before, _) = app.tabs[0].grid_first();
+        assert!(before > 0, "scrolled down");
+        app.act(&ctx, Act::ZoomIn);
+        settled_at(&mut app, &ctx, 1400.0);
+        let (first, cols) = app.tabs[0].grid_first();
+        assert!(
+            first <= before && before < first + cols,
+            "{before}: {first}, {cols} a row"
+        );
+        // A little more, the same cards a row: the same row at the top.
+        let z = app.settings.organise_zoom;
+        app.tabs[0].zoom_grid(z * 1.01);
+        settled_at(&mut app, &ctx, 1400.0);
+        assert_eq!(app.tabs[0].grid_first(), (first, cols));
+    }
+
+    /// #355: the OCR tool's Language list shows a long language name cut to the panel's
+    /// width, rather than widening the inspector (and shrinking the pages beside it), which
+    /// then stayed wide after a shorter name.
+    #[test]
+    fn a_long_ocr_language_name_doesnt_widen_the_inspector() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let mut app = app_with(&ctx, 1);
+        let edge = |app: &mut App| {
+            let tree = window(app, &ctx, 1400.0, vec![]);
+            let (at, _) = node(&tree, "Inspector width").expect("the edge");
+            at.center().x
+        };
+        app.act(&ctx, Act::Ocr);
+        settled_at(&mut app, &ctx, 1400.0);
+        let at = edge(&mut app);
+        for l in [OcrLanguage::Cyrillic, OcrLanguage::Greek] {
+            app.settings.ocr_language = l;
+            settled_at(&mut app, &ctx, 1400.0);
+            assert_eq!(edge(&mut app), at, "{}: the inspector widened", l.name());
+        }
+    }
+
     /// PF-40 (batch 39): with nothing selected the inspector shows the document: a few facts
     /// about it, and its properties and opening view folded; no longer every tool, nor the
     /// commands the band and the File menu have.
@@ -17077,7 +17260,7 @@ mod tests {
         };
         let (changed, text) = scan_summary(&[(0, done(true)), (2, ScanResult::SameImage(0))]);
         assert!(changed);
-        assert!(text.starts_with("2 page(s) optimised: images 3.0 MB -> 1.0 MB."));
+        assert!(text.starts_with("2 pages optimised: images 3.0 MB -> 1.0 MB."));
         assert!(text.contains("Page 3: the same picture as page 1, optimised with it."));
         assert!(text.contains("Page 1's original picture is also used elsewhere"));
         let (_, text) = scan_summary(&[(0, done(false))]);
@@ -17096,7 +17279,7 @@ mod tests {
         let (changed, text) = ocr_summary(&[(0, added(0)), (1, added(90)), (3, added(180))]);
         assert!(changed);
         let lines = [
-            "Text added to 3 page(s): 30 words.",
+            "Text added to 3 pages: 30 words.",
             "Page 2: turned upright, as it was on its side.",
             "Page 4: turned upright, as it was upside down.",
         ];
@@ -17124,7 +17307,7 @@ mod tests {
         ];
         let (_, text) = ocr_summary(&report);
         let lines = [
-            "Text added to 3 page(s): 30 words.",
+            "Text added to 3 pages: 30 words.",
             "Page 2: tilted 2.5°.",
             "Page 3: turned upright, as it was upside down; tilted 3.0°.",
         ];
@@ -17145,7 +17328,7 @@ mod tests {
             tilted: None,
         };
         let (_, text) = ocr_summary(&[(0, added(2)), (1, added(1))]);
-        let first = "Text added to 2 page(s): 20 words. 3 of them were read unsurely, and are \
+        let first = "Text added to 2 pages: 20 words. 3 of them were read unsurely, and are \
                      marked for checking.";
         assert!(text.starts_with(first), "{text}");
         assert!(text.contains(&menu::way(Act::CheckUncertain)), "{text}");
@@ -17154,6 +17337,87 @@ mod tests {
         let (_, text) = ocr_summary(&[(0, added(0))]);
         assert!(!text.contains("unsure"), "{text}");
         assert!(!text.contains(&menu::way(Act::CheckUncertain)), "{text}");
+    }
+
+    /// #355: the reports count in words, "1 page" and "2 pages", not "page(s)".
+    #[test]
+    fn reports_say_one_and_many_in_words() {
+        let added = |words| OcrResult::Added {
+            lines: 1,
+            words,
+            uncertain: 0,
+            turned: 0,
+            tilted: None,
+        };
+        let skipped = || OcrResult::Skipped("not a scan".into());
+        let (_, text) = ocr_summary(&[(0, added(1)), (1, skipped())]);
+        assert!(text.starts_with("Text added to 1 page: 1 word."), "{text}");
+        assert!(text.contains("\n\n1 page left as it was:\n"), "{text}");
+        let (_, text) =
+            ocr_summary(&[(0, added(2)), (1, added(3)), (2, skipped()), (3, skipped())]);
+        assert!(
+            text.starts_with("Text added to 2 pages: 5 words."),
+            "{text}"
+        );
+        assert!(text.contains("\n\n2 pages left as they were:\n"), "{text}");
+
+        let removed = |lines| OcrResult::Removed { lines };
+        let (_, text) = removal_summary(&[(0, removed(1))]);
+        assert_eq!(text, "Recognised text removed from 1 page: 1 line.");
+        let (_, text) = removal_summary(&[(0, removed(2)), (1, removed(1))]);
+        assert_eq!(text, "Recognised text removed from 2 pages: 3 lines.");
+
+        let converted = |lines, left: usize, unchecked| OcrResult::Converted {
+            lines,
+            fonts: vec!["Times".into()],
+            left: (0..left)
+                .map(|_| ("x".into(), "too small".into()))
+                .collect(),
+            tilt: None,
+            unchecked,
+        };
+        let text = editable_summary(&[(0, converted(1, 1, 1))]);
+        assert!(
+            text.starts_with("Text made editable on 1 page: 1 line, in Times."),
+            "{text}"
+        );
+        let unchecked = "\n\n1 word that recognising text was unsure of hadn't been checked: it \
+                         is written as read,";
+        assert!(text.contains(unchecked), "{text}");
+        assert!(
+            text.contains("\n\n1 line left recognised, invisible over the scan:"),
+            "{text}"
+        );
+        let text = editable_summary(&[(0, converted(2, 2, 2)), (1, converted(1, 0, 0))]);
+        assert!(
+            text.starts_with("Text made editable on 2 pages: 3 lines, in Times."),
+            "{text}"
+        );
+        let unchecked = "\n\n2 words that recognising text was unsure of hadn't been checked: \
+                         they are written as read,";
+        assert!(text.contains(unchecked), "{text}");
+        assert!(
+            text.contains("\n\n2 lines left recognised, invisible over the scan:"),
+            "{text}"
+        );
+
+        let optimised = || ScanResult::Optimized {
+            mode: limarepdf_core::ScanMode::Gray,
+            before: 3_000_000,
+            after: 1_000_000,
+            deskewed: None,
+            original_kept: false,
+        };
+        let (_, text) = scan_summary(&[(0, optimised())]);
+        assert!(
+            text.starts_with("1 page optimised: images 3.0 MB -> 1.0 MB."),
+            "{text}"
+        );
+        let (_, text) = scan_summary(&[(0, optimised()), (1, optimised())]);
+        assert!(
+            text.starts_with("2 pages optimised: images 6.0 MB -> 2.0 MB."),
+            "{text}"
+        );
     }
 
     #[test]
@@ -18369,7 +18633,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
             ty.frame(&mut app, vec![]);
         }
-        let sent = "Sent 1 page(s) to limarepdf-test.";
+        let sent = "Sent 1 page to limarepdf-test.";
         assert!(
             matches!(&app.dialog, Dialog::Message(_, m) if m.starts_with(sent)),
             "{}",
@@ -18656,7 +18920,10 @@ mod tests {
             _ => "no message".into(),
         };
         let n = app.tabs[0].page_count();
-        let sent = format!("Sent {n} page(s) to limarepdf-test.");
+        let sent = format!(
+            "Sent {} to limarepdf-test.",
+            plural(n, "1 page", "{n} pages")
+        );
         assert!(said.starts_with(&sent), "{said}");
         // Remembered: the paper for the printer, the orientation and the scale.
         let s = &app.settings;
@@ -18958,7 +19225,7 @@ mod tests {
             Dialog::Message(_, m) => m.clone(),
             _ => "no message".into(),
         };
-        assert!(said.starts_with("Sent 1 page(s) to second."), "{said}");
+        assert!(said.starts_with("Sent 1 page to second."), "{said}");
         assert_eq!(app.settings.print_printer.as_deref(), Some("second"));
 
         // A new session: the printer last printed to, not the default.

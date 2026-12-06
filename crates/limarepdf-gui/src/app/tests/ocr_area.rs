@@ -182,5 +182,5 @@ fn a_selected_pictures_text_is_recognised() {
     assert!(read, "{text:?}");
     assert_eq!(text.matches("LIM-000123").count(), 1, "{text:?}");
     let said = toast(&app).expect("no toast");
-    assert!(said.contains("words recognised in the area"), "{said}");
+    assert!(said.contains("words recognised in the picture"), "{said}");
 }
