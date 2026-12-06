@@ -1204,8 +1204,12 @@ struct Toast {
     /// The area whose text was just recognised (page, box in displayed-page points, whether
     /// it is a picture's), which Make text editable makes editable next (#369).
     then: Option<(usize, [f32; 4], bool)>,
-    /// When it goes away (egui input time), while its tab is in front.
-    until: f64,
+    /// The frame it was made in ([`egui::Context::cumulative_pass_nr`]) and how long it shows.
+    made: (u64, f64),
+    /// When it goes away (egui input time), while its tab is in front; `None` until the frame
+    /// after the one it was made in, which starts its time (#393): a file chooser holds up the
+    /// frame it closes in, whose time is from before it opened.
+    until: Option<f64>,
     /// While its tab is behind another: since when, and the seconds it had left.
     away: Option<(f64, f64)>,
 }
@@ -5042,7 +5046,7 @@ impl App {
     /// dismissed, or its Undo or Make text editable is pressed. The toasts of tabs behind wait,
     /// for a while.
     fn toast_ui(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
+        let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
         let front = self.tabs.get(self.active).map(|t| t.id);
         let tabs = &self.tabs;
         self.toasts.retain_mut(|toast| {
@@ -5054,16 +5058,21 @@ impl App {
             if toast.undo.is_some_and(later) {
                 return false;
             }
+            let (made, seconds) = toast.made;
+            if toast.until.is_none() && pass > made {
+                toast.until = Some(now + seconds);
+            }
+            let until = toast.until.unwrap_or(f64::INFINITY);
             match (Some(t.id) == front, toast.away) {
-                (true, None) => now < toast.until,
+                (true, None) => now < until,
                 (true, Some((since, left))) => {
-                    toast.until = now + left.max(TOAST_BACK);
+                    toast.until = Some(now + left.max(TOAST_BACK));
                     toast.away = None;
                     now - since < TOAST_AWAY
                 }
                 (false, None) => {
-                    toast.away = Some((now, toast.until - now));
-                    now < toast.until
+                    toast.away = Some((now, toast.until.map_or(seconds, |u| u - now)));
+                    now < until
                 }
                 (false, Some((since, _))) => now - since < TOAST_AWAY,
             }
@@ -5071,7 +5080,13 @@ impl App {
         let Some(toast) = self.toasts.iter().find(|t| Some(t.tab) == front) else {
             return;
         };
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(toast.until - now));
+        match toast.until {
+            Some(until) => {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+            }
+            // The next frame starts its time.
+            None => ctx.request_repaint(),
+        }
         let (mut undo, mut close, mut edit) = (false, false, None);
         egui::Area::new(egui::Id::unique("toast"))
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -40.0])
@@ -5148,7 +5163,8 @@ impl App {
             text,
             undo: undo.then(|| t.history()),
             then,
-            until: ctx.input(|i| i.time) + seconds,
+            made: (ctx.cumulative_pass_nr(), seconds),
+            until: None,
             away: None,
         };
         self.toasts.retain(|x| x.tab != toast.tab);
@@ -21884,6 +21900,43 @@ mod tests {
         let front = app.tabs.get(app.active).map(|t| t.id);
         let t = app.toasts.iter().find(|t| Some(t.tab) == front)?;
         Some(t.text.clone())
+    }
+
+    /// #393: a toast made in a frame a file chooser held up, as Add language file…'s is,
+    /// shows for its whole time from the frame after: that frame's time is from before the
+    /// chooser opened, so counted from it, the toast was gone before it was seen.
+    #[test]
+    fn a_toast_after_a_file_chooser_shows_for_its_whole_time() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 1);
+        let at = |app: &mut App, time: f64| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, TEST_HEIGHT),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+        };
+        at(&mut app, 10.0);
+        // Made with the frame's time, 10 s, the chooser closing 20 s later.
+        let text = "Added the language file for Korean".to_string();
+        app.notify(&ctx, 0, text.clone(), false);
+        at(&mut app, 30.0);
+        assert_eq!(
+            toast(&app).as_ref(),
+            Some(&text),
+            "gone as the chooser closed"
+        );
+        at(&mut app, 30.1);
+        at(&mut app, 30.1 + TOAST_SECONDS - 0.5);
+        assert_eq!(toast(&app).as_ref(), Some(&text), "gone early");
+        at(&mut app, 30.1 + TOAST_SECONDS + 0.5);
+        assert_eq!(toast(&app), None, "stayed");
     }
 
     /// Lines of parts, each part's text and font, as [`line_fonts`] gives them.

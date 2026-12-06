@@ -206,6 +206,8 @@
 - Reports and messages say "1 page" and "2 pages", "1 line" and "3 lines", rather than "2 page(s)".
 - A command band group folded for want of room closes once a command in it is picked; an on/off setting leaves it
   open. Before, it stayed open over the tool the command opened, until a click elsewhere (#390).
+- A message shown as a file chooser closes, such as **Add language file…**'s "Added the language file for Korean",
+  stays its whole time. Before, a chooser open longer than six seconds left it gone before it was seen (#393).
 
 ### Changed
 
