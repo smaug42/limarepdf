@@ -14,10 +14,11 @@ Shortcuts are written with Ctrl; on a Mac, use ⌘ (Command) instead.
   and Down go to the page before or after. The status bar at the bottom shows the page you are on.
 - **See every page at once** with **Pages > Organise**, or **Organise pages** in the status bar: see
   [Organising pages](organising-pages.md#see-every-page-at-once). **Page view**, beside it, brings the pages back.
-- **Zoom** with Ctrl+scroll, a pinch, Ctrl+= and Ctrl+-, or the zoom at the bottom right of the status bar: − and +
-  zoom out and in, the slider between them sets the zoom (in windows 900 points wide or more), and the zoom level
-  (such as "96%") opens a menu with Zoom in, Zoom out, Actual size and Fit width (also **View > Zoom**). Ctrl+1
-  shows the pages at their actual size. Zoom goes from 10% to 6400%.
+- **Zoom** with Ctrl+scroll, a pinch, Ctrl+= (or Ctrl and +) and Ctrl+-, or the zoom at the bottom right of the
+  status bar: − and + zoom out and in, the slider between them sets the zoom (in windows 900 points wide or more),
+  and the zoom level (such as "96%") opens a menu with Zoom in, Zoom out, Actual size and Fit width (also
+  **View > Zoom**). Ctrl+1 shows the pages at their actual size. Zoom goes from 10% to 6400%. What is at the top of
+  the view stays there as the zoom changes, at the end of the document too.
 - **Fit width:** pages open fitted to the width between the side panels, and keep fitting as you resize the window
   or open and close the panels; Fit width is then ticked in the zoom menu. Zooming turns fitting off, and your zoom
   then stays as it is; **View > Fit width**, Fit width in the zoom menu, or Ctrl+0, turns it back on.

@@ -705,6 +705,13 @@ For 0.14.1 (2026-11-25) the seven were taken again with the release build: `form
 the other six differ only in the page text's anti-aliasing and the day's date and time, so none was retaken. Nothing
 the app shows has changed since 0.14.0, so the other nine stay too.
 
+`tools/docshots/session.sh` keeps one release app running on a virtual display of its own, to use it a step at a
+time and look between steps, as #355's click-through did: `start` opens a file, `do` takes `docshots.sh`'s steps
+(shared in `steps.sh`) and saves the screen, `open` restarts the app on another file with its settings kept, and
+`stop` closes it all. It never reaches the desktop: a clean environment, settings, state, data and cache folders of
+its own, and a message bus of its own where the GTK desktop portal answers, so a file chooser such as Add language
+file…'s opens on the virtual display; a link the app opens is written to a file instead of reaching a browser.
+
 D2's flow (build plan 6.4): fields filled in one flow (BUG-03, BUG-04, BUG-10), and a photographed or flat form
 finished in Fill and sign (batch 42, ENH-09), each step with its test:
 
@@ -2295,7 +2302,25 @@ blocks fewer, the run sharing the machine with the test suite. Its timings aren'
   to #371 stand for an area's lines; the area isn't straightened. A walk of 2,000 pages, a box off each page, 7
   times the pages. The guide's `picture-text.png` taken with `tools/docshots/docshots.sh`, on the report's page 1
   with a typed gauge log pictured in it (`mkreport.py --picture`), the picture selected with the read tool.
-- The GUI's inspector sections for these were not clicked through in testing.
+- The OCR tools clicked through in the release app (#355, 2026-12-05), with `tools/docshots/session.sh` (see
+  [The desktop app](#the-desktop-app)), each step looked at and each change undone, on the user's two-page
+  scanner PDF, a page each of Korean, Cyrillic, Greek and Arabic, and the report with a typed gauge log pictured in
+  it: the scan notice and its Recognise text; Recognise with its report, Undo and Redo, saved and read back with
+  `pdftotext`; Check uncertain words (Enter, Esc, Accept word as read); Show recognised text and correcting a line
+  (a double-click, ↓ and ↑, Enter, Esc, clearing it); the area tool and a picture's Recognise text, and the toast's
+  Make text editable; Make text editable and its report; #347's and #369's ways in (a double-click on a scan, Edit
+  text and a click on a picture, the read tool's drag note) and Not now; Read recognised pages again; Remove
+  recognised text; the language files (Download's address, Add language file… through the desktop's file chooser,
+  each language read, Arabic drawn and refused for correction as the guide says, Remove language file). Found and
+  fixed, each with a test that failed first: recognised Arabic drawn in a font without its letters (core
+  `set_unseen` for the overlay and a line's box, as the text layer is written); a long language name widening the
+  inspector; zooming in late in a document springing back (egui's scroll physics stepped against the old end:
+  `put_view` turns its rubber band off for the frame the view is placed), and Organise's first card moving on a
+  row with each zoom; Ctrl and + zooming the interface (egui's keyboard zoom, now off; the pages zoom instead); the
+  scan notice not coming back after Undo or Remove recognised text; "page(s)" and the like in reports; and #369's
+  two leftovers, a picture's toasts saying "the area" and the drag's note over the picture's floating bar. Each
+  fix was seen again in the app with the fixed build. Issues: #379 to #387, among them stopping a running task
+  (#379) and a page read in the wrong language turned upside down (#387).
 
 ### Digital signatures
 

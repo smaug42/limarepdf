@@ -199,11 +199,14 @@ pub fn glyph_button(ui: &mut egui::Ui, glyph: &str, text: &str) -> egui::Respons
     r
 }
 
-/// Install the fonts and the light and dark styles.
+/// Install the fonts and the light and dark styles, and leave the zoom keys to the app.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_style_of(Theme::Light, style(false));
     ctx.set_style_of(Theme::Dark, style(true));
+    // Ctrl and +, - or 0 zoom the pages: egui's keys for the same would scale the whole
+    // interface, with nothing to scale it back (#355).
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 
 /// Inter for text, then egui's own fonts as fallbacks (symbols, emoji), with the

@@ -1498,7 +1498,8 @@ pub static ACTIONS: &[Action] = &[
         act: Act::ZoomIn,
         label: "Zoom in",
         icon: icon::MAGNIFYING_GLASS_PLUS,
-        keys: &[k(C, Key::Equals)],
+        // + too: a key of its own on many keyboards, and the keypad's (#355).
+        keys: &[k(C, Key::Equals), k(C, Key::Plus)],
         ..BASE
     },
     Action {

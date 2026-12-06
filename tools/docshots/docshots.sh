@@ -20,7 +20,8 @@
 # Steps (window pixels; the window is at 0,0):
 #   k:KEYS     keys, as xdotool names them     t:TEXT     type TEXT
 #   c:X,Y      click                           m:MOD,X,Y  click with MOD held (shift, ctrl)
-#   2:X,Y      double-click                    h:X,Y      move the pointer only
+#   2:X,Y      double-click                    r:X,Y      right-click
+#   h:X,Y      move the pointer only
 #   d:X1,Y1,X2,Y2  drag
 #   w:X,Y,N    wheel down N notches            u:X,Y,N    wheel up N notches
 #   p:SECONDS  wait                            s:NAME     a picture now, OUT/try-NAME.png (try only)
@@ -162,7 +163,7 @@ shot() {
   printf '%s\n' "$@" > "$steps"
   # The desktop's bus at a socket that isn't there: the app can't read the desktop's accent or settings.
   B=$B FILE=$file CFG=$cfg STEPS=$steps PICTURE=$picture W=$W H=$H NOBUS="unix:path=$cfg/no-such-bus" \
-    xvfb-run -a -s "-screen 0 ${SCREEN}x24" bash -c '
+    HERE=$HERE xvfb-run -a -s "-screen 0 ${SCREEN}x24" bash -c '
     set -u
     env -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS=$NOBUS WINIT_X11_SCALE_FACTOR=2 \
       XDG_CONFIG_HOME=$CFG XDG_STATE_HOME=$CFG/state "$B" "$FILE" >/dev/null 2>&1 &
@@ -180,29 +181,8 @@ shot() {
     xdotool windowfocus --sync $win
     xdotool mousemove $((W / 2)) $((H - 12)) click 1
     sleep 0.5
-    grab() { import -window root -crop ${W}x${H}+0+0 "$1"; }
-    while IFS= read -r step; do
-      case "$step" in
-        k:*) xdotool key --clearmodifiers "${step#k:}"; sleep 0.4 ;;
-        t:*) xdotool type --delay 30 "${step#t:}"; sleep 0.4 ;;
-        c:*) IFS=, read x y <<< "${step#c:}"; xdotool mousemove $x $y; sleep 0.2; xdotool click 1; sleep 0.5 ;;
-        2:*) IFS=, read x y <<< "${step#2:}"; xdotool mousemove $x $y; sleep 0.2
-             xdotool click --repeat 2 --delay 80 1; sleep 0.5 ;;
-        m:*) IFS=, read mod x y <<< "${step#m:}"; xdotool mousemove $x $y; sleep 0.2; xdotool keydown $mod
-             sleep 0.2; xdotool click 1; sleep 0.2; xdotool keyup $mod; sleep 0.5 ;;
-        d:*) IFS=, read x1 y1 x2 y2 <<< "${step#d:}"; xdotool mousemove $x1 $y1; sleep 0.2; xdotool mousedown 1
-             sleep 0.2; xdotool mousemove $(((x1 + x2) / 2)) $(((y1 + y2) / 2)); sleep 0.2
-             xdotool mousemove $x2 $y2; sleep 0.2; xdotool mouseup 1; sleep 0.5 ;;
-        h:*) IFS=, read x y <<< "${step#h:}"; xdotool mousemove $x $y; sleep 0.4 ;;
-        w:*) IFS=, read x y n <<< "${step#w:}"; xdotool mousemove $x $y; sleep 0.2
-             xdotool click --repeat $n --delay 50 5; sleep 0.5 ;;
-        u:*) IFS=, read x y n <<< "${step#u:}"; xdotool mousemove $x $y; sleep 0.2
-             xdotool click --repeat $n --delay 50 4; sleep 0.5 ;;
-        p:*) sleep "${step#p:}" ;;
-        s:*) sleep 0.6; grab "${PICTURE%.png}-${step#s:}.png" ;;
-        *) echo "docshots.sh: unknown step: $step" >&2 ;;
-      esac
-    done < "$STEPS"
+    . "$HERE/steps.sh"
+    steps "$STEPS" "${PICTURE%.png}"
     sleep 0.8
     grab "$PICTURE"
     kill $app

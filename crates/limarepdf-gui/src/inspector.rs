@@ -1687,7 +1687,11 @@ fn ocr_language_ui(ui: &mut Ui, p: &Parts) -> Option<Apply> {
     let mut chosen = p.ocr_language;
     grid(ui, "ocr", |ui| {
         row(ui, "Language", |ui| {
+            // A long name is cut short to the panel's width rather than widening it, and
+            // shown whole on hover.
             egui::ComboBox::from_id_salt("ocr-language")
+                .width(ui.available_width())
+                .truncate()
                 .selected_text(chosen.name())
                 .show_ui(ui, |ui| {
                     for l in OcrLanguage::ALL {
@@ -1695,6 +1699,7 @@ fn ocr_language_ui(ui: &mut Ui, p: &Parts) -> Option<Apply> {
                     }
                 })
                 .response
+                .on_hover_text(chosen.name())
         });
     });
     if chosen != p.ocr_language {

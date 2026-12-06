@@ -681,8 +681,24 @@ pub fn set_in(
     text: &str,
     lang: Option<&str>,
 ) -> Vec<((usize, usize), Option<SetIn>)> {
+    joined(Setter::new(f, text, lang), text)
+}
+
+/// [`set_in`] for text no one sees (an OCR text layer): what [`Setter::invisible`] writes
+/// it in, right-to-left and shaped scripts too. Recognised text is drawn over its scan in
+/// these fonts.
+pub fn set_unseen(
+    f: FontChoice,
+    text: &str,
+    lang: Option<&str>,
+) -> Vec<((usize, usize), Option<SetIn>)> {
+    joined(Setter::new(f, text, lang).invisible(), text)
+}
+
+/// The stretches `setter` writes `text` in, neighbours in one font joined ([`set_in`]).
+fn joined(setter: Setter, text: &str) -> Vec<((usize, usize), Option<SetIn>)> {
     let mut out: Vec<((usize, usize), Option<SetIn>)> = Vec::new();
-    for ((a, b), font) in Setter::new(f, text, lang).pieces(text) {
+    for ((a, b), font) in setter.pieces(text) {
         match out.last_mut() {
             Some((r, last)) if *last == font => r.1 = b,
             _ => out.push(((a, b), font)),
@@ -1571,6 +1587,14 @@ mod tests {
             .collect();
         assert_eq!(glyphs, letters);
         assert_eq!(face.advance(face.glyph_of('\u{64E}').unwrap()), 0.0);
+        // Where text that is seen has no font for them, the layer's text has one: what
+        // recognised text is drawn over its scan in.
+        let seen = set_in(arabic, text, None);
+        assert!(seen.iter().any(|&(_, f)| f.is_none()), "{seen:?}");
+        assert_eq!(
+            set_unseen(arabic, text, None),
+            [((0, 13), Some(SetIn::Face(arabic)))]
+        );
         let serif = installed("SourceSerif4-Regular.otf");
         let s = Setter::new(serif, "office", None).invisible();
         let spans: Vec<(usize, usize)> = s.lay("office").clusters().iter().map(|c| c.0).collect();

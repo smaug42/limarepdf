@@ -614,7 +614,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Ctrl+F1 (Option+Cmd+R on a Mac) | Switch between the Full and the [Minimal interface](#the-minimal-interface) (on KDE Plasma, Ctrl+F1 goes to the first desktop: use the switch) |
 | F6, Shift+F6 | Move the keyboard to the next, previous part of the window: the tabs, the commands, notices, navigation, the page, the inspector, the status bar |
 | Left, Right on a panel's edge (Shift for 50 points); Home, End | Make the panel narrower or wider by 10 points; as narrow as it goes, half the window wide |
-| Ctrl+= , Ctrl+- | Zoom in, zoom out (in Organise, the cards) |
+| Ctrl+= (or Ctrl and +), Ctrl+- | Zoom in, zoom out (in Organise, the cards) |
 | Ctrl+0, Ctrl+1 | Fit width on or off, actual size (in Organise, cards at 20%) |
 | Ctrl+scroll, pinch | Zoom (in Organise, the cards) |
 | PageUp, PageDown, Home, End | Previous, next, first, last page |

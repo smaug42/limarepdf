@@ -432,11 +432,11 @@ impl Tab {
                 None => Some(top - MARGIN),
             };
             if let Some(to) = to {
-                area = area.vertical_scroll_offset(to.max(0.0));
+                area = super::put_view(ui, area, to);
             }
         } else if std::mem::take(&mut o.rezoom) {
             let first = o.first.min(n.saturating_sub(1));
-            area = area.vertical_scroll_offset((lay.at(first).y - MARGIN).max(0.0));
+            area = super::put_view(ui, area, lay.at(first).y - MARGIN);
         }
 
         let ppp = ctx.pixels_per_point();
@@ -479,7 +479,11 @@ impl Tab {
             let (lo, hi) = (r0.saturating_sub(AHEAD), (r1 + AHEAD).min(rows));
             kept = (r0.saturating_sub(KEEP), (r1 + KEEP).min(rows));
             o.view = Some(view);
-            o.first = (r0 * cols).min(n.saturating_sub(1));
+            // The row a new zoom puts at the top, its margin above it (#355): not the row
+            // before, the margin's last points of which are still in view, which would
+            // take the view back a row each zoom.
+            let top = lay.rows(view.min.y + MARGIN, view.max.y, rows).0;
+            o.first = (top * cols).min(n.saturating_sub(1));
             o.screen = ((view.height() + BETWEEN) / (card.y + BETWEEN))
                 .floor()
                 .max(1.0) as usize;
@@ -1039,6 +1043,12 @@ impl Tab {
     #[cfg(test)]
     pub fn grid_focus(&self) -> usize {
         self.organise.as_ref().map_or(0, |o| o.focus)
+    }
+
+    /// The first card at the top of the grid's view, and how many cards a row has.
+    #[cfg(test)]
+    pub fn grid_first(&self) -> (usize, usize) {
+        self.organise.as_ref().map_or((0, 1), |o| (o.first, o.cols))
     }
 
     /// Where the insertion bar is: the place pages go.

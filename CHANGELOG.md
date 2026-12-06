@@ -192,6 +192,15 @@
   a piece of a letter at a time, or for a whole word given for an abbreviation, that text is read in their place, as
   other apps read it: search, copying and export text get it. Editing still shows the letters as drawn, and
   redaction finds both. Before, the letters were read as drawn.
+- Zooming in keeps the place in view in the later pages of a document, in Page view and Organise pages. Before, the
+  view sprang back a page or more: a 4-page scan zoomed from 32% to 55% went from page 3 back to page 2. Organise
+  pages no longer moves its cards on a row with each zoom either.
+- Ctrl and +, as the + key is pressed on many keyboards, on the keypad too, zooms the pages in, as Ctrl+= does.
+  Before, it made the whole window's text and buttons bigger, and only a restart brought them back.
+- The notice that a document's pages are scans without text comes back when an Undo, or **Remove recognised
+  text**, leaves scans without text again, unless it was dismissed. Before, it went for good with the first
+  recognised text.
+- Reports and messages say "1 page" and "2 pages", "1 line" and "3 lines", rather than "2 page(s)".
 
 ### Changed
 

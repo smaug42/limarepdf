@@ -36,8 +36,8 @@ From a terminal, `limarepdf report.pdf --page 3` opens a document at page 3.
    **Tools** for the rest ([The Minimal interface](gui.md#the-minimal-interface)); **Full** brings the band back.
 2. **The left side** shows the page thumbnails, and a strip of icons for Pages, Search results, Bookmarks, Comments
    and Digital signatures. Click an icon to open that view; click it again to fold the panel away.
-3. **The middle** shows the pages. Scroll with the mouse wheel or touchpad. Ctrl+scroll, Ctrl+= and Ctrl+- zoom,
-   and Ctrl+0 fits the pages to the window's width again.
+3. **The middle** shows the pages. Scroll with the mouse wheel or touchpad. Ctrl+scroll, Ctrl+= (or Ctrl and +)
+   and Ctrl+- zoom, and Ctrl+0 fits the pages to the window's width again.
 4. **The right side** is the inspector, which shows the options for whatever you have selected.
 5. **The bottom bar** shows what is selected and messages, and at the right the page you are on, **Page view**
    and **Organise pages** (the pages as they read, or all of them as cards), then − and + with a zoom slider
