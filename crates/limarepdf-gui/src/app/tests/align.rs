@@ -363,13 +363,12 @@ fn align_is_in_the_band_the_right_click_menu_and_the_search() {
     let on_bar: Vec<_> = (bar.iter().flatten()).filter(arranged).collect();
     assert!(on_bar.is_empty(), "on the floating bar: {}", on_bar.len());
 
-    // With the text's Centre, in Align text (NEW-15).
-    let found: Vec<Act> = (actions::ACTIONS.iter())
-        .filter(|a| a.palette && actions::matches(a, "align centre"))
+    // Named as typed, first (#392); then the text's Centre, in Align text (NEW-15).
+    let found: Vec<Act> = (actions::palette_matches("align centre").iter())
         .map(|a| a.act)
         .collect();
     let text = Act::AlignText(crate::editor::TextAlign::Centre);
-    assert_eq!(found, [text, Act::Align(Align::Centre)]);
-    let spread = |q| (actions::ACTIONS.iter()).any(|a| a.palette && actions::matches(a, q));
+    assert_eq!(found, [Act::Align(Align::Centre), text]);
+    let spread = |q| !actions::palette_matches(q).is_empty();
     assert!(spread("distribute") && spread("snap"));
 }

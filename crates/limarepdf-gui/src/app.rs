@@ -1,6 +1,6 @@
 use crate::about;
 use crate::accent;
-use crate::actions::{self, menu_item, tooltip, Act, Action, Ctx, ACTIONS};
+use crate::actions::{self, menu_item, tooltip, Act, Action, Ctx};
 use crate::band::{self, Band};
 use crate::banners::Kind as BannerKind;
 use crate::dialogs::{self as dlg, Ask, Btn, Choice, Outcome, Shell};
@@ -6926,10 +6926,7 @@ impl App {
         let Some(p) = self.palette.as_mut() else {
             return;
         };
-        let items: Vec<&Action> = ACTIONS
-            .iter()
-            .filter(|a| a.palette && actions::matches(a, &p.query))
-            .collect();
+        let items = actions::palette_matches(&p.query);
         let (up, down, enter) = ctx.input_mut(|i| {
             let none = egui::Modifiers::NONE;
             (

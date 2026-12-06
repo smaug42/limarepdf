@@ -209,6 +209,8 @@
 
 ### Changed
 
+- The command search lists the command named as typed first, then those whose names start with it, then the
+  others: "Recognise text" lists **Recognise text (OCR)…** before **Show recognised text** (#392).
 - Text recognition reads accented letters: French, Spanish, German, Polish, Czech, Hungarian and the other languages
   written in Latin letters, and signs such as €, £, ° and ©. Before, they came out as `?`. With this and the fix
   above, the character errors on pages of old French books fell from 12–26% to 1–4%, and old Spanish and German

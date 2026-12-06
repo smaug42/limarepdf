@@ -2405,6 +2405,32 @@ pub fn matches(a: &Action, query: &str) -> bool {
         .all(|w| hay.contains(w))
 }
 
+/// The commands the command search lists for `query`, those in it that [`matches`] finds,
+/// the closest names first (#392): the command named as typed, then those whose names start
+/// with it, then those whose names hold every word, then those found by their menu's name;
+/// each kind in the commands' order.
+pub fn palette_matches(query: &str) -> Vec<&'static Action> {
+    let typed = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    let typed = typed.to_lowercase();
+    let rank = |a: &Action| {
+        let name = a.label.trim_end_matches('…').to_lowercase();
+        if name == typed {
+            0
+        } else if name.starts_with(&typed) {
+            1
+        } else if typed.split(' ').all(|w| name.contains(w)) {
+            2
+        } else {
+            3
+        }
+    };
+    let mut found: Vec<&'static Action> = (ACTIONS.iter())
+        .filter(|a| a.palette && matches(a, query))
+        .collect();
+    found.sort_by_key(|&a| rank(a));
+    found
+}
+
 /// What a right-click menu offers, in groups separated by a line, for what is selected
 /// after the click (right-clicking selects what is under the pointer first). Edit text is
 /// offered for words and lines of page text, not for pictures or shapes alone.
@@ -3237,13 +3263,8 @@ mod tests {
     /// "theme" finds the theme's commands and "dark theme" only its Dark.
     #[test]
     fn palette_search_matches_the_submenu() {
-        let found = |query: &str| -> Vec<Act> {
-            ACTIONS
-                .iter()
-                .filter(|a| a.palette && matches(a, query))
-                .map(|a| a.act)
-                .collect()
-        };
+        let found =
+            |query: &str| -> Vec<Act> { palette_matches(query).iter().map(|a| a.act).collect() };
         let themes = [
             ThemePreference::System,
             ThemePreference::Light,
@@ -3254,6 +3275,35 @@ mod tests {
         let dark = Act::PageColours(PageLook::Fixed(PageColours::Dark));
         assert_eq!(found("page colours dark"), [dark]);
         assert_eq!(found("page colours").len(), 6);
+    }
+
+    /// #392: the command search lists the command named as typed first, then those whose
+    /// names start with it, then those whose names hold every word, then those found by their
+    /// menu's name; each kind in the commands' order. Typed in any case, with nothing
+    /// typed, every command is listed in their order.
+    #[test]
+    fn the_command_search_lists_the_closest_names_first() {
+        let found =
+            |query: &str| -> Vec<Act> { palette_matches(query).iter().map(|a| a.act).collect() };
+        let recognise = [Act::Ocr, Act::Tool(Tool::OcrArea), Act::ToggleHidden];
+        assert_eq!(found("Recognise text"), recognise);
+        assert_eq!(found("recognised TEXT"), [Act::ToggleHidden]);
+        let print = found("print");
+        assert_eq!(print[0], Act::Print, "{print:?}");
+        let every: Vec<Act> = ACTIONS
+            .iter()
+            .filter(|a| a.palette)
+            .map(|a| a.act)
+            .collect();
+        assert_eq!(found(""), every);
+        // Named alike, in their order: Theme's Dark, then Page colours' Dark.
+        let dark = found("dark");
+        let colours = Act::PageColours(PageLook::Fixed(PageColours::Dark));
+        assert_eq!(
+            dark[..2],
+            [Act::Theme(ThemePreference::Dark), colours],
+            "{dark:?}"
+        );
     }
 
     /// NEW-15's stage 3: new text and text boxes are aligned left, centred or right, but not
