@@ -171,7 +171,8 @@ Korean, Cyrillic, Greek and Arabic are each read with a language file, PaddleOCR
 13 MB), which you download yourself: LimarePDF never connects to the internet.
 
 1. In the Recognise text (OCR) tool, choose the language in the **Language** list. Until its file is added, a note
-   gives the file's size, and **Recognise** and **Recognise an area** are greyed.
+   gives the file's size, and **Recognise** and **Recognise an area** are greyed; a picture's **Recognise text**,
+   and **Make text editable** wherever it is chosen, open this tool instead.
 2. Choose **Download**: your browser downloads the file from Hugging Face, as `inference.onnx`.
 3. Choose **Add language file…** and pick the file downloaded. LimarePDF checks it is the file published for one of
    the languages, by its size and SHA-256, and keeps a copy: the download can then be deleted.

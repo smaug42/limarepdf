@@ -2938,9 +2938,23 @@ impl App {
         self.status = format!("{title}…");
     }
 
+    /// Whether OCR reads the language chosen, its file looked for again (a file may have
+    /// been added with the command line since). Without its file, the Recognise text (OCR)
+    /// section shows, which says how to add it, and false: every way to recognise or make
+    /// text editable asks this first (#391).
+    fn ocr_ready(&mut self) -> bool {
+        self.ocr_readable = ocr_readable(&self.settings);
+        let ready = self.ocr_readable.contains(&self.settings.ocr_language);
+        if !ready {
+            self.reveal(Section::Ocr);
+        }
+        ready
+    }
+
     /// Recognise the text in an area of the active tab's page (displayed-page points), a box
     /// dragged with the area tool or a picture's (`picture`, #226), in the background. While
-    /// a task runs the area isn't read, and a toast says to try again.
+    /// a task runs the area isn't read, and a toast says to try again. Without the language's
+    /// file the OCR section shows, which says how to add it.
     fn recognise_area(
         &mut self,
         ctx: &egui::Context,
@@ -2952,6 +2966,9 @@ impl App {
                 "The {area} wasn't read: wait for the task under way to finish, then try again"
             );
             self.notify(ctx, self.active, text, false);
+            return;
+        }
+        if !self.ocr_ready() {
             return;
         }
         let s = &self.settings;
@@ -2986,9 +3003,7 @@ impl App {
             self.notify(ctx, self.active, text, false);
             return;
         }
-        self.ocr_readable = ocr_readable(&self.settings);
-        if !self.ocr_readable.contains(&self.settings.ocr_language) {
-            self.reveal(Section::Ocr);
+        if !self.ocr_ready() {
             return;
         }
         let s = &self.settings;
@@ -3031,9 +3046,7 @@ impl App {
             self.notify(ctx, self.active, text, false);
             return;
         }
-        self.ocr_readable = ocr_readable(&self.settings);
-        if !self.ocr_readable.contains(&self.settings.ocr_language) {
-            self.reveal(Section::Ocr);
+        if !self.ocr_ready() {
             return;
         }
         let s = &self.settings;
@@ -4623,11 +4636,9 @@ impl App {
             // The scan banner's, for every page; without the language's file, the OCR
             // section says how to add it.
             Act::OcrToText if has && !self.busy => {
-                self.ocr_readable = ocr_readable(&self.settings);
-                let all = (0..self.tabs[self.active].page_count()).collect();
-                match self.ocr_readable.contains(&self.settings.ocr_language) {
-                    true => self.make_editable(ctx, all),
-                    false => self.reveal(Section::Ocr),
+                if self.ocr_ready() {
+                    let all = (0..self.tabs[self.active].page_count()).collect();
+                    self.make_editable(ctx, all);
                 }
             }
             Act::HeaderFooter => self.reveal(Section::HeaderFooter),
