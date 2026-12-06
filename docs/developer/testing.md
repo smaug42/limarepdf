@@ -693,7 +693,8 @@ cce8b4f); both are retaken the next time those areas change (PB-150). The ribbon
 scale 2. The scripts for the five retaken are now in the repository, `tools/docshots/`: `mkreport.py` writes the
 made-up report (standard-library Python, fixed names and dates) and `docshots.sh` runs the release app on it under
 Xvfb with settings, recovery folders and made-up digital IDs of its own, and crops each picture to its old size.
-Its header says how to find a control's new click point when one moves.
+Its header says how to find a control's new click point when one moves. The app's output is kept in
+`OUT/app-NAME.log`, and when the app shows no window the script prints the end of it (#395).
 
 For 0.14.0 (2026-11-24) `organise` and `forms` were retaken with recipes of their own in `docshots.sh`
 (PB-150): `mkreport.py --form` writes the site visit request, which the command-line app fills in but for Notes,

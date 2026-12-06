@@ -171,7 +171,8 @@ Korean, Cyrillic, Greek and Arabic are each read with a language file, PaddleOCR
 13 MB), which you download yourself: LimarePDF never connects to the internet.
 
 1. In the Recognise text (OCR) tool, choose the language in the **Language** list. Until its file is added, a note
-   gives the file's size, and **Recognise** and **Recognise an area** are greyed.
+   gives the file's size, and **Recognise** and **Recognise an area** are greyed; a picture's **Recognise text**,
+   and **Make text editable** wherever it is chosen, open this tool instead.
 2. Choose **Download**: your browser downloads the file from Hugging Face, as `inference.onnx`.
 3. Choose **Add language file…** and pick the file downloaded. LimarePDF checks it is the file published for one of
    the languages, by its size and SHA-256, and keeps a copy: the download can then be deleted.
@@ -298,9 +299,11 @@ the file but never seen in it: other apps pass over them, and the text reads, se
 without them.
 
 - **Pages > Recognise text ▾ > Check uncertain words** (also in the Pages menu, command search, and a button in
-  the Recognise text (OCR) tool) goes through them from the page in front. It turns Show recognised text on and
-  opens each word's line with the word selected. Type the correction, or leave the word as it is, and press **Enter**: the word counts as checked, its
-  mark goes, and the next one opens, on through the pages and round to the first. **Esc**, or clicking away,
+  the Recognise text (OCR) tool) goes through them from the page in front, each page as it reads: down the page, a
+  table by its rows and columns of text each whole, as [selecting and copying](reading-and-finding.md#how-text-is-read)
+  read it. It turns Show recognised text on and opens each word's line with the word selected. Type the correction,
+  or leave the word as it is, and press **Enter**: the word counts as checked, its mark goes, and the next one
+  opens, on through the pages and round to the first. **Esc**, or clicking away,
   stops; a word you didn't change keeps its mark. Each word checked is one undo step, with what you typed in its
   line.
 - **Right-click a marked word** and choose **Accept word as read** to clear its mark alone.

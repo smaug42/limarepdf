@@ -145,8 +145,9 @@ impl Pdf {
         Ok(cleared.len())
     }
 
-    /// The uncertain words marked on page `page_index`, in the order of its lines: each
-    /// one's line ([`crate::PageObject::id`]) and its characters in the line's text, as
+    /// The uncertain words marked on page `page_index`, in the order the page reads
+    /// ([`Pdf::page_words`]'s, #389), not the order its lines are written in: each one's
+    /// line ([`crate::PageObject::id`]) and its characters in the line's text, as
     /// [`crate::PageObject::uncertain`] gives them. A page with no mark in its content isn't
     /// read further.
     pub fn uncertain_words(&self, page_index: usize) -> Result<Vec<(usize, (usize, usize))>> {
@@ -156,10 +157,19 @@ impl Pdf {
         }
         let (_, parsed) = self.load_edit_of(page)?;
         let marks = stretches(&parsed.ops);
-        Ok((parsed.objs.iter().enumerate())
+        let mut out: Vec<(usize, (usize, usize))> = (parsed.objs.iter().enumerate())
             .filter_map(|(i, o)| Some((i, o.text.as_ref().filter(|t| t.hidden)?)))
             .flat_map(|(i, t)| marked(&marks, t).into_iter().map(move |w| (i, w)))
-            .collect())
+            .collect();
+        // Each where the first of the page's words it overlaps is read; one in no word read
+        // (none should be) after them, as its line gives it.
+        let words = self.words_in(page, &parsed)?;
+        out.sort_by_key(|&(id, (a, b))| {
+            (words.iter())
+                .position(|w| w.object == Some(id) && w.chars.0 < b && a < w.chars.1)
+                .unwrap_or(usize::MAX)
+        });
+        Ok(out)
     }
 
     /// How many uncertain words the document marks: its tags, counted in its pages'
@@ -432,6 +442,75 @@ mod tests {
         assert_eq!(p.uncertain_count(), 1);
         p.accept_uncertain(0, o.id, &[(16, 19)]).unwrap();
         assert!(p.uncertain_pages().is_empty());
+    }
+
+    /// A line of recognised words from (`x`, `y`), each as sure as given, 14 points high.
+    fn line_at(x: f32, y: f32, words: &[(&str, f32)]) -> OcrLine {
+        let mut x = x;
+        let words = (words.iter())
+            .map(|&(text, sure)| {
+                let wide = 9.0 * text.chars().count() as f32;
+                let w = OcrWord {
+                    text: text.into(),
+                    bbox: [x, y, x + wide, y + 14.0],
+                    sure: vec![sure; text.chars().count()],
+                };
+                x += wide + 7.0;
+                w
+            })
+            .collect();
+        OcrLine { words }
+    }
+
+    /// The marked words page 0 of `p` lists, as text.
+    fn listed(p: &Pdf) -> Vec<String> {
+        let objs = p.page_objects(0).unwrap();
+        (p.uncertain_words(0).unwrap().into_iter())
+            .map(|(id, (a, b))| {
+                let text = objs[id].text.as_deref().unwrap_or_default();
+                text.chars().skip(a).take(b - a).collect()
+            })
+            .collect()
+    }
+
+    /// A page's marked words are listed as the page reads, whatever the order its lines are
+    /// written in (#389): top to bottom; a table's narrow columns, written each whole, by
+    /// their rows; columns of text each whole, though written a line of each in turn.
+    #[test]
+    fn a_pages_marked_words_are_listed_in_reading_order() {
+        let read = |lines: &[OcrLine]| {
+            let mut p = Pdf::new();
+            p.insert_blank(0, 600.0, 400.0).unwrap();
+            let page = p.page_ids()[0];
+            p.add_text_layers(&[(page, lines, 1.0, mx::ID)]).unwrap();
+            listed(&p)
+        };
+        let lower_first = [
+            line_at(20.0, 100.0, &[("Third", 0.99), ("qnick", 0.4)]),
+            line_at(20.0, 20.0, &[("First", 0.99), ("f0x", 0.5)]),
+            line_at(20.0, 60.0, &[("Second", 0.99), ("l2", 0.5)]),
+        ];
+        assert_eq!(read(&lower_first), ["f0x", "l2", "qnick"]);
+        let table_by_columns = [
+            line_at(20.0, 20.0, &[("Ann", 0.4)]),
+            line_at(20.0, 40.0, &[("Bob", 0.4)]),
+            line_at(120.0, 20.0, &[("x1", 0.4)]),
+            line_at(120.0, 40.0, &[("x2", 0.4)]),
+        ];
+        assert_eq!(read(&table_by_columns), ["Ann", "x1", "Bob", "x2"]);
+        let prose = |x: f32, y: f32, last: &str| {
+            let words = [("words", 0.99), ("across", 0.99), ("column", 0.99)];
+            let mut words = words.to_vec();
+            words.push((last, 0.4));
+            line_at(x, y, &words)
+        };
+        let columns_across = [
+            prose(20.0, 20.0, "a1"),
+            prose(300.0, 20.0, "b1"),
+            prose(20.0, 40.0, "a2"),
+            prose(300.0, 40.0, "b2"),
+        ];
+        assert_eq!(read(&columns_across), ["a1", "a2", "b1", "b2"]);
     }
 
     /// A marked word taken out takes its tag: its line deleted, or the recognised text

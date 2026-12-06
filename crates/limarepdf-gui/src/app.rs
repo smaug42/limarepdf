@@ -1,6 +1,6 @@
 use crate::about;
 use crate::accent;
-use crate::actions::{self, menu_item, tooltip, Act, Action, Ctx, ACTIONS};
+use crate::actions::{self, menu_item, tooltip, Act, Action, Ctx};
 use crate::band::{self, Band};
 use crate::banners::Kind as BannerKind;
 use crate::dialogs::{self as dlg, Ask, Btn, Choice, Outcome, Shell};
@@ -1204,8 +1204,12 @@ struct Toast {
     /// The area whose text was just recognised (page, box in displayed-page points, whether
     /// it is a picture's), which Make text editable makes editable next (#369).
     then: Option<(usize, [f32; 4], bool)>,
-    /// When it goes away (egui input time), while its tab is in front.
-    until: f64,
+    /// The frame it was made in ([`egui::Context::cumulative_pass_nr`]) and how long it shows.
+    made: (u64, f64),
+    /// When it goes away (egui input time), while its tab is in front; `None` until the frame
+    /// after the one it was made in, which starts its time (#393): a file chooser holds up the
+    /// frame it closes in, whose time is from before it opened.
+    until: Option<f64>,
     /// While its tab is behind another: since when, and the seconds it had left.
     away: Option<(f64, f64)>,
 }
@@ -1702,7 +1706,7 @@ impl App {
             Ok(mut t) => {
                 self.next_id += 1;
                 // A repaired file counts as changed until the repaired copy is saved.
-                t.dirty = dirty || t.pdf.repaired();
+                t.mark_saved(!(dirty || t.pdf.repaired()));
                 t.ed.form.highlight = self.settings.fields_shown;
                 t.use_labels = self.settings.page_labels;
                 t.ed.keep.clone_from(&self.settings.keep_tools);
@@ -2280,7 +2284,7 @@ impl App {
                     }
                     let t = &mut self.tabs[self.active];
                     // Saving again is one click (decision D7).
-                    t.dirty = !s.confirmed;
+                    t.mark_saved(s.confirmed);
                     t.disk = t.path.as_deref().and_then(|p| disk::version(p).ok());
                     self.check_signatures(ctx, self.active, bytes, None);
                 }
@@ -2938,9 +2942,23 @@ impl App {
         self.status = format!("{title}…");
     }
 
+    /// Whether OCR reads the language chosen, its file looked for again (a file may have
+    /// been added with the command line since). Without its file, the Recognise text (OCR)
+    /// section shows, which says how to add it, and false: every way to recognise or make
+    /// text editable asks this first (#391).
+    fn ocr_ready(&mut self) -> bool {
+        self.ocr_readable = ocr_readable(&self.settings);
+        let ready = self.ocr_readable.contains(&self.settings.ocr_language);
+        if !ready {
+            self.reveal(Section::Ocr);
+        }
+        ready
+    }
+
     /// Recognise the text in an area of the active tab's page (displayed-page points), a box
     /// dragged with the area tool or a picture's (`picture`, #226), in the background. While
-    /// a task runs the area isn't read, and a toast says to try again.
+    /// a task runs the area isn't read, and a toast says to try again. Without the language's
+    /// file the OCR section shows, which says how to add it.
     fn recognise_area(
         &mut self,
         ctx: &egui::Context,
@@ -2952,6 +2970,9 @@ impl App {
                 "The {area} wasn't read: wait for the task under way to finish, then try again"
             );
             self.notify(ctx, self.active, text, false);
+            return;
+        }
+        if !self.ocr_ready() {
             return;
         }
         let s = &self.settings;
@@ -2986,9 +3007,7 @@ impl App {
             self.notify(ctx, self.active, text, false);
             return;
         }
-        self.ocr_readable = ocr_readable(&self.settings);
-        if !self.ocr_readable.contains(&self.settings.ocr_language) {
-            self.reveal(Section::Ocr);
+        if !self.ocr_ready() {
             return;
         }
         let s = &self.settings;
@@ -3031,9 +3050,7 @@ impl App {
             self.notify(ctx, self.active, text, false);
             return;
         }
-        self.ocr_readable = ocr_readable(&self.settings);
-        if !self.ocr_readable.contains(&self.settings.ocr_language) {
-            self.reveal(Section::Ocr);
+        if !self.ocr_ready() {
             return;
         }
         let s = &self.settings;
@@ -4359,7 +4376,10 @@ impl App {
                     t.go_to(t.current);
                 }
             }
-            Act::Undo => self.tabs[self.active].undo(ctx),
+            Act::Undo => {
+                self.tabs[self.active].undo(ctx);
+                self.back_as_saved(self.active);
+            }
             Act::Redo => self.redo(ctx),
             Act::Copy | Act::Cut | Act::Paste => {
                 let clip = match a {
@@ -4623,11 +4643,9 @@ impl App {
             // The scan banner's, for every page; without the language's file, the OCR
             // section says how to add it.
             Act::OcrToText if has && !self.busy => {
-                self.ocr_readable = ocr_readable(&self.settings);
-                let all = (0..self.tabs[self.active].page_count()).collect();
-                match self.ocr_readable.contains(&self.settings.ocr_language) {
-                    true => self.make_editable(ctx, all),
-                    false => self.reveal(Section::Ocr),
+                if self.ocr_ready() {
+                    let all = (0..self.tabs[self.active].page_count()).collect();
+                    self.make_editable(ctx, all);
                 }
             }
             Act::HeaderFooter => self.reveal(Section::HeaderFooter),
@@ -5031,7 +5049,7 @@ impl App {
     /// dismissed, or its Undo or Make text editable is pressed. The toasts of tabs behind wait,
     /// for a while.
     fn toast_ui(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
+        let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
         let front = self.tabs.get(self.active).map(|t| t.id);
         let tabs = &self.tabs;
         self.toasts.retain_mut(|toast| {
@@ -5043,16 +5061,21 @@ impl App {
             if toast.undo.is_some_and(later) {
                 return false;
             }
+            let (made, seconds) = toast.made;
+            if toast.until.is_none() && pass > made {
+                toast.until = Some(now + seconds);
+            }
+            let until = toast.until.unwrap_or(f64::INFINITY);
             match (Some(t.id) == front, toast.away) {
-                (true, None) => now < toast.until,
+                (true, None) => now < until,
                 (true, Some((since, left))) => {
-                    toast.until = now + left.max(TOAST_BACK);
+                    toast.until = Some(now + left.max(TOAST_BACK));
                     toast.away = None;
                     now - since < TOAST_AWAY
                 }
                 (false, None) => {
-                    toast.away = Some((now, toast.until - now));
-                    now < toast.until
+                    toast.away = Some((now, toast.until.map_or(seconds, |u| u - now)));
+                    now < until
                 }
                 (false, Some((since, _))) => now - since < TOAST_AWAY,
             }
@@ -5060,7 +5083,13 @@ impl App {
         let Some(toast) = self.toasts.iter().find(|t| Some(t.tab) == front) else {
             return;
         };
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(toast.until - now));
+        match toast.until {
+            Some(until) => {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+            }
+            // The next frame starts its time.
+            None => ctx.request_repaint(),
+        }
         let (mut undo, mut close, mut edit) = (false, false, None);
         egui::Area::new(egui::Id::unique("toast"))
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -40.0])
@@ -5137,7 +5166,8 @@ impl App {
             text,
             undo: undo.then(|| t.history()),
             then,
-            until: ctx.input(|i| i.time) + seconds,
+            made: (ctx.cumulative_pass_nr(), seconds),
+            until: None,
             away: None,
         };
         self.toasts.retain(|x| x.tab != toast.tab);
@@ -5214,6 +5244,7 @@ impl App {
             }
         }
         self.tabs[self.active].redo(ctx);
+        self.back_as_saved(self.active);
     }
 
     /// Adds the pages of `files` to the end of the active tab, reading them in the
@@ -6915,10 +6946,7 @@ impl App {
         let Some(p) = self.palette.as_mut() else {
             return;
         };
-        let items: Vec<&Action> = ACTIONS
-            .iter()
-            .filter(|a| a.palette && actions::matches(a, &p.query))
-            .collect();
+        let items = actions::palette_matches(&p.query);
         let (up, down, enter) = ctx.input_mut(|i| {
             let none = egui::Modifiers::NONE;
             (
@@ -11266,6 +11294,47 @@ mod tests {
         window(&mut app, &ctx, 700.0, click_at(at.center()));
         settled_at(&mut app, &ctx, 700.0);
         assert_eq!(app.tabs[0].ed.tool, Tool::Select, "Select's choice");
+    }
+
+    /// #390: a folded group closes once a command in it is picked, so it doesn't stay over
+    /// the tool the command opens; an on/off setting picked in it leaves it open, to switch
+    /// others.
+    #[test]
+    fn a_folded_group_closes_after_a_command_not_a_setting() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let mut app = app_with(&ctx, 1);
+        let width = 600.0;
+        let open = |app: &mut App, name: &str| {
+            let tree = settled_at(app, &ctx, width);
+            let (at, _) = node(&tree, name).unwrap_or_else(|| panic!("{name} not folded"));
+            window(app, &ctx, width, click_at(at.center()));
+            settled_at(app, &ctx, width)
+        };
+        app.band = Band::Pages;
+        let tree = open(&mut app, "Scanned pages");
+        assert!(egui::Popup::is_any_open(&ctx), "Scanned pages didn't open");
+        let (at, _) = node(&tree, "Recognise text").expect("Recognise text in it");
+        window(&mut app, &ctx, width, click_at(at.center()));
+        let tree = settled_at(&mut app, &ctx, width);
+        assert!(node(&tree, "Recognise").is_some(), "the tool not open");
+        assert!(!egui::Popup::is_any_open(&ctx), "still open over the tool");
+        assert!(
+            node(&tree, "Optimise").is_none(),
+            "still open over the tool"
+        );
+
+        app.band = Band::View;
+        let tree = open(&mut app, "Appearance");
+        let (at, _) = node(&tree, "Show").expect("Show in Appearance");
+        window(&mut app, &ctx, width, click_at(at.center()));
+        let tree = settled_at(&mut app, &ctx, width);
+        let (at, _) = node(&tree, "Show recognised text").expect("Show's menu");
+        window(&mut app, &ctx, width, click_at(at.center()));
+        let tree = settled_at(&mut app, &ctx, width);
+        assert!(app.tabs[0].ed.show_hidden, "not switched on");
+        assert!(node(&tree, "Page colours").is_some(), "Appearance closed");
     }
 
     /// The screen bounds of the node named `name` in `tree`, and whether it has the keyboard.
@@ -21835,6 +21904,43 @@ mod tests {
         let front = app.tabs.get(app.active).map(|t| t.id);
         let t = app.toasts.iter().find(|t| Some(t.tab) == front)?;
         Some(t.text.clone())
+    }
+
+    /// #393: a toast made in a frame a file chooser held up, as Add language file…'s is,
+    /// shows for its whole time from the frame after: that frame's time is from before the
+    /// chooser opened, so counted from it, the toast was gone before it was seen.
+    #[test]
+    fn a_toast_after_a_file_chooser_shows_for_its_whole_time() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 1);
+        let at = |app: &mut App, time: f64| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, TEST_HEIGHT),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+        };
+        at(&mut app, 10.0);
+        // Made with the frame's time, 10 s, the chooser closing 20 s later.
+        let text = "Added the language file for Korean".to_string();
+        app.notify(&ctx, 0, text.clone(), false);
+        at(&mut app, 30.0);
+        assert_eq!(
+            toast(&app).as_ref(),
+            Some(&text),
+            "gone as the chooser closed"
+        );
+        at(&mut app, 30.1);
+        at(&mut app, 30.1 + TOAST_SECONDS - 0.5);
+        assert_eq!(toast(&app).as_ref(), Some(&text), "gone early");
+        at(&mut app, 30.1 + TOAST_SECONDS + 0.5);
+        assert_eq!(toast(&app), None, "stayed");
     }
 
     /// Lines of parts, each part's text and font, as [`line_fonts`] gives them.

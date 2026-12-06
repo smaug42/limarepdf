@@ -216,7 +216,7 @@ impl App {
         let t = &mut self.tabs[i];
         let before = t.state();
         let unchanged = before == run.state;
-        t.dirty = !(confirmed && unchanged);
+        t.saved_from(&run.state, confirmed);
         if unchanged {
             t.scrubbed = false;
         }

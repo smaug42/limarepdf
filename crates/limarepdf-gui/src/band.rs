@@ -886,8 +886,11 @@ fn folded_group(ui: &mut egui::Ui, g: &Group, parts: &mut Parts, acts: &mut Vec<
         }
         .frame_when_inactive(false)
         .min_size(egui::vec2(0.0, BUTTON));
+        // Open until a click outside, as an on/off setting picked in it leaves it, to switch
+        // others; a command picked closes it, so it isn't left over the tool it opens (#390).
         let config = egui::containers::menu::MenuConfig::new()
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let before = acts.len();
         let (r, _) = egui::containers::menu::MenuButton::from_button(button)
             .config(config)
             .ui(ui, |ui| {
@@ -895,6 +898,10 @@ fn folded_group(ui: &mut egui::Ui, g: &Group, parts: &mut Parts, acts: &mut Vec<
                     ui.spacing_mut().item_spacing.x = 4.0;
                     items(ui, g.items, parts, acts);
                 });
+                let setting = |a: &Act| actions::get(*a).checked.is_some();
+                if !acts[before..].iter().all(setting) {
+                    ui.close();
+                }
             });
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, g.name));
         if !named {

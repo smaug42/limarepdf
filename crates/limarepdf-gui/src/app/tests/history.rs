@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::tab::Stamp;
-use limarepdf_core::{Info, TextEdit};
+use limarepdf_core::{Cipher, Encryption, Info, Restrictions, TextEdit};
 use lopdf::{dictionary, Dictionary, Object, Stream};
 
 fn test_ctx() -> egui::Context {
@@ -199,6 +199,84 @@ fn undo_keeps_a_password_protected_document_protected() {
     assert!(app.tabs[0].pdf.encrypted(), "Redo forgot the password");
     refused(&mut app, "after Redo");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// #394: Undo or Redo back to the document as it was opened, or last saved, takes Unsaved
+/// away, and closing doesn't ask. A password counts as a change; a change joined to the step
+/// saved makes a document of its own. Gone back past the save and changed otherwise, the
+/// saved document can't come back; a tab opened unsaved (recovered or repaired) has none.
+#[test]
+fn undo_and_redo_back_to_the_saved_document_leave_it_saved() {
+    let ctx = test_ctx();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    pages_tab(&mut app, &ctx, 1);
+    let t = &mut app.tabs[0];
+    assert!(!t.dirty);
+    assert!(t.edit(&ctx, |p| p.insert_blank(1, 300.0, 500.0)));
+    assert!(t.dirty);
+    t.undo(&ctx);
+    assert!(!t.dirty && !t.unsaved(), "as opened, marked unsaved");
+    t.redo(&ctx);
+    assert!(t.dirty, "changed, marked saved");
+
+    // Saved with its two pages: undone before the save, unsaved; redone, saved.
+    let dir = test_dir("history-saved");
+    app.tabs[0].path = Some(dir.join("saved.pdf"));
+    app.act(&ctx, Act::Save);
+    saves_done(&mut app, &ctx);
+    let t = &mut app.tabs[0];
+    assert!(!t.dirty, "saved, marked unsaved");
+    t.undo(&ctx);
+    assert!(t.dirty, "as before the save, marked saved");
+    t.redo(&ctx);
+    assert!(!t.dirty, "redone to as saved, marked unsaved");
+    t.set_encryption(Some(Encryption {
+        user_password: "u".into(),
+        owner_password: "o".into(),
+        cipher: Cipher::Aes128,
+        restrictions: Restrictions::default(),
+    }));
+    assert!(t.dirty, "a password, marked saved");
+    t.undo(&ctx);
+    assert!(!t.dirty, "the password undone, marked unsaved");
+
+    // A title, saved; another joined to its step: Redo goes back to that, not to the save.
+    let title = |n: &str| Info {
+        title: Some(n.into()),
+        ..Default::default()
+    };
+    assert!(t.edit_setting(&ctx, Some("title"), |p| p.set_info(&title("Walrus"))));
+    app.act(&ctx, Act::Save);
+    saves_done(&mut app, &ctx);
+    let t = &mut app.tabs[0];
+    assert!(!t.dirty);
+    let depth = t.history().1;
+    assert!(t.edit_setting(&ctx, Some("title"), |p| p.set_info(&title("Walruses"))));
+    assert_eq!(t.history().1, depth, "not joined to the step saved");
+    assert!(t.dirty);
+    t.undo(&ctx);
+    assert!(t.dirty, "before the title, marked saved");
+    t.redo(&ctx);
+    assert_eq!(t.pdf.info().title.as_deref(), Some("Walruses"));
+    assert!(t.dirty, "the joined change, marked saved");
+
+    // Back before the save, changed otherwise: no way back to the document saved.
+    t.undo(&ctx);
+    assert!(t.edit(&ctx, |p| p.insert_blank(0, 300.0, 500.0)));
+    t.undo(&ctx);
+    assert!(t.dirty, "as saved before the last save, marked saved");
+    t.redo(&ctx);
+    assert!(t.dirty);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // Opened unsaved, as a recovered copy is: no state of it is the file.
+    let mut pdf = Pdf::new();
+    pdf.insert_blank(0, 612.0, 792.0).unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, true));
+    let t = app.tabs.last_mut().unwrap();
+    assert!(t.edit(&ctx, |p| p.insert_blank(1, 300.0, 500.0)));
+    t.undo(&ctx);
+    assert!(t.dirty, "recovered, marked saved");
 }
 
 /// Several kinds of change undone and redone go through each state as it first was; a

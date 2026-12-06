@@ -41,7 +41,9 @@
   each language, 0.0–3.9% of the characters came out wrong; on 48 real scans, 0.6–32%, depending on the print.
   Arabic is read right to left, its numbers and Latin words left to right; a line of it read wrongly can be cleared,
   not yet corrected (#342). Chinese, Japanese, Korean and Arabic are written to the text layer in a font installed
-  on the computer that has their characters ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
+  on the computer that has their characters. Until a language's file is added, recognising a picture or an area,
+  or making text editable, opens the Recognise text (OCR) tool, which says how to add it (#391)
+  ([Scans and OCR](docs/scanning-and-ocr.md#recognising-text-ocr)).
 - A scan's recognised text can be made editable: **Make text editable** in the Recognise text (OCR) tool, or
   `limarepdf-cli ocr-to-text`, writes each recognised line as ordinary text in the font its print matches closely,
   in its weight and slant, at its size and colour, and takes its print out of the scan. The font is Helvetica,
@@ -104,7 +106,8 @@
 - Text recognition marks the words it was unsure of, so they can be checked rather than every line read against
   its print (#353). With **Show recognised text** on they are orange, with a wavy line under them; the report and
   the Recognise text (OCR) tool count them. **Pages > Recognise text ▾ > Check uncertain words** opens each in
-  turn, selected in its line: type a correction or leave it, and Enter goes on to the next. A right-click offers
+  turn, each page as it reads (a table by its rows), selected in its line: type a correction or leave it, and
+  Enter goes on to the next (#389). A right-click offers
   **Accept word as read**.
   The marks are kept in the file, unseen by other apps. On the measure, they caught 55% of the words read wrong
   and marked 3 in 100 of those read right; clean print gets few, faxes and some languages more. `limarepdf-cli
@@ -201,9 +204,18 @@
   text**, leaves scans without text again, unless it was dismissed. Before, it went for good with the first
   recognised text.
 - Reports and messages say "1 page" and "2 pages", "1 line" and "3 lines", rather than "2 page(s)".
+- A command band group folded for want of room closes once a command in it is picked; an on/off setting leaves it
+  open. Before, it stayed open over the tool the command opened, until a click elsewhere (#390).
+- A message shown as a file chooser closes, such as **Add language file…**'s "Added the language file for Korean",
+  stays its whole time. Before, a chooser open longer than six seconds left it gone before it was seen (#393).
+- **Undo** or **Redo** back to where a document was last saved, or as it was opened, takes **Unsaved** away, and
+  closing it doesn't ask; its recovery copy goes, as after saving. Before, every Undo and Redo marked it unsaved
+  (#394).
 
 ### Changed
 
+- The command search lists the command named as typed first, then those whose names start with it, then the
+  others: "Recognise text" lists **Recognise text (OCR)…** before **Show recognised text** (#392).
 - Text recognition reads accented letters: French, Spanish, German, Polish, Czech, Hungarian and the other languages
   written in Latin letters, and signs such as €, £, ° and ©. Before, they came out as `?`. With this and the fix
   above, the character errors on pages of old French books fell from 12–26% to 1–4%, and old Spanish and German

@@ -469,6 +469,14 @@ impl App {
         }
     }
 
+    /// After Undo or Redo in tab `i`: back to the document as saved or opened, its recovery
+    /// copy goes, as after a save, since what it held was undone (#394).
+    pub(super) fn back_as_saved(&mut self, i: usize) {
+        if self.tabs.get(i).is_some_and(|t| !t.dirty) {
+            self.saved_copy(i, true);
+        }
+    }
+
     /// After a tab was closed (or replaced by its signed version): the same.
     pub(super) fn closed_copy(&mut self, t: &Tab) {
         if let Some(q) = &self.rescue.queue {
@@ -784,6 +792,25 @@ mod tests {
         assert_eq!(files(&m, &app).len(), 2);
         app.end_recovery();
         assert!(m.names(&root()).is_empty());
+    }
+
+    /// #394: a tab undone back to as it was opened, or last saved, has its copy go, as when it
+    /// is saved: the change the copy held was undone. Redone, it is copied again.
+    #[test]
+    fn a_tab_undone_back_to_as_saved_has_its_copy_go() {
+        let ctx = egui::Context::default();
+        let m = Model::new();
+        let mut app = app_on(&ctx, Arc::new(m.clone()));
+        let t0 = Instant::now();
+        copy_all(&mut app, &ctx, t0);
+        assert_eq!(files(&m, &app).len(), 2);
+        app.act(&ctx, Act::Undo);
+        assert!(!app.tabs[0].dirty, "as opened, marked unsaved");
+        tick(&mut app, &ctx, t0 + INTERVAL * 2);
+        assert!(files(&m, &app).is_empty(), "a copy of what was undone kept");
+        app.act(&ctx, Act::Redo);
+        copy_all(&mut app, &ctx, t0 + INTERVAL * 3);
+        assert_eq!(files(&m, &app).len(), 2, "not copied again");
     }
 
     #[test]
