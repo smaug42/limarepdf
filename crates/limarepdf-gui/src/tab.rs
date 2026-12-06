@@ -2241,7 +2241,7 @@ impl Tab {
     /// Open the uncertain word to check next (#353): shown, its line open with it selected.
     /// On page `page`, the line at `same` (page points), the one just checked, first: a
     /// line corrected is written anew, after the page's others. Then the page's first, in
-    /// the order of its lines, then the next page's, going round to the first page. Each
+    /// the order the page reads (#389), then the next page's, going round to the first page. Each
     /// word checked loses its mark, and Esc stops, so a word still marked is one not checked
     /// yet. False, and the walk stops, when there is none.
     fn next_uncertain(&mut self, page: usize, same: Option<[f32; 4]>) -> bool {

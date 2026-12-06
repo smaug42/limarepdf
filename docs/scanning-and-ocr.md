@@ -298,9 +298,11 @@ the file but never seen in it: other apps pass over them, and the text reads, se
 without them.
 
 - **Pages > Recognise text ▾ > Check uncertain words** (also in the Pages menu, command search, and a button in
-  the Recognise text (OCR) tool) goes through them from the page in front. It turns Show recognised text on and
-  opens each word's line with the word selected. Type the correction, or leave the word as it is, and press **Enter**: the word counts as checked, its
-  mark goes, and the next one opens, on through the pages and round to the first. **Esc**, or clicking away,
+  the Recognise text (OCR) tool) goes through them from the page in front, each page as it reads: down the page, a
+  table by its rows and columns of text each whole, as [selecting and copying](reading-and-finding.md#how-text-is-read)
+  read it. It turns Show recognised text on and opens each word's line with the word selected. Type the correction,
+  or leave the word as it is, and press **Enter**: the word counts as checked, its mark goes, and the next one
+  opens, on through the pages and round to the first. **Esc**, or clicking away,
   stops; a word you didn't change keeps its mark. Each word checked is one undo step, with what you typed in its
   line.
 - **Right-click a marked word** and choose **Accept word as read** to clear its mark alone.

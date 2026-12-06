@@ -1232,7 +1232,11 @@ impl Pdf {
 
     /// [`Pdf::page_words`] of the page with object `page`.
     pub(crate) fn words_of(&self, page: ObjectId) -> Result<Vec<PageWord>> {
-        let parsed = self.parse_page_of(page)?;
+        self.words_in(page, &self.parse_page_of(page)?)
+    }
+
+    /// [`Pdf::words_of`], the page with object `page` parsed already as `parsed`.
+    pub(crate) fn words_in(&self, page: ObjectId, parsed: &Parsed) -> Result<Vec<PageWord>> {
         let (vd, _, _) = self.vis_down(page);
         let to_vis = mx::inv(vd).ok_or_else(|| anyhow!("degenerate page transform"))?;
         let lines: Vec<&TextData> = parsed.text_lines().collect();

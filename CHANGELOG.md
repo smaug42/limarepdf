@@ -104,7 +104,8 @@
 - Text recognition marks the words it was unsure of, so they can be checked rather than every line read against
   its print (#353). With **Show recognised text** on they are orange, with a wavy line under them; the report and
   the Recognise text (OCR) tool count them. **Pages > Recognise text ▾ > Check uncertain words** opens each in
-  turn, selected in its line: type a correction or leave it, and Enter goes on to the next. A right-click offers
+  turn, each page as it reads (a table by its rows), selected in its line: type a correction or leave it, and
+  Enter goes on to the next (#389). A right-click offers
   **Accept word as read**.
   The marks are kept in the file, unseen by other apps. On the measure, they caught 55% of the words read wrong
   and marked 3 in 100 of those read right; clean print gets few, faxes and some languages more. `limarepdf-cli
