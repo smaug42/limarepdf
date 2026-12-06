@@ -10,7 +10,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-lopdf = "0.47"
+lopdf = "0.48"
 hayro = { version = "0.9", features = ["embed-fonts"] }
 anyhow = "1"
 thiserror = "2"

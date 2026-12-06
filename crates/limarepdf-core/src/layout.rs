@@ -1160,7 +1160,7 @@ pub(crate) fn standard_tj(f: FontChoice, text: &str) -> Option<String> {
 
 /// `x` as a number in a content stream, to a hundredth.
 fn number(x: f32) -> Object {
-    Object::Real((x * 100.0).round() / 100.0)
+    Object::from((x * 100.0).round() / 100.0)
 }
 
 /// An embedded face a pen writes in: the font chosen, its face, and each of its glyphs the
@@ -1369,7 +1369,7 @@ fn shows(
             let off = written - (shaped + g.x as f64);
             if off.abs() > DRIFT {
                 let n = (off * 100.0).round() / 100.0;
-                items.push(Object::Real(n as f32));
+                items.push(Object::Real(n));
                 written -= n;
             }
             match items.last_mut() {
@@ -1384,7 +1384,7 @@ fn shows(
     let off = written - shaped;
     if let Some(s) = out.last_mut().filter(|_| off.abs() > DRIFT) {
         let n = (off * 100.0).round() / 100.0;
-        s.items.push(Object::Real(n as f32));
+        s.items.push(Object::Real(n));
     }
     out
 }

@@ -48,7 +48,7 @@ fn form(p: &mut Pdf, bbox: [f32; 4], content: &str, extra: Dictionary) -> Object
     let mut d = dictionary! {
         "Type" => "XObject",
         "Subtype" => "Form",
-        "BBox" => bbox.iter().map(|&v| Object::Real(v)).collect::<Vec<_>>(),
+        "BBox" => bbox.iter().map(|&v| Object::from(v)).collect::<Vec<_>>(),
     };
     merge(&mut d, extra);
     p.doc
@@ -62,7 +62,7 @@ fn gs(entries: Dictionary) -> Dictionary {
 }
 
 fn nums(v: &[f32]) -> Object {
-    Object::Array(v.iter().map(|&x| Object::Real(x)).collect())
+    Object::Array(v.iter().map(|&x| Object::from(x)).collect())
 }
 
 struct Shot(render::Bitmap);

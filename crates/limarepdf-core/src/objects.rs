@@ -380,7 +380,7 @@ impl Default for Gs {
 fn n(o: &Object) -> Option<f32> {
     match o {
         Object::Integer(i) => Some(*i as f32),
-        Object::Real(r) => Some(*r),
+        Object::Real(r) => Some(*r as f32),
         _ => None,
     }
 }

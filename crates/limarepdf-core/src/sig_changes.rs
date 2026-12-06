@@ -3472,7 +3472,7 @@ fn widget_visible(v: &Version, d: &Dictionary, shown: &mut HashMap<ObjectId, boo
                     tests::RECT_READ.set(tests::RECT_READ.get() + 1);
                     match v.resolve(x)? {
                         Object::Integer(i) => Some(*i as f32),
-                        Object::Real(f) => Some(*f),
+                        Object::Real(f) => Some(*f as f32),
                         _ => None,
                     }
                 })

@@ -22,7 +22,7 @@ fn links_tab(ctx: &egui::Context) -> App {
         // 792 points high: y measured up from the bottom.
         let at = |b: [f32; 4]| -> Object {
             let r = [b[0], 792.0 - b[3], b[2], 792.0 - b[1]];
-            r.map(Object::Real).to_vec().into()
+            r.map(Object::from).to_vec().into()
         };
         let mut uri = vec![0xEF, 0xBB, 0xBF];
         uri.extend("https://example.com/\u{202E}exe.fdp".as_bytes());

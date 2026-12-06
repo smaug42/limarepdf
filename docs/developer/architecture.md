@@ -136,10 +136,10 @@ stay where they were, so nothing counts as repaired). `blank_null_encrypt` blank
 lopdf takes as encryption. `encryption_lopdf_reads` appends a copy of the encryption dictionary as an update in a form
 lopdf reads, for two forms it doesn't:
 - A trailer holding the dictionary itself rather than a reference to it (pdf.js's test files issue6010_1 and _2;
-  PB-183). lopdf 0.47 looks for it only through a reference (`Document::get_encrypted`), so it refused every
+  PB-183). lopdf (0.47 and 0.48) looks for it only through a reference (`Document::get_encrypted`), so it refused every
   password, the right one too. The copy gets the next free object number, and the update's trailer points at it.
 - A standard-security file at revision 3 or 4 whose `/U` is shorter than 32 bytes: readers compare only its first 16
-  bytes there, and some writers store just those (PDFBox's test file 1910), but lopdf (0.46 too) refuses any length
+  bytes there, and some writers store just those (PDFBox's test file 1910), but lopdf (0.46 to 0.48) refuses any length
   but 32 (`InvalidHashLength`) and so reports a wrong password. The copy's `/U` is zero-padded to 32 bytes.
 
 The workarounds stay until lopdf reads both; no issue has been filed upstream.

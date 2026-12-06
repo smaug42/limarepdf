@@ -962,7 +962,7 @@ impl Pdf {
             bail!("empty crop rectangle");
         }
         let id = self.page_ids()[index];
-        let v: Vec<Object> = rect.iter().map(|&f| Object::Real(f)).collect();
+        let v: Vec<Object> = rect.iter().map(|&f| Object::from(f)).collect();
         self.doc.get_dictionary_mut(id)?.set("CropBox", v);
         Ok(())
     }

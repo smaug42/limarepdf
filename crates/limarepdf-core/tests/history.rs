@@ -582,7 +582,7 @@ fn keys_put_in_another_order_are_put_back() {
 fn a_zero_turned_negative_is_put_back() {
     let mut p = pages(1);
     let page = p.page_ids()[0];
-    let set = |p: &mut Pdf, v: f32| {
+    let set = |p: &mut Pdf, v: f64| {
         p.doc
             .get_dictionary_mut(page)
             .unwrap()
@@ -597,7 +597,7 @@ fn a_zero_turned_negative_is_put_back() {
     p.restore(undo);
     let page = p.doc.get_dictionary(page).unwrap();
     match page.get(b"UserUnit").unwrap() {
-        Object::Real(v) => assert_eq!(v.to_bits(), 0.0f32.to_bits()),
+        Object::Real(v) => assert_eq!(v.to_bits(), 0.0f64.to_bits()),
         o => panic!("{o:?}"),
     }
 }

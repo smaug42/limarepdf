@@ -781,7 +781,7 @@ impl Pdf {
         if let Some(m) = matrix {
             d.set(
                 "Matrix",
-                m.iter().map(|&x| Object::Real(x)).collect::<Vec<_>>(),
+                m.iter().map(|&x| Object::from(x)).collect::<Vec<_>>(),
             );
         }
         self.doc.add_object(Stream::new(d, content))
@@ -1198,7 +1198,7 @@ pub(crate) fn parse_da(da: &[u8]) -> (Option<Vec<u8>>, f32, Option<Operation>) {
 fn encode_da(font: &[u8], size: f32, color: Option<&Operation>) -> Vec<u8> {
     let mut ops = vec![Operation::new(
         "Tf",
-        vec![Object::Name(font.to_vec()), Object::Real(size)],
+        vec![Object::Name(font.to_vec()), Object::from(size)],
     )];
     ops.extend(color.cloned());
     Content { operations: ops }.encode().unwrap_or_default()

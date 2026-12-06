@@ -1061,7 +1061,7 @@ mod tests {
             dictionary! {
                 "FunctionType" => 3, "Domain" => vec![0.into(), 1.into()],
                 "Functions" => vec![part; n],
-                "Bounds" => (1..n).map(|i| Object::Real(i as f32 / n as f32)).collect::<Vec<_>>(),
+                "Bounds" => (1..n).map(|i| Object::from(i as f32 / n as f32)).collect::<Vec<_>>(),
                 "Encode" => (0..n).flat_map(|_| [0.into(), 1.into()]).collect::<Vec<Object>>(),
             }
         };
@@ -1294,7 +1294,7 @@ mod tests {
                 "Lab".into(),
                 dictionary! {
                     "WhitePoint" => vec![0.9505.into(), 1.into(), 1.089.into()],
-                    "Range" => range.iter().map(|&x| Object::Real(x)).collect::<Vec<_>>(),
+                    "Range" => range.iter().map(|&x| Object::from(x)).collect::<Vec<_>>(),
                 }
                 .into(),
             ])

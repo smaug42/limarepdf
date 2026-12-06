@@ -1107,7 +1107,7 @@ pub(crate) fn form_copy(s: &Stream, res: Option<Dictionary>, bytes: Vec<u8>) -> 
     stream
 }
 pub(crate) fn r(x: f32) -> Object {
-    Object::Real(x)
+    Object::from(x)
 }
 fn name(n: &str) -> Object {
     Object::Name(n.as_bytes().to_vec())

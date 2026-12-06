@@ -342,7 +342,7 @@ mod tests {
         let mut p = Pdf::from_bytes(&original, None).unwrap();
         // lopdf writes NaN as `NaN`, which doesn't read back as the same number.
         p.doc
-            .add_object(dictionary! { "X" => Object::Real(f32::NAN) });
+            .add_object(dictionary! { "X" => Object::Real(f64::NAN) });
         let e = append_revision(&original, &p.doc).err().expect("refused");
         assert!(format!("{e:#}").contains("didn't read back"), "{e:#}");
     }
