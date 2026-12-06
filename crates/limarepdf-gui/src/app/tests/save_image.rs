@@ -121,7 +121,7 @@ fn save_image_is_in_the_menus_the_bar_and_the_command_search() {
         "not in the right-click menu"
     );
 
-    let found = |q| (actions::ACTIONS.iter()).any(|a| a.palette && actions::matches(a, q));
+    let found = |q| !actions::palette_matches(q).is_empty();
     assert!(found("save image") && found("save all images") && found("export images"));
 }
 

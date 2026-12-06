@@ -57,9 +57,10 @@ inspector, keyboard shortcuts and settings. For step-by-step help with a task, s
   760 the side panel folds away, leaving its icons. They come back when the window is wide enough again, unless
   you closed them yourself; a panel you open in a narrow window stays open. Whether you closed or opened each
   panel is remembered between runs. The command band folds groups without room into a button with the group's
-  name, which opens them; groups of planned features go first, then Edit's Alignment, which folds to the icon of
-  the paragraph's alignment with a ▾, as Word's Paragraph group folds to an icon; a group of one command (Text
-  flow's Paragraph) folds to that command's icon. Under about 560 points wide, Print shows its icon alone.
+  name, which opens them: picking a command there closes them again, while an on/off setting (View > Appearance's)
+  leaves them open to switch others. Groups of planned features fold first, then Edit's Alignment, which folds to
+  the icon of the paragraph's alignment with a ▾, as Word's Paragraph group folds to an icon; a group of one command
+  (Text flow's Paragraph) folds to that command's icon. Under about 560 points wide, Print shows its icon alone.
 - **Short windows:** below 600 points high the commands are compact by themselves (see
   [The command band](#the-command-band)).
 - **Panel widths:** drag the edge of the side panel or the inspector to make it wider or narrower. From the
@@ -202,7 +203,8 @@ Files that no longer exist are left out. The list holds 10 files and is kept on 
 `%APPDATA%\limarepdf\recent.txt` on Windows.
 
 Each document gets a tab. The tab shows its name, with **Unsaved** beside it while it has unsaved changes,
-including text being typed, from the first key; the window's title is marked the same way.
+including text being typed, from the first key; the window's title is marked the same way. Undo or Redo back to
+where the document was last saved, or as it was opened, takes the mark away, and closing it then doesn't ask.
 
 With many documents open, the tabs stay in one row and narrow to share it, long names shortened with "…" (a dot
 stands for **Unsaved** on a tab too narrow for the word); point at a tab to see its whole name. When even narrowed

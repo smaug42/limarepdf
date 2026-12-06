@@ -10,7 +10,7 @@
 # pictures, and the report page with a gauge log pictured in it for the Picture text one, go into OUT/fix.
 # Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
 # removed after): the light theme, LimarePDF's teal, "Pat Example" as the name for comments, and Sam Lee's
-# typed signatures and initials saved. Only the Digital signatures
+# typed signatures and initials saved. The app's output goes to OUT/app-NAME.log. Only the Digital signatures
 # picture has digital IDs (made-up ones, in OUT/signed-cfg). The window is 1000 x 660 points at scale 2
 # (2000 x 1320 pixels); the guide shows each picture at half its width, so it displays at scale 1's size.
 #
@@ -162,11 +162,12 @@ shot() {
   steps=$(mktemp "$OUT/steps-XXXX")
   printf '%s\n' "$@" > "$steps"
   # The desktop's bus at a socket that isn't there: the app can't read the desktop's accent or settings.
+  # The app's output goes to OUT/app-NAME.log, kept to tell why when it shows no window (#395).
   B=$B FILE=$file CFG=$cfg STEPS=$steps PICTURE=$picture W=$W H=$H NOBUS="unix:path=$cfg/no-such-bus" \
-    HERE=$HERE xvfb-run -a -s "-screen 0 ${SCREEN}x24" bash -c '
+    LOG="$OUT/app-$picture.log" HERE=$HERE xvfb-run -a -s "-screen 0 ${SCREEN}x24" bash -c '
     set -u
     env -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS=$NOBUS WINIT_X11_SCALE_FACTOR=2 \
-      XDG_CONFIG_HOME=$CFG XDG_STATE_HOME=$CFG/state "$B" "$FILE" >/dev/null 2>&1 &
+      XDG_CONFIG_HOME=$CFG XDG_STATE_HOME=$CFG/state "$B" "$FILE" >"$LOG" 2>&1 &
     app=$!
     win=
     for _ in $(seq 300); do
@@ -174,7 +175,12 @@ shot() {
       kill -0 $app 2>/dev/null || break
       sleep 0.1
     done
-    [ -n "$win" ] || { echo "docshots.sh: the app showed no window" >&2; kill $app 2>/dev/null; exit 1; }
+    [ -n "$win" ] || {
+      echo "docshots.sh: the app showed no window; the end of its output ($LOG):" >&2
+      tail -n 20 "$LOG" >&2
+      kill $app 2>/dev/null
+      exit 1
+    }
     sleep 1.5
     xdotool windowmove $win 0 0 windowsize $win $W $H
     sleep 1

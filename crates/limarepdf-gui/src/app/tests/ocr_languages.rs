@@ -64,15 +64,29 @@ fn a_language_read_with_a_file_is_read_once_it_is_added() {
     let kept = dir.join("ocr-languages").join("korean.onnx");
     assert!(!kept.exists(), "a file not the one published was kept");
 
-    // The area tool reads Korean too, and so says what it lacks.
+    // The area tool reads Korean too, and a picture's Recognise text: each opens the tool,
+    // which says how to add the file, as Make text editable does, rather than reading (#391).
+    app.reveal(Section::Properties);
     app.act(&ctx, Act::Tool(Tool::OcrArea));
     drag_box(&mut app, &ctx, (2.0, 20.0), (286.0, 55.0));
-    task_done(&mut app, &ctx);
-    let (_, text) = message(&app);
-    let missing = "Korean is read with a language file that hasn't been added: download it from \
-                   https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/";
-    assert!(text.contains(missing), "{text}");
-    app.dialog = Dialog::None;
+    assert!(!app.busy, "read without its file");
+    assert!(
+        matches!(app.dialog, Dialog::None),
+        "a message, not the tool"
+    );
+    assert_eq!(
+        app.tabs[0].forms.task,
+        Some(Section::Ocr),
+        "the tool not shown"
+    );
+    app.reveal(Section::Properties);
+    app.recognise_area(&ctx, (0, [2.0, 20.0, 286.0, 55.0], true));
+    assert!(!app.busy, "a picture read without its file");
+    assert_eq!(
+        app.tabs[0].forms.task,
+        Some(Section::Ocr),
+        "the tool not shown"
+    );
 
     // A file there, not checked until it is read, as when it was changed after being added.
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();

@@ -12,6 +12,12 @@ use lopdf::{dictionary, Dictionary, Object, Stream};
 /// f0x" on baseline 92, qnick and f0x marked; "It weighs l2 kilograms." on 122, l2 marked;
 /// "on Friday." on 152, none. Page 2: "Seen on Mnnday." on 92, Mnnday. marked.
 fn marked() -> Pdf {
+    marked_written(false)
+}
+
+/// [`marked`], page 1's lines written in that order, or from the bottom up
+/// (`bottom_first`).
+fn marked_written(bottom_first: bool) -> Pdf {
     let mut p = Pdf::new();
     p.insert_blank(0, 612.0, 792.0).unwrap();
     p.insert_blank(1, 612.0, 792.0).unwrap();
@@ -20,15 +26,23 @@ fn marked() -> Pdf {
         "Encoding" => "WinAnsiEncoding",
     });
     let tag = |s: &str| format!("/LimareUncertain BMC ({s}) Tj EMC");
-    let pages = [
+    let mut first = [
         format!(
-            "BT 3 Tr /F1 14 Tf 72 700 Td (The ) Tj {} (brown ) Tj {} ET\n\
-             BT 3 Tr /F1 14 Tf 72 670 Td (It weighs ) Tj {} (kilograms.) Tj ET\n\
-             BT 3 Tr /F1 14 Tf 72 640 Td (on Friday.) Tj ET\n",
+            "BT 3 Tr /F1 14 Tf 72 700 Td (The ) Tj {} (brown ) Tj {} ET\n",
             tag("qnick "),
-            tag("f0x"),
+            tag("f0x")
+        ),
+        format!(
+            "BT 3 Tr /F1 14 Tf 72 670 Td (It weighs ) Tj {} (kilograms.) Tj ET\n",
             tag("l2 ")
         ),
+        "BT 3 Tr /F1 14 Tf 72 640 Td (on Friday.) Tj ET\n".to_string(),
+    ];
+    if bottom_first {
+        first.reverse();
+    }
+    let pages = [
+        first.concat(),
         format!(
             "BT 3 Tr /F1 14 Tf 72 700 Td (Seen on ) Tj {} ET\n",
             tag("Mnnday.")
@@ -201,6 +215,25 @@ fn check_uncertain_words_goes_through_them_in_turn() {
     let tree = ty.pause(&mut app);
     let named = |n: &str| (tree.nodes.iter()).any(|(_, x)| x.label() == Some(n));
     assert!(!named("Check uncertain words"), "offered with none left");
+}
+
+/// Check uncertain words goes down the page as it reads, though its lines are written from
+/// the bottom up (#389): the top line's words first, then the line under it.
+#[test]
+fn check_uncertain_words_goes_down_the_page_as_it_reads() {
+    let ctx = egui::Context::default();
+    let mut app = opened(&ctx, marked_written(true), false);
+    let ty = Typist::new(&ctx);
+    app.act(&ctx, Act::CheckUncertain);
+    let tree = ty.pause(&mut app);
+    assert_eq!(editing(&tree).as_deref(), Some("The qnick brown f0x"));
+    ty.key(&mut app, Key::Enter, egui::Modifiers::NONE);
+    let tree = ty.pause(&mut app);
+    assert_eq!(editing(&tree).as_deref(), Some("The qnick brown f0x"));
+    assert_eq!(marks(&app, 0, "The qnick brown f0x"), [(16, 19)]);
+    ty.key(&mut app, Key::Enter, egui::Modifiers::NONE);
+    let tree = ty.pause(&mut app);
+    assert_eq!(editing(&tree).as_deref(), Some("It weighs l2 kilograms."));
 }
 
 /// A word corrected while it is checked and left with Esc loses its mark, the change kept;
