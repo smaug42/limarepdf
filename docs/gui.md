@@ -57,9 +57,10 @@ inspector, keyboard shortcuts and settings. For step-by-step help with a task, s
   760 the side panel folds away, leaving its icons. They come back when the window is wide enough again, unless
   you closed them yourself; a panel you open in a narrow window stays open. Whether you closed or opened each
   panel is remembered between runs. The command band folds groups without room into a button with the group's
-  name, which opens them; groups of planned features go first, then Edit's Alignment, which folds to the icon of
-  the paragraph's alignment with a ▾, as Word's Paragraph group folds to an icon; a group of one command (Text
-  flow's Paragraph) folds to that command's icon. Under about 560 points wide, Print shows its icon alone.
+  name, which opens them: picking a command there closes them again, while an on/off setting (View > Appearance's)
+  leaves them open to switch others. Groups of planned features fold first, then Edit's Alignment, which folds to
+  the icon of the paragraph's alignment with a ▾, as Word's Paragraph group folds to an icon; a group of one command
+  (Text flow's Paragraph) folds to that command's icon. Under about 560 points wide, Print shows its icon alone.
 - **Short windows:** below 600 points high the commands are compact by themselves (see
   [The command band](#the-command-band)).
 - **Panel widths:** drag the edge of the side panel or the inspector to make it wider or narrower. From the

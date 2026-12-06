@@ -11268,6 +11268,47 @@ mod tests {
         assert_eq!(app.tabs[0].ed.tool, Tool::Select, "Select's choice");
     }
 
+    /// #390: a folded group closes once a command in it is picked, so it doesn't stay over
+    /// the tool the command opens; an on/off setting picked in it leaves it open, to switch
+    /// others.
+    #[test]
+    fn a_folded_group_closes_after_a_command_not_a_setting() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let mut app = app_with(&ctx, 1);
+        let width = 600.0;
+        let open = |app: &mut App, name: &str| {
+            let tree = settled_at(app, &ctx, width);
+            let (at, _) = node(&tree, name).unwrap_or_else(|| panic!("{name} not folded"));
+            window(app, &ctx, width, click_at(at.center()));
+            settled_at(app, &ctx, width)
+        };
+        app.band = Band::Pages;
+        let tree = open(&mut app, "Scanned pages");
+        assert!(egui::Popup::is_any_open(&ctx), "Scanned pages didn't open");
+        let (at, _) = node(&tree, "Recognise text").expect("Recognise text in it");
+        window(&mut app, &ctx, width, click_at(at.center()));
+        let tree = settled_at(&mut app, &ctx, width);
+        assert!(node(&tree, "Recognise").is_some(), "the tool not open");
+        assert!(!egui::Popup::is_any_open(&ctx), "still open over the tool");
+        assert!(
+            node(&tree, "Optimise").is_none(),
+            "still open over the tool"
+        );
+
+        app.band = Band::View;
+        let tree = open(&mut app, "Appearance");
+        let (at, _) = node(&tree, "Show").expect("Show in Appearance");
+        window(&mut app, &ctx, width, click_at(at.center()));
+        let tree = settled_at(&mut app, &ctx, width);
+        let (at, _) = node(&tree, "Show recognised text").expect("Show's menu");
+        window(&mut app, &ctx, width, click_at(at.center()));
+        let tree = settled_at(&mut app, &ctx, width);
+        assert!(app.tabs[0].ed.show_hidden, "not switched on");
+        assert!(node(&tree, "Page colours").is_some(), "Appearance closed");
+    }
+
     /// The screen bounds of the node named `name` in `tree`, and whether it has the keyboard.
     /// The place of the control called `name`, and whether it has the keyboard. Of several,
     /// the biggest: a page rather than its thumbnail, whatever their order in the tree.

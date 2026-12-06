@@ -202,6 +202,8 @@
   text**, leaves scans without text again, unless it was dismissed. Before, it went for good with the first
   recognised text.
 - Reports and messages say "1 page" and "2 pages", "1 line" and "3 lines", rather than "2 page(s)".
+- A command band group folded for want of room closes once a command in it is picked; an on/off setting leaves it
+  open. Before, it stayed open over the tool the command opened, until a click elsewhere (#390).
 
 ### Changed
 
