@@ -47,7 +47,7 @@ jobs:
       # A set version, so a new cargo-deny can't change the check unseen; releasing.md says
       # when to move it.
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked --version 0.22.1
+        run: cargo install cargo-deny --locked --version 0.22.3
       - name: cargo deny
         run: cargo deny --locked check
       - name: cargo deny on fuzz/
