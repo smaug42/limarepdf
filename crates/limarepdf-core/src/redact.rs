@@ -149,7 +149,7 @@ fn op(name: &str, operands: Vec<Object>) -> Operation {
 }
 
 fn r(x: f32) -> Object {
-    Object::Real(x)
+    Object::from(x)
 }
 
 fn norm(b: [f32; 4]) -> [f32; 4] {

@@ -310,7 +310,7 @@ fn alone(doc: &Document, s: &Stream, place: M, pw: u32, ph: u32) -> Result<Vec<u
         out.max_id = out.max_id.max(id.0);
     }
     let im = out.add_object(pic);
-    let n = |v: f32| Object::Real(v);
+    let n = |v: f32| Object::from(v);
     let content = lopdf::content::Content {
         operations: vec![
             lopdf::content::Operation::new("q", vec![]),

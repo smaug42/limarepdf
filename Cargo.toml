@@ -3,14 +3,14 @@ resolver = "2"
 members = ["crates/limarepdf-core", "crates/limarepdf-cli", "crates/limarepdf-gui"]
 
 [workspace.package]
-version = "0.14.1"
+version = "0.15.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 # Released as programs and packages, never to crates.io (deny.toml relies on it).
 publish = false
 
 [workspace.dependencies]
-lopdf = "0.47"
+lopdf = "0.48"
 hayro = { version = "0.9", features = ["embed-fonts"] }
 anyhow = "1"
 thiserror = "2"
@@ -19,7 +19,7 @@ clap = { version = "4", features = ["derive"] }
 # Default features off so new defaults aren't taken unseen (0.37's `system_fonts` loads
 # fonts from the system); these are 0.36's defaults, with `clipboard` named since 0.37
 # (web_screen_reader, for web builds only, left out).
-eframe = { version = "0.37", default-features = false, features = [
+eframe = { version = "0.38", default-features = false, features = [
     "accesskit",
     "clipboard",
     "default_fonts",

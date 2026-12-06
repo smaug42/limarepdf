@@ -2964,7 +2964,7 @@ fn type3_drawing_the_form(used: bool) -> Case {
         Dictionary::new(),
         b"300 0 d0 /Original Do".to_vec(),
     ));
-    let nums = |v: &[f32]| v.iter().map(|&x| Object::Real(x)).collect::<Vec<_>>();
+    let nums = |v: &[f32]| v.iter().map(|&x| Object::from(x)).collect::<Vec<_>>();
     let font = p.doc.add_object(dictionary! {
         "Type" => "Font", "Subtype" => "Type3",
         "FontBBox" => nums(&[0.0, 0.0, 300.0, 200.0]),

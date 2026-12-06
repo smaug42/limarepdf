@@ -74,7 +74,7 @@ impl KeptFrame {
             self.indent,
             self.spacing,
         ];
-        Object::Array(nums.iter().map(|&v| Object::Real(round(v))).collect())
+        Object::Array(nums.iter().map(|&v| Object::from(round(v))).collect())
     }
 }
 
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn a_frame_is_read_only_as_written() {
-        let r = |v: f32| Object::Real(v);
+        let r = |v: f32| Object::from(v);
         let good = [r(100.0), r(160.0), r(72.0), r(512.0), r(18.0), r(13.2)];
         let k = KeptFrame::of(&good).expect("a frame");
         let framed = (k.left, k.right, k.indent, k.spacing);

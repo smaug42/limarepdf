@@ -1207,6 +1207,7 @@ pub fn paragraph_galley(
             }
             sections.push(egui::text::LayoutSection {
                 leading_space: s.leading_space + std::mem::take(carry),
+                wrap_indent: s.wrap_indent,
                 byte_range: ByteIndex(range.start)..ByteIndex(range.end),
                 format: s.format.clone(),
             });
@@ -1598,6 +1599,7 @@ impl Turn {
                 e.angle += self.angle();
             }
             Shape::Rect(r) => r.rect = self.rect(origin, r.rect),
+            Shape::Clear(r) => *r = self.rect(origin, *r),
             Shape::Noop | Shape::Band(_) | Shape::Callback(_) => {}
         }
     }
@@ -1856,6 +1858,7 @@ fn job(
             };
             job.sections.push(egui::text::LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(bytes.start)..ByteIndex(bytes.end),
                 format: egui::TextFormat {
                     font_id: r.font.clone(),

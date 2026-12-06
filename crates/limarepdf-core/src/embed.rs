@@ -1119,7 +1119,7 @@ impl Pdf {
         descriptor.set(file_key(face), file);
         let descriptor = self.put(parts.descriptor, descriptor.into());
         let width = |g: u16| match record.exact {
-            true => Object::Real(face.width_of(g, true)),
+            true => Object::from(face.width_of(g, true)),
             false => Object::Integer(face.widths[g as usize]),
         };
         let widths: Vec<Object> = std::iter::once(0)

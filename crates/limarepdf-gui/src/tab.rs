@@ -1927,7 +1927,7 @@ impl Tab {
     /// Word and PowerPoint paste one: in the middle of the page, at its own size
     /// ([`pasted_rect`]), selected, in one step. Whether it was put down.
     pub fn paste_picture(&mut self, ctx: &egui::Context, image: &egui::ColorImage) -> bool {
-        let [w, h] = image.size;
+        let [w, h] = image.resolution();
         let p = self.current;
         let Some(&(pw, ph)) = self.sizes.get(p) else {
             return false;
@@ -1935,7 +1935,7 @@ impl Tab {
         if w == 0 || h == 0 {
             return false;
         }
-        let rgba = (image.pixels.iter())
+        let rgba = (image.pixels().iter())
             .flat_map(|c| c.to_srgba_unmultiplied())
             .collect();
         let bitmap = limarepdf_core::render::Bitmap {
@@ -3031,7 +3031,7 @@ impl Tab {
             let (c, row) = key.2.unwrap_or_default();
             let k = per(key.1);
             let min = r.min + Vec2::new((c * TILE) as f32, (row * TILE) as f32) * k;
-            let [tw, th] = tex.size();
+            let [tw, th] = tex.resolution();
             Rect::from_min_size(min, Vec2::new(tw as f32, th as f32) * k)
         };
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));

@@ -162,9 +162,10 @@ shot() {
   steps=$(mktemp "$OUT/steps-XXXX")
   printf '%s\n' "$@" > "$steps"
   # The desktop's bus at a socket that isn't there: the app can't read the desktop's accent or settings.
-  # The app's output goes to OUT/app-NAME.log, kept to tell why when it shows no window (#395).
+  # The app's output goes to OUT/app-NAME.log, kept to tell why when it shows no window (#395). PICTURE
+  # is a path (OUT/raw/NAME.png), so NAME is its file's name.
   B=$B FILE=$file CFG=$cfg STEPS=$steps PICTURE=$picture W=$W H=$H NOBUS="unix:path=$cfg/no-such-bus" \
-    LOG="$OUT/app-$picture.log" HERE=$HERE xvfb-run -a -s "-screen 0 ${SCREEN}x24" bash -c '
+    LOG="$OUT/app-$(basename "$picture" .png).log" HERE=$HERE xvfb-run -a -s "-screen 0 ${SCREEN}x24" bash -c '
     set -u
     env -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS=$NOBUS WINIT_X11_SCALE_FACTOR=2 \
       XDG_CONFIG_HOME=$CFG XDG_STATE_HOME=$CFG/state "$B" "$FILE" >"$LOG" 2>&1 &

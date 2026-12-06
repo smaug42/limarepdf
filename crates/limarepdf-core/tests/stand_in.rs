@@ -11,7 +11,7 @@ fn page_in(subtype: &str, base: &str, desc: Option<Dictionary>) -> Pdf {
     let mut pdf = Pdf::new();
     pdf.insert_blank(0, 240.0, 40.0).unwrap();
     let widths: Vec<Object> = (32u8..=126)
-        .map(|b| Object::Real(text_width(&(b as char).to_string(), 1000.0)))
+        .map(|b| Object::from(text_width(&(b as char).to_string(), 1000.0)))
         .collect();
     let mut font = dictionary! {
         "Type" => "Font", "Subtype" => subtype, "BaseFont" => base,

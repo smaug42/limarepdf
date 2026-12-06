@@ -358,7 +358,7 @@ fn fill(out: &mut Vec<Operation>, built: Vec<Operation>, paint: &str, m: &Mesh, 
     out.push(op("n"));
     out.push(Operation::new(
         "cm",
-        to.iter().map(|&n| Object::Real(n)).collect(),
+        to.iter().map(|&n| Object::from(n)).collect(),
     ));
     out.push(Operation::new("sh", vec![Object::Name(m.name.clone())]));
     out.push(op("Q"));

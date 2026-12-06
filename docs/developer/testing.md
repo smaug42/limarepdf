@@ -214,6 +214,16 @@ dragged over offered for PRIMARY once, on release, not during the drag; failed o
 Middle-click pasting into and out of LimarePDF on X11 and Wayland by hand: not run: deferred to the RC cycle. The naming workarounds (`name_resize_handle`, `name_popups`), `dialogs::slider`,
 the Tab wrap and the Image tab's arrows were unchanged and their tests pass.
 
+egui 0.38 (2026-12-06, release 0.15.0): every app test passed on it, unchanged. Its API changes (`ColorImage`'s
+fields private, a texture's `size` renamed `resolution`, `CollapsingHeader` taking atoms, `LayoutSection`'s
+`wrap_indent`, `Visuals::code`, `Shape::Clear`) needed only code that follows them. The ids the naming workarounds
+use (`"popup"`, `"move"`, `"__resize"`) and `Slider`'s number box are as in 0.37, eframe's default features are the
+same, and winit stays at 0.30.13. One layout change: 0.37 made a grid's first row at least `interact_size`'s height
+(24 points) whatever its `min_row_height`, and 0.38 doesn't, so the inspector's facts (`inspector::facts`, 17-point
+rows 8 points apart) now sit evenly, 3.5 points closer than before; grids that keep the default row height are laid
+out as before (both versions laid out without a window and measured). The Fill and sign and Editable text pictures
+were retaken for it.
+
 The cross-checks (`-- --ignored cross_check`) run outside programs (poppler's tools, Ghostscript, OpenSSL, CUPS's)
 through `tests/common/tool.rs`: each has two minutes (`LIMAREPDF_TOOL_TIMEOUT`, in seconds) before it is stopped,
 with anything it started, and its test fails saying so; its output is read as it comes, and its files go in a folder
@@ -705,6 +715,13 @@ anti-aliasing and the day's date, so they stay; the code behind the other nine h
 For 0.14.1 (2026-11-25) the seven were taken again with the release build: `forms` is the same pixel for pixel, and
 the other six differ only in the page text's anti-aliasing and the day's date and time, so none was retaken. Nothing
 the app shows has changed since 0.14.0, so the other nine stay too.
+
+For 0.15.0 (2026-12-06) all ten were taken again with the release build, on egui 0.38: `picture-text` and
+`recognised-text` are the same pixel for pixel; `comments`, `forms`, `inspector`, `organise`, `redaction` and
+`signatures-panel` differ only in the page text's anti-aliasing and the day's date, so they stay; `fill-and-sign`
+and `editable-text` show the inspector's facts 3.5 points closer (egui 0.38, above) and were retaken. The run also
+found the app's log named after the picture's whole path, a folder that isn't there, so the app never started and
+"no window" was reported; it is named after the picture now (`OUT/app-NAME.log`).
 
 `tools/docshots/session.sh` keeps one release app running on a virtual display of its own, to use it a step at a
 time and look between steps, as #355's click-through did: `start` opens a file, `do` takes `docshots.sh`'s steps

@@ -185,9 +185,9 @@ fn marked_page(p: &mut Pdf, media: [f32; 4], crop: Option<[f32; 4]>, rotate: i64
     let page = p.page_ids()[at];
     let d = p.doc.get_dictionary_mut(page).unwrap();
     d.set("Contents", cs);
-    d.set("MediaBox", media.map(Object::Real).to_vec());
+    d.set("MediaBox", media.map(Object::from).to_vec());
     if let Some(c) = crop {
-        d.set("CropBox", c.map(Object::Real).to_vec());
+        d.set("CropBox", c.map(Object::from).to_vec());
     }
     d.set("Rotate", rotate);
 }

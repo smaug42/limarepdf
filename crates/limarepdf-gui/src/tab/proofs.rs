@@ -181,7 +181,7 @@ impl Proof {
                 let key = (page, q, Some((c, row)));
                 self.want(key, s);
                 if let Some(tex) = self.tiles.get(&key) {
-                    let [tw, th] = tex.size();
+                    let [tw, th] = tex.resolution();
                     let at = r.min + Vec2::new((c * TILE) as f32, (row * TILE) as f32) * k;
                     let size = Vec2::new(tw as f32, th as f32) * k;
                     let at = Rect::from_min_size(at, size);

@@ -488,7 +488,7 @@ pub(crate) fn op(name: &str, operands: Vec<Object>) -> Operation {
 
 pub(crate) fn nums(v: &[f32]) -> Vec<Object> {
     v.iter()
-        .map(|&x| Object::Real((x * 1000.0).round() / 1000.0))
+        .map(|&x| Object::from((x * 1000.0).round() / 1000.0))
         .collect()
 }
 

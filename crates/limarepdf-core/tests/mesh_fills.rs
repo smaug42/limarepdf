@@ -11,7 +11,7 @@ use lopdf::content::Content;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 
 fn numbers(n: &[f32]) -> Object {
-    Object::Array(n.iter().map(|&n| Object::Real(n)).collect())
+    Object::Array(n.iter().map(|&n| Object::from(n)).collect())
 }
 
 /// A shading of triangles, each corner at a point on the page with its colour.

@@ -325,7 +325,7 @@ fn s(t: &str) -> Object {
 }
 
 fn rect(r: [f32; 4]) -> Object {
-    r.into_iter().map(Object::Real).collect::<Vec<_>>().into()
+    r.into_iter().map(Object::from).collect::<Vec<_>>().into()
 }
 
 /// A JavaScript action showing `marker`.

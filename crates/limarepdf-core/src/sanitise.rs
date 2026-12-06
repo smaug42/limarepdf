@@ -748,7 +748,7 @@ fn hidden_show(o: &Operation, t: &TextState, font: Option<&FontCtx>) -> (Vec<Ope
     if moved.abs() > 1e-4 {
         out.push(Operation::new(
             "TJ",
-            vec![Object::Array(vec![Object::Real(-moved)])],
+            vec![Object::Array(vec![Object::from(-moved)])],
         ));
     }
     (out, true)
@@ -1124,7 +1124,7 @@ impl Pdf {
             let d = self.doc.get_dictionary_mut(*page)?;
             d.set(
                 "MediaBox",
-                crop.iter().map(|&v| Object::Real(v)).collect::<Vec<_>>(),
+                crop.iter().map(|&v| Object::from(v)).collect::<Vec<_>>(),
             );
             for k in [&b"CropBox"[..], b"TrimBox", b"BleedBox", b"ArtBox"] {
                 d.remove(k);

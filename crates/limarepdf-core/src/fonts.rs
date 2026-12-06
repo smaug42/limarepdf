@@ -1353,7 +1353,7 @@ mod tests {
         p.insert_blank(0, 200.0, 100.0).unwrap();
         let glyph = b"300 0 d0 0 0 300 600 re f".to_vec();
         let glyph = p.doc.add_object(Stream::new(Dictionary::new(), glyph));
-        let nums = |v: &[f32]| v.iter().map(|&x| Object::Real(x)).collect::<Vec<_>>();
+        let nums = |v: &[f32]| v.iter().map(|&x| Object::from(x)).collect::<Vec<_>>();
         let font = p.doc.add_object(dictionary! {
             "Type" => "Font", "Subtype" => "Type3",
             "FontBBox" => nums(&[0.0, 0.0, 300.0, 600.0]),

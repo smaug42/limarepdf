@@ -137,7 +137,7 @@ fn shared_tint(p: &mut Pdf, width: usize, depth: usize) -> Object {
         "C0" => vec![0.into()], "C1" => vec![1.into()], "N" => 1,
     });
     for _ in 0..depth {
-        let bounds = (1..width).map(|i| Object::Real(i as f32 / width as f32));
+        let bounds = (1..width).map(|i| Object::from(i as f32 / width as f32));
         part = p.doc.add_object(dictionary! {
             "FunctionType" => 3, "Domain" => vec![0.into(), 1.into()],
             "Functions" => vec![Object::Reference(part); width],

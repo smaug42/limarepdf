@@ -659,7 +659,7 @@ mod tests {
     /// The drawing of sheet `sheet`, at any step.
     fn drawing(p: &Preview, sheet: usize) -> Option<[usize; 2]> {
         let (_, d) = p.drawn.iter().find(|(k, _)| k.0 == sheet)?;
-        d.as_ref().ok().map(|t| t.size())
+        d.as_ref().ok().map(|t| t.resolution())
     }
 
     /// The sheets are drawn from the copy by core's sheet writer, each the paper's shape as

@@ -436,7 +436,7 @@ impl Previews {
 
     /// A preview's size in points: half its pixels, shrunk to fit `max`.
     fn size(tex: &TextureHandle, max: Vec2) -> Vec2 {
-        let s = tex.size_vec2() / 2.0;
+        let s = tex.resolution_vec2() / 2.0;
         s * (max.x / s.x).min(max.y / s.y).min(1.0)
     }
 }
@@ -773,7 +773,7 @@ impl Create {
 
     /// The chosen picture, the part used marked; dragging over it chooses that part.
     fn cropper(&mut self, ui: &mut egui::Ui, tex: &TextureHandle) {
-        let s = tex.size_vec2();
+        let s = tex.resolution_vec2();
         let max = Vec2::new(ui.available_width().min(VIEW_SIZE.x), VIEW_SIZE.y);
         let size = s * (max.x / s.x).min(max.y / s.y);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());

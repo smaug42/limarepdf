@@ -713,7 +713,7 @@ mod tests {
         let program = bundled_face("Liberation Sans").unwrap().to_vec();
         let file = pdf.doc.add_object(Stream::new(Dictionary::new(), program));
         let widths: Vec<Object> = (32u8..=126)
-            .map(|b| Object::Real(limarepdf_core::text_width(&(b as char).to_string(), 1000.0)))
+            .map(|b| Object::from(limarepdf_core::text_width(&(b as char).to_string(), 1000.0)))
             .collect();
         let descriptor = pdf.doc.add_object(dictionary! {
             "Type" => "FontDescriptor", "FontName" => "LiberationSans", "Flags" => 32,
@@ -801,7 +801,7 @@ mod tests {
         let mut pdf = limarepdf_core::Pdf::new();
         pdf.insert_blank(0, 612.0, 792.0).unwrap();
         let widths: Vec<Object> = (32u8..=126)
-            .map(|b| Object::Real(limarepdf_core::text_width(&(b as char).to_string(), 1000.0)))
+            .map(|b| Object::from(limarepdf_core::text_width(&(b as char).to_string(), 1000.0)))
             .collect();
         let mut fd = dictionary! { "Type" => "FontDescriptor", "FontName" => base };
         fd.extend(&desc);

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.15.0] - 2026-12-06
 
 ### Added
 
@@ -121,6 +121,8 @@
 - LimarePDF isn't on the AUR, though 0.14.1's notes said it was: the AUR isn't taking new accounts for now. On Arch
   Linux, x86_64, install the release's `limarepdf-<version>-1-x86_64.pkg.tar.zst` with `sudo pacman -U`
   ([Install](docs/install.md#arch-linux)).
+- LimarePDF isn't in winget yet, though 0.14.1's notes said it was: it goes there once winget's moderators accept
+  it. Scoop has it ([Install](docs/install.md#winget-and-scoop)).
 - Optimise straightens pages of short lines, such as lists and forms, that it left tilted or turned a little
   off: measured along the column their lines make, by its edge, test pages tilted 1° were left as they were and
   one tilted 2.5° was turned 2.65°; and a page with 400,000 to 600,000 dark pixels was measured on every second
@@ -246,6 +248,10 @@
   58–60% of its words were found, from 74–75%. A page is straightened by the same angle whichever way round it
   lies, both when optimised and when read: before, a fax was straightened 0.2° upside down and left as it was the
   right way up.
+- The libraries LimarePDF is built from are updated to their latest versions, among them egui 0.38 (the app's
+  window and controls) and lopdf 0.48 (reading and writing PDF files). With lopdf 0.48, when LimarePDF writes a
+  page's drawing instructions again, after an edit, their numbers keep every digit; before, about seven were kept,
+  a difference too small to see.
 
 ## [0.14.1] - 2026-11-25
 

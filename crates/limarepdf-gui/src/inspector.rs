@@ -1106,7 +1106,7 @@ pub fn note(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
 
 /// A folded section of the inspector, as the workspace has them: a thin line above, then
 /// its header, `name` (see [`section_name`]).
-pub fn section(ui: &mut Ui, name: impl Into<egui::WidgetText>) -> egui::CollapsingHeader {
+pub fn section(ui: &mut Ui, name: impl Into<egui::WidgetText>) -> egui::CollapsingHeader<'static> {
     ui.add(egui::Separator::default().spacing(10.0));
     egui::CollapsingHeader::new(name)
 }

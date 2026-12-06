@@ -48,7 +48,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 # The colour Windows uses for its accents, from the registry (accent.rs); limarepdf-core
 # already uses it.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Registry"] }
 
 # winit's default features, which eframe passed on until its own defaults were turned off
 # (the workspace's eframe entry): the window's title bar and borders on Wayland desktops that

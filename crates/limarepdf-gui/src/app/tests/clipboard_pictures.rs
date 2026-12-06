@@ -196,8 +196,8 @@ fn copy_puts_the_selected_picture_on_the_clipboard() {
     }
     assert_eq!(copied.len(), 1);
     let image = &copied[0];
-    assert_eq!(image.size, [4, 2]);
-    let rgba: Vec<u8> = (image.pixels.iter())
+    assert_eq!(image.resolution(), [4, 2]);
+    let rgba: Vec<u8> = (image.pixels().iter())
         .flat_map(|c| c.to_srgba_unmultiplied())
         .collect();
     assert_eq!(rgba, halves().rgba);

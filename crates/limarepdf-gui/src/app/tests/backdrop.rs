@@ -114,7 +114,7 @@ fn draws(shapes: &[egui::epaint::ClippedShape], tex: egui::TextureId) -> bool {
 /// How many of `img`'s pixels are mostly red, mostly blue, and dark (text).
 fn reds_blues_darks(img: &egui::ColorImage) -> (usize, usize, usize) {
     let mut n = (0, 0, 0);
-    for p in &img.pixels {
+    for p in img.pixels() {
         let [r, g, b, _] = p.to_array();
         if r > 150 && g < 80 && b < 80 {
             n.0 += 1;
@@ -129,7 +129,7 @@ fn reds_blues_darks(img: &egui::ColorImage) -> (usize, usize, usize) {
 
 /// The size of picture `tex`, in pixels.
 fn size(ctx: &egui::Context, tex: egui::TextureId) -> [usize; 2] {
-    let meta = ctx.tex_manager().read().meta(tex).map(|m| m.size);
+    let meta = ctx.tex_manager().read().meta(tex).map(|m| m.resolution);
     meta.expect("a picture")
 }
 
@@ -147,9 +147,9 @@ fn zoomed(
     assert!(draws(&shapes, tex), "drawn under the typing");
     let img = seen.remove(&tex).expect("uploaded in the frames seen");
     assert!(
-        img.size[0] > before[0],
+        img.width() > before[0],
         "{:?} after a zoom, {before:?} before",
-        img.size
+        img.resolution()
     );
     (tex, img, at)
 }
@@ -211,7 +211,7 @@ fn a_paragraph_edited_over_boxes_hides_its_old_lines_with_the_page_drawn_without
         assert!((a - b).abs() < 1.0, "{at:?} vs {at2:?}");
     }
     let (reds, blues, darks) = reds_blues_darks(&img);
-    let all = img.pixels.len();
+    let all = img.pixels().len();
     assert!(
         reds > all / 4 && blues > all / 4,
         "{reds} red, {blues} blue of {all}"
@@ -225,8 +225,8 @@ fn a_paragraph_edited_over_boxes_hides_its_old_lines_with_the_page_drawn_without
     assert_ne!(app.tabs[0].ed.backdrop.map(|b| b.0), Some(tex));
     let (darker, ..) = backdrop_shown(&mut app, &ctx, &mut seen, Some(tex));
     let again = seen.get(&darker).expect("uploaded in the frames seen");
-    assert_eq!(again.size, img.size);
-    assert!(again.pixels != img.pixels, "not recoloured");
+    assert_eq!(again.resolution(), img.resolution());
+    assert!(again.pixels() != img.pixels(), "not recoloured");
 
     // Kept: nothing hides anything.
     window(
