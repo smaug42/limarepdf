@@ -1706,7 +1706,7 @@ impl App {
             Ok(mut t) => {
                 self.next_id += 1;
                 // A repaired file counts as changed until the repaired copy is saved.
-                t.dirty = dirty || t.pdf.repaired();
+                t.mark_saved(!(dirty || t.pdf.repaired()));
                 t.ed.form.highlight = self.settings.fields_shown;
                 t.use_labels = self.settings.page_labels;
                 t.ed.keep.clone_from(&self.settings.keep_tools);
@@ -2284,7 +2284,7 @@ impl App {
                     }
                     let t = &mut self.tabs[self.active];
                     // Saving again is one click (decision D7).
-                    t.dirty = !s.confirmed;
+                    t.mark_saved(s.confirmed);
                     t.disk = t.path.as_deref().and_then(|p| disk::version(p).ok());
                     self.check_signatures(ctx, self.active, bytes, None);
                 }
@@ -4376,7 +4376,10 @@ impl App {
                     t.go_to(t.current);
                 }
             }
-            Act::Undo => self.tabs[self.active].undo(ctx),
+            Act::Undo => {
+                self.tabs[self.active].undo(ctx);
+                self.back_as_saved(self.active);
+            }
             Act::Redo => self.redo(ctx),
             Act::Copy | Act::Cut | Act::Paste => {
                 let clip = match a {
@@ -5241,6 +5244,7 @@ impl App {
             }
         }
         self.tabs[self.active].redo(ctx);
+        self.back_as_saved(self.active);
     }
 
     /// Adds the pages of `files` to the end of the active tab, reading them in the

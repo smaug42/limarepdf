@@ -128,6 +128,8 @@ struct Step {
     /// removed or turned pages ([`Tab::arrange`]): these pages (their objects) were turned.
     /// Going back or forth keeps the other pages' pictures.
     arranged: Option<Vec<(u32, u16)>>,
+    /// The number of the document it goes back to ([`Tab::at`]).
+    at: u64,
 }
 
 /// Pages' pictures and thumbnails kept by the pages' objects, through a change that moves
@@ -254,6 +256,7 @@ fn trim(steps: &mut Vec<Step>, link: &mut Option<Stamped>, budget: usize) -> Opt
 #[derive(Clone, PartialEq)]
 pub struct State {
     revision: u64,
+    at: u64,
     undo: usize,
     redo: usize,
     dirty: bool,
@@ -281,6 +284,15 @@ pub struct Tab {
     /// shows once for each.
     pub changed_on_disk: Option<disk::Version>,
     pub dirty: bool,
+    /// Which of the undo history's documents this is: each change makes one with a number of
+    /// its own, which Undo and Redo take back and forth with it (#394).
+    at: u64,
+    /// The last number given to a document in the history.
+    last_at: u64,
+    /// The document in the history the file is, as last saved or opened ([`Tab::at`]); `None`
+    /// when none is (opened repaired or recovered, a save not confirmed on disk). Undo or Redo
+    /// back to it leaves the tab saved.
+    saved_at: Option<u64>,
     /// Bumped on every change to `pdf`, so background work can tell whether its input
     /// is still current.
     pub revision: u64,
@@ -553,6 +565,9 @@ impl Tab {
             disk: None,
             changed_on_disk: None,
             dirty: false,
+            at: 0,
+            last_at: 0,
+            saved_at: Some(0),
             revision: 0,
             encryption: None,
             signed,
@@ -812,6 +827,7 @@ impl Tab {
     pub fn state(&self) -> State {
         State {
             revision: self.revision,
+            at: self.at,
             undo: self.undo.len(),
             redo: self.redo.len(),
             dirty: self.dirty,
@@ -1065,7 +1081,8 @@ impl Tab {
                     Some(r) => Arc::make_mut(r).merge(undo),
                     None => last.doc = Some(Arc::new(undo)),
                 }
-                self.dirty = true;
+                // A document of its own: the one the step went to, perhaps saved, is gone.
+                self.changed();
                 self.keep_to_budget();
             }
             None => self.push_undo(Some(undo), scrub),
@@ -1976,11 +1993,37 @@ impl Tab {
             removal,
             stamp,
             arranged: None,
+            at: self.at,
         });
         // Redo is emptied here, so the undo steps are all the budget covers.
         self.redo.clear();
         self.keep_to_budget();
+        self.changed();
+    }
+
+    /// The document has changed: it is one of its own in the history, not the file (#394).
+    fn changed(&mut self) {
+        self.last_at += 1;
+        self.at = self.last_at;
         self.dirty = true;
+    }
+
+    /// Whether the document as it is now is the file: as opened, or saved and confirmed on
+    /// disk (`true`); or isn't, as when opened repaired or recovered, or saved and not
+    /// confirmed. Marked unsaved when it isn't; Undo and Redo back to it leave it saved
+    /// (#394).
+    pub fn mark_saved(&mut self, saved: bool) {
+        self.saved_at = saved.then_some(self.at);
+        self.dirty = !saved;
+    }
+
+    /// The file was written from the document as it was in `from` ([`Tab::state`], taken as
+    /// the save started), `confirmed` on disk or not: that is the file, and Undo and Redo back
+    /// to it leave the tab saved (#394). The tab stays unsaved unless confirmed and unchanged
+    /// since.
+    pub fn saved_from(&mut self, from: &State, confirmed: bool) {
+        self.saved_at = confirmed.then_some(from.at);
+        self.dirty = !(confirmed && *from == self.state());
     }
 
     /// Keep the undo steps and the form's stamp link within [`UNDO_BUDGET`]; a link that
@@ -2059,7 +2102,9 @@ impl Tab {
             Some(StampForm::Hf(h)) => self.forms.hf = h.clone(),
             None => {}
         }
-        self.dirty = true;
+        // Back or forth to the file as saved or opened, the tab is saved (#394).
+        let at = std::mem::replace(&mut self.at, step.at);
+        self.dirty = self.saved_at != Some(self.at);
         if doc.is_some() {
             // Pages only moved, came or went: the others keep their pictures.
             let kept = step.arranged.as_deref().map(|t| self.pictures_by_page(t));
@@ -2078,6 +2123,7 @@ impl Tab {
             removal: step.removal,
             stamp,
             arranged: step.arranged,
+            at,
         }
     }
 
@@ -4283,6 +4329,7 @@ mod tests {
             removal,
             stamp: None,
             arranged: None,
+            at: 0,
         }
     }
 

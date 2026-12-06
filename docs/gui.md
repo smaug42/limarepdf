@@ -203,7 +203,8 @@ Files that no longer exist are left out. The list holds 10 files and is kept on 
 `%APPDATA%\limarepdf\recent.txt` on Windows.
 
 Each document gets a tab. The tab shows its name, with **Unsaved** beside it while it has unsaved changes,
-including text being typed, from the first key; the window's title is marked the same way.
+including text being typed, from the first key; the window's title is marked the same way. Undo or Redo back to
+where the document was last saved, or as it was opened, takes the mark away, and closing it then doesn't ask.
 
 With many documents open, the tabs stay in one row and narrow to share it, long names shortened with "…" (a dot
 stands for **Unsaved** on a tab too narrow for the word); point at a tab to see its whole name. When even narrowed

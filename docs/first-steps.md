@@ -86,7 +86,8 @@ then Help and **Settings…**, where what is set for every document is in one pl
 ## Undo, save and keep your work safe
 
 - **Undo** with Ctrl+Z, up to 100 steps back, and **redo** with Ctrl+Y.
-- **Unsaved** beside a tab's name means the document has unsaved changes. **Save** with Ctrl+S. **Save As**
+- **Unsaved** beside a tab's name means the document has unsaved changes; undoing them all back to where it was
+  last saved takes it away. **Save** with Ctrl+S. **Save As**
   (Ctrl+Shift+S) writes a new file and leaves the original as it was, which is the safe choice for documents that
   matter.
 - Your file is only changed when you save. Closing a document or quitting with unsaved changes asks whether to

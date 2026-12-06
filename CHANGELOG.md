@@ -208,6 +208,9 @@
   open. Before, it stayed open over the tool the command opened, until a click elsewhere (#390).
 - A message shown as a file chooser closes, such as **Add language file…**'s "Added the language file for Korean",
   stays its whole time. Before, a chooser open longer than six seconds left it gone before it was seen (#393).
+- **Undo** or **Redo** back to where a document was last saved, or as it was opened, takes **Unsaved** away, and
+  closing it doesn't ask; its recovery copy goes, as after saving. Before, every Undo and Redo marked it unsaved
+  (#394).
 
 ### Changed
 
