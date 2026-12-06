@@ -19,7 +19,7 @@ clap = { version = "4", features = ["derive"] }
 # Default features off so new defaults aren't taken unseen (0.37's `system_fonts` loads
 # fonts from the system); these are 0.36's defaults, with `clipboard` named since 0.37
 # (web_screen_reader, for web builds only, left out).
-eframe = { version = "0.37", default-features = false, features = [
+eframe = { version = "0.38", default-features = false, features = [
     "accesskit",
     "clipboard",
     "default_fonts",

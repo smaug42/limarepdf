@@ -1864,7 +1864,7 @@ pub fn reduce_size(ctx: &Context, file: Option<&str>, s: &mut Reduce) -> Outcome
         })) = &s.estimate.shown
         {
             group(ui, "Preview", |ui| {
-                let side = before.size_vec2();
+                let side = before.resolution_vec2();
                 let one = |ui: &mut Ui, name: &str, tex: &egui::TextureHandle| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(name).weak());

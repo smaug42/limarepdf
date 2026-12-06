@@ -538,7 +538,7 @@ mod tests {
         }
 
         fn pixels(&self, id: TextureId) -> &[Color32] {
-            &self.loaded[&id].pixels
+            self.loaded[&id].pixels()
         }
     }
 
@@ -749,7 +749,7 @@ mod tests {
                 let same = |x: &Rect| x.min.distance(r.min) < 0.5 && x.max.distance(r.max) < 0.5;
                 under.iter().any(|(id, x)| own.contains(id) && same(x))
             };
-            let stamped = |id: &TextureId| w.loaded[id].pixels.iter().any(|&c| red(c));
+            let stamped = |id: &TextureId| w.loaded[id].pixels().iter().any(|&c| red(c));
             let mut tiles = d.images.iter().enumerate().filter(|(i, (id, r))| {
                 !own.contains(id) && w.loaded.contains_key(id) && over(*i, r)
             });

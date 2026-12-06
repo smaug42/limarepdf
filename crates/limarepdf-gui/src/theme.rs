@@ -307,7 +307,7 @@ fn style(dark: bool) -> Style {
     v.window_fill = p.surface;
     v.extreme_bg_color = p.surface;
     v.faint_bg_color = p.widget;
-    v.code_bg_color = p.widget;
+    v.code.bg_color = p.widget;
     v.window_stroke = Stroke::new(1.0, p.border);
     v.window_corner_radius = CornerRadius::same(WINDOW_RADIUS);
     v.menu_corner_radius = CornerRadius::same(WINDOW_RADIUS);
