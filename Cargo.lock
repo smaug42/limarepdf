@@ -2400,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "limarepdf-cli"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2413,7 +2413,7 @@ dependencies = [
 
 [[package]]
 name = "limarepdf-core"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -2468,7 +2468,7 @@ dependencies = [
 
 [[package]]
 name = "limarepdf-gui"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "eframe",
