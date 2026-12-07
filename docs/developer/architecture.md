@@ -121,6 +121,18 @@ is a new group, a button alone joins the group of its name (`group_named`) with 
 (`free_state`). Fields are drawn again only when their value changed, the page turns them, or a signature was
 signed (`settle`), so other apps' drawings stay; calculated fields join `/CO`.
 
+`copy_fields_to_pages` (one `atomically`) copies the fields, then pastes them on each page asked but their own,
+moved together as little as keeps them on a smaller page (`kept_on`). Separate fields go through `paste_on`. The
+same field goes through `paste_same_on`: each widget a further kid of its field, its state the field's value.
+Before copying, a widget that is its field too (one dictionary) is split (`split_field`): a new field takes its
+place in its holder's list and in `/CO`, holding `FIELD_ONLY` and the field's triggers (`/AA` K, F, V, C), with `/DA`
+and `/Q` copied, and the widget becomes its kid. A radio group given copies is set to turn buttons of one choice on
+together (`IN_UNISON`, `/Ff` bit 26). Signature fields are refused as the same field (`SIGNATURE_COPIES`), and so
+are locked and signed ones. `form_field_copies` gives the pages of a field's copies: its widgets, or a button's
+widgets of the same state. `separate_form_field` takes one out of its field's kids into a field of its own
+(`standalone`, named by `next_free`), a checkbox on only when it was; a radio button instead gets the group's
+first free choice, off.
+
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
 is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the
 widgets selected on one page with a field tool or the arrow (#402), in the order selected, the last framed with
@@ -138,7 +150,12 @@ objects' commands (see Align, distribute and snap below). Copy and Cut keep a `l
 copied from and a `step`; `App::paste_fields` queues one `Action::PasteFields` on the selected fields' page, else
 the page in view, 10 points times `step` on where they came from, none elsewhere, and `Editor::pasted_fields`
 selects the copies. Duplicate copies and pastes at once, 10 points on, leaving the clipboard. Ctrl+V reaches
-`paste_fields` through `type_over`, as pages' paste does. `draw_fields`
+`paste_fields` through `type_over`, as pages' paste does. Copy fields to other pages (`Act::CopyToPages`, greyed
+unless `Ctx::many_pages`) opens `Dialog::CopyFields` (`dialogs::CopyFields`: the pages, `chosen()` leaving out the
+fields' own, and the same field or separate ones, from `Settings::copy_fields_separate`, which Copy keeps unless a
+signature field forced separate); Copy queues one `Action::CopyFieldsToPages`, its `edit_pages` redrawing every page
+it touches. `FieldSel::copies` holds `form_field_copies`: two or more show a Copies row in the inspector and Make
+this one separate (`Action::SeparateField`). `draw_fields`
 outlines every field while `outlining()` (a field tool or the arrow), on screen only. The inspector (#231's stage 3, `field_inspector`) shows the field's whole `FieldProperties`, read with the
 selection: `FieldInsp` holds them as changed and as read (`was`), and the change is taken once, as a whole
 (`take_props_change`, one `Action::SetFieldProps`): on Enter or leaving a box, a tick, a list's choice or a colour

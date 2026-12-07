@@ -63,6 +63,9 @@ pub enum Act {
     Paste,
     /// Put a copy of each form field selected beside it (#402), the clipboard left as it is.
     Duplicate,
+    /// Copy fields to other pages… (#402): the selected form fields put on other pages, as
+    /// the same field or separate ones, as asked.
+    CopyToPages,
     SelectAllText,
     /// Select every object on the page in front, with the arrow.
     SelectAllObjects,
@@ -366,6 +369,7 @@ impl Act {
             | Act::UseFieldLook
             | Act::Cut
             | Act::Duplicate
+            | Act::CopyToPages
             | Act::MoveText
             | Act::ReplaceImage
             | Act::DeleteObject
@@ -516,6 +520,8 @@ pub struct Ctx {
     pub objects: usize,
     /// How many form fields are selected (#402).
     pub fields: usize,
+    /// The document has more than one page.
+    pub many_pages: bool,
     /// The selected objects can be moved with the current tool: page text only with the
     /// arrow, or just after it was added.
     pub object_moves: bool,
@@ -1070,6 +1076,15 @@ pub static ACTIONS: &[Action] = &[
         enabled: duplicable,
         hint: "Put a copy of each selected form field 10 points right of and below it. What \
                you copied before stays to paste.",
+        ..BASE
+    },
+    Action {
+        act: Act::CopyToPages,
+        label: "Copy fields to other pages…",
+        icon: icon::FILES,
+        enabled: |c| duplicable(c) && c.many_pages,
+        hint: "Put the selected form fields on other pages, where they are on their own: as \
+               the same field, filled in once and shown on each page, or as separate fields.",
         ..BASE
     },
     Action {
@@ -2644,7 +2659,13 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         Selection::Annot { .. } => &[&[Act::DeleteSelection]],
         // As Acrobat's field menu has them; only the one of Lock and Unlock that applies.
         Selection::Fields { .. } => &[
-            &[Act::Cut, Act::Copy, Act::Paste, Act::Duplicate],
+            &[
+                Act::Cut,
+                Act::Copy,
+                Act::Paste,
+                Act::Duplicate,
+                Act::CopyToPages,
+            ],
             &[Act::LockField, Act::UnlockField],
             &[Act::UseFieldLook],
             &FIELD_ALIGNS,
@@ -2831,7 +2852,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 42] = [
+    let fixes: [Fix; 43] = [
         (|d| d.busy = false, BUSY),
         (|d| d.signed = false, SIGNED_KEEPS),
         (
@@ -2908,6 +2929,8 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
             },
             "Select three or more form fields first.",
         ),
+        // After the fields: a document of one page never has other pages.
+        (|d| d.many_pages = true, "This document has only one page."),
         // A link selected that goes where the command can't, before a link at all.
         (
             |d| d.link_opens = true,

@@ -1456,7 +1456,7 @@ impl Pdf {
 
     /// The list of fields a node is in: its `/Parent`'s kids, or the form's top-level fields
     /// (`None`).
-    fn holder_of(&self, id: ObjectId) -> Option<ObjectId> {
+    pub(crate) fn holder_of(&self, id: ObjectId) -> Option<ObjectId> {
         let p = self.doc.get_dictionary(id).ok()?.get(b"Parent").ok()?;
         let p = p.as_reference().ok()?;
         self.doc.get_dictionary(p).is_ok().then_some(p)
@@ -1483,7 +1483,7 @@ impl Pdf {
 
     /// Write `list` as the fields `holder` lists ([`Pdf::list_of`]), in the array object the
     /// list is in when it is one, so nodes sharing it keep sharing it.
-    fn set_list(&mut self, holder: Option<ObjectId>, list: Vec<Object>) -> Result<()> {
+    pub(crate) fn set_list(&mut self, holder: Option<ObjectId>, list: Vec<Object>) -> Result<()> {
         let (id, key) = match holder {
             Some(h) => (h, &b"Kids"[..]),
             None => (self.acro_form_id()?, &b"Fields"[..]),

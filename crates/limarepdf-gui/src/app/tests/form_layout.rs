@@ -2,10 +2,12 @@
 //! rectangle dragged round them with the arrow, moved, nudged and deleted together, each
 //! an undo step; the last one clicked framed with handles; a locked field among them
 //! keeping them all in place. Lined up, spaced out and given one size, by the menus. Cut,
-//! copied and pasted, in the same document or another, and duplicated.
+//! copied and pasted, in the same document or another, and duplicated. Copied to other pages
+//! as the same field or separate ones, as the window asks, and a copy made separate.
 
 use super::align::drag_with;
 use super::form_making::{near, right_click, run, steps, tap, text_field, widget};
+use super::form_props::{click_in, in_inspector, select};
 use super::*;
 use crate::editor::{Align, Axis, Extent};
 
@@ -534,7 +536,13 @@ fn duplicate_is_in_the_menus_and_the_clipboard_holds_one_thing() {
     let ctx = new_ctx();
     let (mut app, [a, ..]) = three_fields(&ctx);
     let groups = actions::context_items(&Selection::one_field(0, a));
-    let clip = [Act::Cut, Act::Copy, Act::Paste, Act::Duplicate];
+    let clip = [
+        Act::Cut,
+        Act::Copy,
+        Act::Paste,
+        Act::Duplicate,
+        Act::CopyToPages,
+    ];
     assert_eq!(groups.first().map(|g| &g[..]), Some(&clip[..]));
     let order = crate::menu::order();
     let at = |a| order.iter().position(|&x| x == a);
@@ -557,4 +565,178 @@ fn duplicate_is_in_the_menus_and_the_clipboard_holds_one_thing() {
     click_page(&mut app, &ctx, mid(A), false);
     run(&mut app, &ctx, Act::Copy);
     assert!(app.copied_pages.is_none() && app.copied_fields.is_some());
+}
+
+/// Copy fields to other pages' window, open.
+fn copying(app: &mut App) -> &mut dlg::CopyFields {
+    match &mut app.dialog {
+        Dialog::CopyFields(_, s) => s,
+        _ => panic!("Copy fields to other pages isn't open"),
+    }
+}
+
+/// Click the control called `label` in the open window, whatever it is, as a user does.
+fn click_window(app: &mut App, ctx: &egui::Context, label: &str) {
+    let size = egui::vec2(1000.0, 800.0);
+    let frame = |app: &mut App, events| dialog_frame(app, ctx, size, 1.0, events);
+    for _ in 0..3 {
+        frame(app, vec![]);
+    }
+    let (r, _) = node(&frame(app, vec![]), label).unwrap_or_else(|| panic!("no {label}"));
+    let p = r.center();
+    frame(app, vec![egui::Event::PointerMoved(p)]);
+    frame(app, vec![press(p, true)]);
+    frame(app, vec![press(p, false)]);
+}
+
+/// [`three_fields`] in a document of three pages.
+fn three_pages(ctx: &egui::Context) -> (App, [(u32, u16); 3]) {
+    let (mut app, ids) = three_fields(ctx);
+    let t = &mut app.tabs[app.active];
+    assert!(t.edit(ctx, |p| p.insert_blank(2, 612.0, 792.0)));
+    (app, ids)
+}
+
+/// The pages and boxes of the widgets of the field `name` in the tab in front.
+fn copies_of(app: &App, name: &str) -> Vec<(usize, [f32; 4])> {
+    let all = app.tabs[app.active].pdf.form_fields();
+    let f = all
+        .into_iter()
+        .find(|f| f.name == name)
+        .expect("no such field");
+    f.widgets.iter().map(|w| (w.page, w.bbox)).collect()
+}
+
+fn pages_of(app: &App, name: &str) -> Vec<usize> {
+    copies_of(app, name).into_iter().map(|(p, _)| p).collect()
+}
+
+/// Copy fields to other pages… asks which pages and how: all other pages and the same field
+/// on each, at first. Copy puts each field selected on each other page where it is on its
+/// own, one field with a widget on each, in one undo step. Selected, a copy shows in the
+/// inspector where the field's copies are; Make this one separate makes it a field of its
+/// own, in one step.
+#[test]
+fn copy_fields_to_other_pages_puts_the_same_field_on_each() {
+    let ctx = new_ctx();
+    let (mut app, [a, b, _]) = three_pages(&ctx);
+    click_page(&mut app, &ctx, mid(A), false);
+    click_page(&mut app, &ctx, mid(B), true);
+    let before = steps(&app);
+    run(&mut app, &ctx, Act::CopyToPages);
+    let s = copying(&mut app);
+    assert!(s.all && s.same && !s.signature);
+    assert_eq!((s.page, s.ids.clone()), (0, vec![a, b]));
+    assert_eq!(s.chosen(), Ok(vec![1, 2]));
+    click(&mut app, &ctx, "Copy");
+    assert!(matches!(app.dialog, Dialog::None), "still open");
+    assert_eq!(steps(&app), before + 1);
+    assert_eq!(app.tabs[0].pdf.form_fields().len(), 3);
+    for (name, at) in [("Text1", A), ("Text2", B)] {
+        let on = copies_of(&app, name);
+        assert_eq!(pages_of(&app, name), [0, 1, 2], "{name}");
+        assert!(on.iter().all(|w| near(w.1, at)), "{name}: {on:?}");
+    }
+    assert!(!app.settings.copy_fields_separate);
+
+    let copy = app.tabs[0].pdf.form_fields()[0].widgets[1].id;
+    select(&mut app, &ctx, 1, copy);
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let says = |tree: &egui::accesskit::TreeUpdate, text: &str| {
+        (tree.nodes.iter()).any(|(_, n)| n.value().is_some_and(|v| v == text))
+    };
+    assert!(says(&tree, "3, on pages 1, 2 and 3"), "no copies said");
+    let one = "One field on each page: what is filled in one shows in all.";
+    assert!(says(&tree, one), "not said they are one");
+    let before = steps(&app);
+    click_in(&mut app, &ctx, "Make this one separate");
+    assert_eq!(steps(&app), before + 1);
+    assert_eq!(pages_of(&app, "Text1"), [0, 2]);
+    assert_eq!(pages_of(&app, "Text4"), [1]);
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    assert!(in_inspector(&tree, "Make this one separate").is_none());
+    assert!(!says(&tree, one), "still said to be one");
+    run(&mut app, &ctx, Act::Undo);
+    assert_eq!(pages_of(&app, "Text1"), [0, 1, 2]);
+}
+
+/// Separate fields chosen, the copies are fields of their own named on, and the choice is
+/// the first one the next time. Pages typed that can't be used are said, the window staying
+/// open: the fields' own page alone, a page that isn't there. With a signature field among
+/// those selected, the same field can't be chosen, and why is said.
+#[test]
+fn copy_fields_to_other_pages_remembers_separate_and_says_why_not() {
+    let ctx = new_ctx();
+    let (mut app, _) = three_pages(&ctx);
+    click_page(&mut app, &ctx, mid(A), false);
+    run(&mut app, &ctx, Act::CopyToPages);
+    let s = copying(&mut app);
+    (s.all, s.pages) = (false, "1".into());
+    click(&mut app, &ctx, "Copy");
+    let own = "Choose pages other than page 1, where the fields are.";
+    assert_eq!(copying(&mut app).error.as_deref(), Some(own));
+    copying(&mut app).pages = "7".into();
+    click(&mut app, &ctx, "Copy");
+    assert!(copying(&mut app).error.is_some(), "page 7 taken");
+    copying(&mut app).pages = "3".into();
+    click_window(&mut app, &ctx, "Separate fields, each filled in on its own");
+    assert!(!copying(&mut app).same);
+    click(&mut app, &ctx, "Copy");
+    assert!(matches!(app.dialog, Dialog::None), "still open");
+    assert_eq!(pages_of(&app, "Text1"), [0]);
+    assert_eq!(copies_of(&app, "Text4")[0].0, 2);
+    assert!(app.settings.copy_fields_separate);
+    click_page(&mut app, &ctx, mid(A), false);
+    run(&mut app, &ctx, Act::CopyToPages);
+    assert!(!copying(&mut app).same, "not remembered");
+    click(&mut app, &ctx, "Cancel");
+
+    // A signature field: separate only, saying why; the choice left as it was.
+    app.settings.copy_fields_separate = false;
+    let mut sig = None;
+    assert!(app.tabs[0].edit(&ctx, |p| {
+        let at = [430.0, 300.0, 574.0, 340.0];
+        sig = Some(p.add_form_field(0, limarepdf_core::NewField::Signature, at, None)?);
+        Ok(())
+    }));
+    select(&mut app, &ctx, 0, sig.unwrap());
+    run(&mut app, &ctx, Act::CopyToPages);
+    let s = copying(&mut app);
+    assert!(s.signature && !s.same && !s.same_field());
+    let tree = dialog_frame(&mut app, &ctx, egui::vec2(1000.0, 800.0), 1.0, vec![]);
+    let same = (tree.nodes.iter()).find(|(_, n)| n.label() == Some("The same field on each page"));
+    let greyed = same.expect("no same field").1.is_disabled();
+    assert!(greyed, "the same field can be chosen");
+    let why = limarepdf_core::SIGNATURE_COPIES;
+    let said = (tree.nodes.iter()).any(|(_, n)| n.value() == Some(why));
+    assert!(said, "why not unsaid");
+    click(&mut app, &ctx, "Copy");
+    assert_eq!(pages_of(&app, "Signature2"), [1]);
+    assert_eq!(pages_of(&app, "Signature3"), [2]);
+    assert!(!app.settings.copy_fields_separate, "the choice changed");
+}
+
+/// Copy fields to other pages is in the fields' right-click menu, ☰ > Forms and sign and the
+/// search; it waits for form fields, then in a document of one page says so.
+#[test]
+fn copy_fields_to_other_pages_is_in_the_menus_and_waits_for_another_page() {
+    let ctx = new_ctx();
+    let (mut app, [a, ..]) = three_fields(&ctx);
+    let groups = actions::context_items(&Selection::one_field(0, a));
+    assert!(groups[0].contains(&Act::CopyToPages));
+    let order = crate::menu::order();
+    let at = |a| order.iter().position(|&x| x == a);
+    assert_eq!(at(Act::FormFieldsView), at(Act::CopyToPages).map(|p| p + 1));
+    let found = actions::palette_matches("copy fields");
+    assert_eq!(found.first().map(|a| a.act), Some(Act::CopyToPages));
+
+    let why = |app: &mut App| {
+        let state = app.state(&ctx);
+        actions::why_not(&state, actions::get(Act::CopyToPages))
+    };
+    assert_eq!(why(&mut app), "Select form fields first.");
+    assert!(app.tabs[0].edit(&ctx, |p| p.delete_pages(&[1])));
+    assert_eq!(why(&mut app), "This document has only one page.");
+    click_page(&mut app, &ctx, mid(A), false);
+    assert_eq!(why(&mut app), "This document has only one page.");
 }

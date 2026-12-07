@@ -52,6 +52,9 @@ pub(super) struct FieldSel {
     pub fixed: Option<String>,
     /// Its properties, as core reads them; `None` when they can't be.
     pub props: Option<FieldProperties>,
+    /// The pages of its copies, its own among them, one for each (#402,
+    /// [`Pdf::form_field_copies`]): one alone when it has none.
+    pub copies: Vec<usize>,
 }
 
 /// The selected field's properties as typed and chosen in the inspector, and those they are
@@ -353,6 +356,7 @@ impl Editor {
             locked: props.as_ref().is_some_and(|p| p.locked),
             fixed: pdf.field_changeable(key.1).err().map(|e| e.to_string()),
             props,
+            copies: pdf.form_field_copies(key.1).unwrap_or_default(),
         })
     }
 
@@ -795,10 +799,14 @@ impl Editor {
         };
         let (key, fixed, read) = (f.key, f.fixed.clone(), f.props.clone());
         let page = (self.annot_page.clone()).unwrap_or_else(|| (key.0 + 1).to_string());
-        let rows = [
+        let mut rows = vec![
             ("Kind", fields::kind_name(&f.kind).to_string()),
             ("Page", page),
         ];
+        let copied = f.copies.len() > 1;
+        if copied {
+            rows.push(("Copies", copies_text(&f.copies)));
+        }
         let editable = fixed.is_none();
         let Some(read) = read else {
             // Its properties couldn't be read: what it is, and Delete.
@@ -882,6 +890,18 @@ impl Editor {
         });
         ui.separator();
         facts(ui, "field-made", &rows);
+        if copied {
+            let one = "One field on each page: what is filled in one shows in all.";
+            note(ui, one);
+            let separate = ui.add_enabled_ui(editable, |ui| {
+                theme::glyph_button(ui, icon::COPY_SIMPLE, "Make this one separate")
+                    .on_hover_text("Make this copy a field of its own, filled in on its own")
+                    .clicked()
+            });
+            if separate.inner {
+                self.actions.push(Action::SeparateField(key.0, key.1));
+            }
+        }
         if let Some(why) = &fixed {
             note(ui, why);
         }
@@ -927,6 +947,19 @@ impl Editor {
             self.delete_selected();
         }
     }
+}
+
+/// A field's copies (#402) as the inspector says them, from their pages (zero-based, in
+/// order): "3, on pages 1, 2 and 5"; "2, on page 4" when on one.
+fn copies_text(pages: &[usize]) -> String {
+    let mut on: Vec<String> = pages.iter().map(|p| (p + 1).to_string()).collect();
+    on.dedup();
+    let list = match on.split_last() {
+        Some((last, [])) => format!("page {last}"),
+        Some((last, rest)) => format!("pages {} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    format!("{}, on {list}", pages.len())
 }
 
 /// How many fields of each kind `read` holds, in the order first met: "2 text fields, 1

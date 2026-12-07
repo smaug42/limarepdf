@@ -1759,6 +1759,103 @@ pub fn remove_hidden(ctx: &Context, file: Option<&str>, s: &mut RemoveHidden) ->
     })
 }
 
+// ------------------------------------------------------------------ copy fields to pages
+
+/// Copy fields to other pages (#402): to which pages, and as the same field on each or as
+/// separate fields.
+pub struct CopyFields {
+    /// The page the fields are on (zero-based), and their widgets.
+    pub page: usize,
+    pub ids: Vec<(u32, u16)>,
+    /// How many pages the document has.
+    pub total: usize,
+    /// All other pages, or those typed in `pages`.
+    pub all: bool,
+    pub pages: String,
+    /// The same field on each page, else separate fields.
+    pub same: bool,
+    /// A signature field is among them: separate fields only ([`SIGNATURE_COPIES`]).
+    ///
+    /// [`SIGNATURE_COPIES`]: limarepdf_core::SIGNATURE_COPIES
+    pub signature: bool,
+    /// Why the pages typed can't be used, until they change.
+    pub error: Option<String>,
+}
+
+impl CopyFields {
+    /// The pages chosen (zero-based), the fields' own left out; why not, when there are
+    /// none or they can't be read.
+    pub fn chosen(&self) -> Result<Vec<usize>, String> {
+        let pages = match self.all {
+            true => (0..self.total).collect(),
+            false => limarepdf_core::parse_page_range(&self.pages, self.total)
+                .map_err(|e| format!("{e:#}"))?,
+        };
+        let pages: Vec<usize> = pages.into_iter().filter(|&p| p != self.page).collect();
+        if pages.is_empty() {
+            let here = self.page + 1;
+            let why = format!("Choose pages other than page {here}, where the fields are.");
+            return Err(why);
+        }
+        Ok(pages)
+    }
+
+    /// Whether the copies are to be the same field: never with a signature field.
+    pub fn same_field(&self) -> bool {
+        self.same && !self.signature
+    }
+}
+
+/// Copy fields to other pages: All other pages or a page range, then the same field on each
+/// page (greyed, with why, when a signature field is among them) or separate fields.
+pub fn copy_fields(ctx: &Context, file: Option<&str>, s: &mut CopyFields) -> Outcome {
+    let shell = Shell::new("Copy fields to other pages").file(file);
+    modal(ctx, shell, Btn::primary("Copy"), true, |ui| {
+        let mut enter = false;
+        group(ui, "Pages", |ui| {
+            let mut range = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                ui.radio_value(&mut s.all, true, "All other pages");
+                range = Some(ui.radio_value(&mut s.all, false, "Page range"));
+            });
+            if !s.all {
+                // Shown once Page range is chosen, taking the keyboard when chosen.
+                ui.add_space(8.0);
+                let r = field(ui, "Pages to copy to", |ui| {
+                    let wide = ui.available_width();
+                    pages_box(ui, &mut s.pages, Some(wide))
+                });
+                if range.is_some_and(|c| c.clicked()) {
+                    r.request_focus();
+                }
+                if r.changed() {
+                    s.error = None;
+                }
+                enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            }
+            if let Some(e) = &s.error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+        });
+        group(ui, "Copies", |ui| {
+            ui.add_enabled_ui(!s.signature, |ui| {
+                let same = "The same field on each page";
+                ui.radio_value(&mut s.same, true, same)
+                    .on_hover_text("One field: what is filled in on one page shows on all");
+            });
+            let apart = "Separate fields, each filled in on its own";
+            ui.radio_value(&mut s.same, false, apart)
+                .on_hover_text("Each copy a field of its own, named with the next number");
+            if s.signature {
+                let why = RichText::new(limarepdf_core::SIGNATURE_COPIES).weak();
+                ui.add(egui::Label::new(why).wrap());
+            }
+        });
+        enter
+    })
+}
+
 /// Reduce file size's choices and what they would do (ENH-19's stage 2).
 pub struct Reduce {
     pub quality: limarepdf_core::PictureQuality,

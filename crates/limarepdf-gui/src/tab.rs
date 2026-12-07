@@ -80,6 +80,21 @@ fn several(done: limarepdf_core::Result<()>, n: usize, what: &str) -> limarepdf_
     }
 }
 
+/// What Copy fields to other pages says it did (#402): `fields` fields put on `pages` other
+/// pages, as the same field (`same`) or separate ones.
+fn copied_to_pages(fields: usize, pages: usize, same: bool) -> String {
+    let on = match pages {
+        1 => "1 other page".to_string(),
+        n => format!("{n} other pages"),
+    };
+    match (same, fields) {
+        (true, 1) => format!("Put the field on {on}"),
+        (true, n) => format!("Put {n} fields on {on}"),
+        (false, 1) => format!("Added a separate copy of the field on {on}"),
+        (false, n) => format!("Added separate copies of {n} fields on {on}"),
+    }
+}
+
 /// Whether boxes `a` and `b` (page points) are of one line: their middles at one height,
 /// within half of `b`'s, and running alongside each other.
 fn same_place(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -1543,6 +1558,22 @@ impl Tab {
                             1 => "Added a copy of the field".into(),
                             n => format!("Added copies of {n} fields"),
                         });
+                    }
+                }
+                Action::CopyFieldsToPages(p, ids, pages, same) => {
+                    let copy =
+                        |pdf: &mut Pdf| pdf.copy_fields_to_pages(&ids, &pages, same).map(drop);
+                    let mut redrawn = pages.clone();
+                    redrawn.push(p);
+                    if self.edit_pages(ctx, &redrawn, copy) {
+                        let n = pages.iter().filter(|&&i| i != p).count();
+                        self.notice = Some(copied_to_pages(ids.len(), n, same));
+                    }
+                }
+                Action::SeparateField(p, id) => {
+                    let separate = |pdf: &mut Pdf| pdf.separate_form_field(id);
+                    if self.edit_pages(ctx, &[p], separate) {
+                        self.notice = Some("Made it a field of its own".into());
                     }
                 }
                 Action::SetFieldProps(p, id, props) => {
@@ -3230,6 +3261,7 @@ impl Tab {
         c.annot_moves = self.ed.annot_moves();
         c.field_sel = self.ed.selection.fields().is_some();
         c.fields = self.ed.selection.fields().map_or(0, |(_, ids)| ids.len());
+        c.many_pages = self.page_count() > 1;
         (c.field_locked, c.field_changes) = self.ed.field_state().unwrap_or_default();
         c.field_look = self.ed.field_look().is_some();
         c.xfa_only = self.ed.form.xfa_only();

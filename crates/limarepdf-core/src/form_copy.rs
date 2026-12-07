@@ -5,6 +5,10 @@
 //! and keeping the rest: its scripts, its look and other apps' drawings. A radio group copied
 //! whole is a new group; one button of a group joins its group again. What the fields share
 //! with the document they are pasted in, such as the form's fonts, is used, not copied.
+//!
+//! Copy fields to other pages puts the fields on other pages where they are on theirs: as
+//! separate fields, pasted, or as the same field, each copy another widget of it, so what is
+//! filled in one shows in all.
 
 use crate::annots::LOCKED;
 use crate::doc::encode_text;
@@ -30,6 +34,21 @@ const MOST_DEPTH: usize = 64;
 /// document's structure, its name among the page's annotations and the annotations that go
 /// with it. A copy goes without them.
 const PLACE_KEYS: [&[u8]; 6] = [b"P", b"Parent", b"StructParent", b"NM", b"Popup", b"IRT"];
+/// What a field holds that its widgets don't (PDF 2.0, 12.7.4): moved to a field made above
+/// a widget that was its field, when it gets copies.
+const FIELD_ONLY: [&[u8]; 15] = [
+    b"T", b"TU", b"TM", b"FT", b"Ff", b"V", b"DV", b"Opt", b"TI", b"I", b"MaxLen", b"DS", b"RV",
+    b"Lock", b"SV",
+];
+/// A field's own triggers (`/AA`): keystroke, format, validate and calculate. The rest are
+/// its widgets'.
+const FIELD_TRIGGERS: [&[u8]; 4] = [b"K", b"F", b"V", b"C"];
+/// Radio buttons of one choice turn on and off together (`/Ff` bit 26).
+const IN_UNISON: i64 = 1 << 25;
+
+/// Why a signature field's copies on other pages are separate fields.
+pub const SIGNATURE_COPIES: &str =
+    "A signature field is copied as separate fields: each signature is made in one place.";
 
 /// Form fields copied ([`Pdf::copy_form_fields`]), to paste ([`Pdf::paste_form_fields`]) in
 /// the document they were copied from or another, as often as wanted.
@@ -57,7 +76,9 @@ struct CopiedWidget {
     /// Its dictionary, without its place ([`PLACE_KEYS`]); with its field's entries when it
     /// is its field ([`CopiedField::dict`] `None`), as [`Pdf::standalone`] gives them.
     dict: Dictionary,
-    /// Its box as its page shows it (y down), and how far that page is turned.
+    /// Its page (zero-based), its box as the page shows it (y down), and how far the page
+    /// is turned.
+    page: usize,
     bbox: [f32; 4],
     turn: i64,
     /// The field it shows, in [`CopiedFields::fields`].
@@ -296,6 +317,7 @@ impl Pdf {
             }
             copy.widgets.push(CopiedWidget {
                 dict,
+                page: shown.page,
                 bbox: shown.bbox,
                 turn,
                 field: at,
@@ -330,6 +352,252 @@ impl Pdf {
             p.form_changed();
             Ok(new)
         })
+    }
+
+    /// Copy the fields the widgets `widgets` show to the pages `pages` (zero-based), the
+    /// widgets' own pages passed over: each where it is on its own page, as far from the top
+    /// left, upright on a turned page, moved together as little as keeps them on a smaller
+    /// one. `same`: each copy a further widget of its field, so what is filled in one shows
+    /// in all (a widget that was its field gets a field above it; a radio group's buttons of
+    /// one choice turn on together); refused for a signature field ([`SIGNATURE_COPIES`])
+    /// and a locked or signed field. Else each copy a field of its own, as
+    /// [`Pdf::paste_form_fields`] makes it. Returns the new widgets, page by page. Refused,
+    /// with nothing changed, for a page that isn't there and in an XFA-only form.
+    pub fn copy_fields_to_pages(
+        &mut self,
+        widgets: &[(u32, u16)],
+        pages: &[usize],
+        same: bool,
+    ) -> Result<Vec<(u32, u16)>> {
+        if self.xfa_only() {
+            bail!(XFA_ONLY);
+        }
+        let ids = self.page_ids();
+        if let Some(i) = pages.iter().find(|&&i| i >= ids.len()) {
+            bail!("there is no page {}", i + 1);
+        }
+        self.atomically(|p| {
+            if same {
+                for &w in widgets {
+                    let (field, node) = p.widget_field(w)?;
+                    if field.kind == FieldKind::Signature {
+                        bail!(SIGNATURE_COPIES);
+                    }
+                    p.check_changeable(&field, &node, false)?;
+                    if node.id == w {
+                        p.split_field(w)?;
+                    }
+                }
+            }
+            let copied = p.copy_form_fields(widgets)?;
+            let mut new = Vec::new();
+            for &i in pages {
+                if copied.widgets.iter().any(|w| w.page == i) {
+                    continue;
+                }
+                let by = p.kept_on(ids[i], &copied);
+                new.extend(match same {
+                    true => p.paste_same_on(ids[i], &copied, by)?,
+                    false => p.paste_on(ids[i], &copied, by)?,
+                });
+            }
+            if same {
+                p.in_unison(&copied)?;
+            }
+            p.form_changed();
+            Ok(new)
+        })
+    }
+
+    /// The pages (zero-based, in order) of the copies of the field the widget `widget`
+    /// shows, its own among them, one for each: the field's widgets on a page; a checkbox's
+    /// or radio button's with the same state as it ("on" as it is). One alone: it has none.
+    pub fn form_field_copies(&self, widget: (u32, u16)) -> Result<Vec<usize>> {
+        let (field, _) = self.widget_field(widget)?;
+        let me = (field.widgets.iter())
+            .find(|w| w.id == widget)
+            .ok_or_else(|| anyhow!("\"{}\" isn't on a page", field.name))?;
+        let button = matches!(field.kind, FieldKind::Check | FieldKind::Radio);
+        let mut pages: Vec<usize> = (field.widgets.iter())
+            .filter(|w| !button || w.on_state == me.on_state)
+            .map(|w| w.page)
+            .collect();
+        pages.sort_unstable();
+        Ok(pages)
+    }
+
+    /// Make the copy the widget `widget` shows ([`Pdf::form_field_copies`]) a field of its
+    /// own, named as a separate copy is ([`Taken::next_free`]), showing what it showed; a
+    /// radio button a choice of its own in its group instead, the first free, off. Refused,
+    /// with nothing changed, for a field without copies, a locked or signed field and in an
+    /// XFA-only form.
+    pub fn separate_form_field(&mut self, widget: (u32, u16)) -> Result<()> {
+        let (field, node) = self.widget_field(widget)?;
+        self.check_changeable(&field, &node, false)?;
+        let name = &field.name;
+        if self.form_field_copies(widget)?.len() < 2 {
+            bail!("\"{name}\" has no copies to separate it from");
+        }
+        let radio = field.kind == FieldKind::Radio;
+        if !radio && self.holder_of(widget) != Some(node.id) {
+            bail!("\"{name}\"'s copies are put together in a way LimarePDF can't take apart");
+        }
+        self.atomically(|p| {
+            let state = p.on_state(widget);
+            if radio {
+                let state = state.ok_or_else(|| anyhow!("this radio button has no choice"))?;
+                let free = p.free_choice(&node);
+                p.rename_widget_state(widget, &state, &free)?;
+                p.doc.get_dictionary_mut(widget)?.set("AS", "Off");
+                p.form_changed();
+                return Ok(());
+            }
+            let mut d = p.standalone(node.id, &field.kind)?;
+            // A checkbox is on when it was on itself.
+            if field.kind == FieldKind::Check {
+                for key in [&b"V"[..], b"DV"] {
+                    let v = d.get(key).and_then(Object::as_name).ok();
+                    if v.is_some_and(|v| Some(v) != state.as_deref().map(str::as_bytes)) {
+                        d.set(key, "Off");
+                    }
+                }
+            }
+            d.set("Kids", vec![Object::Reference(widget)]);
+            let f = p.doc.add_object(d);
+            let mut kids = p.list_of(Some(node.id))?;
+            kids.retain(|o| o.as_reference().ok() != Some(widget));
+            p.set_list(Some(node.id), kids)?;
+            let mut taken = Taken::of(p)?;
+            p.name_copy(f, name, &mut taken)?;
+            p.doc.get_dictionary_mut(widget)?.set("Parent", f);
+            p.calculated(&[widget])?;
+            p.form_changed();
+            Ok(())
+        })
+    }
+
+    /// How far fields copied from another page move together to stay on page `page`: by as
+    /// little as keeps their boxes on it, their left and top edges first when they can't all
+    /// fit.
+    fn kept_on(&self, page: ObjectId, c: &CopiedFields) -> (f32, f32) {
+        let (_, w, h) = self.vis_down(page);
+        let (mut left, mut top) = (f32::INFINITY, f32::INFINITY);
+        let (mut right, mut bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for b in c.widgets.iter().map(|w| w.bbox) {
+            (left, top) = (left.min(b[0]), top.min(b[1]));
+            (right, bottom) = (right.max(b[2]), bottom.max(b[3]));
+        }
+        if !left.is_finite() {
+            return (0.0, 0.0);
+        }
+        let by = |lo: f32, hi: f32, size: f32| (size - hi).min(0.0).max(-lo);
+        (by(left, right, w), by(top, bottom, h))
+    }
+
+    /// The widgets of `c` put on page `page`, moved by `by`, each a further widget of the
+    /// field it shows, shown as the field is.
+    fn paste_same_on(
+        &mut self,
+        page: ObjectId,
+        c: &CopiedFields,
+        by: (f32, f32),
+    ) -> Result<Vec<ObjectId>> {
+        let to = self.bring(c)?;
+        let renamed = self.put_fonts(c, &to)?;
+        let place = Place {
+            page,
+            to_user: self.vis_down(page).0,
+            turn: self.page_rotation(page).rem_euclid(360),
+            by,
+        };
+        let mut new = Vec::with_capacity(c.widgets.len());
+        for w in &c.widgets {
+            let f = &c.fields[w.field];
+            let d = self.new_widget(w, &place, &to, &renamed);
+            let id = self.doc.add_object(d);
+            self.attach(id, Some(f.node))?;
+            self.push_annot(page, id)?;
+            if matches!(f.kind, FieldKind::Check | FieldKind::Radio) {
+                let v = self.inherited(f.node, b"V");
+                self.show_state(id, v.as_ref())?;
+            }
+            if w.turn != place.turn {
+                self.redraw(id)?;
+            }
+            new.push(id);
+        }
+        Ok(new)
+    }
+
+    /// The widget `w`, which is its field too (one dictionary), split in two: a new field in
+    /// its place among the fields and in the form's calculation order, holding what is the
+    /// field's ([`FIELD_ONLY`], its triggers, its text's font and alignment too), and `w` its
+    /// widget.
+    fn split_field(&mut self, w: ObjectId) -> Result<ObjectId> {
+        let holder = self.holder_of(w);
+        let mut d = self.doc.get_dictionary(w)?.clone();
+        let mut f = Dictionary::new();
+        for key in FIELD_ONLY {
+            if let Some(v) = d.remove(key) {
+                f.set(key.to_vec(), v);
+            }
+        }
+        for key in [&b"DA"[..], b"Q"] {
+            if let Ok(v) = d.get(key) {
+                f.set(key.to_vec(), v.clone());
+            }
+        }
+        if let Some(aa) = d.get(b"AA").ok().and_then(|o| self.dict_of(o)).cloned() {
+            let (mut field, mut widget) = (Dictionary::new(), Dictionary::new());
+            for (k, v) in aa.iter() {
+                match FIELD_TRIGGERS.contains(&k.as_slice()) {
+                    true => field.set(k.clone(), v.clone()),
+                    false => widget.set(k.clone(), v.clone()),
+                }
+            }
+            if !field.is_empty() {
+                f.set("AA", field);
+            }
+            match widget.is_empty() {
+                true => _ = d.remove(b"AA"),
+                false => d.set("AA", widget),
+            }
+        }
+        f.set("Kids", vec![Object::Reference(w)]);
+        if let Some(h) = holder {
+            f.set("Parent", h);
+        }
+        let id = self.doc.add_object(f);
+        d.set("Parent", id);
+        *self.doc.get_dictionary_mut(w)? = d;
+        let swap = |list: &mut Vec<Object>| {
+            for o in list.iter_mut().filter(|o| o.as_reference().ok() == Some(w)) {
+                *o = Object::Reference(id);
+            }
+        };
+        let mut list = self.list_of(holder)?;
+        swap(&mut list);
+        self.set_list(holder, list)?;
+        let (at, mut co) = self.calculation_order()?;
+        swap(&mut co);
+        self.set_calculation_order(at, co)?;
+        Ok(id)
+    }
+
+    /// The radio groups of `c`, given further buttons of the same choices, set to turn
+    /// them on and off together.
+    fn in_unison(&mut self, c: &CopiedFields) -> Result<()> {
+        for f in c.fields.iter().filter(|f| f.kind == FieldKind::Radio) {
+            let ff = (self.inherited(f.node, b"Ff"))
+                .and_then(|o| o.as_i64().ok())
+                .unwrap_or(0);
+            if ff & IN_UNISON == 0 {
+                self.doc
+                    .get_dictionary_mut(f.node)?
+                    .set("Ff", ff | IN_UNISON);
+            }
+        }
+        Ok(())
     }
 
     /// The field node `id`'s dictionary as a field of its own: without its kids, parent and
@@ -820,20 +1088,37 @@ impl Pdf {
         if nodes.is_empty() {
             return Ok(());
         }
+        let (at, mut list) = self.calculation_order()?;
+        list.extend(nodes.into_iter().map(Object::Reference));
+        self.set_calculation_order(at, list)
+    }
+
+    /// The form's calculation order (`/CO`), and the array object it is in when it is one.
+    fn calculation_order(&mut self) -> Result<(Option<ObjectId>, Vec<Object>)> {
         let form = self.acro_form_id()?;
-        let co = self.doc.get_dictionary(form)?.get(b"CO").ok().cloned();
-        let mut list = match co.as_ref().map(|o| self.doc.dereference(o)) {
+        let co = self.doc.get_dictionary(form)?.get(b"CO").ok();
+        let at = co.and_then(|o| o.as_reference().ok());
+        let list = match co.map(|o| self.doc.dereference(o)) {
             Some(Ok((_, Object::Array(a)))) => a.clone(),
             _ => Vec::new(),
         };
-        list.extend(nodes.into_iter().map(Object::Reference));
-        match co {
-            Some(Object::Reference(r))
-                if self.doc.get_object(r).is_ok_and(|o| o.as_array().is_ok()) =>
-            {
+        Ok((at, list))
+    }
+
+    /// Write `list` as the form's calculation order, in the array object `at` when it is
+    /// one; none written when there was none and `list` is empty.
+    fn set_calculation_order(&mut self, at: Option<ObjectId>, list: Vec<Object>) -> Result<()> {
+        match at {
+            Some(r) if self.doc.get_object(r).is_ok_and(|o| o.as_array().is_ok()) => {
                 *self.doc.get_object_mut(r)? = Object::Array(list);
             }
-            _ => self.doc.get_dictionary_mut(form)?.set("CO", list),
+            _ => {
+                let form = self.acro_form_id()?;
+                let d = self.doc.get_dictionary_mut(form)?;
+                if !list.is_empty() || d.has(b"CO") {
+                    d.set("CO", list);
+                }
+            }
         }
         Ok(())
     }

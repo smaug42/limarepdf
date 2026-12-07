@@ -154,6 +154,28 @@ The system clipboard gets the fields' names, for other apps, and what you copy n
 does pages. Locked and signed fields can be copied and duplicated, but not cut. Fields can't be pasted into a form
 made for Adobe Reader (an XFA form).
 
+### Copy fields to other pages
+
+**Copy fields to other pages…** (in the fields' right-click menu, ☰ > Forms and sign and the command search) puts
+the selected fields on other pages, each where it is on its own page: as far from the top left. On a smaller page
+they move together just enough to stay on it, and on a turned page they stay upright. Choose:
+
+- **All other pages**, or a **Page range** such as `2-5, 8`. The fields' own page is passed over.
+- **The same field on each page**: one field, so what is typed or chosen on one page shows on all of them, as a
+  name or a date repeated at the top of each page. This is chosen the first time.
+- **Separate fields, each filled in on its own**: copies named with the next numbers, as Duplicate names them
+  (Date, Date2, Date3…).
+
+The choice you made last is chosen the next time. A signature field is copied as separate fields only, as each
+signature is made in one place; the window says so. The copies are made in one undo step. A locked or signed field
+can't be made the same field on other pages, but separate copies of it can be made.
+
+Select a field that has copies and the inspector says how many there are and on which pages ("Copies: 3, on pages
+1, 2 and 5"). Its properties are the whole field's: renaming it renames every copy. **Make this one separate**
+makes the copy selected a field of its own, with the next free name, keeping what it shows. A radio button's
+copies are the buttons of its group with the same choice; made separate, the button becomes a new choice of its
+group.
+
 ## Lock a field
 
 Right-click a field for **Cut**, **Copy**, **Paste** and **Duplicate**, **Lock field**, **Use this look for new

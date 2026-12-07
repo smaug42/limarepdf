@@ -35,7 +35,10 @@
   puts a copy of each beside it, and Cut, Copy and Paste move or copy fields on the page, to another page or into
   another document. Each copy is a field of its own, named with the next number (Text1's copy is Text2), at its
   default value; a radio group copied whole is a new group
-  ([Duplicate and copy fields](docs/making-forms.md#duplicate-and-copy-fields)) (#402).
+  ([Duplicate and copy fields](docs/making-forms.md#duplicate-and-copy-fields)). Copy fields to other pages puts
+  them on other pages where they are on their own, as the same field, filled in once and shown on each page, or
+  as separate fields; the inspector says where a field's copies are, and Make this one separate makes one a field
+  of its own ([Copy fields to other pages](docs/making-forms.md#copy-fields-to-other-pages)) (#402).
 
 ### Fixed
 

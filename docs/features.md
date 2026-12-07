@@ -34,7 +34,9 @@ source.
   into several.
 - **Fill in forms:** text fields, checkboxes, radio buttons and lists, ready to save, print or send.
 - **Make forms:** add text fields, checkboxes, radio buttons, lists and signature fields to any document, set
-  their names, options, defaults and look, the order Tab goes through them, then move, resize and lock them.
+  their names, options, defaults and look, the order Tab goes through them, then move, resize and lock them,
+  several at a time; line them up and give them one size; duplicate them, copy them into another document, or
+  put the same field on every page.
 - **Fill and sign any document:** add your signature (drawn, typed or from a picture), your initials, the date and
   ticks, even where the document has no form fields.
 - **Sign digitally:** sign with your own digital ID, check the signatures on documents you receive, and keep them

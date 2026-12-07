@@ -282,6 +282,7 @@ static FORMS: &[Entry] = &[
     ),
     Sep,
     Sub("Create fields", &CREATE_FIELDS),
+    Cmd(Act::CopyToPages),
     Cmd(Act::FormFieldsView),
 ];
 

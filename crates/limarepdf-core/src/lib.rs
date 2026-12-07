@@ -134,7 +134,7 @@ pub use embed::{
 };
 pub use fonts::{winansi_byte, Family, FontChoice};
 pub use form_ap::BoxSetting;
-pub use form_copy::CopiedFields;
+pub use form_copy::{CopiedFields, SIGNATURE_COPIES};
 pub use form_make::{
     BorderStyle, ButtonMark, FieldFont, FieldLook, FieldProperties, KindProperties, NewField,
     Shown, TabOrder,

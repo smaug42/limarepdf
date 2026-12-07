@@ -900,6 +900,8 @@ enum Dialog {
     RemoveHidden(Asked, dlg::RemoveHidden),
     /// Reduce file size, with its preview (ENH-19).
     ReduceSize(Asked, Box<dlg::Reduce>),
+    /// Copy fields to other pages: which pages, and how (#402).
+    CopyFields(Asked, Box<dlg::CopyFields>),
     /// Save (`true`: as a new file) with this many redaction marks not yet applied?
     ConfirmSaveMarks(Asked, bool, usize),
     Print(Asked, Box<dlg::Print>),
@@ -951,6 +953,7 @@ impl Dialog {
             | Dialog::ConfirmFinishSigning(a, _)
             | Dialog::RemoveHidden(a, _)
             | Dialog::ReduceSize(a, _)
+            | Dialog::CopyFields(a, _)
             | Dialog::ConfirmSaveMarks(a, ..)
             | Dialog::Print(a, _)
             | Dialog::SaveSelection(a, _)
@@ -979,6 +982,7 @@ impl Dialog {
             | Dialog::ConfirmFinishSigning(a, _)
             | Dialog::RemoveHidden(a, _)
             | Dialog::ReduceSize(a, _)
+            | Dialog::CopyFields(a, _)
             | Dialog::ConfirmSaveMarks(a, ..)
             | Dialog::Print(a, _)
             | Dialog::SaveSelection(a, _)
@@ -4517,6 +4521,7 @@ impl App {
                 }
             }
             Act::Duplicate => self.duplicate_fields(ctx),
+            Act::CopyToPages => self.ask_copy_to_pages(),
             Act::CopyObjectText => {
                 let lines = self.tabs[self.active].ed.selected_line_text();
                 if !lines.is_empty() {
@@ -5571,6 +5576,31 @@ impl App {
         }
     }
 
+    /// Copy fields to other pages… (#402): asks, for the form fields selected in the tab in
+    /// front, which pages and how: all other pages at first, and the same field on each
+    /// unless separate fields were chosen last; separate only with a signature field.
+    fn ask_copy_to_pages(&mut self) {
+        let t = &self.tabs[self.active];
+        let Some((page, ids)) = (t.ed.selection.fields()).map(|(p, ids)| (p, ids.to_vec())) else {
+            return;
+        };
+        let signature = ids.iter().any(|&id| {
+            (t.pdf.field_properties(id))
+                .is_ok_and(|p| p.kind == limarepdf_core::KindProperties::Signature)
+        });
+        let copy = dlg::CopyFields {
+            page,
+            ids,
+            total: t.page_count(),
+            all: true,
+            pages: String::new(),
+            same: !self.settings.copy_fields_separate && !signature,
+            signature,
+            error: None,
+        };
+        self.dialog = Dialog::CopyFields(self.asked(), Box::new(copy));
+    }
+
     /// Duplicate (#402): a copy of each form field selected in the tab in front 10 points
     /// right of and below it, in one step, the copies selected; what was copied before stays
     /// to paste. What is typed but not yet kept is kept first.
@@ -6572,6 +6602,30 @@ impl App {
                     }
                     done = true;
                 }
+                Outcome::Cancel => done = true,
+                Outcome::Open => {}
+            },
+            Dialog::CopyFields(asked, s) => match dlg::copy_fields(ctx, file, s) {
+                // Pages that can't be used say why, the window open.
+                Outcome::Apply => match s.chosen() {
+                    Err(why) => s.error = Some(why),
+                    Ok(pages) => {
+                        // Remembered when it could be chosen: not for a signature field.
+                        if !s.signature {
+                            self.settings.copy_fields_separate = !s.same;
+                            self.settings.save();
+                        }
+                        if self.still(asked) {
+                            let (page, ids, same) =
+                                (s.page, std::mem::take(&mut s.ids), s.same_field());
+                            let copy = EdAction::CopyFieldsToPages(page, ids, pages, same);
+                            let t = &mut self.tabs[self.active];
+                            t.ed.actions.push(copy);
+                            t.apply_actions(ctx);
+                        }
+                        done = true;
+                    }
+                },
                 Outcome::Cancel => done = true,
                 Outcome::Open => {}
             },
