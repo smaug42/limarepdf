@@ -115,6 +115,8 @@ there is made to all of them at once, in one undo step, each field keeping what 
 changes the text fields, not the checkboxes. A name, a description, a default and what a kind has of its own are
 set one field at a time.
 
+<img src="images/making-forms-several.png" width="1000" alt="The site visit request with three fields selected: date clicked in the Form fields view, then visitors and the safety checkbox Shift+clicked on the page; the three are marked in the view and framed on the page, the checkbox with handles; the inspector headed 3 form fields, with Required, Read only and Locked unticked, Shown On screen and paper, then their look: Mark Check, Font Helvetica, Size with Auto half ticked and Mixed (the text fields are 11 pt, the checkbox sized to fit), a black Text colour, Border and Background unticked and Alignment Left; then Fields 2 text fields, 1 checkbox, Page 1 and Delete">
+
 If one of them is locked or digitally signed, none of them moves or is deleted: it shows its lock, and the
 inspector says which it is. Its controls are greyed but Locked, which unlocks them all; a signed field greys
 them all.
@@ -173,6 +175,8 @@ they move together just enough to stay on it, and on a turned page they stay upr
   name or a date repeated at the top of each page. This is chosen the first time.
 - **Separate fields, each filled in on its own**: copies named with the next numbers, as Duplicate names them
   (Date, Date2, Date3…).
+
+<img src="images/making-forms-copy-pages.png" width="492" alt="The Copy fields to other pages window for the site visit request's date field: Pages, with All other pages chosen and Page range; Copies, with The same field on each page chosen and Separate fields, each filled in on its own; then Copy and Cancel">
 
 The choice you made last is chosen the next time. A signature field is copied as separate fields only, as each
 signature is made in one place; the window says so. The copies are made in one undo step. A locked or signed field
