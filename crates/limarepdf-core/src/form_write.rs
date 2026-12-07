@@ -33,7 +33,7 @@ struct Picked {
 
 /// A font object an appearance names: one in the document, or one to add when the
 /// appearance is written ([`Pdf::font_object`]).
-enum FontObj {
+pub(crate) enum FontObj {
     Is(ObjectId),
     /// Added to the form's resources too when `to_form`, unless one added since is there.
     Add {
@@ -44,7 +44,7 @@ enum FontObj {
 
 /// All a field's new value writes, worked out before anything is written
 /// ([`Pdf::stage_value`]), so that a value that can't be written changes nothing.
-struct Staged {
+pub(crate) struct Staged {
     node: ObjectId,
     /// The field's entries, each set, or removed when `None`.
     entries: Vec<(&'static [u8], Option<Object>)>,
@@ -67,7 +67,7 @@ impl Staged {
 }
 
 /// A text or choice widget's appearance, to write ([`Pdf::stage_widget`]).
-struct Drawing {
+pub(crate) struct Drawing {
     /// The widget, and its field's object.
     widget: ObjectId,
     node: ObjectId,
@@ -80,7 +80,7 @@ struct Drawing {
 }
 
 /// A checkbox widget's appearances, on and off, to write ([`Pdf::stage_check`]).
-struct CheckDrawing {
+pub(crate) struct CheckDrawing {
     widget: ObjectId,
     look: Look,
     matrix: Option<[f32; 6]>,
@@ -383,7 +383,12 @@ impl Pdf {
 
     /// What writing `value` in the field changes: its value, its widgets' states and
     /// drawings. Fails, having changed nothing, when it can't be written in full.
-    fn stage_value(&self, field: &Field, node: &Node, value: &FieldValue) -> Result<Staged> {
+    pub(crate) fn stage_value(
+        &self,
+        field: &Field,
+        node: &Node,
+        value: &FieldValue,
+    ) -> Result<Staged> {
         self.doc.get_dictionary(node.id)?;
         for &w in &node.widgets {
             self.doc.get_dictionary(w)?;
@@ -485,7 +490,7 @@ impl Pdf {
     /// Write `staged` ([`Pdf::stage_value`]), all of it or, when a step fails, none: the
     /// document is copied first ([`Pdf::atomically`]) only when a step can fail
     /// ([`Staged::can_fail`]).
-    fn commit_values(&mut self, staged: Vec<Staged>) -> Result<()> {
+    pub(crate) fn commit_values(&mut self, staged: Vec<Staged>) -> Result<()> {
         let can_fail = staged.iter().any(Staged::can_fail);
         let put = |p: &mut Pdf| staged.into_iter().try_for_each(|s| p.put_value(s));
         match can_fail {
@@ -562,7 +567,7 @@ impl Pdf {
     }
 
     /// The drawing of a text field's or a choice's widget showing `value`, to write.
-    fn stage_widget(
+    pub(crate) fn stage_widget(
         &self,
         field: &Field,
         node: &Node,
@@ -649,7 +654,7 @@ impl Pdf {
 
     /// Write a widget's drawing ([`Pdf::stage_widget`]). Only setting text in the text
     /// pipeline and adding a font to the form can fail, before the field's `/DA` is changed.
-    fn put_widget(&mut self, d: Drawing) -> Result<()> {
+    pub(crate) fn put_widget(&mut self, d: Drawing) -> Result<()> {
         let Drawing {
             widget,
             node,
@@ -698,7 +703,7 @@ impl Pdf {
     /// The object of a font an appearance names ([`FontObj`]), and whether it is still to be
     /// added to the form's resources: one already there under its name is used only when
     /// it is the same font (one an earlier widget of the same change added).
-    fn font_object(&mut self, name: &[u8], f: FontObj) -> (ObjectId, bool) {
+    pub(crate) fn font_object(&mut self, name: &[u8], f: FontObj) -> (ObjectId, bool) {
         match f {
             FontObj::Is(id) => (id, false),
             FontObj::Add { dict, to_form } => match self.dr_font(name) {
@@ -725,23 +730,31 @@ impl Pdf {
 
     /// A checkbox widget's drawings ([`Pdf::draw_check`]), to write.
     fn stage_check(&self, node: &Node, widget: ObjectId) -> Result<CheckDrawing> {
+        let state = self.on_state(widget).unwrap_or_else(|| "Yes".into());
+        self.stage_button(node, widget, state, false)
+    }
+
+    /// A checkbox's or a radio button's (`round`) widget's drawings, on under the state name
+    /// `state` and off: the mark its `/MK /CA` names, else a check mark in a checkbox and a
+    /// dot in a radio button, as Acrobat draws them.
+    pub(crate) fn stage_button(
+        &self,
+        node: &Node,
+        widget: ObjectId,
+        state: String,
+        round: bool,
+    ) -> Result<CheckDrawing> {
         let (mut look, matrix) = self.widget_look(widget)?;
         let da = self.widget_da(widget, node);
         let (_, size, color) = parse_da(&da);
-        let mark = self
-            .doc
-            .get_dictionary(widget)?
-            .get(b"MK")
-            .ok()
-            .and_then(|o| self.doc.dereference(o).ok())
-            .and_then(|(_, o)| o.as_dict().ok())
-            .and_then(|mk| mk.get(b"CA").ok())
-            .and_then(|o| self.string_bytes(o))
-            .and_then(|b| b.first().copied())
-            .unwrap_or(CHECK);
+        let mark = self.button_mark(widget).unwrap_or(match round {
+            true => form_ap::CIRCLE,
+            false => CHECK,
+        });
         look.font = b"ZaDb".to_vec();
         look.size = size;
         look.color = color;
+        look.round = round;
         let zapf = Metrics::Bytes(Box::new(std::array::from_fn(|c| {
             std14::symbolic_width("ZapfDingbats", c as u32).unwrap_or(0.0)
         })));
@@ -753,13 +766,23 @@ impl Pdf {
             matrix,
             on,
             off,
-            state: self.on_state(widget).unwrap_or_else(|| "Yes".into()),
+            state,
             font: self.zapf(),
         })
     }
 
+    /// The ZapfDingbats character a button's widget shows when on (`/MK /CA`), if it names
+    /// one.
+    pub(crate) fn button_mark(&self, widget: ObjectId) -> Option<u8> {
+        (self.doc.get_dictionary(widget).ok()?.get(b"MK").ok())
+            .and_then(|o| self.dict_of(o))
+            .and_then(|mk| mk.get(b"CA").ok())
+            .and_then(|o| self.string_bytes(o))
+            .and_then(|b| b.first().copied())
+    }
+
     /// Write a checkbox widget's drawings ([`Pdf::stage_check`]); its state is left as it is.
-    fn put_check(&mut self, c: CheckDrawing) -> Result<()> {
+    pub(crate) fn put_check(&mut self, c: CheckDrawing) -> Result<()> {
         let (font, add) = self.font_object(b"ZaDb", c.font);
         if add {
             self.add_dr_font(b"ZaDb", font)?;
@@ -775,7 +798,7 @@ impl Pdf {
     }
 
     /// A form XObject holding an appearance.
-    fn add_appearance(
+    pub(crate) fn add_appearance(
         &mut self,
         look: &Look,
         matrix: Option<[f32; 6]>,
@@ -800,7 +823,7 @@ impl Pdf {
     /// The widget's size, background, border and rotation; font, size, colour and
     /// alignment are left for the caller. Also the matrix that turns a rotated widget's
     /// appearance.
-    fn widget_look(&self, widget: ObjectId) -> Result<(Look, Option<[f32; 6]>)> {
+    pub(crate) fn widget_look(&self, widget: ObjectId) -> Result<(Look, Option<[f32; 6]>)> {
         let d = self.doc.get_dictionary(widget)?;
         let rect = d
             .get(b"Rect")
@@ -808,35 +831,15 @@ impl Pdf {
             .and_then(|o| self.rect(o))
             .ok_or_else(|| anyhow!("a widget without a rectangle"))?;
         let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
-        let dict = |o| self.dict_of(o);
-        let colors = |o: &Object| -> Option<Vec<f32>> {
-            let a = self.doc.dereference(o).ok()?.1.as_array().ok()?;
-            let c: Vec<f32> = a.iter().filter_map(|x| x.as_float().ok()).collect();
-            (!c.is_empty()).then_some(c)
-        };
-        let mk = d.get(b"MK").ok().and_then(dict);
+        let mk = d.get(b"MK").ok().and_then(|o| self.dict_of(o));
         let rotation = mk
             .and_then(|m| m.get(b"R").ok())
             .and_then(|o| self.int_value(o))
             .unwrap_or(0)
             .rem_euclid(360);
-        let bg = mk.and_then(|m| m.get(b"BG").ok()).and_then(colors);
-        let bc = mk.and_then(|m| m.get(b"BC").ok()).and_then(colors);
-        let bs = d.get(b"BS").ok().and_then(dict);
-        let width = bs
-            .and_then(|b| b.get(b"W").ok())
-            .and_then(|o| self.doc.dereference(o).ok())
-            .and_then(|(_, o)| o.as_float().ok())
-            .or_else(|| {
-                let a = d.get(b"Border").ok()?.as_array().ok()?;
-                a.get(2)?.as_float().ok()
-            })
-            .unwrap_or(1.0);
-        let style = bs
-            .and_then(|b| b.get(b"S").ok())
-            .and_then(|o| o.as_name().ok())
-            .and_then(|n| n.first().copied())
-            .unwrap_or(b'S');
+        let bg = self.mk_color(d, b"BG");
+        let bc = self.mk_color(d, b"BC");
+        let (width, style) = self.widget_border(d);
         let border = bc.map(|color| Border {
             color,
             width,
@@ -857,8 +860,39 @@ impl Pdf {
             size: 0.0,
             color: None,
             q: 0,
+            round: false,
         };
         Ok((look, matrix))
+    }
+
+    /// A colour of the widget `d`'s `/MK` (`BG` its background, `BC` its border): its
+    /// numbers, `None` for none (missing, or an empty array: transparent).
+    pub(crate) fn mk_color(&self, d: &Dictionary, key: &[u8]) -> Option<Vec<f32>> {
+        let mk = d.get(b"MK").ok().and_then(|o| self.dict_of(o))?;
+        let (_, a) = self.doc.dereference(mk.get(key).ok()?).ok()?;
+        let a = a.as_array().ok()?;
+        let c: Vec<f32> = a.iter().filter_map(|x| self.num(x)).collect();
+        (!c.is_empty()).then_some(c)
+    }
+
+    /// The widget `d`'s border width and style (`/BS`, else the old `/Border` array's width):
+    /// 1 point and solid (`b'S'`) when it gives none.
+    pub(crate) fn widget_border(&self, d: &Dictionary) -> (f32, u8) {
+        let bs = d.get(b"BS").ok().and_then(|o| self.dict_of(o));
+        let width = bs
+            .and_then(|b| b.get(b"W").ok())
+            .and_then(|o| self.num(o))
+            .or_else(|| {
+                let a = d.get(b"Border").ok()?.as_array().ok()?;
+                self.num(a.get(2)?)
+            })
+            .unwrap_or(1.0);
+        let style = bs
+            .and_then(|b| b.get(b"S").ok())
+            .and_then(|o| self.name_value(o))
+            .and_then(|n| n.first().copied())
+            .unwrap_or(b'S');
+        (width, style)
     }
 
     pub(crate) fn dict_of<'a>(&'a self, o: &'a Object) -> Option<&'a Dictionary> {
@@ -896,7 +930,7 @@ impl Pdf {
     }
 
     /// The widget's own `/DA`, else the field's (inherited, or the form's).
-    fn widget_da(&self, widget: ObjectId, node: &Node) -> Vec<u8> {
+    pub(crate) fn widget_da(&self, widget: ObjectId, node: &Node) -> Vec<u8> {
         self.doc
             .get_dictionary(widget)
             .ok()
@@ -998,7 +1032,7 @@ impl Pdf {
     /// holds exactly that font ([`is_standard`]), and `None` when it holds another: a font
     /// is never used for its name alone (A-05). A free name's font is added to the form's
     /// fonts too when `to_form`.
-    fn standard_under(&self, name: &[u8], base: &str, to_form: bool) -> Option<FontObj> {
+    pub(crate) fn standard_under(&self, name: &[u8], base: &str, to_form: bool) -> Option<FontObj> {
         match self.dr_font(name) {
             None | Some(Object::Null) => Some(FontObj::Add {
                 dict: standard_font(base),
@@ -1024,7 +1058,7 @@ impl Pdf {
         fonts.as_dict().ok()?.get(name).ok().cloned()
     }
 
-    fn add_dr_font(&mut self, name: &[u8], font: ObjectId) -> Result<()> {
+    pub(crate) fn add_dr_font(&mut self, name: &[u8], font: ObjectId) -> Result<()> {
         let form = self.acro_form_id()?;
         let dr = self.indirect_entry(form, b"DR")?;
         let fonts = self.indirect_entry(dr, b"Font")?;
@@ -1096,7 +1130,7 @@ fn is_text_like(kind: &FieldKind) -> bool {
 }
 
 /// The empty value for a kind of field.
-fn empty(kind: &FieldKind) -> FieldValue {
+pub(crate) fn empty(kind: &FieldKind) -> FieldValue {
     match kind {
         FieldKind::Text { .. } => FieldValue::Text(String::new()),
         FieldKind::Check => FieldValue::Check(false),
@@ -1107,7 +1141,7 @@ fn empty(kind: &FieldKind) -> FieldValue {
 
 /// Check that a value suits a field, and normalise it: a choice given by its shown text
 /// becomes its export value.
-fn check_value(field: &Field, value: FieldValue) -> Result<FieldValue> {
+pub(crate) fn check_value(field: &Field, value: FieldValue) -> Result<FieldValue> {
     let name = &field.name;
     let writable = |s: &str| -> Result<()> {
         let s: String = s.chars().filter(|c| !matches!(c, '\n' | '\r')).collect();
@@ -1205,7 +1239,7 @@ pub(crate) fn parse_da(da: &[u8]) -> (Option<Vec<u8>>, f32, Option<Operation>) {
     (font, size, color)
 }
 
-fn encode_da(font: &[u8], size: f32, color: Option<&Operation>) -> Vec<u8> {
+pub(crate) fn encode_da(font: &[u8], size: f32, color: Option<&Operation>) -> Vec<u8> {
     let mut ops = vec![Operation::new(
         "Tf",
         vec![Object::Name(font.to_vec()), Object::from(size)],

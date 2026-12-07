@@ -21,6 +21,7 @@ mod export;
 mod font_scan;
 mod form_fill;
 mod form_flatten;
+mod form_make;
 mod forms;
 mod harness;
 mod history;

@@ -12,10 +12,10 @@ use crate::sigkit;
 
 use limarepdf_core::{
     append_edits, sign_document, verify_signatures, AnnotKind, AppendedEdits, ChangeKind, Cipher,
-    DisallowedChanges, Encryption, FieldValue, IdStore, Info, InkColor, LockAction, NewId, Pdf,
-    Permissions, Restrictions, SigKind, SigStatus, SignArt, SignPlace, SignRequest, SignRole,
-    SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust, TrustList, TrustRole,
-    UnlockedId,
+    DisallowedChanges, Encryption, FieldValue, IdStore, Info, InkColor, LockAction, NewField,
+    NewId, Pdf, Permissions, Restrictions, SigKind, SigStatus, SignArt, SignPlace, SignRequest,
+    SignRole, SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust, TrustList,
+    TrustRole, UnlockedId,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
 use sigkit::*;
@@ -410,6 +410,22 @@ fn going_back_to_an_earlier_copy_keeps_growing_the_sessions_font() {
         rep.signatures[0].changes
     );
     assert_eq!(embedded_maps(&a.bytes).len(), 1);
+}
+
+/// Fields made in a signed document are saved with it, each signature reporting them as a
+/// change it doesn't allow, as Acrobat's rules have it (#231).
+#[test]
+fn fields_made_after_signing_are_reported_as_not_allowed() {
+    let s = sign(&base_pdf(), &req(rsa(), new_box(0))).bytes;
+    let mut p = Pdf::from_bytes(&s, None).unwrap();
+    let rect = [20.0, 120.0, 220.0, 140.0];
+    p.add_form_field(0, NewField::Text, rect, None).unwrap();
+    let a = append_edits(&s, &p).unwrap();
+    assert!(a.disallowed.is_some());
+    let rep = report(&a.bytes);
+    assert_eq!(rep.signatures[0].status, SigStatus::Valid);
+    assert!(kinds(&rep, 0).contains(&ChangeKind::FieldAdded("Text1".into())));
+    assert!(!rep.signatures[0].changes_allowed());
 }
 
 #[test]

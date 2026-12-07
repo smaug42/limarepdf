@@ -26,16 +26,18 @@ const READING: &str = "reading the form's fields";
 const READ_STEPS: u64 = 1 << 26;
 
 // Field flags (`/Ff`), as bit masks.
-const READ_ONLY: i64 = 1;
-const REQUIRED: i64 = 1 << 1;
-const MULTILINE: i64 = 1 << 12;
-const PASSWORD: i64 = 1 << 13;
-const RADIO: i64 = 1 << 15;
+pub(crate) const READ_ONLY: i64 = 1;
+pub(crate) const REQUIRED: i64 = 1 << 1;
+pub(crate) const MULTILINE: i64 = 1 << 12;
+pub(crate) const PASSWORD: i64 = 1 << 13;
+/// A radio group with one button always chosen: clicking the chosen one leaves it on.
+pub(crate) const NO_TOGGLE_TO_OFF: i64 = 1 << 14;
+pub(crate) const RADIO: i64 = 1 << 15;
 const PUSH_BUTTON: i64 = 1 << 16;
-const COMBO: i64 = 1 << 17;
-const EDIT: i64 = 1 << 18;
-const MULTI_SELECT: i64 = 1 << 21;
-const COMB: i64 = 1 << 24;
+pub(crate) const COMBO: i64 = 1 << 17;
+pub(crate) const EDIT: i64 = 1 << 18;
+pub(crate) const MULTI_SELECT: i64 = 1 << 21;
+pub(crate) const COMB: i64 = 1 << 24;
 
 /// What kind of field it is.
 #[derive(Clone, Debug, PartialEq, Eq)]

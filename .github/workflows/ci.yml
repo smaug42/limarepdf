@@ -108,9 +108,9 @@ jobs:
             echo "::error::clippy found problems on:$failed"; exit 1
           fi
 
-  # The cross-checks, group G6 of tools/ignored-tests.toml: Poppler, Ghostscript and OpenSSL
-  # read what LimarePDF wrote. tools/run-cross-checks.sh fails when one of them is missing, and
-  # when the tests that ran and passed aren't exactly the list's.
+  # The cross-checks, group G6 of tools/ignored-tests.toml: Poppler, Ghostscript, OpenSSL and
+  # qpdf read what LimarePDF wrote. tools/run-cross-checks.sh fails when one of them is missing,
+  # and when the tests that ran and passed aren't exactly the list's.
   cross-check:
     runs-on: ubuntu-latest
     steps:
@@ -121,10 +121,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install Poppler, Ghostscript and OpenSSL
+      - name: Install Poppler, Ghostscript, OpenSSL and qpdf
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends poppler-utils ghostscript openssl
+          sudo apt-get install --yes --no-install-recommends poppler-utils ghostscript openssl qpdf
       - name: Cross-checks
         run: bash tools/run-cross-checks.sh
 

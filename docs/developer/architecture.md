@@ -94,6 +94,18 @@ XFA-only (`xfa_only`), so removing scripts takes its XFA part too. The render
 corpus's dearest form takes 126,118 steps (`pdfjs/issue16081.pdf`, 240 fields; 1,197 files, measured 2026-11-20);
 walks cut at the limit take at most 0.07 s in an optimised build (the `ci-test` profile).
 
+Fields are made and changed in `form_make.rs` (#231): new fields of each kind (`add_form_field`), moving, resizing and
+deleting them, their properties (`FieldProperties`, as the widget given shows them) and the pages' tab order. It is
+the one owner of where a field is in the form's tree and what it is named: `free_field_name` and `add_to_fields`,
+which signing's new boxes use too, and `attach`, `detach` and `place`. A name with periods puts the field below the
+field the name before its last period names, made when there is none, and a field left holding nothing goes. Drawing
+stays `form_write.rs`'s (`stage_widget`, `stage_button`, `commit_values`), removal `annots.rs`'s
+(`drop_annotations`) and `form_flatten.rs`'s (`prune_fields`). Each change reads the form whole (`whole_form`, so a
+form past the walk's steps is refused) and runs in `Pdf::atomically`: refused, it changes nothing. Signed signature
+fields, locked fields (but for unlocking) and XFA-only forms are refused too. The tab order is the page's `/Annots`
+order: `tab_order` follows `/Tabs` R, C and S (the structure tree's object references, within `STRUCTURE_STEPS`),
+and `set_tab_order` writes the order into the list and removes `/Tabs`, so every reader follows the list.
+
 Every dialog in the desktop app is built from the same parts in `crates/limarepdf-gui/src/dialogs.rs`, so they all
 look like Print: `Shell` (the window over the dimmed app, its title and file, and the dialogs' look from
 `theme::dialog_style`: outlined fields and buttons 32 points tall), `content` (the settings, scrolling in a short
