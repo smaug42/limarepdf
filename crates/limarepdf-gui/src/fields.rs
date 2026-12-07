@@ -3,7 +3,7 @@
 
 use crate::editor::{Action, TextAlign};
 use eframe::egui::{self, Color32, CursorIcon, Key, Rect, Stroke, StrokeKind};
-use limarepdf_core::{BoxSetting, Field, FieldKind, FieldValue, Pdf};
+use limarepdf_core::{BoxSetting, Field, FieldKind, FieldValue, Pdf, Widget};
 use std::cell::OnceCell;
 
 /// Required fields' outline while fields are highlighted.
@@ -59,6 +59,9 @@ pub struct FormUi {
     /// The tab's editor ids ([`crate::editor::Editor::scope`]): a text box's id is this
     /// with its field and widget.
     pub scope: egui::Id,
+    /// The form is XFA-only, so fields can't be made in it (#231): read with the fields,
+    /// as finding out walks the form.
+    xfa_only: bool,
 }
 
 impl Default for FormUi {
@@ -71,6 +74,7 @@ impl Default for FormUi {
             left: None,
             scroll: false,
             scope: egui::Id::unique("form"),
+            xfa_only: false,
         }
     }
 }
@@ -87,10 +91,32 @@ impl FormUi {
         self.fields.as_deref().unwrap_or(&[])
     }
 
-    fn load(&mut self, pdf: &Pdf) {
+    /// Whether the form is XFA-only, as last read: no fields can be made in it.
+    pub fn xfa_only(&self) -> bool {
+        self.xfa_only
+    }
+
+    /// Every field widget on `page`, shown on screen or not, as making a form shows them
+    /// (#231): its id, its box, and whether it is shown on screen.
+    pub fn on_page(&mut self, pdf: &Pdf, page: usize) -> Vec<((u32, u16), [f32; 4], bool)> {
+        self.load(pdf);
+        (self.fields().iter())
+            .flat_map(|f| &f.widgets)
+            .filter(|w| w.page == page)
+            .map(|w| (w.id, w.bbox, w.on_screen()))
+            .collect()
+    }
+
+    /// The field widget `id` shows, and the widget, as last read.
+    pub fn widget(&self, id: (u32, u16)) -> Option<(&Field, &Widget)> {
+        (self.fields().iter()).find_map(|f| f.widgets.iter().find(|w| w.id == id).map(|w| (f, w)))
+    }
+
+    pub fn load(&mut self, pdf: &Pdf) {
         if self.fields.is_some() {
             return;
         }
+        self.xfa_only = pdf.xfa_only();
         let fields = pdf.form_fields();
         let mut order: Vec<(usize, usize)> = Vec::new();
         for (fi, f) in fields.iter().enumerate() {

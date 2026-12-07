@@ -700,6 +700,29 @@ fn what_cant_be_changed_is_refused_with_nothing_changed() {
     assert_eq!(field(&p, "Dropdown1").options.len(), 2);
 }
 
+/// What the app asks before it offers to move, resize or delete a field: the same
+/// refusals, said without trying.
+#[test]
+fn whether_a_field_can_change_is_said_before_trying() {
+    let mut p = page();
+    let t = add(&mut p, NewField::Text, [10.0, 10.0, 110.0, 30.0]);
+    assert!(p.field_changeable(t).is_ok());
+    change(&mut p, t, |f| f.locked = true).unwrap();
+    let why = p.field_changeable(t).unwrap_err().to_string();
+    assert!(why.contains("locked"), "{why}");
+    change(&mut p, t, |f| f.locked = false).unwrap();
+    assert!(p.field_changeable(t).is_ok());
+
+    let s = add(&mut p, NewField::Signature, [10.0, 40.0, 110.0, 90.0]);
+    assert!(p.field_changeable(s).is_ok());
+    let sig = p.doc.add_object(dictionary! { "Type" => "Sig" });
+    p.doc.get_dictionary_mut(s).unwrap().set("V", sig);
+    let why = p.field_changeable(s).unwrap_err().to_string();
+    assert!(why.contains("digital signature"), "{why}");
+    // Not a field's widget.
+    assert!(p.field_changeable((9999, 0)).is_err());
+}
+
 #[test]
 fn tab_order_is_read_from_the_page_and_set_in_its_list() {
     let mut p = page();

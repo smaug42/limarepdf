@@ -126,4 +126,4 @@ see [Stamps](cli.md#stamps).
 
 ---
 
-[← Filling in forms](forms.md) · [User guide](README.md) · [Headers, footers, watermarks and stamps →](headers-footers-watermarks.md)
+[← Making forms](making-forms.md) · [User guide](README.md) · [Headers, footers, watermarks and stamps →](headers-footers-watermarks.md)

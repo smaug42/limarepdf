@@ -9,6 +9,14 @@
   it takes when it limits them, then its description and Clear field, with the form's commands folded under Form.
   Before, it stayed headed Document, the field's name and description in its folded Form section
   ([Filling in forms](docs/forms.md#the-field-and-the-form-in-the-inspector)) (#230).
+- Make forms: **Forms and sign > Create fields ▾**, no longer Planned, has a tool for each kind of field (text
+  field, checkbox, radio button, drop-down list, list box and signature field), also in ☰ > Forms and sign, the
+  command search and Minimal's Tools. Drag a box on the page, or click for a field of the usual size; the tool
+  stays on for the next one, and radio buttons put down one after another make one group. A new field is named as
+  Acrobat names them, its name ready to type over in the inspector. While a field tool or the arrow is on, every
+  field is outlined, and a click selects one to move, resize (snapping as objects do), nudge or delete, or to lock
+  and unlock from its right-click menu, each one undo step. The read tool still fills fields in
+  ([Making forms](docs/making-forms.md)) (#231).
 
 ### Fixed
 

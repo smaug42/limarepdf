@@ -86,12 +86,12 @@ fn item_named(n: &egui::accesskit::Node, name: &str) -> bool {
 }
 
 /// Whether an open menu's item called `name` is in `tree`.
-fn listed(tree: &egui::accesskit::TreeUpdate, name: &str) -> bool {
+pub(super) fn listed(tree: &egui::accesskit::TreeUpdate, name: &str) -> bool {
     (tree.nodes.iter()).any(|(_, n)| item_named(n, name))
 }
 
 /// Click the menu item called `name`, as a user does, then let the window carry it out.
-fn click_item(app: &mut App, ctx: &egui::Context, name: &str) {
+pub(super) fn click_item(app: &mut App, ctx: &egui::Context, name: &str) {
     let tree = settled_at(app, ctx, 1400.0);
     let item = (tree.nodes.iter())
         .find(|(_, n)| item_named(n, name))
@@ -110,7 +110,7 @@ fn run(app: &mut App, ctx: &egui::Context, act: Act) {
 
 /// Drag from page point `from` to `to` with `keys` held: the guides drawn just before the
 /// release.
-fn drag_with(
+pub(super) fn drag_with(
     app: &mut App,
     ctx: &egui::Context,
     from: (f32, f32),

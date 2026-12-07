@@ -33,6 +33,8 @@ source.
   order, or copy and paste them into another document; rotate, insert, delete and extract them; merge files into one, keeping their bookmarks, or split one
   into several.
 - **Fill in forms:** text fields, checkboxes, radio buttons and lists, ready to save, print or send.
+- **Make forms:** add text fields, checkboxes, radio buttons, lists and signature fields to any document, then
+  name, move, resize and lock them.
 - **Fill and sign any document:** add your signature (drawn, typed or from a picture), your initials, the date and
   ticks, even where the document has no form fields.
 - **Sign digitally:** sign with your own digital ID, check the signatures on documents you receive, and keep them

@@ -274,12 +274,6 @@ const EXPORT_COMMENTS: Planned = Planned {
     item: "#277",
     what: "Save the comments as a summary or for another app.",
 };
-const CREATE_FIELDS: Planned = Planned {
-    label: "Create fields",
-    icon: icon::LIST_PLUS,
-    item: "#231",
-    what: "Add form fields for others to fill in.",
-};
 const YOUR_AI: Planned = Planned {
     label: "Your AI",
     icon: icon::SPARKLE,
@@ -358,6 +352,8 @@ const FILL_FIELDS: Item = split(
         Act::FlattenForm,
     ],
 );
+// Acrobat's Prepare a form's field tools (#231), each staying on until Esc.
+const CREATE_FIELDS: Item = menu("Create fields", icon::LIST_PLUS, &actions::FIELD_TOOLS);
 const DIGITAL_SIGNATURE: Item = menu(
     "Digital signature",
     icon::SEAL_CHECK,
@@ -488,7 +484,7 @@ static PAGES: &[Group] = &[
 static FORMS: &[Group] = &[
     group("Complete a form", &[FILL_FIELDS, Item::Sign]),
     group("Certificate signatures", &[DIGITAL_SIGNATURE]),
-    group("Authoring", &[Item::Planned(&CREATE_FIELDS)]),
+    group("Authoring", &[CREATE_FIELDS]),
 ];
 
 static PROTECT: &[Group] = &[
@@ -513,7 +509,10 @@ pub static TOOLS: &[(Band, &[Item])] = &[
         &[NOTE, COMMENTS, Item::Marks, TEXT_BOX, DRAW, STAMP],
     ),
     (Band::Pages, &[ORGANISE, INSERT_PAGES, ROTATE, MOVE]),
-    (Band::Forms, &[FILL_FIELDS, Item::Sign, DIGITAL_SIGNATURE]),
+    (
+        Band::Forms,
+        &[FILL_FIELDS, Item::Sign, DIGITAL_SIGNATURE, CREATE_FIELDS],
+    ),
     (
         Band::Protect,
         &[MARK_REDACTION, APPLY_REDACTIONS, PASSWORDS],
@@ -1322,10 +1321,10 @@ mod tests {
     #[test]
     fn planned_features_name_their_issues() {
         let all = all_planned();
-        assert!(all.len() >= 3);
+        assert!(all.len() >= 2);
         // Built, so planned no longer: Underline (NEW-07), Align (NEW-08), Print preview
-        // (ENH-14), Link (ENH-17), Spelling (NEW-06), Reduce file size (ENH-19) and Blank
-        // document (NEW-09).
+        // (ENH-14), Link (ENH-17), Spelling (NEW-06), Reduce file size (ENH-19), Blank
+        // document (NEW-09) and Create fields (#231).
         let built = [
             "Underline",
             "Align",
@@ -1334,6 +1333,7 @@ mod tests {
             "Spelling",
             "Reduce file size",
             "Blank document",
+            "Create fields",
         ];
         assert!(!all.iter().any(|p| built.contains(&p.label)));
         for p in &all {
@@ -1376,7 +1376,12 @@ mod tests {
             (Band::Pages, &["Organise", "Insert pages", "Rotate", "Move"]),
             (
                 Band::Forms,
-                &["Fill fields", "Fill and sign", "Digital signature"],
+                &[
+                    "Fill fields",
+                    "Fill and sign",
+                    "Digital signature",
+                    "Create fields",
+                ],
             ),
             (
                 Band::Protect,
@@ -1592,6 +1597,8 @@ mod tests {
                         | Act::OpenLink
                         | Act::CopyLinkAddress
                         | Act::RemoveLink
+                        | Act::LockField
+                        | Act::UnlockField
                         | Act::MoveText
                         | Act::JoinHyphen
                         | Act::KeepHyphen

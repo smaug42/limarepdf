@@ -106,6 +106,21 @@ fields, locked fields (but for unlocking) and XFA-only forms are refused too. Th
 order: `tab_order` follows `/Tabs` R, C and S (the structure tree's object references, within `STRUCTURE_STEPS`),
 and `set_tab_order` writes the order into the list and removes `/Tabs`, so every reader follows the list.
 
+In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
+is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Field` a field's
+widget selected with a field tool or the arrow. The selected field is read once a selection or document change
+(`FieldSel`, through `sync_field`), with `Pdf::field_changeable`'s reason when it can't change, so nothing is read a
+frame. `fields_ui` takes the pointer on a page before the arrow's own hits (a comment over a field stays the
+comment's): a press on a handle or a field starts the shared `Drag` with its `field` set, so `drag_to` snaps it
+against the page, the objects and the other fields' boxes as it does objects, and `drag_done` gives one
+`Action::MoveField`. `draw_fields` outlines every field while `outlining()` (a field tool or the arrow), on screen
+only. The name typed in the inspector is `FieldInsp` (what is typed and the name it is kept over), its change taken
+once (`take_name_change`): on Enter or leaving the box, Esc, the next field put down, the selection moving elsewhere
+before the box sees it lose the keyboard (`sync_field`), and before commands (`Typed::FieldProps`); a refused name
+puts the field's own back (`name_refused`). `Tab::apply_actions` makes each change through core (`NewField`,
+`MoveField`, `DeleteField`, `LockField`, `RenameField`), each one undo step. Lock field and Unlock field are the field's
+right-click menu's, filtered to the one that applies; the tools are greyed in an XFA-only form (`Ctx::xfa_only`).
+
 Every dialog in the desktop app is built from the same parts in `crates/limarepdf-gui/src/dialogs.rs`, so they all
 look like Print: `Shell` (the window over the dimmed app, its title and file, and the dialogs' look from
 `theme::dialog_style`: outlined fields and buttons 32 points tall), `content` (the settings, scrolling in a short

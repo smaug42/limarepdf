@@ -69,10 +69,10 @@ Small or medium additions that build on what LimarePDF already has:
 
 ## Forms
 
-- Create fields: text, check box, radio button, list, button, date, image, signature (L)
+- Create button, date and image fields (M)
 - Find fields automatically in flat PDFs (L)
 - Calculations and validation (L, without running JavaScript)
-- Lock, unlock and remove fields (S); fill many copies from one CSV or data file (M)
+- Fill many copies from one CSV or data file (M)
 
 ## Signing, beyond digital signatures
 
