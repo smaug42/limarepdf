@@ -20004,16 +20004,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Takes in background results until `done`, for a few seconds at most.
+    /// Takes in background results until `done`, for half a minute at most: a busy test
+    /// machine can be slow (a save on CI's Windows took over the 5 s this was, after #405),
+    /// and a result that comes sooner ends the wait sooner.
     fn wait_for(app: &mut App, ctx: &egui::Context, done: impl Fn(&App) -> bool) {
-        for _ in 0..500 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(30) {
             app.poll_loads(ctx);
             if done(app) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        panic!("nothing came");
+        panic!("nothing came in {:.1} s", start.elapsed().as_secs_f32());
     }
 
     /// Takes in the results of the saves being written (ENH-35), once they are all written,
