@@ -1,7 +1,8 @@
 //! #402: laying out a form's fields. Several fields selected, with Shift and a click or a
 //! rectangle dragged round them with the arrow, moved, nudged and deleted together, each
 //! an undo step; the last one clicked framed with handles; a locked field among them
-//! keeping them all in place. Lined up, spaced out and given one size, by the menus.
+//! keeping them all in place. Lined up, spaced out and given one size, by the menus. Cut,
+//! copied and pasted, in the same document or another, and duplicated.
 
 use super::align::drag_with;
 use super::form_making::{near, right_click, run, steps, tap, text_field, widget};
@@ -413,4 +414,147 @@ fn same_size_is_in_the_menus_and_the_search() {
     assert_eq!(found("same width"), Some(sizes[0]));
     assert_eq!(found("same height"), Some(sizes[1]));
     assert_eq!(found("same size"), Some(sizes[2]));
+}
+
+/// The window drawn with `events`, then settled.
+fn send(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+    window(app, ctx, 1400.0, events);
+    settle(app, ctx);
+}
+
+fn all_names(app: &App) -> Vec<String> {
+    super::form_making::names(app)
+}
+
+/// A field copied with Ctrl+C puts its name on the system's clipboard; Ctrl+V pastes a
+/// field of its own 10 points right of and below it, the next paste 10 more, each selected
+/// and one undo step; in another document it goes where the field was.
+#[test]
+fn copied_fields_paste_ten_points_on_each_time() {
+    let ctx = new_ctx();
+    let (mut app, _) = three_fields(&ctx);
+    click_page(&mut app, &ctx, mid(A), false);
+    let said = super::copied_by(&mut app, &ctx, vec![egui::Event::Copy]);
+    settle(&mut app, &ctx);
+    assert_eq!(said, ["Text1"]);
+    let before = steps(&app);
+    send(&mut app, &ctx, vec![egui::Event::Paste("Text1".into())]);
+    let (four, b) = widget(&app, "Text4");
+    assert!(near(b, shifted(A, 10.0, 10.0)), "Text4: {b:?}");
+    assert_eq!(fields(&app), Some((0, vec![four])), "not selected");
+    assert_eq!(steps(&app), before + 1, "one undo step");
+    run(&mut app, &ctx, Act::Paste);
+    let (five, b) = widget(&app, "Text5");
+    assert!(near(b, shifted(A, 20.0, 20.0)), "Text5: {b:?}");
+    assert_eq!(fields(&app), Some((0, vec![five])));
+    run(&mut app, &ctx, Act::Undo);
+    assert_eq!(all_names(&app).len(), 4, "not undone");
+
+    // Another document: where it was, under its own name, free there.
+    let mut pdf = limarepdf_core::Pdf::new();
+    pdf.insert_blank(0, 612.0, 792.0).unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    app.active = 1;
+    settle(&mut app, &ctx);
+    run(&mut app, &ctx, Act::Paste);
+    assert_eq!(all_names(&app), ["Text1"]);
+    assert!(near(widget(&app, "Text1").1, A));
+}
+
+/// Fields cut with Ctrl+X go, in one undo step, their names on the clipboard; pasted, they
+/// come back where they were, selected; a field locked among them can't be cut.
+#[test]
+fn cut_fields_paste_back_where_they_were() {
+    let ctx = new_ctx();
+    let (mut app, _) = three_fields(&ctx);
+    click_page(&mut app, &ctx, mid(A), false);
+    click_page(&mut app, &ctx, mid(B), true);
+    let before = steps(&app);
+    let said = super::copied_by(&mut app, &ctx, vec![egui::Event::Cut]);
+    settle(&mut app, &ctx);
+    assert_eq!(said, ["Text1\nText2"]);
+    assert_eq!(all_names(&app), ["Text3"]);
+    assert_eq!(steps(&app), before + 1, "one undo step");
+    assert_eq!(fields(&app), None);
+    run(&mut app, &ctx, Act::Paste);
+    let ((one, a), (two, b)) = (widget(&app, "Text1"), widget(&app, "Text2"));
+    assert!(near(a, A) && near(b, B), "{a:?} {b:?}");
+    assert_eq!(fields(&app), Some((0, vec![one, two])));
+
+    let lock = |p: &mut limarepdf_core::Pdf| {
+        let mut props = p.field_properties(two)?;
+        props.locked = true;
+        p.set_field_properties(two, &props)
+    };
+    assert!(app.tabs[0].edit(&ctx, lock));
+    settle(&mut app, &ctx);
+    let state = app.state(&ctx);
+    let cut = actions::get(Act::Cut);
+    assert!(!(cut.enabled)(&state), "a locked field cut");
+    let fixed = "Select form fields that aren't locked or signed first.";
+    assert_eq!(actions::why_not(&state, cut), fixed);
+    assert!((actions::get(Act::Copy).enabled)(&state), "Copy greyed");
+}
+
+/// Ctrl+D puts a copy of each field selected 10 points right of and below it, in one undo
+/// step, the copies selected, the clipboard left as it was; a locked field's copy isn't.
+#[test]
+fn duplicate_puts_a_copy_beside_each_field_selected() {
+    let ctx = new_ctx();
+    let (mut app, [a, ..]) = three_fields(&ctx);
+    let lock = |p: &mut limarepdf_core::Pdf| {
+        let mut props = p.field_properties(a)?;
+        props.locked = true;
+        p.set_field_properties(a, &props)
+    };
+    assert!(app.tabs[0].edit(&ctx, lock));
+    click_page(&mut app, &ctx, mid(A), false);
+    click_page(&mut app, &ctx, mid(B), true);
+    let before = steps(&app);
+    send(
+        &mut app,
+        &ctx,
+        vec![key_with(Key::D, egui::Modifiers::COMMAND)],
+    );
+    let ((four, a4), (five, b5)) = (widget(&app, "Text4"), widget(&app, "Text5"));
+    assert!(near(a4, shifted(A, 10.0, 10.0)), "Text4: {a4:?}");
+    assert!(near(b5, shifted(B, 10.0, 10.0)), "Text5: {b5:?}");
+    assert_eq!(fields(&app), Some((0, vec![four, five])), "not selected");
+    assert_eq!(steps(&app), before + 1, "one undo step");
+    assert!(app.copied_fields.is_none(), "put on the clipboard");
+    assert!(app.tabs[0].pdf.field_changeable(four).is_ok(), "locked");
+}
+
+/// The fields' right-click menu starts with Cut, Copy, Paste and Duplicate, ☰ > Edit has
+/// Duplicate after Paste, and the command search finds it; with nothing selected it says
+/// to select fields, and Lock what it waits for. Copying pages lets go of fields copied,
+/// and copying fields of pages copied: the clipboard holds one thing.
+#[test]
+fn duplicate_is_in_the_menus_and_the_clipboard_holds_one_thing() {
+    let ctx = new_ctx();
+    let (mut app, [a, ..]) = three_fields(&ctx);
+    let groups = actions::context_items(&Selection::one_field(0, a));
+    let clip = [Act::Cut, Act::Copy, Act::Paste, Act::Duplicate];
+    assert_eq!(groups.first().map(|g| &g[..]), Some(&clip[..]));
+    let order = crate::menu::order();
+    let at = |a| order.iter().position(|&x| x == a);
+    assert_eq!(at(Act::Duplicate), at(Act::Paste).map(|p| p + 1));
+    let found = actions::palette_matches("duplicate");
+    assert_eq!(found.first().map(|a| a.act), Some(Act::Duplicate));
+
+    let state = app.state(&ctx);
+    let why = |act| actions::why_not(&state, actions::get(act));
+    assert_eq!(why(Act::Duplicate), "Select form fields first.");
+    let fixed = "Select form fields that aren't locked or signed first.";
+    assert_eq!(why(Act::LockField), fixed);
+
+    click_page(&mut app, &ctx, mid(A), false);
+    run(&mut app, &ctx, Act::Copy);
+    assert!(app.copied_fields.is_some(), "not copied");
+    app.tabs[0].ed.selection = Selection::Pages([1].into());
+    run(&mut app, &ctx, Act::Copy);
+    assert!(app.copied_pages.is_some() && app.copied_fields.is_none());
+    click_page(&mut app, &ctx, mid(A), false);
+    run(&mut app, &ctx, Act::Copy);
+    assert!(app.copied_pages.is_none() && app.copied_fields.is_some());
 }

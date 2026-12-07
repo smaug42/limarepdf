@@ -36,10 +36,12 @@ const FIELD_KEYS: [&[u8]; 11] = [
 ];
 /// What a field may inherit from its parents that a new parent mustn't change: kept on the
 /// field itself when it moves to another ([`Pdf::keep_inherited`]).
-const INHERITED: [&[u8]; 8] = [b"FT", b"Ff", b"V", b"DV", b"DA", b"Q", b"MaxLen", b"Opt"];
+pub(crate) const INHERITED: [&[u8]; 8] =
+    [b"FT", b"Ff", b"V", b"DV", b"DA", b"Q", b"MaxLen", b"Opt"];
 
 /// Why an XFA-only form's fields can't be made or changed.
-const XFA_ONLY: &str = "This form was made for Adobe Reader (an XFA form): its fields are \
+pub(crate) const XFA_ONLY: &str =
+    "This form was made for Adobe Reader (an XFA form): its fields are \
                         laid out from data only Adobe software reads, so LimarePDF can't add or \
                         change them.";
 
@@ -746,7 +748,7 @@ impl Pdf {
 
     /// The field the widget `widget` shows, with its node, among every field: refused past
     /// what a walk of the form reads.
-    fn widget_field(&self, widget: ObjectId) -> Result<(Field, Node)> {
+    pub(crate) fn widget_field(&self, widget: ObjectId) -> Result<(Field, Node)> {
         (self.whole_form()?.into_iter())
             .find(|(_, n)| n.widgets.contains(&widget))
             .ok_or_else(|| anyhow!("that isn't a form field"))
@@ -754,7 +756,12 @@ impl Pdf {
 
     /// Refuses changing the field `field` (`node`): in an XFA-only form, a signed signature
     /// field, and a locked field unless `unlocking` it.
-    fn check_changeable(&self, field: &Field, node: &Node, unlocking: bool) -> Result<()> {
+    pub(crate) fn check_changeable(
+        &self,
+        field: &Field,
+        node: &Node,
+        unlocking: bool,
+    ) -> Result<()> {
         if self.xfa_only() {
             bail!(XFA_ONLY);
         }
@@ -796,7 +803,7 @@ impl Pdf {
 
     /// The first choice ("Choice1", "Choice2"…) no button of the group `node` has, by its
     /// state or its value.
-    fn free_choice(&self, node: &Node) -> String {
+    pub(crate) fn free_choice(&self, node: &Node) -> String {
         let states = node.widgets.iter().filter_map(|&w| self.on_state(w));
         let taken: HashSet<String> = states
             .flat_map(|s| [button_export(&s, &node.opt), s])
@@ -810,7 +817,7 @@ impl Pdf {
     /// value, a checkbox or radio button on when the field's value is its state, an empty
     /// signature field its background and border. A radio button without a state of its
     /// own, and push buttons, are left as they are.
-    fn draw_as_it_is(&mut self, field: &Field, node: &Node, w: ObjectId) -> Result<()> {
+    pub(crate) fn draw_as_it_is(&mut self, field: &Field, node: &Node, w: ObjectId) -> Result<()> {
         match field.kind {
             FieldKind::Text { .. } | FieldKind::Choice { .. } => {
                 let d = self.stage_widget(field, node, w, &field.value)?;
@@ -1233,6 +1240,24 @@ impl Pdf {
             self.doc.get_dictionary_mut(node.id)?.set("Opt", opt);
             return Ok(());
         }
+        self.rename_widget_state(widget, &old, new)?;
+        let d = self.doc.get_dictionary_mut(node.id)?;
+        for key in [&b"V"[..], b"DV"] {
+            if d.get(key).and_then(Object::as_name).ok() == Some(old.as_bytes()) {
+                d.set(key.to_vec(), name(new));
+            }
+        }
+        Ok(())
+    }
+
+    /// The button widget `widget`'s state `old` named `new` in its drawings (normal and
+    /// down), and as its state when it is that.
+    pub(crate) fn rename_widget_state(
+        &mut self,
+        widget: ObjectId,
+        old: &str,
+        new: &str,
+    ) -> Result<()> {
         let renamed = |d: &Dictionary| -> Dictionary {
             let mut out = Dictionary::new();
             for (k, v) in d.iter() {
@@ -1258,12 +1283,6 @@ impl Pdf {
         w.set("AP", ap);
         if w.get(b"AS").and_then(Object::as_name).ok() == Some(old.as_bytes()) {
             w.set("AS", name(new));
-        }
-        let d = self.doc.get_dictionary_mut(node.id)?;
-        for key in [&b"V"[..], b"DV"] {
-            if d.get(key).and_then(Object::as_name).ok() == Some(old.as_bytes()) {
-                d.set(key.to_vec(), name(new));
-            }
         }
         Ok(())
     }
@@ -1341,7 +1360,7 @@ impl Pdf {
     }
 
     /// The field node named `path`, made with the nodes above it that are missing.
-    fn path_node(&mut self, path: &str) -> Result<ObjectId> {
+    pub(crate) fn path_node(&mut self, path: &str) -> Result<ObjectId> {
         let mut holder = None;
         for part in path.split('.') {
             let found = (self.list_of(holder)?.iter())
@@ -1445,7 +1464,7 @@ impl Pdf {
 
     /// The fields `holder` lists: its `/Kids`, or the form's `/Fields` (`None`). Refused when
     /// the list is damaged.
-    fn list_of(&self, holder: Option<ObjectId>) -> Result<Vec<Object>> {
+    pub(crate) fn list_of(&self, holder: Option<ObjectId>) -> Result<Vec<Object>> {
         let (d, key) = match holder {
             Some(h) => (self.doc.get_dictionary(h)?, &b"Kids"[..]),
             None => match self.acro_form() {
@@ -1483,7 +1502,7 @@ impl Pdf {
 
     /// Put the node `id` at the end of the fields `holder` lists, as its kid or (`None`) a
     /// top-level field of the form, made when there is none.
-    fn attach(&mut self, id: ObjectId, holder: Option<ObjectId>) -> Result<()> {
+    pub(crate) fn attach(&mut self, id: ObjectId, holder: Option<ObjectId>) -> Result<()> {
         let mut list = self.list_of(holder)?;
         list.push(id.into());
         self.set_list(holder, list)?;

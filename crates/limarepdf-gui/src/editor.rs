@@ -534,6 +534,9 @@ pub enum Action {
     DeleteFields(usize, Vec<(u32, u16)>),
     /// Lock form fields on a page, or unlock them, in one step: those already so are left.
     LockFields(usize, Vec<(u32, u16)>, bool),
+    /// Paste form fields copied on a page, moved by so many points right and down, in one
+    /// step, selected (#402).
+    PasteFields(usize, Box<limarepdf_core::CopiedFields>, (f32, f32)),
     /// Give a form field the properties typed and chosen in the inspector.
     SetFieldProps(usize, (u32, u16), Box<limarepdf_core::FieldProperties>),
     /// The Sign tool's picked item.

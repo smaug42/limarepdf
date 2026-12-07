@@ -408,6 +408,16 @@ impl Editor {
         self.field_fresh = Some((page, id));
     }
 
+    /// Fields were pasted or duplicated on `page` (#402): they are selected, the last framed
+    /// with handles, as the fields copied were.
+    pub fn pasted_fields(&mut self, page: usize, ids: &[(u32, u16)]) {
+        self.selection = Selection::Fields {
+            page,
+            ids: ids.to_vec(),
+        };
+        self.field_sel.clear();
+    }
+
     /// The form fields on `page` wholly inside `rect` (page points), as a rectangle selects
     /// them (#402): in reading order, the one nearest its top left last, to be framed with
     /// handles.

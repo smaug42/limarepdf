@@ -131,10 +131,33 @@ or "same") and in an **Align objects** submenu when you right-click the selected
 While one of the fields is locked or digitally signed they are greyed, and say "Select form fields that aren't
 locked or signed first."
 
+## Duplicate and copy fields
+
+**Duplicate** (Ctrl+D, ⌘D on a Mac; also in the fields' right-click menu and ☰ > Edit) puts a copy of each
+selected field 10 points right of and below it. **Copy** (Ctrl+C) and **Cut** (Ctrl+X) keep the selected fields
+to paste, and **Paste** (Ctrl+V) puts copies on the page of the fields selected, or else the page in view: on the
+page they came from, 10 points further right and down each time; on another page, or in another document, where
+they were. Fields cut and pasted on their page go back where they were. The copies are selected, and each Cut,
+Paste or Duplicate is one undo step.
+
+Each copy is a field of its own, filled in apart from the field copied:
+
+- It is named with the number after its field's: a copy of Text1 is Text2, or the first number no field has.
+  "Phone 1" gives "Phone 2", and a name without a number at its end gets 2 ("Email2"). A field cut and pasted
+  keeps its name.
+- A radio group copied whole is a new group (a copy of Group1 is Group2) with the same choices. One button of a
+  group copied on its own joins that group as a new choice.
+- It keeps the field's look, properties and scripts, and starts at its default value. It isn't locked, and a copy
+  of a digitally signed signature field is empty, ready to sign.
+
+The system clipboard gets the fields' names, for other apps, and what you copy next replaces the fields, as it
+does pages. Locked and signed fields can be copied and duplicated, but not cut. Fields can't be pasted into a form
+made for Adobe Reader (an XFA form).
+
 ## Lock a field
 
-Right-click a field for **Lock field**, **Use this look for new fields**, **Align objects** and **Delete the
-selection**. A locked field is framed with a lock and no handles: it can't be moved, resized, changed or deleted
+Right-click a field for **Cut**, **Copy**, **Paste** and **Duplicate**, **Lock field**, **Use this look for new
+fields**, **Align objects** and **Delete the selection**. A locked field is framed with a lock and no handles: it can't be moved, resized, changed or deleted
 until you right-click it for **Unlock field** or untick **Locked** in the inspector, where its other properties are
 greyed. The lock is kept in the file, for other PDF editors that respect it. A digitally signed signature field
 stays put the same way, its properties all greyed, as changing it would break the signature.

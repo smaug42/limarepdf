@@ -106,6 +106,21 @@ fields, locked fields (but for unlocking) and XFA-only forms are refused too. Th
 order: `tab_order` follows `/Tabs` R, C and S (the structure tree's object references, within `STRUCTURE_STEPS`),
 and `set_tab_order` writes the order into the list and removes `/Tabs`, so every reader follows the list.
 
+Fields are copied and pasted in `form_copy.rs` (#402). `copy_form_fields` takes each widget's dictionary without
+what places it (`PLACE_KEYS`), its box as its page shows it and the page's turn, and its field's dictionary
+standing alone (`standalone`: what it inherits written in it, no kids, parent or name; a signature without its
+`/V`), with every object they refer to (`gather`), so a `CopiedFields` pastes after a cut, a save or in another
+document. Pages and other fields aren't copied but named (`Outside`: a page by its place, a field by its name)
+and found again when pasted; the widgets' drawings are their own (`own_of`), never shared. `paste_form_fields`
+(one `atomically`) brings the objects in (`bring`): one the document holds as it is, at any depth (`same`), is
+used, so the form's fonts are shared in the same document; the rest are new. A form font named otherwise in the
+target is added under a free name and the `/DA`s follow (`put_fonts`, `rename_da`). Each widget becomes a field of
+its own named by `Taken::next_free` (its name when free, else the number at its end counted up), at its default
+value (`reset`), unlocked, upright on its new page (`/MK /R` turned by the difference); a radio group copied whole
+is a new group, a button alone joins the group of its name (`group_named`) with the first free choice
+(`free_state`). Fields are drawn again only when their value changed, the page turns them, or a signature was
+signed (`settle`), so other apps' drawings stay; calculated fields join `/CO`.
+
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
 is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the
 widgets selected on one page with a field tool or the arrow (#402), in the order selected, the last framed with
@@ -118,7 +133,12 @@ framed one for a resize), so `drag_to` snaps their box against the page, the obj
 it does objects, and `drag_done` gives one `Action::MoveFields`. The arrow's rectangle (`marquee_done`) selects the
 fields wholly inside it before any objects (`fields_inside`). Nudges, Delete and Lock act on them all, each one step
 (`MoveFields`, `DeleteFields`, `LockFields`, run in one `edit_pages`, put back whole if one fails), and so do Align
-objects' commands (see Align, distribute and snap below). `draw_fields`
+objects' commands (see Align, distribute and snap below). Copy and Cut keep a `limarepdf_core::CopiedFields` in
+`App::copied_fields` (the clipboard holds one thing: `let_go_of_pages` lets go of it too), with the tab and page
+copied from and a `step`; `App::paste_fields` queues one `Action::PasteFields` on the selected fields' page, else
+the page in view, 10 points times `step` on where they came from, none elsewhere, and `Editor::pasted_fields`
+selects the copies. Duplicate copies and pastes at once, 10 points on, leaving the clipboard. Ctrl+V reaches
+`paste_fields` through `type_over`, as pages' paste does. `draw_fields`
 outlines every field while `outlining()` (a field tool or the arrow), on screen only. The inspector (#231's stage 3, `field_inspector`) shows the field's whole `FieldProperties`, read with the
 selection: `FieldInsp` holds them as changed and as read (`was`), and the change is taken once, as a whole
 (`take_props_change`, one `Action::SetFieldProps`): on Enter or leaving a box, a tick, a list's choice or a colour

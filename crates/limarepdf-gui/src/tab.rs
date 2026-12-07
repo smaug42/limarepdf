@@ -1531,6 +1531,20 @@ impl Tab {
                         Ok(())
                     });
                 }
+                Action::PasteFields(p, fields, by) => {
+                    let mut new = Vec::new();
+                    let paste = |pdf: &mut Pdf| {
+                        new = pdf.paste_form_fields(p, &fields, by)?;
+                        Ok(())
+                    };
+                    if self.edit_pages(ctx, &[p], paste) {
+                        self.ed.pasted_fields(p, &new);
+                        self.notice = Some(match new.len() {
+                            1 => "Added a copy of the field".into(),
+                            n => format!("Added copies of {n} fields"),
+                        });
+                    }
+                }
                 Action::SetFieldProps(p, id, props) => {
                     let set = |pdf: &mut Pdf| pdf.set_field_properties(id, &props);
                     let set = self.edit_pages(ctx, &[p], set);

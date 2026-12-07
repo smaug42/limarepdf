@@ -89,6 +89,7 @@ static EDIT: &[Entry] = &[
     Cmd(Act::Cut),
     Cmd(Act::Copy),
     Cmd(Act::Paste),
+    Cmd(Act::Duplicate),
     Cmd(Act::DeleteSelection),
     Sep,
     // Font and Alignment.

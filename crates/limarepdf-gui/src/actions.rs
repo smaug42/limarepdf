@@ -54,12 +54,15 @@ pub enum Act {
     Undo,
     Redo,
     /// Copy: what is selected in the text being typed, else the selected words, else the
-    /// selected lines of page text.
+    /// selected lines of page text; the form fields selected (#402).
     Copy,
     /// Cut: what [`Act::Copy`] copies, copied and then taken out.
     Cut,
-    /// Paste into the text being typed on the page, at its caret.
+    /// Paste into the text being typed on the page, at its caret; form fields copied on the
+    /// page.
     Paste,
+    /// Put a copy of each form field selected beside it (#402), the clipboard left as it is.
+    Duplicate,
     SelectAllText,
     /// Select every object on the page in front, with the arrow.
     SelectAllObjects,
@@ -362,6 +365,7 @@ impl Act {
             | Act::UnlockField
             | Act::UseFieldLook
             | Act::Cut
+            | Act::Duplicate
             | Act::MoveText
             | Act::ReplaceImage
             | Act::DeleteObject
@@ -681,16 +685,22 @@ fn words_idle(c: &Ctx) -> bool {
 /// Something to copy: the text being typed (what is selected in it), words or lines, a
 /// picture, as it shows, or pages, to paste in this document or another.
 fn copyable(c: &Ctx) -> bool {
-    c.typing || c.words || lines_among(c) || (c.pages && !c.busy) || one_picture(c)
+    c.typing || c.words || lines_among(c) || ((c.pages || c.field_sel) && !c.busy) || one_picture(c)
 }
 /// One picture is selected.
 fn one_picture(c: &Ctx) -> bool {
     c.object && c.obj_kind == Some(ObjKind::Image)
 }
 /// Something to cut: what is selected in the text being typed, words, lines of page text
-/// with nothing else selected, whose text Cut copies, or pages, to paste elsewhere.
+/// with nothing else selected, whose text Cut copies, or pages, to paste elsewhere; form
+/// fields that can be deleted (#402).
 fn cuttable(c: &Ctx) -> bool {
-    c.typing || ((c.words || (c.object && c.obj_only_text) || c.pages) && !c.busy)
+    c.typing || ((c.words || (c.object && c.obj_only_text) || c.pages) && !c.busy) || field_moves(c)
+}
+/// Form fields selected, which Duplicate copies (#402): new fields, so not in an XFA-only
+/// form.
+fn duplicable(c: &Ctx) -> bool {
+    c.field_sel && !c.busy && !c.xfa_only
 }
 /// Somewhere to paste: the text being typed, words to type over, pages cut or copied to put
 /// here, or the page in view, for a picture on the system's clipboard (NEW-09's stage 3).
@@ -1022,8 +1032,9 @@ pub static ACTIONS: &[Action] = &[
         keys: &[k(C, Key::X)],
         enabled: cuttable,
         hint: "Copy what is selected in the text being typed, else the selected words or \
-               lines of text, and take it out. Undo brings it back. Pages selected are cut \
-               to move them where you paste them, in this document or another.",
+               lines of text, and take it out. Undo brings it back. Pages or form fields \
+               selected are cut to move them where you paste them, in this document or \
+               another.",
         ..BASE
     },
     Action {
@@ -1033,8 +1044,8 @@ pub static ACTIONS: &[Action] = &[
         keys: &[k(C, Key::C)],
         enabled: copyable,
         hint: "Copy what is selected in the text being typed, else the selected words or \
-               lines of text, the picture selected as it shows, or the pages selected, to \
-               paste in this document or another.",
+               lines of text, the picture selected as it shows, or the pages or form fields \
+               selected, to paste in this document or another.",
         ..BASE
     },
     Action {
@@ -1047,7 +1058,18 @@ pub static ACTIONS: &[Action] = &[
         hint: "Paste into the text being typed, at its caret, or in place of the words \
                selected. A picture or screenshot copied goes in the middle of the page in \
                view. Pages cut or copied go where the insertion bar is in Organise, else after \
-               the selected pages.",
+               the selected pages. Form fields go on the page, 10 points on from those copied \
+               on theirs.",
+        ..BASE
+    },
+    Action {
+        act: Act::Duplicate,
+        label: "Duplicate",
+        icon: icon::COPY_SIMPLE,
+        keys: &[k(C, Key::D)],
+        enabled: duplicable,
+        hint: "Put a copy of each selected form field 10 points right of and below it. What \
+               you copied before stays to paste.",
         ..BASE
     },
     Action {
@@ -2622,6 +2644,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         Selection::Annot { .. } => &[&[Act::DeleteSelection]],
         // As Acrobat's field menu has them; only the one of Lock and Unlock that applies.
         Selection::Fields { .. } => &[
+            &[Act::Cut, Act::Copy, Act::Paste, Act::Duplicate],
             &[Act::LockField, Act::UnlockField],
             &[Act::UseFieldLook],
             &FIELD_ALIGNS,
@@ -2808,7 +2831,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 41] = [
+    let fixes: [Fix; 42] = [
         (|d| d.busy = false, BUSY),
         (|d| d.signed = false, SIGNED_KEEPS),
         (
@@ -2866,7 +2889,13 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
             |d| d.objects = d.objects.max(3),
             "Select three or more objects first.",
         ),
-        // Same width, height and size, then Distribute, for form fields (#402).
+        // Form fields at all (Duplicate), then ones that can change (Lock), then Same width,
+        // height and size's two and Distribute's three (#402).
+        (|d| d.field_sel = true, "Select form fields first."),
+        (
+            |d| (d.field_sel, d.field_changes) = (true, true),
+            FIELDS_FIXED,
+        ),
         (
             |d| (d.field_sel, d.field_changes, d.fields) = (true, true, d.fields.max(2)),
             "Select two or more form fields first.",
@@ -2900,10 +2929,6 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         ),
         (|d| d.form = true, "This document has no form fields."),
         (|d| d.field = true, "Click in a form field first."),
-        (
-            |d| (d.field_sel, d.field_changes) = (true, true),
-            FIELDS_FIXED,
-        ),
         (
             |d| (d.field_sel, d.field_locked) = (true, true),
             "Select a locked form field first.",

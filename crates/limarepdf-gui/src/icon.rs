@@ -50,6 +50,7 @@ pub const CLIPBOARD_TEXT: &str = "\u{E198}";
 pub const COLUMNS: &str = "\u{E546}";
 pub const COMMAND: &str = "\u{E1C4}";
 pub const COPY: &str = "\u{E1CA}";
+pub const COPY_SIMPLE: &str = "\u{E1CC}";
 pub const CORNERS_OUT: &str = "\u{E1D0}";
 pub const CROP: &str = "\u{E1D4}";
 pub const CURSOR: &str = "\u{E1DC}";

@@ -31,7 +31,11 @@
   the inspector says how many there are and which can't change
   ([Making forms](docs/making-forms.md#select-several-fields)). Align objects lines fields up and spaces them out
   as it does objects, and its new Same width, Same height and Same size give them the size of the one with
-  handles ([Line fields up and size them](docs/making-forms.md#line-fields-up-and-size-them)) (#402).
+  handles ([Line fields up and size them](docs/making-forms.md#line-fields-up-and-size-them)). Duplicate (Ctrl+D)
+  puts a copy of each beside it, and Cut, Copy and Paste move or copy fields on the page, to another page or into
+  another document. Each copy is a field of its own, named with the next number (Text1's copy is Text2), at its
+  default value; a radio group copied whole is a new group
+  ([Duplicate and copy fields](docs/making-forms.md#duplicate-and-copy-fields)) (#402).
 
 ### Fixed
 

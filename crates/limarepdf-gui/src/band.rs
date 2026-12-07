@@ -1611,6 +1611,7 @@ mod tests {
                         | Act::LockField
                         | Act::UnlockField
                         | Act::UseFieldLook
+                        | Act::Duplicate
                         | Act::MoveText
                         | Act::JoinHyphen
                         | Act::KeepHyphen

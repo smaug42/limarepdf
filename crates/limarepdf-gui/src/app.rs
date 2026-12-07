@@ -137,6 +137,21 @@ struct CopiedPages {
     protected: bool,
 }
 
+/// Form fields cut or copied to paste in any tab (#402), kept while nothing else is copied
+/// or cut in LimarePDF.
+struct CopiedFields {
+    fields: limarepdf_core::CopiedFields,
+    /// The tab and page they were cut or copied from: pasted there, they go 10 points right
+    /// and down each time.
+    tab: u64,
+    page: usize,
+    /// How many times 10 points the next paste there goes: 1 after Copy, 0 after Cut, where
+    /// the fields were.
+    step: usize,
+    /// They come from a password-protected document.
+    protected: bool,
+}
+
 /// Replace all's review (NEW-04b), with the copies of the document it offers: every match
 /// replaced, and those that fit alone. Taken when it is answered.
 struct ReplacingAll {
@@ -1259,6 +1274,8 @@ pub struct App {
     /// Pages copied, to paste in any tab (PF-48). Pages cut wait in their tab
     /// ([`Tab::cut_pages`]); one or the other, never both.
     copied_pages: Option<CopiedPages>,
+    /// Form fields cut or copied, to paste in any tab (#402); never with pages.
+    copied_fields: Option<CopiedFields>,
     /// Copies of a picture drawn on a thread for the system's clipboard (NEW-09's stage 3),
     /// counted: what is copied or cut later replaces one still being drawn.
     picture_copies: u64,
@@ -1458,6 +1475,7 @@ impl App {
             band: Band::default(),
             clip: None,
             copied_pages: None,
+            copied_fields: None,
             picture_copies: 0,
             paste_asked: None,
             removing: None,
@@ -4411,7 +4429,9 @@ impl App {
                     self.picture_copies += 1;
                 }
                 let held = self.pages_to_paste();
+                let fields_held = self.copied_fields.is_some();
                 let t = &mut self.tabs[self.active];
+                let fields = t.ed.selection.fields().is_some();
                 let picture = match t.ed.selection.objects() {
                     Some((page, [one])) if one.kind == ObjKind::Image => Some((page, one.id)),
                     _ => None,
@@ -4428,6 +4448,10 @@ impl App {
                     (None, Clip::Paste) if t.ed.selection.words().is_some() => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     }
+                    // Form fields (#402): copied or cut whole, and pasted on a page.
+                    (None, Clip::Copy) if fields => self.copy_fields(ctx, false),
+                    (None, Clip::Cut) if fields => self.copy_fields(ctx, true),
+                    (None, Clip::Paste) if fields_held => self.paste_fields(ctx),
                     // Pages cut or copied go where pages go: the insertion bar, else after the
                     // pages selected.
                     (None, Clip::Paste) if held => self.paste_pages(ctx),
@@ -4492,6 +4516,7 @@ impl App {
                     },
                 }
             }
+            Act::Duplicate => self.duplicate_fields(ctx),
             Act::CopyObjectText => {
                 let lines = self.tabs[self.active].ed.selected_line_text();
                 if !lines.is_empty() {
@@ -5413,10 +5438,11 @@ impl App {
         self.copied_pages.is_some() || self.tabs.iter().any(Tab::has_cut)
     }
 
-    /// Lets go of the pages copied or cut: the clipboard holds one thing, so what is copied
-    /// or cut next replaces them. Pages cut stay where they are, no longer cut.
+    /// Lets go of the pages, or form fields, copied or cut: the clipboard holds one thing, so
+    /// what is copied or cut next replaces them. Pages cut stay where they are, no longer cut.
     fn let_go_of_pages(&mut self) {
         self.copied_pages = None;
+        self.copied_fields = None;
         for t in &mut self.tabs {
             t.take_back_cut();
         }
@@ -5451,6 +5477,119 @@ impl App {
              selected, in this document or another.",
             pages_said(chosen.len())
         );
+    }
+
+    /// Copies the form fields selected in the tab in front, or cuts them (one undo step;
+    /// #402): what they are made of is kept to paste in any tab, and the system's clipboard
+    /// gets their names, as it gets copied pages'. What is typed but not yet kept, such as a
+    /// name in the inspector, is kept first.
+    fn copy_fields(&mut self, ctx: &egui::Context, cut: bool) {
+        let t = &mut self.tabs[self.active];
+        if !t.keep_typing(ctx) {
+            return;
+        }
+        let Some((page, ids)) = (t.ed.selection.fields()).map(|(p, ids)| (p, ids.to_vec())) else {
+            return;
+        };
+        let fields = match t.pdf.copy_form_fields(&ids) {
+            Ok(fields) => fields,
+            Err(e) => {
+                t.error = Some(format!("{e:#}"));
+                return;
+            }
+        };
+        let said = match ids.len() {
+            1 => "the field".to_string(),
+            n => format!("{n} fields"),
+        };
+        if cut {
+            t.ed.delete_selected();
+            t.apply_actions(ctx);
+            // Not deleted: the reason is said, and nothing is cut.
+            if t.ed.selection.fields().is_some() {
+                return;
+            }
+            t.notice = Some(format!("Cut {said}"));
+        }
+        ctx.copy_text(fields.names().join("\n"));
+        self.copied_fields = Some(CopiedFields {
+            fields,
+            tab: t.id,
+            page,
+            step: usize::from(!cut),
+            protected: t.is_protected(),
+        });
+        let them = if ids.len() == 1 { "it" } else { "them" };
+        let done = if cut { "Cut" } else { "Copied" };
+        self.status = format!(
+            "{done} {said}: paste to put {them} on the page in view, in this document or \
+             another."
+        );
+    }
+
+    /// Pastes the form fields cut or copied in the tab in front (#402), on the page of the
+    /// fields selected there, else the page in view, in one step, selected: on the page they
+    /// came from 10 points further right and down each time, on another where they were.
+    /// Fields of a password-protected document withdraw this one's recovery copies first, as
+    /// its pages do. Like the band's Paste, it waits for the task under way.
+    fn paste_fields(&mut self, ctx: &egui::Context) {
+        let i = self.active;
+        let t = &mut self.tabs[i];
+        if self.busy {
+            t.info = Some(PASTE_WAITS.into());
+            return;
+        }
+        if t.organising() {
+            t.info = Some("To paste form fields, go back to the page view first".into());
+            return;
+        }
+        let page = t.ed.selection.fields().map_or(t.current, |(p, _)| p);
+        let (tab, revision) = (t.id, t.revision);
+        let Some(c) = &self.copied_fields else {
+            return;
+        };
+        let here = c.tab == tab && c.page == page;
+        let by = if here { 10.0 * c.step as f32 } else { 0.0 };
+        let protected = c.protected && c.tab != tab;
+        let fields = Box::new(c.fields.clone());
+        if protected {
+            let done = "added the form fields of the password-protected document";
+            if let Err(stop) = self.withdraw_copies(i, done) {
+                self.show(stop);
+                return;
+            }
+        }
+        let t = &mut self.tabs[i];
+        t.ed.actions
+            .push(EdAction::PasteFields(page, fields, (by, by)));
+        t.apply_actions(ctx);
+        if t.revision != revision {
+            t.copy.protected |= protected;
+            if let Some(c) = self.copied_fields.as_mut().filter(|_| here) {
+                c.step += 1;
+            }
+        }
+    }
+
+    /// Duplicate (#402): a copy of each form field selected in the tab in front 10 points
+    /// right of and below it, in one step, the copies selected; what was copied before stays
+    /// to paste. What is typed but not yet kept is kept first.
+    fn duplicate_fields(&mut self, ctx: &egui::Context) {
+        let t = &mut self.tabs[self.active];
+        if !t.keep_typing(ctx) {
+            return;
+        }
+        let Some((page, ids)) = (t.ed.selection.fields()).map(|(p, ids)| (p, ids.to_vec())) else {
+            return;
+        };
+        match t.pdf.copy_form_fields(&ids) {
+            Ok(fields) => {
+                let paste = EdAction::PasteFields(page, Box::new(fields), (10.0, 10.0));
+                t.ed.actions.push(paste);
+                t.apply_actions(ctx);
+            }
+            Err(e) => t.error = Some(format!("{e:#}")),
+        }
     }
 
     /// Copies picture `id` of page `page` in the tab in front to the system's clipboard as it
@@ -7193,6 +7332,7 @@ impl App {
             .paste_asked
             .take_if(|&mut at| pasted || at < ctx.cumulative_frame_nr());
         let held = self.pages_to_paste();
+        let fields_held = self.copied_fields.is_some();
         let busy = self.busy;
         let Some(t) = self.tabs.get_mut(self.active) else {
             return;
@@ -7248,7 +7388,10 @@ impl App {
         // as the band's Paste puts them.
         let none = matches!(t.ed.selection, Selection::None) && t.ed.typing_id().is_none();
         let pages = t.organising() || t.ed.selection.pages().is_some() || none;
-        if paste && pages && held {
+        // Form fields cut or copied go on the page, unless words take the paste (#402).
+        let on_page = t.ed.typing_id().is_none() && t.ed.selection.words().is_none();
+        let fields_go = fields_held && on_page && !t.organising();
+        if paste && ((pages && held) || fields_go) {
             self.act(ctx, Act::Paste);
         } else if !typed.is_empty() && t.ed.type_over(ctx, &t.pdf, typed) {
             ctx.request_repaint();
