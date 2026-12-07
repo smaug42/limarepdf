@@ -1570,6 +1570,16 @@ impl Tab {
                         self.notice = Some(copied_to_pages(ids.len(), n, same));
                     }
                 }
+                Action::SetFieldsShared(p, ids, shared) => {
+                    self.edit_pages(ctx, &[p], |pdf| {
+                        for &id in &ids {
+                            let mut props = pdf.field_properties(id)?;
+                            shared.apply(&mut props);
+                            pdf.set_field_properties(id, &props)?;
+                        }
+                        Ok(())
+                    });
+                }
                 Action::SeparateField(p, id) => {
                     let separate = |pdf: &mut Pdf| pdf.separate_form_field(id);
                     if self.edit_pages(ctx, &[p], separate) {

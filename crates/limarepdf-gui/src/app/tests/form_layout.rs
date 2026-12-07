@@ -3,11 +3,12 @@
 //! an undo step; the last one clicked framed with handles; a locked field among them
 //! keeping them all in place. Lined up, spaced out and given one size, by the menus. Cut,
 //! copied and pasted, in the same document or another, and duplicated. Copied to other pages
-//! as the same field or separate ones, as the window asks, and a copy made separate.
+//! as the same field or separate ones, as the window asks, and a copy made separate. What
+//! several share changed in the inspector for all at once.
 
 use super::align::drag_with;
 use super::form_making::{near, right_click, run, steps, tap, text_field, widget};
-use super::form_props::{click_in, in_inspector, select};
+use super::form_props::{choose, click_in, in_inspector, select, usable};
 use super::*;
 use crate::editor::{Align, Axis, Extent};
 
@@ -565,6 +566,77 @@ fn duplicate_is_in_the_menus_and_the_clipboard_holds_one_thing() {
     click_page(&mut app, &ctx, mid(A), false);
     run(&mut app, &ctx, Act::Copy);
     assert!(app.copied_pages.is_none() && app.copied_fields.is_some());
+}
+
+fn props_of(app: &App, id: (u32, u16)) -> limarepdf_core::FieldProperties {
+    app.tabs[app.active].pdf.field_properties(id).unwrap()
+}
+
+/// Several fields selected, the inspector shows what they share, "Mixed" where they differ,
+/// and changes it for them all at once, one undo step each (Q2 B): Read only, half ticked,
+/// ticked for all; the font, mixed, chosen for the two text fields, the checkbox keeping
+/// its own; the border, mixed, put on all, then off, and back with Undo. Locked ticked, all are
+/// locked and the rest greyed, Locked still there to unlock them.
+#[test]
+fn several_fields_share_what_the_inspector_changes() {
+    use limarepdf_core::{ButtonMark, FieldFont, NewField};
+    let ctx = new_ctx();
+    let (mut app, [a, b, _]) = three_fields(&ctx);
+    let tick = [430.0, 260.0, 444.0, 274.0];
+    let mut check = None;
+    assert!(app.tabs[0].edit(&ctx, |p| {
+        check = Some(p.add_form_field(0, NewField::Checkbox, tick, None)?);
+        let mut props = p.field_properties(b)?;
+        (props.look.font, props.read_only) = (FieldFont::Courier, true);
+        p.set_field_properties(b, &props)
+    }));
+    let check = check.unwrap();
+    let all = [a, b, check];
+    let check_font = props_of(&app, check).look.font;
+    click_page(&mut app, &ctx, mid(A), false);
+    click_page(&mut app, &ctx, mid(B), true);
+    click_page(&mut app, &ctx, mid(tick), true);
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let s = app.tabs[0]
+        .ed
+        .shared_fields()
+        .expect("nothing shared")
+        .clone();
+    assert_eq!((s.required, s.read_only), (Some(false), None));
+    assert_eq!((s.font, s.mark), (None, Some(ButtonMark::Check)));
+    for name in ["Required", "Read only", "Locked", "Font", "Mark", "Border"] {
+        assert_eq!(usable(&tree, name), Some(true), "{name}");
+    }
+
+    let before = steps(&app);
+    click_in(&mut app, &ctx, "Read only");
+    assert_eq!(steps(&app), before + 1);
+    assert!(all.iter().all(|&id| props_of(&app, id).read_only));
+    choose(&mut app, &ctx, "Font", "Times");
+    assert_eq!(steps(&app), before + 2);
+    for id in [a, b] {
+        assert_eq!(props_of(&app, id).look.font, FieldFont::Times);
+    }
+    assert_eq!(props_of(&app, check).look.font, check_font);
+    // A new checkbox has a border, a text field none: mixed, a click gives all one.
+    let border = |app: &App| all.map(|id| props_of(app, id).look.border_color.is_some());
+    assert_eq!(border(&app), [false, false, true]);
+    assert_eq!(app.tabs[0].ed.shared_fields().unwrap().border, None);
+    click_in(&mut app, &ctx, "Border");
+    assert_eq!(border(&app), [true; 3]);
+    click_in(&mut app, &ctx, "Border");
+    assert_eq!(border(&app), [false; 3]);
+    run(&mut app, &ctx, Act::Undo);
+    run(&mut app, &ctx, Act::Undo);
+    assert_eq!(border(&app), [false, false, true]);
+
+    click_in(&mut app, &ctx, "Locked");
+    assert!(all.iter().all(|&id| props_of(&app, id).locked));
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    assert_eq!(usable(&tree, "Required"), Some(false));
+    assert_eq!(usable(&tree, "Locked"), Some(true));
+    click_in(&mut app, &ctx, "Locked");
+    assert!(all.iter().all(|&id| !props_of(&app, id).locked));
 }
 
 /// Copy fields to other pages' window, open.

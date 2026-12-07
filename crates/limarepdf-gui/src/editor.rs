@@ -542,6 +542,9 @@ pub enum Action {
     CopyFieldsToPages(usize, Vec<(u32, u16)>, Vec<usize>, bool),
     /// Make a form field's copy on a page a field of its own (#402).
     SeparateField(usize, (u32, u16)),
+    /// Give the form fields on a page what several selected were given together in the
+    /// inspector, in one step (#402).
+    SetFieldsShared(usize, Vec<(u32, u16)>, Box<making::Shared>),
     /// Give a form field the properties typed and chosen in the inspector.
     SetFieldProps(usize, (u32, u16), Box<limarepdf_core::FieldProperties>),
     /// The Sign tool's picked item.
@@ -2007,6 +2010,8 @@ pub struct Editor {
     field_sel: Vec<making::FieldSel>,
     /// The selected form field's properties as typed and chosen in the inspector.
     field_insp: Option<making::FieldInsp>,
+    /// What several form fields selected share, as chosen in the inspector (#402).
+    fields_insp: Option<making::FieldsInsp>,
     /// A field just made with its tool: its name, when the inspector first shows it, is
     /// selected with the keyboard in it, ready to type over.
     field_fresh: Option<making::FieldKey>,
@@ -2179,6 +2184,7 @@ impl Default for Editor {
             form: FormUi::default(),
             field_sel: Vec::new(),
             field_insp: None,
+            fields_insp: None,
             field_fresh: None,
             numbering: false,
             new_looks: Vec::new(),
@@ -2515,6 +2521,7 @@ impl Editor {
         // Read again from the field, whose name may be what was typed.
         self.field_sel.clear();
         self.field_insp = None;
+        self.fields_insp = None;
         self.annots.clear();
         self.annot_insp = None;
         self.ink = None;
@@ -3869,6 +3876,7 @@ impl Editor {
         self.link_insp = None;
         self.field_sel.clear();
         self.field_insp = None;
+        self.fields_insp = None;
         self.field_fresh = None;
         self.digital_place = None;
         self.digital_error = None;

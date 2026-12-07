@@ -68,7 +68,7 @@ pub(super) fn in_inspector(
 }
 
 /// Whether the control called `name` in the inspector can be used; `None` when there is none.
-fn usable(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<bool> {
+pub(super) fn usable(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<bool> {
     in_inspector(tree, name).map(|(_, on)| on)
 }
 
@@ -83,7 +83,7 @@ pub(super) fn click_in(app: &mut App, ctx: &egui::Context, name: &str) {
 }
 
 /// Choose `item` in the inspector's list called `list`, as a user does.
-fn choose(app: &mut App, ctx: &egui::Context, list: &str, item: &str) {
+pub(super) fn choose(app: &mut App, ctx: &egui::Context, list: &str, item: &str) {
     click_in(app, ctx, list);
     click_named(app, ctx, item);
     settle(app, ctx);

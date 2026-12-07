@@ -162,7 +162,11 @@ selection: `FieldInsp` holds them as changed and as read (`was`), and the change
 once `settled` (no popup open, nothing held, no box with the keyboard), Esc, the next field put down, the selection
 moving elsewhere before the box sees it lose the keyboard (`sync_field`), and before commands (`Typed::FieldProps`);
 a change core refuses reads the field again (`props_refused`). Its controls are greyed but Locked for a locked field,
-and all of them for a signed one. `Tab::apply_actions` makes each change through core (`NewField`, `MoveField`,
+and all of them for a signed one. Several fields selected (#402) show `fields_inspector`: `making::Shared` holds
+what they share, each `None` where they differ (shown "Mixed", a tick half ticked: `pick_mixed`, `tick_mixed`,
+`color_mixed`), the look's parts by kind (`look_parts`); `FieldsInsp` keeps it as chosen and as read, and once
+`settled` `take_fields_change` sends what changed (`changed_from`) as one `Action::SetFieldsShared`, which
+`Shared::apply` gives each field as its kind has it, in one `edit_pages`. `Tab::apply_actions` makes each change through core (`NewField`, `MoveField`,
 `DeleteField`, `LockField`, `SetFieldProps`), each one undo step. Lock field, Unlock field and Use this look for new
 fields are the field's right-click menu's, filtered to those that apply; the tools are greyed in an XFA-only form
 (`Ctx::xfa_only`). Use this look keeps the field's `NewLook` (`look_of`: its `FieldLook` and a button's mark) in

@@ -108,8 +108,16 @@ the arrow keys, to move them together; Delete removes them all. Each change is o
 them for the menu for them all: that one then has the handles. The inspector is headed with how many there are,
 says what kinds they are, and has Delete.
 
+The inspector also shows what the selected fields share: **Required**, **Read only**, **Locked**, **Shown** and their
+look (the mark of checkboxes and radio buttons, the font of the fields holding text, the size, the colours, the
+border, the background and the alignment). Where they differ it says **Mixed**, and a tick is half ticked. A change
+there is made to all of them at once, in one undo step, each field keeping what it doesn't share: choosing a font
+changes the text fields, not the checkboxes. A name, a description, a default and what a kind has of its own are
+set one field at a time.
+
 If one of them is locked or digitally signed, none of them moves or is deleted: it shows its lock, and the
-inspector says which it is.
+inspector says which it is. Its controls are greyed but Locked, which unlocks them all; a signed field greys
+them all.
 
 ## Line fields up and size them
 

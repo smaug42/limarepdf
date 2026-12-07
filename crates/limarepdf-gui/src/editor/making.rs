@@ -65,6 +65,171 @@ pub(super) struct FieldInsp {
     pub was: FieldProperties,
 }
 
+/// What several form fields selected share (#402, Q2 B), as the inspector shows and changes
+/// them for all at once: each `None` where they differ ("Mixed"). The look is that of those
+/// with one to change (not push buttons); the font of those holding text, the alignment of
+/// text fields and lists, the mark of checkboxes and radio buttons; the border's and the
+/// background's colour that of those having one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shared {
+    pub required: Option<bool>,
+    pub read_only: Option<bool>,
+    pub locked: Option<bool>,
+    pub shown: Option<Shown>,
+    pub font: Option<FieldFont>,
+    pub align: Option<Align>,
+    pub mark: Option<ButtonMark>,
+    pub size: Option<f32>,
+    pub text_color: Option<[f32; 3]>,
+    pub border: Option<bool>,
+    pub border_color: Option<[f32; 3]>,
+    pub border_width: Option<f32>,
+    pub border_style: Option<BorderStyle>,
+    pub fill: Option<bool>,
+    pub fill_color: Option<[f32; 3]>,
+}
+
+/// The one value `values` all have, if they have one.
+fn same<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {
+    let first = values.next()?;
+    values.all(|v| v == first).then_some(first)
+}
+
+/// Which parts of the look fields of kind `k` have to change: any (not a push button), a
+/// font, an alignment, a mark.
+fn look_parts(k: &KindProperties) -> (bool, bool, bool, bool) {
+    use KindProperties as K;
+    match k {
+        K::Button => (false, false, false, false),
+        K::Checkbox { .. } | K::Radio { .. } => (true, false, false, true),
+        K::Signature => (true, true, false, false),
+        K::Text { .. } | K::Dropdown { .. } | K::List { .. } => (true, true, true, false),
+    }
+}
+
+/// `to` set to `v` when there is one.
+fn put<T>(to: &mut T, v: Option<T>) {
+    if let Some(v) = v {
+        *to = v;
+    }
+}
+
+impl Shared {
+    /// What the fields of properties `props` share.
+    pub fn of(props: &[&FieldProperties]) -> Self {
+        let all = || props.iter().copied();
+        let has = |part: fn((bool, bool, bool, bool)) -> bool| {
+            move |p: &&FieldProperties| part(look_parts(&p.kind))
+        };
+        let looks = || all().filter(has(|l| l.0)).map(|p| &p.look);
+        let marks = all().filter_map(|p| match p.kind {
+            KindProperties::Checkbox { mark, .. } | KindProperties::Radio { mark, .. } => {
+                Some(mark)
+            }
+            _ => None,
+        });
+        Shared {
+            required: same(all().map(|p| p.required)),
+            read_only: same(all().map(|p| p.read_only)),
+            locked: same(all().map(|p| p.locked)),
+            shown: same(all().map(|p| p.shown)),
+            font: same(all().filter(has(|l| l.1)).map(|p| p.look.font.clone())),
+            align: same(all().filter(has(|l| l.2)).map(|p| p.look.align)),
+            mark: same(marks),
+            size: same(looks().map(|l| l.size)),
+            text_color: same(looks().map(|l| l.text_color)),
+            border: same(looks().map(|l| l.border_color.is_some())),
+            border_color: same(looks().filter_map(|l| l.border_color)),
+            border_width: same(looks().map(|l| l.border_width)),
+            border_style: same(looks().map(|l| l.border_style)),
+            fill: same(looks().map(|l| l.fill_color.is_some())),
+            fill_color: same(looks().filter_map(|l| l.fill_color)),
+        }
+    }
+
+    /// What `self` sets that `was` didn't: each property changed, as it now is.
+    fn changed_from(&self, was: &Shared) -> Shared {
+        fn new<T: PartialEq + Clone>(now: &Option<T>, was: &Option<T>) -> Option<T> {
+            now.clone().filter(|_| now != was)
+        }
+        Shared {
+            required: new(&self.required, &was.required),
+            read_only: new(&self.read_only, &was.read_only),
+            locked: new(&self.locked, &was.locked),
+            shown: new(&self.shown, &was.shown),
+            font: new(&self.font, &was.font),
+            align: new(&self.align, &was.align),
+            mark: new(&self.mark, &was.mark),
+            size: new(&self.size, &was.size),
+            text_color: new(&self.text_color, &was.text_color),
+            border: new(&self.border, &was.border),
+            border_color: new(&self.border_color, &was.border_color),
+            border_width: new(&self.border_width, &was.border_width),
+            border_style: new(&self.border_style, &was.border_style),
+            fill: new(&self.fill, &was.fill),
+            fill_color: new(&self.fill_color, &was.fill_color),
+        }
+    }
+
+    /// The properties `p` given what `self` sets, each where its kind has it.
+    pub fn apply(&self, p: &mut FieldProperties) {
+        put(&mut p.required, self.required);
+        put(&mut p.read_only, self.read_only);
+        put(&mut p.locked, self.locked);
+        put(&mut p.shown, self.shown);
+        let (look, font, align, marked) = look_parts(&p.kind);
+        if !look {
+            return;
+        }
+        let l = &mut p.look;
+        if font {
+            put(&mut l.font, self.font.clone());
+        }
+        if align {
+            put(&mut l.align, self.align);
+        }
+        put(&mut l.size, self.size);
+        put(&mut l.text_color, self.text_color);
+        // A border or background put on as the inspector puts one on a field.
+        match self.border {
+            Some(false) => l.border_color = None,
+            Some(true) if l.border_color.is_none() => {
+                l.border_color = Some([0.0; 3]);
+                if l.border_width == 0.0 {
+                    l.border_width = 1.0;
+                }
+            }
+            _ => {}
+        }
+        if let (Some(c), Some(was)) = (self.border_color, l.border_color.as_mut()) {
+            *was = c;
+        }
+        put(&mut l.border_width, self.border_width);
+        put(&mut l.border_style, self.border_style);
+        match self.fill {
+            Some(false) => l.fill_color = None,
+            Some(true) if l.fill_color.is_none() => l.fill_color = Some([0.9, 0.95, 1.0]),
+            _ => {}
+        }
+        if let (Some(c), Some(was)) = (self.fill_color, l.fill_color.as_mut()) {
+            *was = c;
+        }
+        if let (true, KindProperties::Checkbox { mark, .. } | KindProperties::Radio { mark, .. }) =
+            (marked, &mut p.kind)
+        {
+            put(mark, self.mark);
+        }
+    }
+}
+
+/// Several fields' shared properties as chosen in the inspector, and those they are kept
+/// over: as read, or as last kept.
+pub(super) struct FieldsInsp {
+    pub keys: Vec<FieldKey>,
+    pub now: Shared,
+    pub was: Shared,
+}
+
 /// The look a new field of a kind is given (Use this look for new fields, #231): the field's
 /// look, and a checkbox's or radio button's mark. A font that isn't one of the standard
 /// three is left as a new field has it.
@@ -189,6 +354,56 @@ fn pick<T: PartialEq + Clone>(
             }
         });
     dialogs::set_name(&r.response, name);
+}
+
+/// [`pick`] for several fields' `value`, "Mixed" when they differ (`None`) until an item is
+/// chosen.
+fn pick_mixed<T: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut Option<T>,
+    items: &[T],
+    label: impl Fn(&T) -> String,
+) {
+    let shown = value.as_ref().map_or_else(|| "Mixed".to_string(), &label);
+    let r = egui::ComboBox::from_id_salt(name)
+        .width(ui.available_width())
+        .truncate()
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for item in items {
+                let on = value.as_ref() == Some(item);
+                if ui.selectable_label(on, label(item)).clicked() {
+                    *value = Some(item.clone());
+                }
+            }
+        });
+    dialogs::set_name(&r.response, name);
+}
+
+/// A tick for several fields' `value`, half ticked when they differ (`None`): a click ticks
+/// it for all, or takes it off when all have it.
+fn tick_mixed(ui: &mut egui::Ui, on: bool, value: &mut Option<bool>, label: &str, tip: &str) {
+    let mut v = value.unwrap_or(false);
+    let tick = egui::Checkbox::new(&mut v, label).indeterminate(value.is_none());
+    if ui.add_enabled(on, tick).on_hover_text(tip).changed() {
+        *value = Some(v);
+    }
+}
+
+/// A colour button for several fields' colour `c`, black and said "Mixed" when they differ
+/// (`None`) until one is picked.
+fn color_mixed(ui: &mut egui::Ui, c: &mut Option<[f32; 3]>, name: &str) {
+    match c {
+        Some(c) => _ = color_button(ui, c, name),
+        None => {
+            let mut picked = [0.0; 3];
+            if color_button(ui, &mut picked, name).changed() {
+                *c = Some(picked);
+            }
+            ui.weak("Mixed");
+        }
+    }
 }
 
 /// A row with `label` before a one-line text box named `label`, as wide as the panel.
@@ -463,6 +678,23 @@ impl Editor {
         i.was = i.props.clone();
         let (page, id) = i.key;
         Some(Action::SetFieldProps(page, id, Box::new(i.props.clone())))
+    }
+
+    /// The change that gives the several fields selected what was chosen for them all
+    /// (#402), once: what changed, each field keeping the rest.
+    pub(super) fn take_fields_change(&mut self) -> Option<Action> {
+        let i = self.fields_insp.as_mut().filter(|i| i.now != i.was)?;
+        let change = i.now.changed_from(&i.was);
+        i.was = i.now.clone();
+        let page = i.keys.first()?.0;
+        let ids = i.keys.iter().map(|k| k.1).collect();
+        Some(Action::SetFieldsShared(page, ids, Box::new(change)))
+    }
+
+    /// What several fields selected share, as chosen in the inspector.
+    #[cfg(test)]
+    pub fn shared_fields(&self) -> Option<&Shared> {
+        self.fields_insp.as_ref().map(|i| &i.now)
     }
 
     /// The properties set for field `id` on `page` were refused (a name taken, say): the
@@ -925,8 +1157,11 @@ impl Editor {
         }
     }
 
-    /// Several form fields selected (#402), headed "3 form fields": how many of each kind,
-    /// their page, why any of them can't change, and Delete, greyed then.
+    /// Several form fields selected (#402), headed "3 form fields": what they share (Q2 B),
+    /// Required, Read only, Locked, Shown and the look, "Mixed" where they differ, each
+    /// change made to all in one step once nothing is held or open; how many of each kind,
+    /// their page, why any of them can't change, and Delete. One locked: all greyed but
+    /// Locked; one signed: all greyed.
     fn fields_inspector(&mut self, ui: &mut egui::Ui) {
         let Some(read) = self.selected_read() else {
             ui.weak("Nothing selected.");
@@ -935,8 +1170,58 @@ impl Editor {
         let page = read[0].key.0;
         let page = (self.annot_page.clone()).unwrap_or_else(|| (page + 1).to_string());
         let rows = [("Fields", kinds_count(read)), ("Page", page)];
-        facts(ui, "fields-made", &rows);
         let fixed: Vec<String> = read.iter().filter_map(|f| f.fixed.clone()).collect();
+        let unlocks = read.iter().all(|f| f.fixed.is_none() || f.locked);
+        let keys: Vec<FieldKey> = read.iter().map(|f| f.key).collect();
+        let props: Option<Vec<&FieldProperties>> = read.iter().map(|f| f.props.as_ref()).collect();
+        let shared = props.map(|props| {
+            let parts = props
+                .iter()
+                .map(|p| look_parts(&p.kind))
+                .fold((false, false, false, false), |a, l| {
+                    (a.0 || l.0, a.1 || l.1, a.2 || l.2, a.3 || l.3)
+                });
+            (Shared::of(&props), parts)
+        });
+        if let Some((read, parts)) = shared {
+            if self.fields_insp.as_ref().is_none_or(|i| i.keys != keys) {
+                let was = read.clone();
+                self.fields_insp = Some(FieldsInsp {
+                    keys,
+                    now: read,
+                    was,
+                });
+            }
+            let editable = fixed.is_empty();
+            if let Some(insp) = self.fields_insp.as_mut() {
+                let s = &mut insp.now;
+                ui.horizontal_wrapped(|ui| {
+                    let (must, cant) = ("They must be filled in", "They can't be filled in");
+                    tick_mixed(ui, editable, &mut s.required, "Required", must);
+                    tick_mixed(ui, editable, &mut s.read_only, "Read only", cant);
+                    let lock = "They can't be moved, changed or deleted until they are unlocked";
+                    tick_mixed(ui, unlocks, &mut s.locked, "Locked", lock);
+                });
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.label("Shown");
+                    let all = [
+                        Shown::Everywhere,
+                        Shown::ScreenOnly,
+                        Shown::PaperOnly,
+                        Shown::Hidden,
+                    ];
+                    pick_mixed(ui, "Shown", &mut s.shown, &all, |s| shown_name(*s).into());
+                    ui.separator();
+                    shared_look_ui(ui, s, parts);
+                });
+            }
+            if settled(ui.ctx()) {
+                let change = self.take_fields_change();
+                self.actions.extend(change);
+            }
+            ui.separator();
+        }
+        facts(ui, "fields-made", &rows);
         for why in &fixed {
             note(ui, why);
         }
@@ -1176,6 +1461,122 @@ fn look_ui(ui: &mut egui::Ui, p: &mut FieldProperties) {
     }
 }
 
+/// The look several fields share (#402), as [`look_ui`] shows one field's, "Mixed" where
+/// they differ: each part shown when some of them have it (`parts`, as [`look_parts`] gives
+/// them: any look, a font, an alignment, a mark).
+fn shared_look_ui(ui: &mut egui::Ui, s: &mut Shared, parts: (bool, bool, bool, bool)) {
+    ui.label(egui::RichText::new("Look").strong());
+    let (look, font, align, marked) = parts;
+    if !look {
+        ui.weak("Push buttons keep the look they were made with.");
+        return;
+    }
+    if marked {
+        ui.horizontal(|ui| {
+            ui.label("Mark");
+            let all = [
+                ButtonMark::Check,
+                ButtonMark::Circle,
+                ButtonMark::Cross,
+                ButtonMark::Diamond,
+                ButtonMark::Square,
+                ButtonMark::Star,
+            ];
+            pick_mixed(ui, "Mark", &mut s.mark, &all, |m| mark_name(*m).into());
+        });
+    }
+    if font {
+        ui.horizontal(|ui| {
+            ui.label("Font");
+            let mut all = vec![FieldFont::Helvetica, FieldFont::Times, FieldFont::Courier];
+            if let Some(f @ FieldFont::Other(_)) = &s.font {
+                all.push(f.clone());
+            }
+            pick_mixed(ui, "Font", &mut s.font, &all, |f| font_name(f).into());
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label("Size");
+        let mut auto = s.size == Some(0.0);
+        let tick = egui::Checkbox::new(&mut auto, "Auto").indeterminate(s.size.is_none());
+        if ui.add(tick).changed() {
+            s.size = Some(if auto { 0.0 } else { 12.0 });
+        }
+        match s.size.as_mut() {
+            Some(size) if *size != 0.0 => {
+                let spin = Spin::new(size, 1.0..=1000.0)
+                    .step(1.0)
+                    .suffix(" pt")
+                    .name("Text size")
+                    .width(ui.available_width().min(96.0));
+                ui.add(spin);
+            }
+            Some(_) => {}
+            None => _ = ui.weak("Mixed"),
+        }
+    });
+    ui.horizontal(|ui| {
+        let name = match (marked, font) {
+            (true, false) => "Mark colour",
+            _ => "Text colour",
+        };
+        ui.label(name);
+        color_mixed(ui, &mut s.text_color, name);
+    });
+    ui.horizontal(|ui| {
+        tick_mixed(ui, true, &mut s.border, "Border", "A border round each");
+        if s.border == Some(true) {
+            color_mixed(ui, &mut s.border_color, "Border colour");
+        }
+    });
+    if s.border != Some(false) {
+        ui.horizontal(|ui| {
+            ui.label("Border width");
+            let mut width = s.border_width.unwrap_or(1.0);
+            let spin = Spin::new(&mut width, 0.0..=12.0)
+                .step(1.0)
+                .suffix(" pt")
+                .name("Border width")
+                .width(ui.available_width().min(96.0));
+            if ui.add(spin).changed() {
+                s.border_width = Some(width);
+            }
+            if s.border_width.is_none() {
+                ui.weak("Mixed");
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Border style");
+            let all = [
+                BorderStyle::Solid,
+                BorderStyle::Dashed,
+                BorderStyle::Beveled,
+                BorderStyle::Inset,
+                BorderStyle::Underline,
+            ];
+            pick_mixed(ui, "Border style", &mut s.border_style, &all, |s| {
+                style_name(*s).into()
+            });
+        });
+    }
+    ui.horizontal(|ui| {
+        let behind = "A background behind each";
+        tick_mixed(ui, true, &mut s.fill, "Background", behind);
+        if s.fill == Some(true) {
+            color_mixed(ui, &mut s.fill_color, "Background colour");
+        }
+    });
+    if align {
+        ui.horizontal(|ui| {
+            ui.label("Alignment");
+            let all = [Align::Left, Align::Centre, Align::Right];
+            pick_mixed(ui, "Alignment", &mut s.align, &all, |a| {
+                align_name(*a).into()
+            });
+        });
+    }
+}
+
 /// What a field's kind has of its own: a text field's lines, password, character limit and
 /// character boxes; a checkbox's value when ticked; a radio button's choice; a list's
 /// options and whether one may type or choose several. A chosen default follows a value
@@ -1271,4 +1672,82 @@ fn follow_options(was: &[(String, String)], now: &[(String, String)], default: &
         }
     }
     chosen.retain(|c| !was.iter().any(|(v, _)| v == c) || now.iter().any(|(v, _)| v == c));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(kind: KindProperties) -> FieldProperties {
+        let look = limarepdf_core::FieldLook {
+            font: FieldFont::Helvetica,
+            size: 0.0,
+            text_color: [0.0; 3],
+            border_color: None,
+            fill_color: None,
+            border_width: 1.0,
+            border_style: BorderStyle::Solid,
+            align: Align::Left,
+        };
+        FieldProperties {
+            name: "F".into(),
+            description: String::new(),
+            required: false,
+            read_only: false,
+            locked: false,
+            shown: Shown::Everywhere,
+            default: FieldValue::Text(String::new()),
+            look,
+            kind,
+        }
+    }
+
+    /// What several fields share is "Mixed" (`None`) where they differ, each part of the look
+    /// among those having it (a checkbox's font isn't counted); given back, each field takes
+    /// what its kind has, a push button only its flags. Nothing changed, nothing is set.
+    #[test]
+    fn shared_properties_are_read_and_given_by_kind() {
+        let text = field(KindProperties::Text {
+            multiline: false,
+            password: false,
+            max_len: None,
+            comb: false,
+        });
+        let mut check = field(KindProperties::Checkbox {
+            mark: ButtonMark::Cross,
+            export: "Yes".into(),
+        });
+        (check.look.font, check.required) = (FieldFont::Other("ZapfDingbats".into()), true);
+        let button = field(KindProperties::Button);
+        let s = Shared::of(&[&text, &check, &button]);
+        assert_eq!((s.required, s.read_only), (None, Some(false)));
+        assert_eq!(s.font, Some(FieldFont::Helvetica));
+        assert_eq!((s.mark, s.border), (Some(ButtonMark::Cross), Some(false)));
+
+        let change = Shared {
+            required: Some(true),
+            font: Some(FieldFont::Courier),
+            align: Some(Align::Right),
+            mark: Some(ButtonMark::Star),
+            border: Some(true),
+            ..Default::default()
+        };
+        let (mut t, mut c, mut b) = (text.clone(), check.clone(), button.clone());
+        for p in [&mut t, &mut c, &mut b] {
+            change.apply(p);
+            assert!(p.required);
+        }
+        assert_eq!(t.look.font, FieldFont::Courier);
+        assert_eq!(t.look.align, Align::Right);
+        assert_eq!(t.look.border_color, Some([0.0; 3]));
+        assert_eq!(c.look.font, check.look.font);
+        assert_eq!(c.look.align, Align::Left);
+        let star = KindProperties::Checkbox {
+            mark: ButtonMark::Star,
+            export: "Yes".into(),
+        };
+        assert_eq!(c.kind, star);
+        assert_eq!(b.look, button.look);
+        assert_eq!(change.changed_from(&change), Shared::default());
+    }
 }
