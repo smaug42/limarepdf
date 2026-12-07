@@ -10,7 +10,7 @@
 //! planned features alone are left out first.
 
 use crate::actions::{self, Act, Ctx};
-use crate::editor::{Align, Axis, TextAlign, Tool};
+use crate::editor::{Align, Axis, Extent, TextAlign, Tool};
 use crate::icon;
 use crate::markup::{self, Mark};
 use crate::settings::{Accent, Layout, PageLook};
@@ -246,8 +246,9 @@ const fn group(name: &'static str, items: &'static [Item]) -> Group {
 }
 
 /// Align objects' menu (NEW-08), as Word's Align: the six alignments, the two ways to
-/// distribute (the right-click menu's [`actions::ALIGNS`]), then Snap to objects.
-const ALIGN_MENU: [Act; 9] = [
+/// distribute, the form fields' three sizes (#402; the fields' right-click menu's
+/// [`actions::FIELD_ALIGNS`]), then Snap to objects.
+const ALIGN_MENU: [Act; 12] = [
     Act::Align(Align::Left),
     Act::Align(Align::Centre),
     Act::Align(Align::Right),
@@ -256,6 +257,9 @@ const ALIGN_MENU: [Act; 9] = [
     Act::Align(Align::Bottom),
     Act::Distribute(Axis::Across),
     Act::Distribute(Axis::Down),
+    Act::SameSize(Extent::Width),
+    Act::SameSize(Extent::Height),
+    Act::SameSize(Extent::Both),
     Act::ToggleSnap,
 ];
 
@@ -1560,7 +1564,8 @@ mod tests {
         }
         // Minimal's twin counts the same actions.
         assert_eq!(full.map(|(act, _)| act), D6);
-        // Align objects' menu has the right-click menu's commands, then Snap.
+        // Align objects' menu has the fields' right-click menu's commands, then Snap.
+        assert_eq!(ALIGN_MENU[..11], actions::FIELD_ALIGNS);
         assert_eq!(ALIGN_MENU[..8], actions::ALIGNS);
         // The font, size, Bold, Italic and colour: Edit's Font group, showing.
         let font = EDIT
@@ -1606,6 +1611,8 @@ mod tests {
                         | Act::LockField
                         | Act::UnlockField
                         | Act::UseFieldLook
+                        | Act::Duplicate
+                        | Act::CopyToPages
                         | Act::MoveText
                         | Act::JoinHyphen
                         | Act::KeepHyphen

@@ -2,7 +2,7 @@
 //! (Ctrl+Shift+P) and the keyboard shortcuts are all built from [`ACTIONS`]; what a command
 //! does is in `App::act`.
 
-use crate::editor::{Align, Aligns, Axis, TextAlign, Tool};
+use crate::editor::{Align, Aligns, Axis, Extent, TextAlign, Tool};
 use crate::icon;
 use crate::markup::{self, Mark};
 use crate::menu;
@@ -54,12 +54,18 @@ pub enum Act {
     Undo,
     Redo,
     /// Copy: what is selected in the text being typed, else the selected words, else the
-    /// selected lines of page text.
+    /// selected lines of page text; the form fields selected (#402).
     Copy,
     /// Cut: what [`Act::Copy`] copies, copied and then taken out.
     Cut,
-    /// Paste into the text being typed on the page, at its caret.
+    /// Paste into the text being typed on the page, at its caret; form fields copied on the
+    /// page.
     Paste,
+    /// Put a copy of each form field selected beside it (#402), the clipboard left as it is.
+    Duplicate,
+    /// Copy fields to other pages… (#402): the selected form fields put on other pages, as
+    /// the same field or separate ones, as asked.
+    CopyToPages,
     SelectAllText,
     /// Select every object on the page in front, with the arrow.
     SelectAllObjects,
@@ -157,6 +163,9 @@ pub enum Act {
     Align(Align),
     /// Space out three or more selected objects evenly, the outer two staying.
     Distribute(Axis),
+    /// Give the form fields selected the width, height or both of the one framed with
+    /// handles (#402).
+    SameSize(Extent),
     /// Snap objects moved or resized to the page's and the other objects' edges and
     /// middles, or not.
     ToggleSnap,
@@ -359,12 +368,15 @@ impl Act {
             | Act::UnlockField
             | Act::UseFieldLook
             | Act::Cut
+            | Act::Duplicate
+            | Act::CopyToPages
             | Act::MoveText
             | Act::ReplaceImage
             | Act::DeleteObject
             | Act::Nudge(..)
             | Act::Align(_)
             | Act::Distribute(_)
+            | Act::SameSize(_)
             | Act::SignDigital
             | Act::Certify
             | Act::DigitalPlaced
@@ -506,6 +518,10 @@ pub struct Ctx {
     pub object: bool,
     /// How many objects are selected.
     pub objects: usize,
+    /// How many form fields are selected (#402).
+    pub fields: usize,
+    /// The document has more than one page.
+    pub many_pages: bool,
     /// The selected objects can be moved with the current tool: page text only with the
     /// arrow, or just after it was added.
     pub object_moves: bool,
@@ -592,8 +608,8 @@ pub struct Ctx {
     /// An annotation is selected, and whether it may be changed.
     pub annot: bool,
     pub annot_locked: bool,
-    /// A form field is selected (#231); whether it is locked, and whether it can be moved,
-    /// changed or deleted now (not locked, nor a signed signature field).
+    /// Form fields are selected (#231, #402); whether any is locked, and whether every one
+    /// can be moved, changed or deleted now (not locked, nor a signed signature field).
     pub field_sel: bool,
     pub field_locked: bool,
     pub field_changes: bool,
@@ -675,16 +691,22 @@ fn words_idle(c: &Ctx) -> bool {
 /// Something to copy: the text being typed (what is selected in it), words or lines, a
 /// picture, as it shows, or pages, to paste in this document or another.
 fn copyable(c: &Ctx) -> bool {
-    c.typing || c.words || lines_among(c) || (c.pages && !c.busy) || one_picture(c)
+    c.typing || c.words || lines_among(c) || ((c.pages || c.field_sel) && !c.busy) || one_picture(c)
 }
 /// One picture is selected.
 fn one_picture(c: &Ctx) -> bool {
     c.object && c.obj_kind == Some(ObjKind::Image)
 }
 /// Something to cut: what is selected in the text being typed, words, lines of page text
-/// with nothing else selected, whose text Cut copies, or pages, to paste elsewhere.
+/// with nothing else selected, whose text Cut copies, or pages, to paste elsewhere; form
+/// fields that can be deleted (#402).
 fn cuttable(c: &Ctx) -> bool {
-    c.typing || ((c.words || (c.object && c.obj_only_text) || c.pages) && !c.busy)
+    c.typing || ((c.words || (c.object && c.obj_only_text) || c.pages) && !c.busy) || field_moves(c)
+}
+/// Form fields selected, which Duplicate copies (#402): new fields, so not in an XFA-only
+/// form.
+fn duplicable(c: &Ctx) -> bool {
+    c.field_sel && !c.busy && !c.xfa_only
 }
 /// Somewhere to paste: the text being typed, words to type over, pages cut or copied to put
 /// here, or the page in view, for a picture on the system's clipboard (NEW-09's stage 3).
@@ -719,7 +741,7 @@ fn object(c: &Ctx) -> bool {
 fn nudgeable(c: &Ctx) -> bool {
     c.object_moves || c.annot_moves || (c.link && c.tool == Some(Tool::Link)) || field_moves(c)
 }
-/// A form field selected that can be moved: with the arrow or a field tool, not locked nor
+/// Form fields selected that can be moved: with the arrow or a field tool, none locked nor
 /// signed.
 fn field_moves(c: &Ctx) -> bool {
     c.field_sel && c.field_changes && !c.busy
@@ -738,13 +760,19 @@ pub const FIELD_TOOLS: [Act; 6] = [
 fn fields_made(c: &Ctx) -> bool {
     c.doc && !c.xfa_only && !c.busy && !c.organise
 }
-/// Objects selected that the current tool can move: what Align lines up.
+/// Objects selected that the current tool can move, or form fields that can be (#402):
+/// what Align lines up.
 fn alignable(c: &Ctx) -> bool {
-    c.object_moves
+    c.object_moves || field_moves(c)
 }
 /// Three or more of them, which Distribute spaces out.
 fn distributable(c: &Ctx) -> bool {
-    c.object_moves && c.objects >= 3
+    (c.object_moves && c.objects >= 3) || (field_moves(c) && c.fields >= 3)
+}
+/// Two or more form fields that can be moved, which Same width, height and size match to
+/// the one framed with handles (#402).
+fn sizable(c: &Ctx) -> bool {
+    field_moves(c) && c.fields >= 2
 }
 fn words_selected(c: &Ctx) -> bool {
     c.words
@@ -1010,8 +1038,9 @@ pub static ACTIONS: &[Action] = &[
         keys: &[k(C, Key::X)],
         enabled: cuttable,
         hint: "Copy what is selected in the text being typed, else the selected words or \
-               lines of text, and take it out. Undo brings it back. Pages selected are cut \
-               to move them where you paste them, in this document or another.",
+               lines of text, and take it out. Undo brings it back. Pages or form fields \
+               selected are cut to move them where you paste them, in this document or \
+               another.",
         ..BASE
     },
     Action {
@@ -1021,8 +1050,8 @@ pub static ACTIONS: &[Action] = &[
         keys: &[k(C, Key::C)],
         enabled: copyable,
         hint: "Copy what is selected in the text being typed, else the selected words or \
-               lines of text, the picture selected as it shows, or the pages selected, to \
-               paste in this document or another.",
+               lines of text, the picture selected as it shows, or the pages or form fields \
+               selected, to paste in this document or another.",
         ..BASE
     },
     Action {
@@ -1035,7 +1064,27 @@ pub static ACTIONS: &[Action] = &[
         hint: "Paste into the text being typed, at its caret, or in place of the words \
                selected. A picture or screenshot copied goes in the middle of the page in \
                view. Pages cut or copied go where the insertion bar is in Organise, else after \
-               the selected pages.",
+               the selected pages. Form fields go on the page, 10 points on from those copied \
+               on theirs.",
+        ..BASE
+    },
+    Action {
+        act: Act::Duplicate,
+        label: "Duplicate",
+        icon: icon::COPY_SIMPLE,
+        keys: &[k(C, Key::D)],
+        enabled: duplicable,
+        hint: "Put a copy of each selected form field 10 points right of and below it. What \
+               you copied before stays to paste.",
+        ..BASE
+    },
+    Action {
+        act: Act::CopyToPages,
+        label: "Copy fields to other pages…",
+        icon: icon::FILES,
+        enabled: |c| duplicable(c) && c.many_pages,
+        hint: "Put the selected form fields on other pages, where they are on their own: as \
+               the same field, filled in once and shown on each page, or as separate fields.",
         ..BASE
     },
     Action {
@@ -1474,6 +1523,31 @@ pub static ACTIONS: &[Action] = &[
         enabled: distributable,
         hint: "Space three or more selected objects evenly down the page, the top and \
                bottom ones staying where they are.",
+        ..BASE
+    },
+    // Acrobat's Match Size, for form fields (#402): to the field framed with handles.
+    Action {
+        act: Act::SameSize(Extent::Width),
+        label: "Same width",
+        icon: icon::ARROWS_OUT_LINE_HORIZONTAL,
+        enabled: sizable,
+        hint: "Make the selected form fields as wide as the one with handles.",
+        ..BASE
+    },
+    Action {
+        act: Act::SameSize(Extent::Height),
+        label: "Same height",
+        icon: icon::ARROWS_OUT_LINE_VERTICAL,
+        enabled: sizable,
+        hint: "Make the selected form fields as tall as the one with handles.",
+        ..BASE
+    },
+    Action {
+        act: Act::SameSize(Extent::Both),
+        label: "Same size",
+        icon: icon::CORNERS_OUT,
+        enabled: sizable,
+        hint: "Make the selected form fields the size of the one with handles.",
         ..BASE
     },
     Action {
@@ -2350,7 +2424,7 @@ pub static ACTIONS: &[Action] = &[
         label: "Lock field",
         icon: icon::LOCK,
         enabled: |c| c.field_sel && c.field_changes && !c.busy,
-        hint: "Keep the selected field from being moved, changed or deleted until it is \
+        hint: "Keep the selected fields from being moved, changed or deleted until they are \
                unlocked.",
         ..BASE
     },
@@ -2359,7 +2433,7 @@ pub static ACTIONS: &[Action] = &[
         label: "Unlock field",
         icon: icon::LOCK_OPEN,
         enabled: |c| c.field_sel && c.field_locked && !c.busy,
-        hint: "Let the selected field be moved, changed or deleted again.",
+        hint: "Let the selected fields that are locked be moved, changed or deleted again.",
         ..BASE
     },
     Action {
@@ -2584,9 +2658,17 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         ],
         Selection::Annot { .. } => &[&[Act::DeleteSelection]],
         // As Acrobat's field menu has them; only the one of Lock and Unlock that applies.
-        Selection::Field { .. } => &[
+        Selection::Fields { .. } => &[
+            &[
+                Act::Cut,
+                Act::Copy,
+                Act::Paste,
+                Act::Duplicate,
+                Act::CopyToPages,
+            ],
             &[Act::LockField, Act::UnlockField],
             &[Act::UseFieldLook],
+            &FIELD_ALIGNS,
             &[Act::DeleteSelection],
         ],
         // Word's four for a link.
@@ -2650,6 +2732,27 @@ pub const ALIGNS: [Act; 8] = [
     Act::Distribute(Axis::Down),
 ];
 
+/// The form fields' Align objects (#402): [`ALIGNS`], then Same width, height and size.
+pub const FIELD_ALIGNS: [Act; 11] = [
+    Act::Align(Align::Left),
+    Act::Align(Align::Centre),
+    Act::Align(Align::Right),
+    Act::Align(Align::Top),
+    Act::Align(Align::Middle),
+    Act::Align(Align::Bottom),
+    Act::Distribute(Axis::Across),
+    Act::Distribute(Axis::Down),
+    Act::SameSize(Extent::Width),
+    Act::SameSize(Extent::Height),
+    Act::SameSize(Extent::Both),
+];
+
+/// Whether `group` is a right-click menu's Align objects: shown as a submenu, and not on
+/// the floating bar.
+fn aligns(group: &[Act]) -> bool {
+    group == ALIGNS || group == FIELD_ALIGNS
+}
+
 /// The text styles, as word processors' menus and bars list them.
 const STYLES: &[Act] = &[Act::Bold, Act::Italic, Act::Underline, Act::Strikethrough];
 
@@ -2698,7 +2801,7 @@ fn menu_of(ui: &mut egui::Ui, groups: &[&[Act]], c: &Ctx, acts: &mut Vec<Act>) {
             ui.menu_button("Move pages", |ui| menu_list(ui, items, c, acts));
             continue;
         }
-        if group == &ALIGNS {
+        if aligns(group) {
             ui.menu_button("Align objects", |ui| menu_list(ui, items, c, acts));
             continue;
         }
@@ -2717,6 +2820,9 @@ const NOT_NOW: &str = "Not available just now.";
 const SELECT_TEXT: &str = "Select some text first.";
 const SELECT_LINE: &str = "Select a line of text first.";
 const BUSY: &str = "Waits until the task under way finishes.";
+/// What a greyed command that moves or changes form fields says when one selected is
+/// locked or signed, or none is.
+const FIELDS_FIXED: &str = "Select form fields that aren't locked or signed first.";
 /// Why Reduce file size is off for a signed document (ENH-19's plan, Q2).
 pub const SIGNED_KEEPS: &str =
     "Signed documents keep exactly what was signed, so they can't be made smaller.";
@@ -2746,7 +2852,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 38] = [
+    let fixes: [Fix; 43] = [
         (|d| d.busy = false, BUSY),
         (|d| d.signed = false, SIGNED_KEEPS),
         (
@@ -2769,6 +2875,8 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         (|d| d.docs = 2, "Open another document first."),
         (|d| d.can_undo = true, "Nothing to undo."),
         (|d| d.can_redo = true, "Nothing to redo."),
+        // Form fields selected that would do, but for one locked or signed (#402).
+        (|d| d.field_changes |= d.field_sel, FIELDS_FIXED),
         // In Organise's grid, where nothing is typed or selected but pages, these first.
         (|d| d.cut |= d.organise, "Cut or copy pages first."),
         (|d| d.pages |= d.organise, "Select pages first."),
@@ -2802,6 +2910,27 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
             |d| d.objects = d.objects.max(3),
             "Select three or more objects first.",
         ),
+        // Form fields at all (Duplicate), then ones that can change (Lock), then Same width,
+        // height and size's two and Distribute's three (#402).
+        (|d| d.field_sel = true, "Select form fields first."),
+        (
+            |d| (d.field_sel, d.field_changes) = (true, true),
+            FIELDS_FIXED,
+        ),
+        (
+            |d| (d.field_sel, d.field_changes, d.fields) = (true, true, d.fields.max(2)),
+            "Select two or more form fields first.",
+        ),
+        (
+            |d| {
+                if d.field_sel {
+                    d.fields = d.fields.max(3);
+                }
+            },
+            "Select three or more form fields first.",
+        ),
+        // After the fields: a document of one page never has other pages.
+        (|d| d.many_pages = true, "This document has only one page."),
         // A link selected that goes where the command can't, before a link at all.
         (
             |d| d.link_opens = true,
@@ -2823,10 +2952,6 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         ),
         (|d| d.form = true, "This document has no form fields."),
         (|d| d.field = true, "Click in a form field first."),
-        (
-            |d| (d.field_sel, d.field_changes) = (true, true),
-            "Select a form field that isn't locked or signed first.",
-        ),
         (
             |d| (d.field_sel, d.field_locked) = (true, true),
             "Select a locked form field first.",
@@ -2976,9 +3101,7 @@ pub fn toolbar_items(sel: &Selection, c: &Ctx) -> Vec<Vec<&'static Action>> {
         context_items(sel)
     };
     // Align and Distribute are the menus' only, as word processors' floating bars have it.
-    let mut groups: Vec<&[Act]> = (items.iter().copied())
-        .filter(|g| g[..] != ALIGNS[..])
-        .collect();
+    let mut groups: Vec<&[Act]> = (items.iter().copied()).filter(|g| !aligns(g)).collect();
     if !c.line_edit {
         let after = |g: &&[Act]| g.contains(&Act::Bold) || g.contains(&Act::EditObjectText);
         if let Some(at) = groups.iter().position(after) {

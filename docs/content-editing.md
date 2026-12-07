@@ -404,17 +404,19 @@ them up or space them out), Cut (when they are all lines of text) and Delete. Ea
 
 Several objects are selected on one page at a time. They move, restyle and delete together, and line up or space
 out evenly with **Align objects** (see [Line up objects](#line-up-objects)), but are resized one at a time.
-Comments and markup are selected one at a time, never with page objects.
+Comments and markup are selected one at a time, never with page objects. Form fields are selected several at a time
+too, but only with each other ([Select several fields](making-forms.md#select-several-fields)).
 
 ## Line up objects
 
 **Align objects ▾**, in the **Arrange** group of **Edit** in the band, lines up the selected objects or spaces
 them out evenly, as Word's Align does. Its menu has **Align left**, **Align centre**, **Align right**, **Align
 top**, **Align middle** and **Align bottom**, then **Distribute horizontally** and **Distribute vertically**, then
-**Snap to objects**. The same commands are in ☰ > Edit > Align objects and in the command search (Ctrl+Shift+P:
-type "align", "distribute" or "snap"). Right-click selected objects for an **Align objects** submenu of the Align
-and Distribute commands that apply just then. It moves pictures, shapes and lines of text on the page; it doesn't
-line text up inside a paragraph.
+**Same width**, **Same height** and **Same size**, which are for form fields ([Line fields up and size
+them](making-forms.md#line-fields-up-and-size-them)), then **Snap to objects**. The same commands are in ☰ > Edit >
+Align objects and in the command search (Ctrl+Shift+P: type "align", "distribute" or "snap"). Right-click selected
+objects for an **Align objects** submenu of the Align and Distribute commands that apply just then. It moves
+pictures, shapes and lines of text on the page, and form fields; it doesn't line text up inside a paragraph.
 
 1. Select the objects: Shift+click them, or drag a rectangle round them with the arrow (see
    [Select several objects](#select-several-objects)).

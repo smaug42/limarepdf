@@ -49,15 +49,18 @@ fn props(app: &App, id: Id) -> FieldProperties {
 }
 
 /// Select field `id` on `page` with the arrow: its properties in the inspector.
-fn select(app: &mut App, ctx: &egui::Context, page: usize, id: Id) {
+pub(super) fn select(app: &mut App, ctx: &egui::Context, page: usize, id: Id) {
     run(app, ctx, Act::Tool(Tool::Select));
-    app.tabs[app.active].ed.selection = Selection::Field { page, id };
+    app.tabs[app.active].ed.selection = Selection::one_field(page, id);
     settle(app, ctx);
 }
 
 /// The control called `name` in the inspector (the band has a Font of its own, for text): its
 /// middle, and whether it can be used.
-fn in_inspector(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<(egui::Pos2, bool)> {
+pub(super) fn in_inspector(
+    tree: &egui::accesskit::TreeUpdate,
+    name: &str,
+) -> Option<(egui::Pos2, bool)> {
     let n = (inspector_nodes(tree).into_iter()).find(|n| n.label() == Some(name))?;
     let b = n.bounds()?;
     let at = egui::pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
@@ -65,12 +68,12 @@ fn in_inspector(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<(egui:
 }
 
 /// Whether the control called `name` in the inspector can be used; `None` when there is none.
-fn usable(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<bool> {
+pub(super) fn usable(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<bool> {
     in_inspector(tree, name).map(|(_, on)| on)
 }
 
 /// Click the control called `name` in the inspector, as a user does.
-fn click_in(app: &mut App, ctx: &egui::Context, name: &str) {
+pub(super) fn click_in(app: &mut App, ctx: &egui::Context, name: &str) {
     let tree = settled_at(app, ctx, 1400.0);
     let (p, _) = in_inspector(&tree, name).unwrap_or_else(|| panic!("no {name}"));
     window(app, ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
@@ -80,7 +83,7 @@ fn click_in(app: &mut App, ctx: &egui::Context, name: &str) {
 }
 
 /// Choose `item` in the inspector's list called `list`, as a user does.
-fn choose(app: &mut App, ctx: &egui::Context, list: &str, item: &str) {
+pub(super) fn choose(app: &mut App, ctx: &egui::Context, list: &str, item: &str) {
     click_in(app, ctx, list);
     click_named(app, ctx, item);
     settle(app, ctx);

@@ -47,9 +47,11 @@ python3 -I "$HERE/mkreport.py" "$OUT/fix/plain.pdf" --plain
 python3 -I "$HERE/mkreport.py" "$OUT/fix/review.pdf" --review
 python3 -I "$HERE/mkreport.py" "$OUT/fix/form.pdf" --form
 # organise.pdf: 12 pages, the plain report, the one with comments, then the plain one twice. form-filled.pdf:
-# the site visit request filled in but for Notes.
+# the site visit request filled in but for Notes. form-pages.pdf: the site visit request with a blank page after
+# it, for Copy fields to other pages.
 "$C" merge "$OUT/fix/plain.pdf" "$OUT/fix/field-report.pdf" "$OUT/fix/plain.pdf" "$OUT/fix/plain.pdf" \
   -o "$OUT/fix/organise.pdf" >/dev/null
+"$C" insert-blank "$OUT/fix/form.pdf" -o "$OUT/fix/form-pages.pdf" --after 1 >/dev/null
 "$C" form fill "$OUT/fix/form.pdf" -o "$OUT/fix/form-filled.pdf" --set "name=Pat Example" \
   --set "organisation=Riverside Field Studies Centre" --set "email=pat@example.org" \
   --set "station=Station 7 (below the weir)" --set date=2026-11-12 --set visitors=4 --set safety=on \
@@ -283,6 +285,13 @@ take() {
         p:0.8 c:1110,558 p:0.8 w:960,800,2 p:1 c:713,962 p:1 t:signature p:0.5 k:Return p:0.8 c:1105,216 \
         p:0.8 h:1000,40 p:0.6
       crop making-forms 1696x940+304+160 ;;
+    # The site visit request with a blank page after it; the form notice closed, Forms and sign > Form fields,
+    # date clicked in the view (which scrolls the page a little), then date right-clicked on the page and Copy
+    # fields to other pages…; the window as it opens, with what it chooses the first time.
+    making-forms-copy-pages)
+      shot "$OUT/raw/making-forms-copy-pages.png" "$OUT/fix/form-pages.pdf" p:2.5 c:1503,342 p:1 c:1056,126 \
+        p:1 c:1354,216 p:1.2 c:168,736 p:1 r:960,808 p:1 c:1160,470 p:1 h:1000,40 p:0.6
+      crop making-forms-copy-pages 984x720+508+300 ;;
     # The site visit request; the form notice closed, Forms and sign > Form fields: the fields listed in tab
     # order beside the page, each numbered on it.
     making-forms-order)
@@ -295,6 +304,12 @@ take() {
       shot "$OUT/raw/making-forms-properties.png" "$OUT/fix/form.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 \
         c:1354,216 p:1.2 c:168,684 p:1 w:1790,900,2 p:1 h:1000,40 p:0.6
       crop making-forms-properties 410x974+1590+282 ;;
+    # As making-forms-order, then date clicked in the view (which scrolls the page a little), and visitors and
+    # the safety checkbox Shift+clicked on the page: the inspector for the three, their size Mixed.
+    making-forms-several)
+      shot "$OUT/raw/making-forms-several.png" "$OUT/fix/form.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 \
+        c:1354,216 p:1.2 c:168,736 p:1 m:shift,1250,808 p:0.8 m:shift,856,888 p:1 h:1000,40 p:0.6
+      crop making-forms-several 2000x950+0+282 ;;
     # Minimal from the window's top right, then Tools; the window's top right corner.
     minimal)
       shot "$OUT/raw/minimal.png" "$OUT/fix/field-report.pdf" p:1.5 c:1890,46 p:1 c:1690,116 p:0.8 \
@@ -341,8 +356,9 @@ take() {
   esac
 }
 
-ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-order
-  making-forms-properties minimal organise picture-text recognised-text redaction signatures-panel window-tour"
+ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms
+  making-forms-copy-pages making-forms-order making-forms-properties making-forms-several minimal organise
+  picture-text recognised-text redaction signatures-panel window-tour"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"

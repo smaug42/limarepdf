@@ -36,27 +36,27 @@ fn is_kind(k: &FieldKind, n: NewField) -> bool {
 }
 
 /// The fields of the tab in front, in the form's order.
-fn made(app: &App) -> Vec<limarepdf_core::Field> {
+pub(super) fn made(app: &App) -> Vec<limarepdf_core::Field> {
     app.tabs[app.active].pdf.form_fields()
 }
 
-fn names(app: &App) -> Vec<String> {
+pub(super) fn names(app: &App) -> Vec<String> {
     made(app).into_iter().map(|f| f.name).collect()
 }
 
 /// The field called `name`'s first widget: its id and box.
-fn widget(app: &App, name: &str) -> ((u32, u16), [f32; 4]) {
+pub(super) fn widget(app: &App, name: &str) -> ((u32, u16), [f32; 4]) {
     let f = made(app).into_iter().find(|f| f.name == name);
     let w = &f.unwrap_or_else(|| panic!("no {name}")).widgets[0];
     (w.id, w.bbox)
 }
 
-fn near(a: [f32; 4], b: [f32; 4]) -> bool {
+pub(super) fn near(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.6)
 }
 
 /// The undo steps of the tab in front.
-fn steps(app: &App) -> usize {
+pub(super) fn steps(app: &App) -> usize {
     app.tabs[app.active].history().1
 }
 
@@ -65,19 +65,23 @@ fn selected_field(app: &App) -> Option<(usize, (u32, u16))> {
 }
 
 /// Run `act`, then let the window carry it out.
-fn run(app: &mut App, ctx: &egui::Context, act: Act) {
+pub(super) fn run(app: &mut App, ctx: &egui::Context, act: Act) {
     app.act(ctx, act);
     settle(app, ctx);
 }
 
 /// A key alone, then the window settled.
-fn tap(app: &mut App, ctx: &egui::Context, key: Key) {
+pub(super) fn tap(app: &mut App, ctx: &egui::Context, key: Key) {
     window(app, ctx, 1400.0, vec![key_with(key, NONE)]);
     settle(app, ctx);
 }
 
 /// Right-click at page point `at`: the window with its menu open.
-fn right_click(app: &mut App, ctx: &egui::Context, at: (f32, f32)) -> egui::accesskit::TreeUpdate {
+pub(super) fn right_click(
+    app: &mut App,
+    ctx: &egui::Context,
+    at: (f32, f32),
+) -> egui::accesskit::TreeUpdate {
     let (min, k) = page_on_screen(app, ctx);
     let p = min + egui::vec2(at.0, at.1) * k;
     let button = |pressed| egui::Event::PointerButton {
@@ -92,7 +96,7 @@ fn right_click(app: &mut App, ctx: &egui::Context, at: (f32, f32)) -> egui::acce
 }
 
 /// Make a text field on the first page of the tab in front at `rect`, through core.
-fn text_field(app: &mut App, ctx: &egui::Context, rect: [f32; 4]) -> (u32, u16) {
+pub(super) fn text_field(app: &mut App, ctx: &egui::Context, rect: [f32; 4]) -> (u32, u16) {
     let mut id = None;
     let t = &mut app.tabs[app.active];
     assert!(t.edit(ctx, |p| {

@@ -94,13 +94,107 @@ Each change is one undo step, and Undo after putting a field down takes the fiel
 The read tool still fills in fields, as does a Ctrl+click (⌘ on a Mac) with another tool on ([Filling in
 forms](forms.md)).
 
+## Select several fields
+
+With the arrow or a field tool on, hold **Shift** and click fields to add them to the selection; Shift+click one
+again to take it out. A click without Shift selects one alone. With the arrow you can also drag a rectangle from an
+empty part of the page: the fields wholly inside it are selected, or with Shift added to those selected. A
+rectangle round fields and other things selects only the fields: fields aren't selected together with the page's
+text, pictures and shapes. Fields are selected on one page at a time.
+
+Each selected field is framed, and marked in the Form fields view. The last one you clicked has handles (after a
+rectangle, the one nearest its top left), and it alone is resized by them. Drag any of the selected fields, or use
+the arrow keys, to move them together; Delete removes them all. Each change is one undo step. Right-click one of
+them for the menu for them all: that one then has the handles. The inspector is headed with how many there are,
+says what kinds they are, and has Delete.
+
+The inspector also shows what the selected fields share: **Required**, **Read only**, **Locked**, **Shown** and their
+look (the mark of checkboxes and radio buttons, the font of the fields holding text, the size, the colours, the
+border, the background and the alignment). Where they differ it says **Mixed**, and a tick is half ticked. A change
+there is made to all of them at once, in one undo step, each field keeping what it doesn't share: choosing a font
+changes the text fields, not the checkboxes. A name, a description, a default and what a kind has of its own are
+set one field at a time.
+
+<img src="images/making-forms-several.png" width="1000" alt="The site visit request with three fields selected: date clicked in the Form fields view, then visitors and the safety checkbox Shift+clicked on the page; the three are marked in the view and framed on the page, the checkbox with handles; the inspector headed 3 form fields, with Required, Read only and Locked unticked, Shown On screen and paper, then their look: Mark Check, Font Helvetica, Size with Auto half ticked and Mixed (the text fields are 11 pt, the checkbox sized to fit), a black Text colour, Border and Background unticked and Alignment Left; then Fields 2 text fields, 1 checkbox, Page 1 and Delete">
+
+If one of them is locked or digitally signed, none of them moves or is deleted: it shows its lock, and the
+inspector says which it is. Its controls are greyed but Locked, which unlocks them all; a signed field greys
+them all.
+
+## Line fields up and size them
+
+**Edit > Align objects ▾** lines up the selected fields or spaces them out, as it does objects ([Line up
+objects](content-editing.md#line-up-objects)): two or more fields line up with each other, by the box round them
+all, and one on its own with the page; **Distribute horizontally** and **Distribute vertically** space out three
+or more. For fields the menu also has:
+
+- **Same width**, which makes the selected fields as wide as the one with handles.
+- **Same height**, which makes them as tall as it.
+- **Same size**, which gives them both its width and its height.
+
+Each field keeps its top left corner. To size them like another of the selected fields, right-click that one: it
+then has the handles. These three are for two or more fields: with objects or a single field selected they are
+greyed, and say "Select two or more form fields first."
+
+The same commands are in ☰ > Edit > Align objects, in the command search (Ctrl+Shift+P: type "align", "distribute"
+or "same") and in an **Align objects** submenu when you right-click the selected fields. Each is one undo step.
+While one of the fields is locked or digitally signed they are greyed, and say "Select form fields that aren't
+locked or signed first."
+
+## Duplicate and copy fields
+
+**Duplicate** (Ctrl+D, ⌘D on a Mac; also in the fields' right-click menu and ☰ > Edit) puts a copy of each
+selected field 10 points right of and below it. **Copy** (Ctrl+C) and **Cut** (Ctrl+X) keep the selected fields
+to paste, and **Paste** (Ctrl+V) puts copies on the page of the fields selected, or else the page in view: on the
+page they came from, 10 points further right and down each time; on another page, or in another document, where
+they were. Fields cut and pasted on their page go back where they were. The copies are selected, and each Cut,
+Paste or Duplicate is one undo step.
+
+Each copy is a field of its own, filled in apart from the field copied:
+
+- It is named with the number after its field's: a copy of Text1 is Text2, or the first number no field has.
+  "Phone 1" gives "Phone 2", and a name without a number at its end gets 2 ("Email2"). A field cut and pasted
+  keeps its name.
+- A radio group copied whole is a new group (a copy of Group1 is Group2) with the same choices. One button of a
+  group copied on its own joins that group as a new choice.
+- It keeps the field's look, properties and scripts, and starts at its default value. It isn't locked, and a copy
+  of a digitally signed signature field is empty, ready to sign.
+
+The system clipboard gets the fields' names, for other apps, and what you copy next replaces the fields, as it
+does pages. Locked and signed fields can be copied and duplicated, but not cut. Fields can't be pasted into a form
+made for Adobe Reader (an XFA form).
+
+### Copy fields to other pages
+
+**Copy fields to other pages…** (in the fields' right-click menu, ☰ > Forms and sign and the command search) puts
+the selected fields on other pages, each where it is on its own page: as far from the top left. On a smaller page
+they move together just enough to stay on it, and on a turned page they stay upright. Choose:
+
+- **All other pages**, or a **Page range** such as `2-5, 8`. The fields' own page is passed over.
+- **The same field on each page**: one field, so what is typed or chosen on one page shows on all of them, as a
+  name or a date repeated at the top of each page. This is chosen the first time.
+- **Separate fields, each filled in on its own**: copies named with the next numbers, as Duplicate names them
+  (Date, Date2, Date3…).
+
+<img src="images/making-forms-copy-pages.png" width="492" alt="The Copy fields to other pages window for the site visit request's date field: Pages, with All other pages chosen and Page range; Copies, with The same field on each page chosen and Separate fields, each filled in on its own; then Copy and Cancel">
+
+The choice you made last is chosen the next time. A signature field is copied as separate fields only, as each
+signature is made in one place; the window says so. The copies are made in one undo step. A locked or signed field
+can't be made the same field on other pages, but separate copies of it can be made.
+
+Select a field that has copies and the inspector says how many there are and on which pages ("Copies: 3, on pages
+1, 2 and 5"). Its properties are the whole field's: renaming it renames every copy. **Make this one separate**
+makes the copy selected a field of its own, with the next free name, keeping what it shows. A radio button's
+copies are the buttons of its group with the same choice; made separate, the button becomes a new choice of its
+group.
+
 ## Lock a field
 
-Right-click a field for **Lock field**, **Use this look for new fields** and **Delete the selection**. A locked
-field is framed with a lock and no handles: it can't be moved, resized, changed or deleted until you right-click it
-for **Unlock field** or untick **Locked** in the inspector, where its other properties are greyed. The lock is kept
-in the file, for other PDF editors that respect it. A digitally signed signature field stays put the same way, its
-properties all greyed, as changing it would break the signature.
+Right-click a field for **Cut**, **Copy**, **Paste** and **Duplicate**, **Lock field**, **Use this look for new
+fields**, **Align objects** and **Delete the selection**. A locked field is framed with a lock and no handles: it can't be moved, resized, changed or deleted
+until you right-click it for **Unlock field** or untick **Locked** in the inspector, where its other properties are
+greyed. The lock is kept in the file, for other PDF editors that respect it. A digitally signed signature field
+stays put the same way, its properties all greyed, as changing it would break the signature.
 
 ## The order of the fields
 
@@ -109,7 +203,7 @@ the Form fields view in the side panel: the form's fields under their pages, eac
 through them while the form is filled in. While the view is open, the fields are outlined and numbered on the pages
 in that order.
 
-- **Click** a field to select it and go to its page.
+- **Click** a field to select it and go to its page. The fields selected are marked.
 - **Drag** a field up or down to change its place in its page's order.
 - **Order by rows** puts every page's fields in rows, left to right, the rows top to bottom; **Order by columns**
   in columns, top to bottom, the columns left to right.

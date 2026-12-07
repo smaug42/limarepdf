@@ -106,21 +106,67 @@ fields, locked fields (but for unlocking) and XFA-only forms are refused too. Th
 order: `tab_order` follows `/Tabs` R, C and S (the structure tree's object references, within `STRUCTURE_STEPS`),
 and `set_tab_order` writes the order into the list and removes `/Tabs`, so every reader follows the list.
 
+Fields are copied and pasted in `form_copy.rs` (#402). `copy_form_fields` takes each widget's dictionary without
+what places it (`PLACE_KEYS`), its box as its page shows it and the page's turn, and its field's dictionary
+standing alone (`standalone`: what it inherits written in it, no kids, parent or name; a signature without its
+`/V`), with every object they refer to (`gather`), so a `CopiedFields` pastes after a cut, a save or in another
+document. Pages and other fields aren't copied but named (`Outside`: a page by its place, a field by its name)
+and found again when pasted; the widgets' drawings are their own (`own_of`), never shared. `paste_form_fields`
+(one `atomically`) brings the objects in (`bring`): one the document holds as it is, at any depth (`same`), is
+used, so the form's fonts are shared in the same document; the rest are new. A form font named otherwise in the
+target is added under a free name and the `/DA`s follow (`put_fonts`, `rename_da`). Each widget becomes a field of
+its own named by `Taken::next_free` (its name when free, else the number at its end counted up), at its default
+value (`reset`), unlocked, upright on its new page (`/MK /R` turned by the difference); a radio group copied whole
+is a new group, a button alone joins the group of its name (`group_named`) with the first free choice
+(`free_state`). Fields are drawn again only when their value changed, the page turns them, or a signature was
+signed (`settle`), so other apps' drawings stay; calculated fields join `/CO`.
+
+`copy_fields_to_pages` (one `atomically`) copies the fields, then pastes them on each page asked but their own,
+moved together as little as keeps them on a smaller page (`kept_on`). Separate fields go through `paste_on`. The
+same field goes through `paste_same_on`: each widget a further kid of its field, its state the field's value.
+Before copying, a widget that is its field too (one dictionary) is split (`split_field`): a new field takes its
+place in its holder's list and in `/CO`, holding `FIELD_ONLY` and the field's triggers (`/AA` K, F, V, C), with `/DA`
+and `/Q` copied, and the widget becomes its kid. A radio group given copies is set to turn buttons of one choice on
+together (`IN_UNISON`, `/Ff` bit 26). Signature fields are refused as the same field (`SIGNATURE_COPIES`), and so
+are locked and signed ones. `form_field_copies` gives the pages of a field's copies: its widgets, or a button's
+widgets of the same state. `separate_form_field` takes one out of its field's kids into a field of its own
+(`standalone`, named by `next_free`), a checkbox on only when it was; a radio button instead gets the group's
+first free choice, off.
+
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
-is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Field` a field's
-widget selected with a field tool or the arrow. The selected field is read once a selection or document change
-(`FieldSel`, through `sync_field`), with `Pdf::field_changeable`'s reason when it can't change, so nothing is read a
-frame. `fields_ui` takes the pointer on a page before the arrow's own hits (a comment over a field stays the
-comment's): a press on a handle or a field starts the shared `Drag` with its `field` set, so `drag_to` snaps it
-against the page, the objects and the other fields' boxes as it does objects, and `drag_done` gives one
-`Action::MoveField`. `draw_fields` outlines every field while `outlining()` (a field tool or the arrow), on screen
-only. The inspector (#231's stage 3, `field_inspector`) shows the field's whole `FieldProperties`, read with the
+is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the
+widgets selected on one page with a field tool or the arrow (#402), in the order selected, the last framed with
+handles (`lead_field`); never together with objects. The selected fields are read once a selection or document
+change (`FieldSel`s, through `sync_field`), each with `Pdf::field_changeable`'s reason when it can't change, so
+nothing is read a frame. `fields_ui` takes the pointer on a page before the arrow's own hits (a comment over a field
+stays the comment's): Shift+click toggles a field (`toggle_field`), a press on the framed field's handle or on a
+field starts the shared `Drag` with its `fields` set (all those selected for a move, unless one can't change; the
+framed one for a resize), so `drag_to` snaps their box against the page, the objects and the other fields' boxes as
+it does objects, and `drag_done` gives one `Action::MoveFields`. The arrow's rectangle (`marquee_done`) selects the
+fields wholly inside it before any objects (`fields_inside`). Nudges, Delete and Lock act on them all, each one step
+(`MoveFields`, `DeleteFields`, `LockFields`, run in one `edit_pages`, put back whole if one fails), and so do Align
+objects' commands (see Align, distribute and snap below). Copy and Cut keep a `limarepdf_core::CopiedFields` in
+`App::copied_fields` (the clipboard holds one thing: `let_go_of_pages` lets go of it too), with the tab and page
+copied from and a `step`; `App::paste_fields` queues one `Action::PasteFields` on the selected fields' page, else
+the page in view, 10 points times `step` on where they came from, none elsewhere, and `Editor::pasted_fields`
+selects the copies. Duplicate copies and pastes at once, 10 points on, leaving the clipboard. Ctrl+V reaches
+`paste_fields` through `type_over`, as pages' paste does. Copy fields to other pages (`Act::CopyToPages`, greyed
+unless `Ctx::many_pages`) opens `Dialog::CopyFields` (`dialogs::CopyFields`: the pages, `chosen()` leaving out the
+fields' own, and the same field or separate ones, from `Settings::copy_fields_separate`, which Copy keeps unless a
+signature field forced separate); Copy queues one `Action::CopyFieldsToPages`, its `edit_pages` redrawing every page
+it touches. `FieldSel::copies` holds `form_field_copies`: two or more show a Copies row in the inspector and Make
+this one separate (`Action::SeparateField`). `draw_fields`
+outlines every field while `outlining()` (a field tool or the arrow), on screen only. The inspector (#231's stage 3, `field_inspector`) shows the field's whole `FieldProperties`, read with the
 selection: `FieldInsp` holds them as changed and as read (`was`), and the change is taken once, as a whole
 (`take_props_change`, one `Action::SetFieldProps`): on Enter or leaving a box, a tick, a list's choice or a colour
 once `settled` (no popup open, nothing held, no box with the keyboard), Esc, the next field put down, the selection
 moving elsewhere before the box sees it lose the keyboard (`sync_field`), and before commands (`Typed::FieldProps`);
 a change core refuses reads the field again (`props_refused`). Its controls are greyed but Locked for a locked field,
-and all of them for a signed one. `Tab::apply_actions` makes each change through core (`NewField`, `MoveField`,
+and all of them for a signed one. Several fields selected (#402) show `fields_inspector`: `making::Shared` holds
+what they share, each `None` where they differ (shown "Mixed", a tick half ticked: `pick_mixed`, `tick_mixed`,
+`color_mixed`), the look's parts by kind (`look_parts`); `FieldsInsp` keeps it as chosen and as read, and once
+`settled` `take_fields_change` sends what changed (`changed_from`) as one `Action::SetFieldsShared`, which
+`Shared::apply` gives each field as its kind has it, in one `edit_pages`. `Tab::apply_actions` makes each change through core (`NewField`, `MoveField`,
 `DeleteField`, `LockField`, `SetFieldProps`), each one undo step. Lock field, Unlock field and Use this look for new
 fields are the field's right-click menu's, filtered to those that apply; the tools are greyed in an XFA-only form
 (`Ctx::xfa_only`). Use this look keeps the field's `NewLook` (`look_of`: its `FieldLook` and a button's mark) in
@@ -816,7 +862,12 @@ shapes and `loose` text) and queue one `Action::SetBox` holding only the boxes t
 rewrite and one undo step, none when nothing moves, the selection following through `Selection::expect`. Two or
 more align by the box round them (`union`), as Word aligns selected objects; one alone by its page, its size from
 `Tab::sizes` (as the view draws it). Distribute orders the boxes by their middles (ties by index), keeps the first
-and last where they are and gives the rest equal gaps, negative when the boxes are wider than the room. Snapping
+and last where they are and gives the rest equal gaps, negative when the boxes are wider than the room. Both are
+generic over what names a box, so form fields selected (#402) go through them too, by widget, unless one can't
+change (`changeable_fields`), as one `Action::MoveFields`; `Act::SameSize(Extent)` (`arrange::same_size`, each box
+keeping its top left corner) gives them the width, height or both of the field framed with handles. Fields' Align
+objects is `actions::FIELD_ALIGNS`, the band's and ☰ > Edit's have the three sizes too, and `Ctx::fields` counts
+the fields for Distribute's three and the sizes' two. Snapping
 lives in `drag_to`: the first time a move (`Mode::Move`) or resize (`Mode::Handle`) of objects follows the pointer
 it reads an `arrange::Snaps` into `Drag::snapping`, the edges and middles of the page (its size as drawn, `r / k`)
 and of the page's other objects a click could select (not those moving, nor a line's decorations, invisible text

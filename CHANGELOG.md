@@ -26,6 +26,20 @@
   on the pages while it is open: drag one to change the order, or order every page by rows or by columns. Tab while
   filling in now follows the form's order, not top to bottom
   ([Making forms](docs/making-forms.md#set-a-fields-properties)) (#231).
+- Lay a form's fields out: select several with Shift+click, or a rectangle with the arrow, and move, nudge,
+  delete, lock or unlock them together, each one undo step. The last one clicked has handles, to resize it, and
+  the inspector says how many there are and which can't change, and changes what they share (Required, Read
+  only, Locked, Shown, the look) for all of them at once, "Mixed" where they differ
+  ([Making forms](docs/making-forms.md#select-several-fields)). Align objects lines fields up and spaces them out
+  as it does objects, and its new Same width, Same height and Same size give them the size of the one with
+  handles ([Line fields up and size them](docs/making-forms.md#line-fields-up-and-size-them)). Duplicate (Ctrl+D)
+  puts a copy of each beside it, and Cut, Copy and Paste move or copy fields on the page, to another page or into
+  another document. Each copy is a field of its own, named with the next number (Text1's copy is Text2), at its
+  default value; a radio group copied whole is a new group
+  ([Duplicate and copy fields](docs/making-forms.md#duplicate-and-copy-fields)). Copy fields to other pages puts
+  them on other pages where they are on their own, as the same field, filled in once and shown on each page, or
+  as separate fields; the inspector says where a field's copies are, and Make this one separate makes one a field
+  of its own ([Copy fields to other pages](docs/making-forms.md#copy-fields-to-other-pages)) (#402).
 
 ### Fixed
 
