@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Flatten form no longer drops a filled field whose drawing has no size, losing its value without a word. Such a
+  field is now drawn like one with no drawing of its own, when the file opens as when flattening and printing, so
+  its value shows; one LimarePDF can't draw is named, and flattening stops, as for other values it can't draw
+  (#179).
+
 ## [0.15.0] - 2026-12-06
 
 ### Added

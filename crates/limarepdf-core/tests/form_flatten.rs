@@ -601,6 +601,88 @@ fn flattening_refuses_a_value_past_the_fields_listed_it_cannot_draw() {
     assert_eq!(p.state_since(&before), []);
 }
 
+/// #179: a form of one text field `room` holding `value`, printed, whose drawing has no
+/// size: its `/BBox` is `bbox` (`[0 0 0 0]`, or none at all). Poppler draws nothing for it.
+fn drawn_in_no_box(value: Object, bbox: Option<Object>) -> Pdf {
+    let (mut p, ids) = doc(vec![widget(dictionary! {
+        "FT" => "Tx", "T" => text("room"), "Rect" => rect(10.0, 150.0, 150.0, 20.0),
+        "V" => value, "F" => 4,
+    })]);
+    let mut d = dictionary! { "Type" => "XObject", "Subtype" => "Form" };
+    if let Some(b) = bbox {
+        d.set("BBox", b);
+    }
+    let look = p.doc.add_object(lopdf::Stream::new(d, Vec::new()));
+    let w = p.doc.get_dictionary_mut(ids[0]).unwrap();
+    w.set("AP", dictionary! { "N" => look });
+    p
+}
+
+/// The boxes of no size [`drawn_in_no_box`] is tried with.
+fn no_size() -> [Option<Object>; 2] {
+    [Some(rect(0.0, 0.0, 0.0, 0.0)), None]
+}
+
+/// #179: a value whose drawing has no size is drawn when the file opens, as one with no
+/// drawing at all is, so it shows on the page.
+#[test]
+fn a_value_whose_drawing_has_no_size_is_drawn() {
+    for bbox in no_size() {
+        let mut p = drawn_in_no_box(text("Room 204"), bbox.clone());
+        assert_eq!(p.refresh_appearances(), 1, "{bbox:?}");
+        // The field's box, 30 to 50 points from the top.
+        assert!(dark_in(&mut p, 0, [10, 30, 160, 50]) > 0, "{bbox:?}");
+    }
+}
+
+/// #179: flattening draws a value whose drawing has no size, as it draws one with no
+/// drawing, rather than remove the field and its value without a word.
+#[test]
+fn flattening_draws_a_value_whose_drawing_has_no_size() {
+    for bbox in no_size() {
+        let mut p = drawn_in_no_box(text("Room 204"), bbox.clone());
+        assert!(p.undrawable_fields().is_empty(), "{bbox:?}");
+        assert_eq!(p.flatten_form(None).unwrap(), 1, "{bbox:?}");
+        assert!(!has_form(&p));
+        let saved = Saved::of(&mut p);
+        assert!(saved.fields().is_empty(), "{bbox:?}");
+        saved.assert_kept(&["Room 204"]);
+        let back = Pdf::from_bytes(&saved.bytes, None).unwrap();
+        let words = back.page_text(0);
+        assert!(words.contains("Room 204"), "{bbox:?}: {words}");
+    }
+}
+
+/// #179: a value LimarePDF can't draw whose drawing has no size is named, and flattening
+/// refuses with nothing changed, as for one with no drawing; printing names it too.
+#[test]
+fn flattening_refuses_a_value_it_cannot_draw_whose_drawing_has_no_size() {
+    let mut p = drawn_in_no_box(utf16("שלום"), Some(rect(0.0, 0.0, 0.0, 0.0)));
+    assert_eq!(p.undrawable_fields(), ["room"]);
+    assert_eq!(p.unprintable_fields(&[0]), ["room"]);
+    let before = p.state_before();
+
+    let e = p.flatten_form(None).unwrap_err().to_string();
+    assert_eq!(
+        e,
+        "LimarePDF can't draw the value of the field \"room\", so flattening would lose it. \
+         Nothing was changed."
+    );
+    assert_eq!(p.state_since(&before), []);
+}
+
+/// Poppler reads the value [`flattening_draws_a_value_whose_drawing_has_no_size`] draws,
+/// where it drew nothing before. Opt-in: needs `pdftotext`.
+#[test]
+#[ignore]
+fn cross_check_a_value_whose_drawing_had_no_size_with_poppler() {
+    let mut p = drawn_in_no_box(text("Room 204"), Some(rect(0.0, 0.0, 0.0, 0.0)));
+    assert!(!common::saved::tools::pdftotext(&p.to_bytes().unwrap()).contains("Room 204"));
+    p.flatten_form(None).unwrap();
+    let words = common::saved::tools::pdftotext(&p.to_bytes().unwrap());
+    assert!(words.contains("Room 204"), "{words}");
+}
+
 /// A form whose one text field is `levels` fields below the top one, which holds
 /// "DEEPVALUE": its widget, with no drawing, on the first page.
 fn deep_form(levels: usize) -> Pdf {
