@@ -29,6 +29,8 @@
 
 ### Fixed
 
+- The JSON library is updated (`serde_json` 1.0.157), which fixes two flaws in reading JSON (RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650). Both are in a part LimarePDF doesn't build (`RawValue`), so it wasn't affected.
 - Flatten form no longer drops a filled field whose drawing has no size, losing its value without a word. Such a
   field is now drawn like one with no drawing of its own, when the file opens as when flattening and printing, so
   its value shows; one LimarePDF can't draw is named, and flattening stops, as for other values it can't draw
