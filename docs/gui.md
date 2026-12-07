@@ -105,12 +105,12 @@ Click in a form field first.", then what it does.
 | Insert | Text and Image; Header and footer, Watermark; Link ([add or change a link](reading-and-finding.md#add-a-link)); Blank document ([a new document](#a-new-document)), From images (a new PDF from pictures) |
 | Review | Note, Comments ▾ (your name for comments), Previous, Next (comment); Highlight ▾ (underline comment, strike-out comment, squiggly underline and the colours), Text box, Draw ▾ (the pen, rectangle, ellipse, line or arrow), Stamp; Spelling ▾ (the [spelling](spelling.md) language, Check spelling as you type, Add a dictionary…); Flatten… |
 | Pages | Rotate ▾, Extract, Delete ▾ (remove blank pages); Insert pages ▾ (a blank page, images, other PDFs' pages, or other PDFs at the end), Move ▾ (earlier, later, to the start or the end), Split, Organise ([every page at once](organising-pages.md#see-every-page-at-once)); Crop, Page labels; Recognise text ▾ (the [area tool](scanning-and-ocr.md#reading-an-area)), Optimise |
-| Forms and sign | Fill fields ▾ (next and previous field, highlight fields, clear, reset or flatten the form), Fill and sign ▾ (saved signatures and initials, Create signature…, the date, your name, text, marks); Digital signature ▾ (sign, certify, the signatures in this document, digital IDs, trusted certificates) |
+| Forms and sign | Fill fields ▾ (next and previous field, highlight fields, clear, reset or flatten the form), Fill and sign ▾ (saved signatures and initials, Create signature…, the date, your name, text, marks); Digital signature ▾ (sign, certify, the signatures in this document, digital IDs, trusted certificates); Create fields ▾ (the tools for a text field, checkbox, radio button, drop-down list, list box and signature field: [Making forms](making-forms.md)) |
 | Protect | Mark redaction ▾ (the area tool, the selected words, all search results), Apply redactions…; Passwords, Remove hidden data |
 | View | Fit width, Facing pages ▾ (the page layouts), Zoom ▾; Pages panel ▾ (show or hide it, and its views), Properties ▾ (the inspector, and where the selection's buttons go); Theme ▾, Accent colour ▾, Page colours ▾, Show ▾ (recognised text, field highlights, page labels, planned features, the Minimal interface, compact commands) |
 
 **Planned features.** Buttons marked **Planned**, greyed, are features not built yet, shown where they will be:
-Export comments in Review; Create fields in Forms and sign; Your AI in View. They do nothing, and Tab passes them by. Turn
+Export comments in Review; Your AI in View. They do nothing, and Tab passes them by. Turn
 off **Show planned features** in the status bar (or View > Show) to hide them all; the choice is remembered.
 
 **Compact commands.** The small arrow at the right of the commands row (or View > Show > Compact commands) puts the
@@ -136,7 +136,7 @@ the row, **Tools**, the floating toolbar and the inspector, and the rest in ☰'
 - **Tools:** the commands a task starts from, under the band's names: Edit (Edit text, Paragraph, Select ▸, Align
   objects ▸), Insert (Text, Image), Review (Note, Comments ▸, Highlight ▸, Text box, Draw ▸, Stamp), Pages
   (Organise, Insert pages ▸, Rotate ▸, Move ▸), Forms and sign (Fill fields ▸, Fill and sign ▸, Digital
-  signature ▸) and Protect (Mark redaction ▸, Apply redactions…, Passwords). Each works as its button in the band,
+  signature ▸, Create fields ▸) and Protect (Mark redaction ▸, Apply redactions…, Passwords). Each works as its button in the band,
   and ▸ opens the same menu beside it, such as Highlight's colours, Draw's shapes or your saved signatures.
   **All commands**, at the foot, opens ☰.
 - **The text's look:** while text is selected, being edited or being typed, the top of the inspector has the font,
@@ -158,13 +158,14 @@ other tools:
 
 | Tool | What it does | See |
 | --- | --- | --- |
-| Select, move and resize objects (the arrow: Edit > Select) | Selects any object, page text and full-page pictures included; several with Shift+click, a rectangle or Ctrl+A | [Editing](content-editing.md#move-resize-or-delete), [several](content-editing.md#select-several-objects) |
+| Select, move and resize objects (the arrow: Edit > Select) | Selects any object, page text and full-page pictures included; several with Shift+click, a rectangle or Ctrl+A. Form fields are outlined, and a click selects one to move, resize or delete | [Editing](content-editing.md#move-resize-or-delete), [several](content-editing.md#select-several-objects), [form fields](making-forms.md#move-resize-and-delete) |
 | Add text (Insert > Text, or Edit > Edit text with nothing selected) | Click and type new text, or click a line to change it | [Add text](content-editing.md#add-text) |
 | Add image (Insert > Image) | Choose a picture, then drag a box | [Add a picture](content-editing.md#add-a-picture) |
 | Redact (Protect > Mark redaction) | Drag a box to mark an area for redaction | [Redaction](redaction.md) |
 | Recognise text in an area (Pages > Recognise text ▾) | Drag a box over text in a picture or a scan to read it. It stays on after each box, until Esc, Recognise text in an area again or another tool | [Reading an area](scanning-and-ocr.md#reading-an-area) |
 | Link (Insert > Link, or Ctrl+K, with nothing selected) | Outlines the page's links; drag a box to add one, or click one to move, resize, edit or delete it. It stays on after each link, until Esc, Link again or another tool | [Links](reading-and-finding.md#add-a-link) |
 | Fill and sign (Forms and sign > Fill and sign) | Your signature, initials, the date and other items | [Fill and sign](fill-and-sign.md) |
+| Text field, checkbox, radio button, drop-down list, list box, signature field (Forms and sign > Create fields ▾) | Drag a box for a new form field, or click for one of the usual size. Outlines every field, and selects, moves and resizes them as the arrow does. It stays on after each field, until Esc, the same tool again or another tool | [Making forms](making-forms.md) |
 | Note, text box, rectangle, ellipse, line, pen (Review) | Annotations other readers list as comments | [Comments and markup](comments-and-markup.md) |
 | Stamp (Review > Stamp) | Approved, Draft, your own wording or a picture | [Stamps](headers-footers-watermarks.md#stamps) |
 
@@ -499,6 +500,7 @@ click a section's name to open or fold it.
 | Pages (click thumbnails or Organise's cards; Shift for a range, Ctrl for one more) | Headed **Selected page** or **Selected pages**, with which ones, such as "Pages 1–2, 5 of 9". Facts: Paper, and Orientation (Portrait, Landscape, Square or Mixed, as the pages are shown, after rotating). Buttons: rotate either way, delete, extract to a new tab, and insert images after them. Folded: **Insert blank page**, and **Page properties**, which holds **Crop** and **Page labels** ([Organising pages](organising-pages.md)) |
 | An object, a comment, or a tool that adds content | That object's or tool's options, headed by what it is (Selected text, Image, Text box, New rectangle). For a line of text, selected or being edited, or new text being typed: how it is edited (the **Editing** switch, **Paragraph** or **One line**, for page text, the one in use pressed, which turns paragraph editing on or off as Edit > Text flow's Paragraph does, Paragraph greyed with the reason for a line on its own, in a table or turned; New text), its font and size (Mixed where they differ) and, for a line, its font as the PDF names it (PDF font) and how what you type will be written (Source font: Preserved, Installed family, Nearest standard, Partly preserved, Mixed or Font chosen; see [Change size, font and colour](content-editing.md#change-size-font-and-colour)); their look is changed in Edit > Font in the command band ([Style words in a line](content-editing.md#style-words-in-a-line)). An object's position and size are in its **Position and size** section, which stays open or closed as you left it |
 | A form field you are filling in | Headed **Form field**, also with a tool such as Insert > Text on (a task you opened, such as Watermark, stays). Facts (a long one wraps): Name, Kind (Text field; Text field, several lines; Password field; Text field, one character a box; Checkbox; Radio button; Drop-down list; Drop-down list you can type in; List box; List box, several choices), Page, Required, and Length when the field limits what you type. Then its description, **Clear field**, and folded, [Form](forms.md#the-field-and-the-form-in-the-inspector). Words selected on the page before are let go, so Edit > Font and Ctrl+B don't change them meanwhile |
+| A form field selected with the arrow or a field tool | Headed **Form field**: its **Name**, to type over (a new field's selected, ready to replace), kept on Enter or when you leave the box; then Kind and Page, why it can't change when it is locked or digitally signed, and Delete. The right-click menu has **Lock field** or **Unlock field**, and **Delete the selection** ([Making forms](making-forms.md)) |
 | Several objects | Headed by how many (3 objects), with a line saying what they are: the font and size of the lines of text among them (changed in Edit > Font), the look of the shapes, blank or mixed where they differ, their position (X and Y) and Delete ([Select several objects](content-editing.md#select-several-objects)) |
 | Words | Headed **Selected text**: Editing (Selected words), their font and size, Mixed where they differ; their look is changed in Edit > Font ([Style words you select while reading](content-editing.md#style-words-you-select-while-reading)). Invisible recognised text alone has none, and the inspector stays on the document or pages. Cut, Copy, Paste in their place, Bold, Italic, Underline, Strikethrough, highlight, redact, print and save the selection from the floating toolbar (or the docked buttons) and the right-click menu, which also has **Link…** |
 | A link (clicked with the Link tool, or right-clicked with it or the read tool) | Headed **Link**: the page it is on, Link to, the address or page, and Show as a link; each change applies at once. The right-click menu has **Edit link…**, **Open link**, **Copy link address** (web and email links) and **Remove link**; Delete removes it ([Change or remove a link](reading-and-finding.md#change-or-remove-a-link)) |
@@ -630,10 +632,10 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Alt+Shift+Up, Alt+Shift+Down; Alt+Shift+Left, Alt+Shift+Right (in the Bookmarks view) | Move the selected bookmark up or down among those at its level; Promote it out of the one it is in; Demote it into the one above, as Word's outline does ([Bookmarks](reading-and-finding.md#bookmarks)) |
 | Alt+Shift+Left, Alt+Shift+Right; Alt+Shift+Up, Alt+Shift+Down; Alt+Shift+Home, Alt+Shift+End | Move the selected pages a place earlier or later; a row up or down (a place, in the thumbnails); to the start or the end |
 | Ctrl+A (Organise) | Select every page |
-| Delete, Backspace | Delete the selected words, objects, comment or mark, or the selected pages |
+| Delete, Backspace | Delete the selected words, objects, comment, mark or form field, or the selected pages |
 | Ctrl+Shift+H | Highlight the selected text |
 | Ctrl+K | Link…: link the words selected with the read tool, edit the selected link, or with nothing selected turn the Link tool on or off ([Links](reading-and-finding.md#links)) |
-| Arrow keys (Shift for 10 points) | Move the selected objects |
+| Arrow keys (Shift for 10 points) | Move the selected objects or form field |
 | Shift+Left, Shift+Right; Shift+Up, Shift+Down; Shift+Home, Shift+End (words selected with the read tool) | Extend the selection by a word; to the line above or below; to the start or end of the line, across pages |
 | Ctrl+A, Ctrl+C | Select all text on the page, copy it (read tool or Text tool) |
 | Ctrl+X | Cut the words selected with the read tool, the lines of text selected with the arrow, or what is selected in text being typed; or cut the selected pages, to paste elsewhere in the document |

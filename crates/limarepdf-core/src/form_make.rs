@@ -608,6 +608,14 @@ impl Pdf {
         })
     }
 
+    /// Whether the field the widget `widget` shows can be moved, resized, deleted or changed
+    /// now, as those refuse it: not a signed signature field, a locked field or a field of an
+    /// XFA-only form, each said in the error.
+    pub fn field_changeable(&self, widget: (u32, u16)) -> Result<()> {
+        let (field, node) = self.widget_field(widget)?;
+        self.check_changeable(&field, &node, false)
+    }
+
     /// The properties of the field the widget `widget` shows ([`FieldProperties`]).
     pub fn field_properties(&self, widget: (u32, u16)) -> Result<FieldProperties> {
         let (field, node) = self.widget_field(widget)?;

@@ -17,9 +17,9 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeK
 use limarepdf_core::page_colours::PageColours;
 use limarepdf_core::{
     words_text, Annot, AnnotKind, Block, BoxSetting, DecoKind, Decorated, DocWords, FieldValue,
-    FontChoice, FontRefusal, LineFont, Link, LinkId, LinkTarget, ObjectKind, PageObject, PageWord,
-    ParagraphSetting, PartFont, PathStyle, Shape, ShapeLook, SignPlace, StampColor, StampKind,
-    StampPlace, TextEdit, TextPart, TextStyle, Unfollowed, MIN_SIGNATURE_BOX,
+    FontChoice, FontRefusal, LineFont, Link, LinkId, LinkTarget, NewField, ObjectKind, PageObject,
+    PageWord, ParagraphSetting, PartFont, PathStyle, Shape, ShapeLook, SignPlace, StampColor,
+    StampKind, StampPlace, TextEdit, TextPart, TextStyle, Unfollowed, MIN_SIGNATURE_BOX,
 };
 use paragraph::{para_id, ParaEdit, Then};
 use std::collections::{BTreeMap, HashMap};
@@ -28,6 +28,7 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod arrange;
+mod making;
 mod paragraph;
 mod replace;
 mod replace_all;
@@ -73,6 +74,10 @@ pub enum Tool {
     /// with text of its own: each box read in the background, one step to undo. Stays on
     /// until Esc or another tool.
     OcrArea,
+    /// Make form fields of a kind (#231): drag a box for one, or click for one of the usual
+    /// size; a press on a field selects it, to move or resize it, as the Link tool does
+    /// links. Stays on until Esc or another tool.
+    Field(NewField),
 }
 
 impl Tool {
@@ -133,7 +138,8 @@ impl Tool {
             | Tool::Note
             | Tool::DigitalSign
             | Tool::Link
-            | Tool::OcrArea => "",
+            | Tool::OcrArea
+            | Tool::Field(_) => "",
         }
     }
 
@@ -185,10 +191,13 @@ pub enum Typed {
     Words,
     /// The look of the shapes among several objects selected, changed in the inspector.
     Objects,
+    /// The selected form field's properties changed in the inspector, as a form is made
+    /// (#231): its name.
+    FieldProps,
 }
 
 impl Typed {
-    pub const ALL: [Typed; 9] = [
+    pub const ALL: [Typed; 10] = [
         Typed::Text,
         Typed::Writing,
         Typed::Object,
@@ -198,12 +207,13 @@ impl Typed {
         Typed::Reply,
         Typed::Words,
         Typed::Objects,
+        Typed::FieldProps,
     ];
 
     /// What Undo and Redo keep first: all but draft replies, which stay drafts, as Word and
     /// Google Docs keep them. Added first, Undo would take one back instead of the change
     /// before.
-    pub const BUT_DRAFTS: [Typed; 8] = [
+    pub const BUT_DRAFTS: [Typed; 9] = [
         Typed::Text,
         Typed::Writing,
         Typed::Object,
@@ -212,6 +222,7 @@ impl Typed {
         Typed::Comment,
         Typed::Words,
         Typed::Objects,
+        Typed::FieldProps,
     ];
 }
 
@@ -247,6 +258,8 @@ enum Kept {
     Reply((u32, u16), Draft),
     Words(Box<Chosen>),
     Objects(Box<Group>),
+    /// The form field whose name was typed, and the name it was kept over.
+    FieldProps(making::FieldKey, String),
 }
 
 /// Typing put back after its change failed ([`Editor::settle_kept`]), as it was then, with
@@ -510,6 +523,16 @@ pub enum Action {
     /// tool.
     EditLink(usize, LinkId),
     RemoveLink(usize, LinkId),
+    /// A form field of a kind made in a box (displayed-page points) with its tool (#231); a
+    /// radio button joining the group named, if one is.
+    NewField(usize, NewField, [f32; 4], Option<String>),
+    /// Give a form field's widget a new box (displayed-page points).
+    MoveField(usize, (u32, u16), [f32; 4]),
+    DeleteField(usize, (u32, u16)),
+    /// Lock a form field, or unlock it.
+    LockField(usize, (u32, u16), bool),
+    /// Give a form field a new name, typed in the inspector.
+    RenameField(usize, (u32, u16), String),
     /// The Sign tool's picked item.
     AddSign(usize, StampPlace),
     /// Sign in an empty signature field: its page and box. Switches to the Sign tool.
@@ -642,6 +665,8 @@ struct Drag {
     id: usize,
     /// Moving an annotation, not object `id`.
     annot: Option<(u32, u16)>,
+    /// Moving a form field's widget (#231), not object `id`.
+    field: Option<(u32, u16)>,
     mode: Mode,
     start: Pos2,
     orig: [f32; 4],
@@ -1964,6 +1989,14 @@ pub struct Editor {
     link_insp: Option<LinkInsp>,
     /// Filling in form fields.
     pub form: FormUi,
+    /// The selected form field as last read, until the selection or the document changes
+    /// (#231).
+    field_sel: Option<making::FieldSel>,
+    /// The selected form field's name as typed in the inspector.
+    field_insp: Option<making::FieldInsp>,
+    /// A field just made with its tool: its name, when the inspector first shows it, is
+    /// selected with the keyboard in it, ready to type over.
+    field_fresh: Option<making::FieldKey>,
     annots: HashMap<usize, Vec<Annot>>,
     /// The selected annotation's properties being edited in the inspector, with its id.
     annot_insp: Option<((u32, u16), AnnotEdit)>,
@@ -2008,7 +2041,8 @@ pub struct Editor {
     /// The replies typed and not yet added, by the comment they answer: the inspector's
     /// reply box shows the selected comment's.
     drafts: BTreeMap<(u32, u16), Draft>,
-    /// What the selected comment's page is called (its label), lent by the app.
+    /// What the selected comment's or form field's page is called (its label), lent by the
+    /// app.
     pub annot_page: Option<String>,
     pub stamp: StampPick,
     /// Text stamps get a line with the author's name and the date (from the settings).
@@ -2124,6 +2158,9 @@ impl Default for Editor {
             page_count: 1,
             link_insp: None,
             form: FormUi::default(),
+            field_sel: None,
+            field_insp: None,
+            field_fresh: None,
             annots: HashMap::new(),
             annot_insp: None,
             annot_tool: Tool::Note,
@@ -2454,6 +2491,9 @@ impl Editor {
         self.links.clear();
         self.link_drag = None;
         self.form.invalidate();
+        // Read again from the field, whose name may be what was typed.
+        self.field_sel = None;
+        self.field_insp = None;
         self.annots.clear();
         self.annot_insp = None;
         self.ink = None;
@@ -2612,6 +2652,10 @@ impl Editor {
                 let g = self.group.take_if(|g| g.change().is_some())?;
                 (g.change()?, Kept::Objects(Box::new(g)))
             }
+            Typed::FieldProps => {
+                let (key, was) = self.name_kept_over()?;
+                (self.take_name_change()?, Kept::FieldProps(key, was))
+            }
         };
         self.actions.push(action);
         Some(Held(held))
@@ -2643,6 +2687,7 @@ impl Editor {
             }
             Kept::Words(c) => self.chosen = Some(*c),
             Kept::Objects(g) => self.group = Some(*g),
+            Kept::FieldProps(key, was) => self.name_put_back(key, was),
         }
     }
 
@@ -2745,9 +2790,9 @@ impl Editor {
 
     /// Whether something typed isn't in the document yet: new text, a note or text box
     /// being typed on the page, a form field being typed in, the selected comment's
-    /// changes in the inspector, a draft reply to a comment, or the selected words' or
-    /// objects' look changed in the inspector. Saving keeps it first, and closing asks, as
-    /// for unsaved changes.
+    /// changes in the inspector, a draft reply to a comment, the selected words' or
+    /// objects' look changed in the inspector, or the selected form field's name typed there.
+    /// Saving keeps it first, and closing asks, as for unsaved changes.
     pub fn pending(&self) -> bool {
         self.adding.as_ref().is_some_and(PageText::has_text)
             || self.writing.as_ref().is_some_and(Writing::changed)
@@ -2758,6 +2803,7 @@ impl Editor {
             || self.para_change().is_some()
             || self.chosen.as_ref().is_some_and(Chosen::changed)
             || self.group.as_ref().is_some_and(|g| g.change().is_some())
+            || self.typed_name().is_some()
     }
 
     /// The selected comment's changes in the inspector, as the change that applies them.
@@ -3765,6 +3811,11 @@ impl Editor {
         if t != Tool::Link {
             self.selection.clear_link();
         }
+        // A form field only for the arrow and the field tools, so a radio button put down
+        // next joins a group selected with the arrow (#231).
+        if !matches!(t, Tool::Select | Tool::Field(_)) {
+            self.selection.clear_field();
+        }
         if t != Tool::DigitalSign {
             self.digital_place = None;
             self.digital_error = None;
@@ -3795,6 +3846,9 @@ impl Editor {
         self.annot_insp = None;
         self.link_drag = None;
         self.link_insp = None;
+        self.field_sel = None;
+        self.field_insp = None;
+        self.field_fresh = None;
         self.digital_place = None;
         self.digital_error = None;
         self.scan_ask = None;
@@ -4938,6 +4992,7 @@ impl Editor {
             page,
             id: 0,
             annot: Some(a.id),
+            field: None,
             mode,
             start,
             orig: a.bbox,
@@ -4959,6 +5014,7 @@ impl Editor {
                     page,
                     id: 0,
                     annot: Some(*id),
+                    field: None,
                     mode: Mode::Rotate,
                     start: p,
                     orig: *b,
@@ -4971,6 +5027,7 @@ impl Editor {
                     page,
                     id: 0,
                     annot: Some(id),
+                    field: None,
                     mode: Mode::End(i),
                     start: p,
                     orig: ends,
@@ -5066,8 +5123,42 @@ impl Editor {
                     resp = resp.on_hover_text_at_pointer(tip);
                 }
             }
+            Tool::Field(kind) => {
+                let click = (resp.clicked())
+                    .then(|| resp.interact_pointer_pos().map(to_pt))
+                    .flatten()
+                    .or(still_click);
+                let at = making::Pointer {
+                    hover: hover_pt,
+                    begins,
+                    click,
+                    shift,
+                };
+                let tip = self.field_tool(ui, pdf, page, &resp, (r, k), kind, at, keys);
+                if let Some(tip) = tip {
+                    resp = resp.on_hover_text_at_pointer(tip);
+                }
+            }
             Tool::Select => {
-                if let Some(p) = hover_pt {
+                // A click selects what is under it, alone; Shift+click adds an object to
+                // those selected, or takes it out, and does nothing on a comment or field.
+                let click = (resp.clicked())
+                    .then(|| resp.interact_pointer_pos().map(to_pt))
+                    .flatten()
+                    .or(still_click);
+                // Form fields first, as a form is made (#231); a comment over one is the
+                // comment's.
+                let at = making::Pointer {
+                    hover: hover_pt,
+                    begins,
+                    click,
+                    shift,
+                };
+                let took = self.fields_ui(ui, pdf, page, k, at);
+                if let Some(tip) = took.tip.filter(|_| !self.dragging()) {
+                    resp = resp.on_hover_text_at_pointer(tip);
+                }
+                if let Some(p) = hover_pt.filter(|_| !took.hover) {
                     let over_handle = sized_box.and_then(|b| self.handle_hit(b, p, htol));
                     let over_annot = self.annot_at(pdf, page, p).cloned();
                     if rotate_hit(p) && !self.dragging() {
@@ -5102,7 +5193,7 @@ impl Editor {
                         }
                     }
                 }
-                if let Some(p) = begins {
+                if let Some(p) = begins.filter(|_| !took.press) {
                     start_arrange(self, p, false);
                 }
                 if resp.dragged() {
@@ -5117,13 +5208,7 @@ impl Editor {
                     self.marquee_done(page);
                     self.drag_done(page);
                 }
-                // A click selects what is under it, alone; Shift+click adds an object to
-                // those selected, or takes it out, and does nothing on a comment.
-                let click = (resp.clicked())
-                    .then(|| resp.interact_pointer_pos().map(to_pt))
-                    .flatten()
-                    .or(still_click);
-                if let Some(p) = click {
+                if let Some(p) = click.filter(|_| !took.click) {
                     let h = sized_box.and_then(|b| self.handle_hit(b, p, htol));
                     if h.is_none() {
                         let annot = self.annot_at(pdf, page, p).map(|a| a.id);
@@ -5136,6 +5221,7 @@ impl Editor {
                             (None, None) => {
                                 self.selection.clear_object();
                                 self.selection.clear_annot();
+                                self.selection.clear_field();
                             }
                         }
                     }
@@ -5629,6 +5715,10 @@ impl Editor {
                 }
             }
         }
+        // A form being made: every field outlined, the selected one framed (#231).
+        if self.outlining() {
+            self.draw_fields(ui, pdf, page, (r, k));
+        }
 
         // Selection frame and handles; a line has round handles on its ends instead, and
         // shows where it goes while dragged.
@@ -6039,6 +6129,13 @@ impl Editor {
                 }
                 return;
             }
+            // A form field, while a form is made (#231): Lock or Unlock, and Delete.
+            (Tool::Select | Tool::Field(_), Some(p)) if self.field_at(pdf, page, p).is_some() => {
+                if let Some((id, _)) = self.field_at(pdf, page, p) {
+                    self.selection = Selection::Field { page, id };
+                }
+                return;
+            }
             (Tool::Select, Some(p)) => {
                 self.objects(pdf, page);
                 // One of the objects selected keeps them all, for the menu for them.
@@ -6104,6 +6201,7 @@ impl Editor {
                 page,
                 id,
                 annot: None,
+                field: None,
                 mode,
                 start,
                 orig: o.bbox,
@@ -6124,6 +6222,7 @@ impl Editor {
             page,
             id: group[0].0,
             annot: None,
+            field: None,
             mode: Mode::Move,
             start,
             orig: b,
@@ -6209,6 +6308,16 @@ impl Editor {
         let objs = self.objs.get(&page).map_or(&[][..], |v| v);
         let (snap, shown) = (self.snap && !free, self.show_hidden);
         let reach = arrange::SNAP_PX / self.zoom.max(0.01);
+        // A form field snaps to the page's other fields too (#231).
+        let moved = self.drag.as_ref().and_then(|d| d.field);
+        let fields: Vec<[f32; 4]> = match moved {
+            Some(f) => (self.form.fields().iter())
+                .flat_map(|x| &x.widgets)
+                .filter(|w| w.page == page && w.id != f)
+                .map(|w| w.bbox)
+                .collect(),
+            None => Vec::new(),
+        };
         let Some(d) = self.drag.as_mut().filter(|d| d.page == page) else {
             return;
         };
@@ -6219,11 +6328,13 @@ impl Editor {
         let (id, group) = (d.id, &d.group);
         let snaps = match snap && objects {
             true => Some(&*d.snapping.lines.get_or_insert_with(|| {
-                let moving = |i: usize| i == id || group.iter().any(|g| g.0 == i);
+                let moving =
+                    |i: usize| moved.is_none() && (i == id || group.iter().any(|g| g.0 == i));
                 let others = (objs.iter().enumerate())
                     .filter(|&(i, o)| !moving(i) && (shown || !o.hidden))
                     .filter(|(_, o)| o.decorates.is_none())
-                    .map(|(_, o)| o.bbox);
+                    .map(|(_, o)| o.bbox)
+                    .chain(fields);
                 arrange::Snaps::new(size, others)
             })),
             false => None,
@@ -6300,7 +6411,9 @@ impl Editor {
             Mode::Rotate => d.cur[0].abs() > 0.1,
             _ => d.cur.iter().zip(&d.orig).any(|(a, b)| (a - b).abs() > 0.5),
         };
-        if d.page == page && moved {
+        if let Some(field) = d.field.filter(|_| d.page == page && moved) {
+            self.actions.push(Action::MoveField(d.page, field, d.cur));
+        } else if d.page == page && moved {
             let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
             self.actions.push(match (d.annot, d.mode) {
                 (Some(id), Mode::End(_)) => Action::LineEnds(d.page, id, d.cur),
@@ -6358,6 +6471,7 @@ impl Editor {
         ) || self.has_object()
             || self.selection.annot().is_some()
             || self.selection.link().is_some()
+            || self.selection.field().is_some()
             || self.words_panel()
     }
 
@@ -6374,6 +6488,10 @@ impl Editor {
         }
         if self.selection.link().is_some() {
             return "Link".into();
+        }
+        // As the field being filled in is headed (#230).
+        if self.selection.field().is_some() {
+            return "Form field".into();
         }
         if self.words_panel() {
             return "Selected text".into();
@@ -6411,8 +6529,9 @@ impl Editor {
             Tool::Redact => "Mark for redaction",
             Tool::OcrArea => "Recognise text in an area",
             Tool::TextBox => "New text box",
-            // The Link tool has no options: the inspector shows a link selected with it.
-            Tool::Select | Tool::Read | Tool::Link => return None,
+            // The Link tool has no options: the inspector shows a link selected with it; so
+            // with the field tools and a field.
+            Tool::Select | Tool::Read | Tool::Link | Tool::Field(_) => return None,
         })
     }
 
@@ -6590,11 +6709,20 @@ impl Editor {
             self.actions.push(Action::RemoveLink(p, id));
         } else if let Some(a) = self.selected_annot().filter(|a| !a.locked()) {
             self.actions.push(Action::DeleteAnnot(a.page, a.id));
+        } else if let Some((p, id)) = self.changeable_field().map(|f| f.key) {
+            self.actions.push(Action::DeleteField(p, id));
         }
     }
 
     /// Move the selected objects, or annotation (arrow tool), by (dx, dy) points.
     pub fn nudge(&mut self, dx: f32, dy: f32) {
+        // A form field, unless it is locked or signed (#231).
+        if let Some(f) = self.changeable_field() {
+            let ((p, id), b) = (f.key, f.bbox);
+            self.actions
+                .push(Action::MoveField(p, id, shifted(b, dx, dy)));
+            return;
+        }
         // A link selected with the Link tool, as a drag moves it.
         if let Some(l) = self.selected_link().filter(|_| self.tool == Tool::Link) {
             if let Some((p, _)) = self.selection.link() {
@@ -6706,6 +6834,14 @@ impl Editor {
         // A link first lets go of the link; the Link tool then gives way to the read tool.
         if self.selection.link().is_some() {
             self.selection.clear_link();
+            return;
+        }
+        // So with a form field, its name as typed kept; a radio button put down next then
+        // starts a group of its own (#231).
+        if self.selection.field().is_some() {
+            let rename = self.take_name_change();
+            self.actions.extend(rename);
+            self.selection.clear_field();
             return;
         }
         match self.tool {
@@ -7633,6 +7769,10 @@ impl Editor {
             self.link_inspector(ui);
             return;
         }
+        if self.selection.field().is_some() {
+            self.field_inspector(ui);
+            return;
+        }
         self.sync_insp();
         let page = self.selection.objects().map(|(p, _)| p);
         let page_err = page.and_then(|p| self.unavailable.get(&p)).cloned();
@@ -7817,7 +7957,7 @@ impl Editor {
                 self.group_ui(ui);
                 return;
             }
-            Tool::Select | Tool::Read | Tool::Text | Tool::Link => {}
+            Tool::Select | Tool::Read | Tool::Text | Tool::Link | Tool::Field(_) => {}
         }
 
         // Below a tool's options, the object's own heading.

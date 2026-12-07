@@ -237,6 +237,19 @@ static PAGES: &[Entry] = &[
     Cmd(Act::Scans),
 ];
 
+/// Forms and sign > Create fields (#231), as the band's menu lists them.
+static CREATE_FIELDS: [Entry; 6] = {
+    let t = actions::FIELD_TOOLS;
+    [
+        Cmd(t[0]),
+        Cmd(t[1]),
+        Cmd(t[2]),
+        Cmd(t[3]),
+        Cmd(t[4]),
+        Cmd(t[5]),
+    ]
+};
+
 static FORMS: &[Entry] = &[
     Cmd(Act::NextField),
     Cmd(Act::PrevField),
@@ -262,6 +275,8 @@ static FORMS: &[Entry] = &[
             Cmd(Act::TrustedCertificates),
         ],
     ),
+    Sep,
+    Sub("Create fields", &CREATE_FIELDS),
 ];
 
 static PROTECT: &[Entry] = &[
@@ -361,9 +376,9 @@ static HELP: &[Entry] = &[
 
 /// The commands left out of the menu, with the kind the command search files each under:
 /// what keys alone do (moving and extending the selection, Esc, F6), as word processors
-/// leave it out of their menus; the hyphens' commands, Accept word as read and Delete the
-/// object, which the right-click menus offer where they act; and Keep recovery copies, which
-/// is in Settings.
+/// leave it out of their menus; the hyphens' commands, Accept word as read, Delete the
+/// object and Lock and Unlock field, which the right-click menus offer where they act; and
+/// Keep recovery copies, which is in Settings.
 pub const LEFT_OUT: &[(Act, &str)] = &[
     (Act::Escape, "Edit"),
     (Act::Nudge(-1, 0), "Edit"),
@@ -380,6 +395,8 @@ pub const LEFT_OUT: &[(Act, &str)] = &[
     (Act::KeepHyphen, "Edit"),
     (Act::AcceptUncertain, "Edit"),
     (Act::DeleteObject, "Edit"),
+    (Act::LockField, "Forms and sign"),
+    (Act::UnlockField, "Forms and sign"),
     (Act::NextRegion, "View"),
     (Act::PrevRegion, "View"),
     (Act::ToggleRecovery, "File"),

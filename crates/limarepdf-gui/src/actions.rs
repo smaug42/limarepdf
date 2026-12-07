@@ -12,7 +12,7 @@ use crate::signing::SignPick;
 use crate::theme;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
-use limarepdf_core::SignRole;
+use limarepdf_core::{NewField, SignRole};
 
 /// A command. Running one goes through `App::act`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -115,6 +115,10 @@ pub enum Act {
     CommentName,
     /// Delete the selected objects, or the selected pages.
     DeleteSelection,
+    /// Lock the selected form field, so it can't be moved, changed or deleted until it is
+    /// unlocked (#231); offered in its right-click menu.
+    LockField,
+    UnlockField,
     /// Copy the text of the selected lines of page text, in reading order.
     CopyObjectText,
     /// Put the keyboard in the inspector's text box for the selected text object.
@@ -346,6 +350,8 @@ impl Act {
             | Act::FinishSigning
             | Act::RemoveHidden
             | Act::DeleteSelection
+            | Act::LockField
+            | Act::UnlockField
             | Act::Cut
             | Act::MoveText
             | Act::ReplaceImage
@@ -579,6 +585,13 @@ pub struct Ctx {
     /// An annotation is selected, and whether it may be changed.
     pub annot: bool,
     pub annot_locked: bool,
+    /// A form field is selected (#231); whether it is locked, and whether it can be moved,
+    /// changed or deleted now (not locked, nor a signed signature field).
+    pub field_sel: bool,
+    pub field_locked: bool,
+    pub field_changes: bool,
+    /// The document's form is XFA-only: no form fields can be made in it.
+    pub xfa_only: bool,
     /// The selected annotation can be moved with the current tool.
     pub annot_moves: bool,
     /// Fill and sign items are on the pages, not yet finished.
@@ -695,7 +708,26 @@ fn object(c: &Ctx) -> bool {
 }
 /// An object or annotation that can be moved with the current tool.
 fn nudgeable(c: &Ctx) -> bool {
-    c.object_moves || c.annot_moves || (c.link && c.tool == Some(Tool::Link))
+    c.object_moves || c.annot_moves || (c.link && c.tool == Some(Tool::Link)) || field_moves(c)
+}
+/// A form field selected that can be moved: with the arrow or a field tool, not locked nor
+/// signed.
+fn field_moves(c: &Ctx) -> bool {
+    c.field_sel && c.field_changes && !c.busy
+}
+/// The form field tools (#231), in the order Create fields lists them, as Acrobat's.
+pub const FIELD_TOOLS: [Act; 6] = [
+    Act::Tool(Tool::Field(NewField::Text)),
+    Act::Tool(Tool::Field(NewField::Checkbox)),
+    Act::Tool(Tool::Field(NewField::Radio)),
+    Act::Tool(Tool::Field(NewField::Dropdown)),
+    Act::Tool(Tool::Field(NewField::List)),
+    Act::Tool(Tool::Field(NewField::Signature)),
+];
+
+/// The form field tools (#231): not in an XFA-only form, whose fields LimarePDF can't make.
+fn fields_made(c: &Ctx) -> bool {
+    c.doc && !c.xfa_only && !c.busy && !c.organise
 }
 /// Objects selected that the current tool can move: what Align lines up.
 fn alignable(c: &Ctx) -> bool {
@@ -748,6 +780,7 @@ fn deletable(c: &Ctx) -> bool {
         || (c.annot && !c.annot_locked)
         || (c.words && !c.busy)
         || (c.link && !c.busy)
+        || field_moves(c)
 }
 fn image_object(c: &Ctx) -> bool {
     c.object && c.obj_kind == Some(ObjKind::Image)
@@ -1255,8 +1288,8 @@ pub static ACTIONS: &[Action] = &[
         icon: icon::TRASH,
         keys: &[k(N, Key::Delete), k(N, Key::Backspace)],
         enabled: deletable,
-        hint: "The selected words, object, comment, markup or link, or the pages selected in \
-               the thumbnails. Undo brings them back.",
+        hint: "The selected words, object, comment, markup, link or form field, or the pages \
+               selected in the thumbnails. Undo brings them back.",
         ..BASE
     },
     Action {
@@ -2241,6 +2274,77 @@ pub static ACTIONS: &[Action] = &[
                changed. Can be undone.",
         ..BASE
     },
+    // Making forms (#231): Forms and sign > Create fields, as Acrobat's Prepare a form.
+    Action {
+        act: Act::Tool(Tool::Field(NewField::Text)),
+        label: "Text field",
+        icon: icon::TEXTBOX,
+        enabled: fields_made,
+        hint: "Drag a box on the page for a field to type in, or click for one of the usual \
+               size.",
+        ..BASE
+    },
+    Action {
+        act: Act::Tool(Tool::Field(NewField::Checkbox)),
+        label: "Checkbox",
+        icon: icon::CHECK_SQUARE,
+        enabled: fields_made,
+        hint: "Click on the page for a box to tick, or drag one.",
+        ..BASE
+    },
+    Action {
+        act: Act::Tool(Tool::Field(NewField::Radio)),
+        label: "Radio button",
+        icon: icon::RADIO_BUTTON,
+        enabled: fields_made,
+        hint: "Click on the page for a choice of one among several. Buttons put down one \
+               after another are one group; Esc starts a new group.",
+        ..BASE
+    },
+    Action {
+        act: Act::Tool(Tool::Field(NewField::Dropdown)),
+        label: "Drop-down list",
+        icon: icon::CARET_CIRCLE_DOWN,
+        enabled: fields_made,
+        hint: "Drag a box on the page for a list that opens to choose from, or click for one \
+               of the usual size.",
+        ..BASE
+    },
+    Action {
+        act: Act::Tool(Tool::Field(NewField::List)),
+        label: "List box",
+        icon: icon::LIST_DASHES,
+        enabled: fields_made,
+        hint: "Drag a box on the page for a list to choose from, or click for one of the \
+               usual size.",
+        ..BASE
+    },
+    Action {
+        act: Act::Tool(Tool::Field(NewField::Signature)),
+        label: "Signature field",
+        icon: icon::SIGNATURE,
+        enabled: fields_made,
+        hint: "Drag a box on the page where someone will sign with a digital ID, or click \
+               for one of the usual size.",
+        ..BASE
+    },
+    Action {
+        act: Act::LockField,
+        label: "Lock field",
+        icon: icon::LOCK,
+        enabled: |c| c.field_sel && c.field_changes && !c.busy,
+        hint: "Keep the selected field from being moved, changed or deleted until it is \
+               unlocked.",
+        ..BASE
+    },
+    Action {
+        act: Act::UnlockField,
+        label: "Unlock field",
+        icon: icon::LOCK_OPEN,
+        enabled: |c| c.field_sel && c.field_locked && !c.busy,
+        hint: "Let the selected field be moved, changed or deleted again.",
+        ..BASE
+    },
     Action {
         act: Act::FlattenAnnots,
         label: "Flatten annotations…",
@@ -2453,6 +2557,8 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
             &[Act::PrintSelection, Act::SaveSelection],
         ],
         Selection::Annot { .. } => &[&[Act::DeleteSelection]],
+        // As Acrobat's field menu has them; only the one of Lock and Unlock that applies.
+        Selection::Field { .. } => &[&[Act::LockField, Act::UnlockField], &[Act::DeleteSelection]],
         // Word's four for a link.
         Selection::Link { .. } => &[
             &[Act::EditLink, Act::OpenLink, Act::CopyLinkAddress],
@@ -2610,9 +2716,14 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 34] = [
+    let fixes: [Fix; 37] = [
         (|d| d.busy = false, BUSY),
         (|d| d.signed = false, SIGNED_KEEPS),
+        (
+            |d| d.xfa_only = false,
+            "This form was made for Adobe Reader (an XFA form): only Adobe software can add \
+             fields to it.",
+        ),
         // A match to type over first: while the search runs, that it waits for it.
         (|d| d.found_match = true, "Find a match to replace first."),
         (
@@ -2682,6 +2793,14 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         ),
         (|d| d.form = true, "This document has no form fields."),
         (|d| d.field = true, "Click in a form field first."),
+        (
+            |d| (d.field_sel, d.field_changes) = (true, true),
+            "Select a form field that isn't locked or signed first.",
+        ),
+        (
+            |d| (d.field_sel, d.field_locked) = (true, true),
+            "Select a locked form field first.",
+        ),
         (
             |d| d.tool = Some(Tool::Select),
             "Choose the Select tool first.",

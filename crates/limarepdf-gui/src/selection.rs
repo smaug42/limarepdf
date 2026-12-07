@@ -118,6 +118,9 @@ pub enum Selection {
     Annot { page: usize, id: (u32, u16) },
     /// One link (ENH-17), by its page and id.
     Link { page: usize, id: LinkId },
+    /// One form field's widget (#231), by its page and object id: selected to move, resize,
+    /// delete, lock or rename it, as a form is made.
+    Field { page: usize, id: (u32, u16) },
 }
 
 impl Selection {
@@ -295,6 +298,21 @@ impl Selection {
     /// Clear a link selection; anything else stays.
     pub fn clear_link(&mut self) {
         if matches!(self, Selection::Link { .. }) {
+            *self = Selection::None;
+        }
+    }
+
+    /// The selected form field's page and widget.
+    pub fn field(&self) -> Option<(usize, (u32, u16))> {
+        match *self {
+            Selection::Field { page, id } => Some((page, id)),
+            _ => None,
+        }
+    }
+
+    /// Clear a form field selection; anything else stays.
+    pub fn clear_field(&mut self) {
+        if matches!(self, Selection::Field { .. }) {
             *self = Selection::None;
         }
     }

@@ -1474,6 +1474,47 @@ impl Tab {
                 }
                 Action::EditLink(p, id) => self.ask_edit_link(p, id),
                 Action::RemoveLink(p, id) => self.remove_link(ctx, p, id),
+                // Making forms (#231): each change one undo step, made by core.
+                Action::NewField(p, kind, rect, group) => {
+                    let mut new = None;
+                    let add = |pdf: &mut Pdf| {
+                        new = Some(pdf.add_form_field(p, kind, rect, group.as_deref())?);
+                        Ok(())
+                    };
+                    if self.edit_pages(ctx, &[p], add) {
+                        if let Some(id) = new {
+                            self.ed.made_field(p, id);
+                        }
+                    }
+                }
+                Action::MoveField(p, id, to) => {
+                    self.edit_pages(ctx, &[p], |pdf| pdf.move_form_field(p, id, to));
+                }
+                Action::DeleteField(p, id) => {
+                    if self.edit_pages(ctx, &[p], |pdf| pdf.delete_form_field(id)) {
+                        self.ed.selection.clear_field();
+                        self.notice = Some("Deleted the field".into());
+                    }
+                }
+                Action::LockField(p, id, on) => {
+                    self.edit_pages(ctx, &[p], |pdf| {
+                        let mut props = pdf.field_properties(id)?;
+                        props.locked = on;
+                        pdf.set_field_properties(id, &props)
+                    });
+                }
+                Action::RenameField(p, id, name) => {
+                    let renamed = self.edit_pages(ctx, &[p], |pdf| {
+                        let mut props = pdf.field_properties(id)?;
+                        props.name = name;
+                        pdf.set_field_properties(id, &props)
+                    });
+                    // Refused (a name taken), said in a message: the box shows the field's
+                    // name again.
+                    if !renamed {
+                        self.ed.name_refused(p, id);
+                    }
+                }
                 Action::AddRedactMark(p, rect) => {
                     // Pinned, the tool stays, so several areas can be marked in a row.
                     let author = self.ed.author.clone();
@@ -1675,6 +1716,8 @@ impl Tab {
             .map(|(at, revision)| (at, revision != self.revision))
             .collect();
         self.ed.settle_kept(&failed);
+        // The selected form field as the changes left it, for the commands (#231).
+        self.ed.sync_field(&self.pdf);
         if std::mem::take(&mut self.ed.left_out) {
             self.info = Some(LEFT_OUT.into());
         }
@@ -3146,6 +3189,9 @@ impl Tab {
         c.annot = annot.is_some();
         c.annot_locked = annot.is_some_and(|a| a.locked());
         c.annot_moves = self.ed.annot_moves();
+        c.field_sel = self.ed.selection.field().is_some();
+        (c.field_locked, c.field_changes) = self.ed.field_state().unwrap_or_default();
+        c.xfa_only = self.ed.form.xfa_only();
         c.object_moves = self.ed.object_moves();
         c.signing = self.ed.sign_items > 0;
         c.marked = self.ed.redact_marks > 0;

@@ -2,7 +2,8 @@
 
 # Filling in forms
 
-When a document has a form, a notice above the pages says so, and its fields are highlighted.
+When a document has a form, a notice above the pages says so, and its fields are highlighted. To add fields to a
+document, see [Making forms](making-forms.md).
 
 ## Fill in a form
 
@@ -118,4 +119,4 @@ flattens them: see [Forms](cli.md#forms).
 
 ---
 
-[← Checking spelling](spelling.md) · [User guide](README.md) · [Fill and sign →](fill-and-sign.md)
+[← Checking spelling](spelling.md) · [User guide](README.md) · [Making forms →](making-forms.md)

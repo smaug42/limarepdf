@@ -4302,6 +4302,13 @@ impl App {
                     self.tabs[self.active].ed.delete_selected();
                 }
             }
+            Act::LockField | Act::UnlockField => {
+                let t = &mut self.tabs[self.active];
+                if let Some((p, id)) = t.ed.selection.field() {
+                    let lock = a == Act::LockField;
+                    t.ed.actions.push(EdAction::LockField(p, id, lock));
+                }
+            }
             Act::Nudge(dx, dy) => {
                 let shift = ctx.input(|i| i.modifiers.shift);
                 let step = if shift { 10.0 } else { 1.0 };
@@ -8254,8 +8261,11 @@ fn inspector_body(
         t.ed.sign_kit = s.sign.clone();
         // Lent for the tools' placing; the pin in the heading changes it (`inspector_head`).
         t.ed.keep.clone_from(&s.keep_tools);
-        // The selected comment's page by its label, as the Comments view names it.
-        t.ed.annot_page = t.ed.selection.annot().map(|(p, _)| t.page_name(p));
+        // The selected comment's or form field's page by its label, as the Comments view
+        // names it.
+        let sel = &t.ed.selection;
+        let page = sel.annot().map(|(p, _)| p).or(sel.field().map(|(p, _)| p));
+        t.ed.annot_page = page.map(|p| t.page_name(p));
         // For the selected link's page box.
         t.ed.page_count = t.page_count();
         t.ed.inspector(ui);
@@ -9679,6 +9689,7 @@ mod tests {
     mod bookmarks;
     mod clipboard_pictures;
     mod destinations;
+    mod form_making;
     mod forms;
     mod hidden;
     mod history;
@@ -11263,16 +11274,17 @@ mod tests {
             assert!(node(&tree, group).is_none(), "{group} folded to its name");
             assert!(node(&tree, one).is_some(), "no {one} at 900");
         }
-        // Planned features alone go first: Forms and sign's Authoring (Create fields) before
-        // the groups of built commands. Review's Proofing went first while Spelling was
-        // planned; built (NEW-06), it folds as the others do.
-        app.band = Band::Forms;
-        let fields = "Create fields — Planned";
+        // Planned features alone go first: View's Optional assistance (Your AI) before the
+        // groups of built commands. Review's Proofing went first while Spelling was planned,
+        // and Forms and sign's Authoring while Create fields was (#231); built, they fold as
+        // the others do.
+        app.band = Band::View;
+        let ai = "Your AI — Planned";
         let tree = settled_at(&mut app, &ctx, 1400.0);
-        assert!(node(&tree, fields).is_some());
+        assert!(node(&tree, ai).is_some());
         let tree = settled_at(&mut app, &ctx, 600.0);
-        assert!(node(&tree, fields).is_none(), "shown at 600");
-        assert!(node(&tree, "Digital signature").is_some(), "folded at 600");
+        assert!(node(&tree, ai).is_none(), "shown at 600");
+        assert!(node(&tree, "Fit width").is_some(), "folded at 600");
         app.band = Band::Review;
         let tree = settled_at(&mut app, &ctx, 1400.0);
         assert!(node(&tree, "Spelling").is_some(), "no Spelling at 1400");
