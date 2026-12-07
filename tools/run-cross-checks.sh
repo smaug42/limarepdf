@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the cross-checks, group G6 of tools/ignored-tests.toml, by their exact names: Poppler,
-# Ghostscript and OpenSSL read what LimarePDF wrote (cycle plan WP-11, V-10). CI's cross-check
-# job runs it; so can you, with them installed.
+# Ghostscript, OpenSSL and qpdf read what LimarePDF wrote (cycle plan WP-11, V-10). CI's
+# cross-check job runs it; so can you, with them installed.
 #
 #     bash tools/run-cross-checks.sh
 #

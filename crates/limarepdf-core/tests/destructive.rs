@@ -962,7 +962,8 @@ fn flattening_notes_keeps_what_they_show() {
         let on = some_pages(&mut Rng(!seed), pages);
         let flattened = |page: usize| on.as_ref().is_none_or(|on| on.contains(&page));
         let done = change(&mut pdf, |p| p.flatten_annotations(on.as_deref()));
-        assert_eq!(done.kept, [], "every note has a drawing to draw");
+        let none: [usize; 0] = [];
+        assert_eq!(done.kept, none, "every note has a drawing to draw");
         // A hidden note goes undrawn; how a note in a layer is drawn, and whether a note's
         // text is kept anywhere once it is drawn, aren't settled here.
         check(&mut pdf, &markers, pages, |m| {

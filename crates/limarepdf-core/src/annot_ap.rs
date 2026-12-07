@@ -304,6 +304,7 @@ impl BoxGeometry {
             size: self.size,
             color: self.color.clone(),
             q: self.q,
+            round: false,
         }
     }
 }

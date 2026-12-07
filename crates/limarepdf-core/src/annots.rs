@@ -33,11 +33,11 @@ pub struct Flattened {
 }
 
 /// Annotation flags (`/F`).
-const HIDDEN: i64 = 1 << 1;
-const PRINT: i64 = 1 << 2;
+pub(crate) const HIDDEN: i64 = 1 << 1;
+pub(crate) const PRINT: i64 = 1 << 2;
 pub(crate) const NO_VIEW: i64 = 1 << 5;
 const READ_ONLY: i64 = 1 << 6;
-const LOCKED: i64 = 1 << 7;
+pub(crate) const LOCKED: i64 = 1 << 7;
 
 /// Whether an annotation with flags `flags` is shown on screen: neither Hidden nor NoView.
 pub(crate) fn on_screen(flags: i64) -> bool {
@@ -838,7 +838,7 @@ impl Pdf {
         list.iter().filter_map(|o| o.as_reference().ok()).collect()
     }
 
-    fn flags(&self, d: &Dictionary) -> i64 {
+    pub(crate) fn flags(&self, d: &Dictionary) -> i64 {
         d.get(b"F")
             .ok()
             .and_then(|o| self.int_value(o))

@@ -113,6 +113,7 @@ impl BoxSetting {
             size,
             color: None,
             q: 0,
+            round: false,
         };
         Self {
             look,
@@ -249,7 +250,13 @@ pub(crate) struct Look {
     pub color: Option<Operation>,
     /// Alignment: 0 left, 1 centred, 2 right.
     pub q: i64,
+    /// A radio button's: its background and border are circles, and its Circle mark
+    /// ([`CIRCLE`]) a round dot.
+    pub round: bool,
 }
+
+/// The Circle mark's character in ZapfDingbats, drawn as a round dot in a round button.
+pub(crate) const CIRCLE: u8 = b'l';
 
 /// What a widget shows.
 pub(crate) enum Body<'a> {
@@ -286,10 +293,15 @@ impl Look {
 pub(crate) fn draw(look: &Look, body: &Body, m: &Metrics) -> Drawn {
     let mut ops = Vec::new();
     let (w, h) = (look.w, look.h);
+    // A round button's circle, as wide as the box's shorter side, in its middle.
+    let (cx, cy, radius) = (w / 2.0, h / 2.0, w.min(h) / 2.0);
     if let Some(bg) = look.bg.as_ref().and_then(|c| fill_color(c)) {
         ops.push(op("q", vec![]));
         ops.push(bg);
-        ops.push(op("re", nums(&[0.0, 0.0, w, h])));
+        match look.round {
+            true => ops.extend(circle(cx, cy, radius)),
+            false => ops.push(op("re", nums(&[0.0, 0.0, w, h]))),
+        }
         ops.push(op("f", vec![]));
         ops.push(op("Q", vec![]));
     }
@@ -302,7 +314,9 @@ pub(crate) fn draw(look: &Look, body: &Body, m: &Metrics) -> Drawn {
             if b.style == b'D' {
                 ops.push(op("d", vec![vec![Object::Integer(3)].into(), 0.into()]));
             }
-            if b.style == b'U' {
+            if look.round {
+                ops.extend(circle(cx, cy, (radius - bw / 2.0).max(0.0)));
+            } else if b.style == b'U' {
                 ops.push(op("m", nums(&[0.0, bw / 2.0])));
                 ops.push(op("l", nums(&[w, bw / 2.0])));
             } else {
@@ -331,6 +345,15 @@ pub(crate) fn draw(look: &Look, body: &Body, m: &Metrics) -> Drawn {
         } else {
             0.8 * iw.min(ih)
         };
+        if look.round && *c == CIRCLE {
+            // A dot about half the button's width, in the text colour.
+            ops.push(op("q", vec![]));
+            ops.extend(look.color.clone());
+            ops.extend(circle(cx, cy, 0.35 * size));
+            ops.push(op("f", vec![]));
+            ops.push(op("Q", vec![]));
+            return alone(ops);
+        }
         let x = (w - m.byte_width(&[*c], size)) / 2.0;
         // ZapfDingbats marks stand about 0.7 em tall on the baseline.
         let y = (h - 0.7 * size) / 2.0;
@@ -459,6 +482,20 @@ fn line_size(ih: f32, avail: f32, units: f32) -> f32 {
     }
 }
 
+/// A circle of radius `r` about (`cx`, `cy`), as a path of four Bézier curves.
+fn circle(cx: f32, cy: f32, r: f32) -> Vec<Operation> {
+    // How far a quarter circle's control points are from its ends.
+    let k = 0.5523 * r;
+    vec![
+        op("m", nums(&[cx + r, cy])),
+        op("c", nums(&[cx + r, cy + k, cx + k, cy + r, cx, cy + r])),
+        op("c", nums(&[cx - k, cy + r, cx - r, cy + k, cx - r, cy])),
+        op("c", nums(&[cx - r, cy - k, cx - k, cy - r, cx, cy - r])),
+        op("c", nums(&[cx + k, cy - r, cx + r, cy - k, cx + r, cy])),
+        op("h", vec![]),
+    ]
+}
+
 /// The baseline that centres text of `size` in a box of height `h`.
 fn centred_baseline(h: f32, size: f32) -> f32 {
     (h - size) / 2.0 + 0.22 * size
@@ -547,6 +584,7 @@ mod tests {
             size,
             color: None,
             q: 0,
+            round: false,
         }
     }
 

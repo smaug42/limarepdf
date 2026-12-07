@@ -9,12 +9,13 @@
 //! handed out LimarePDF checks it like any signed file: the new signature must be valid and
 //! cover the whole file, and every earlier signature must check as it did before.
 
+use crate::annots::{LOCKED, PRINT};
 use crate::cms_check::CertInfo;
 use crate::cms_write;
 use crate::doc::encode_text;
 use crate::embed::unwritable;
 use crate::form_ap::nums;
-use crate::forms::{FieldKind, Reach};
+use crate::forms::{FieldKind, Reach, READ_ONLY};
 use crate::ids::UnlockedId;
 use crate::incremental;
 use crate::layout::Setter;
@@ -76,11 +77,6 @@ pub struct SignedDocument {
 /// What `/ByteRange` holds until the real range is known: wide enough for files up to
 /// 10 GB.
 const PLACEHOLDER: i64 = 9_999_999_999;
-/// Annotation flags: printed, and locked (can't be moved or deleted).
-const PRINT: i64 = 4;
-const LOCKED: i64 = 128;
-/// Field flag: read-only.
-const READ_ONLY: i64 = 1;
 /// The smallest box a signature can be put in, in points.
 pub const MIN_SIGNATURE_BOX: f32 = 12.0;
 /// Room left in `/Contents` beyond a trial signature's size, for ECDSA values a few bytes
@@ -334,7 +330,7 @@ fn place_signature(
     }
     let name = match &req.place {
         SignPlace::Field(n) => n.clone(),
-        SignPlace::NewBox { .. } => free_field_name(pdf)?,
+        SignPlace::NewBox { .. } => pdf.free_field_name("Signature")?,
     };
     // Fields this signature locks, from the field's `/Lock`.
     if let Some(lock) = rep
@@ -485,7 +481,7 @@ fn place_signature(
             }
             let widget = pdf.doc.add_object(widget);
             pdf.push_annot(page_id, widget)?;
-            add_to_fields(pdf, widget)?;
+            pdf.add_to_fields(widget)?;
         }
     }
     let form = pdf.acro_form_id()?;
@@ -527,58 +523,6 @@ fn effective_ff(pdf: &Pdf, mut id: ObjectId) -> i64 {
         }
     }
     0
-}
-
-/// "Signature1", "Signature2", ...: the first name no top-level field has.
-fn free_field_name(pdf: &Pdf) -> Result<String> {
-    let mut taken: HashSet<String> = pdf
-        .whole_form()?
-        .into_iter()
-        .filter_map(|(f, _)| f.name.split('.').next().map(str::to_string))
-        .collect();
-    let top = pdf
-        .acro_form()
-        .and_then(|f| f.get(b"Fields").ok())
-        .and_then(|o| pdf.doc.dereference(o).ok())
-        .and_then(|(_, o)| o.as_array().ok().cloned())
-        .unwrap_or_default();
-    for f in top {
-        if let Some(t) = pdf
-            .dict_of(&f)
-            .and_then(|d| d.get(b"T").ok())
-            .and_then(|t| pdf.text_value(t))
-        {
-            taken.insert(t);
-        }
-    }
-    Ok((1..)
-        .map(|i| format!("Signature{i}"))
-        .find(|n| !taken.contains(n))
-        .expect("some number is free"))
-}
-
-/// Adds a new top-level field to the form, making the form if there is none.
-fn add_to_fields(pdf: &mut Pdf, field: ObjectId) -> Result<()> {
-    let form = pdf.acro_form_id()?;
-    let current = pdf.doc.get_dictionary(form)?.get(b"Fields").ok().cloned();
-    match current {
-        Some(Object::Reference(r)) if pdf.doc.get_object(r).is_ok_and(|o| o.as_array().is_ok()) => {
-            pdf.doc
-                .get_object_mut(r)?
-                .as_array_mut()?
-                .push(field.into());
-        }
-        Some(Object::Array(mut a)) => {
-            a.push(field.into());
-            pdf.doc.get_dictionary_mut(form)?.set("Fields", a);
-        }
-        None => pdf
-            .doc
-            .get_dictionary_mut(form)?
-            .set("Fields", vec![Object::from(field)]),
-        Some(_) => bail!("the document's form list is damaged"),
-    }
-    Ok(())
 }
 
 /// Points the catalog's `/Perms /DocMDP` at the certification signature.

@@ -110,6 +110,9 @@ flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] 
 # tests have them; `cargo test -p limarepdf-core` alone then builds them too.
 [dev-dependencies]
 limarepdf-core = { path = ".", features = ["test-seams"] }
+# Reading qpdf's account of a form (`qpdf --json`) in the cross-checks; the command line already
+# uses it.
+serde_json.workspace = true
 
 # `autotests = false` above: a test file is a module of `all` or listed here, or it never runs
 # (tools/check-test-programs.py, in CI's lint job, fails then).
