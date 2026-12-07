@@ -36,6 +36,7 @@ pub use arrange::{Align, Axis};
 /// How a paragraph's text is aligned (NEW-15), as core reads and sets it; [`Align`] lines
 /// objects up.
 pub use limarepdf_core::Align as TextAlign;
+pub use making::{with_look, NewLook};
 pub use paragraph::{align_paragraphs, Aligned, Aligns, NotAligned};
 pub use replace::NotReplaced;
 pub use replace_all::{replace_all, AllJob, Pass, Prepared};
@@ -192,7 +193,7 @@ pub enum Typed {
     /// The look of the shapes among several objects selected, changed in the inspector.
     Objects,
     /// The selected form field's properties changed in the inspector, as a form is made
-    /// (#231): its name.
+    /// (#231).
     FieldProps,
 }
 
@@ -258,8 +259,9 @@ enum Kept {
     Reply((u32, u16), Draft),
     Words(Box<Chosen>),
     Objects(Box<Group>),
-    /// The form field whose name was typed, and the name it was kept over.
-    FieldProps(making::FieldKey, String),
+    /// The form field whose properties were changed in the inspector, and those they were
+    /// kept over.
+    FieldProps(making::FieldKey, Box<limarepdf_core::FieldProperties>),
 }
 
 /// Typing put back after its change failed ([`Editor::settle_kept`]), as it was then, with
@@ -531,8 +533,8 @@ pub enum Action {
     DeleteField(usize, (u32, u16)),
     /// Lock a form field, or unlock it.
     LockField(usize, (u32, u16), bool),
-    /// Give a form field a new name, typed in the inspector.
-    RenameField(usize, (u32, u16), String),
+    /// Give a form field the properties typed and chosen in the inspector.
+    SetFieldProps(usize, (u32, u16), Box<limarepdf_core::FieldProperties>),
     /// The Sign tool's picked item.
     AddSign(usize, StampPlace),
     /// Sign in an empty signature field: its page and box. Switches to the Sign tool.
@@ -1992,11 +1994,17 @@ pub struct Editor {
     /// The selected form field as last read, until the selection or the document changes
     /// (#231).
     field_sel: Option<making::FieldSel>,
-    /// The selected form field's name as typed in the inspector.
+    /// The selected form field's properties as typed and chosen in the inspector.
     field_insp: Option<making::FieldInsp>,
     /// A field just made with its tool: its name, when the inspector first shows it, is
     /// selected with the keyboard in it, ready to type over.
     field_fresh: Option<making::FieldKey>,
+    /// The Form fields view is open: every field is outlined and numbered (#231; the app's,
+    /// lent to each tab).
+    pub numbering: bool,
+    /// The look new fields of each kind are given, as chosen with Use this look for new
+    /// fields (#231; the app's setting, lent to each tab).
+    pub new_looks: Vec<(NewField, making::NewLook)>,
     annots: HashMap<usize, Vec<Annot>>,
     /// The selected annotation's properties being edited in the inspector, with its id.
     annot_insp: Option<((u32, u16), AnnotEdit)>,
@@ -2161,6 +2169,8 @@ impl Default for Editor {
             field_sel: None,
             field_insp: None,
             field_fresh: None,
+            numbering: false,
+            new_looks: Vec::new(),
             annots: HashMap::new(),
             annot_insp: None,
             annot_tool: Tool::Note,
@@ -2653,8 +2663,8 @@ impl Editor {
                 (g.change()?, Kept::Objects(Box::new(g)))
             }
             Typed::FieldProps => {
-                let (key, was) = self.name_kept_over()?;
-                (self.take_name_change()?, Kept::FieldProps(key, was))
+                let (key, was) = self.props_kept_over()?;
+                (self.take_props_change()?, Kept::FieldProps(key, was))
             }
         };
         self.actions.push(action);
@@ -2687,7 +2697,7 @@ impl Editor {
             }
             Kept::Words(c) => self.chosen = Some(*c),
             Kept::Objects(g) => self.group = Some(*g),
-            Kept::FieldProps(key, was) => self.name_put_back(key, was),
+            Kept::FieldProps(key, was) => self.props_put_back(key, *was),
         }
     }
 
@@ -2803,7 +2813,7 @@ impl Editor {
             || self.para_change().is_some()
             || self.chosen.as_ref().is_some_and(Chosen::changed)
             || self.group.as_ref().is_some_and(|g| g.change().is_some())
-            || self.typed_name().is_some()
+            || self.typed_props().is_some()
     }
 
     /// The selected comment's changes in the inspector, as the change that applies them.
@@ -6836,11 +6846,11 @@ impl Editor {
             self.selection.clear_link();
             return;
         }
-        // So with a form field, its name as typed kept; a radio button put down next then
-        // starts a group of its own (#231).
+        // So with a form field, what was typed in its inspector kept; a radio button put down
+        // next then starts a group of its own (#231).
         if self.selection.field().is_some() {
-            let rename = self.take_name_change();
-            self.actions.extend(rename);
+            let change = self.take_props_change();
+            self.actions.extend(change);
             self.selection.clear_field();
             return;
         }

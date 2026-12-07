@@ -2,7 +2,8 @@ use crate::actions::{self, Act, Ctx};
 use crate::banners::{self, Banner};
 use crate::dialogs::{LinkAsk, LinkForm};
 use crate::editor::{
-    align_paragraphs, Action, Aligned, Editor, Match, NotAligned, ScanClick, StampPick, Tool, Typed,
+    align_paragraphs, with_look, Action, Aligned, Editor, Match, NotAligned, ScanClick, StampPick,
+    Tool, Typed,
 };
 use crate::icon;
 use crate::inspector::{Forms, Hf, Sec, Wm};
@@ -32,6 +33,7 @@ use std::sync::Arc;
 mod backdrop;
 mod bookmarks;
 mod comments;
+mod form_fields;
 mod organise;
 mod previews;
 mod proofs;
@@ -99,6 +101,8 @@ pub enum Side {
     Search,
     Bookmarks,
     Comments,
+    /// The form's fields by page in tab order (#231).
+    FormFields,
     Spelling,
     Signatures,
 }
@@ -480,6 +484,8 @@ pub struct Tab {
     scans_hidden: bool,
     /// The Bookmarks view.
     outline: bookmarks::Outline,
+    /// The Form fields view (#231).
+    field_list: form_fields::FieldList,
     /// The annotations, read when the Comments tab is first shown and again after the
     /// document changes: the revision they were read at, and the list.
     comments: Option<(u64, Vec<Annot>)>,
@@ -635,6 +641,7 @@ impl Tab {
             thumb_drag: None,
             stale: HashSet::new(),
             outline: bookmarks::Outline::default(),
+            field_list: form_fields::FieldList::default(),
             comments: None,
             review: Review::default(),
             spell_view: spelling::SpellView::default(),
@@ -1477,8 +1484,17 @@ impl Tab {
                 // Making forms (#231): each change one undo step, made by core.
                 Action::NewField(p, kind, rect, group) => {
                     let mut new = None;
+                    let look = self.ed.new_field_look(kind).cloned();
+                    // Given the look chosen for its kind (Use this look for new fields) in
+                    // the same step. That look was checked when it was read, so core
+                    // refusing it is past expecting: the field is then made as usual.
                     let add = |pdf: &mut Pdf| {
-                        new = Some(pdf.add_form_field(p, kind, rect, group.as_deref())?);
+                        let id = pdf.add_form_field(p, kind, rect, group.as_deref())?;
+                        if let Some(look) = look {
+                            let props = pdf.field_properties(id)?;
+                            let _ = pdf.set_field_properties(id, &with_look(&props, &look));
+                        }
+                        new = Some(id);
                         Ok(())
                     };
                     if self.edit_pages(ctx, &[p], add) {
@@ -1503,16 +1519,13 @@ impl Tab {
                         pdf.set_field_properties(id, &props)
                     });
                 }
-                Action::RenameField(p, id, name) => {
-                    let renamed = self.edit_pages(ctx, &[p], |pdf| {
-                        let mut props = pdf.field_properties(id)?;
-                        props.name = name;
-                        pdf.set_field_properties(id, &props)
-                    });
-                    // Refused (a name taken), said in a message: the box shows the field's
-                    // name again.
-                    if !renamed {
-                        self.ed.name_refused(p, id);
+                Action::SetFieldProps(p, id, props) => {
+                    let set = |pdf: &mut Pdf| pdf.set_field_properties(id, &props);
+                    let set = self.edit_pages(ctx, &[p], set);
+                    // Refused (a name taken, say), said in a message: the inspector shows
+                    // the field as it is again.
+                    if !set {
+                        self.ed.props_refused(p, id);
                     }
                 }
                 Action::AddRedactMark(p, rect) => {
@@ -3191,6 +3204,7 @@ impl Tab {
         c.annot_moves = self.ed.annot_moves();
         c.field_sel = self.ed.selection.field().is_some();
         (c.field_locked, c.field_changes) = self.ed.field_state().unwrap_or_default();
+        c.field_look = self.ed.field_look().is_some();
         c.xfa_only = self.ed.form.xfa_only();
         c.object_moves = self.ed.object_moves();
         c.signing = self.ed.sign_items > 0;

@@ -9,8 +9,9 @@ document, see [Making forms](making-forms.md).
 
 1. Click a field with the read tool (the text cursor). With another tool on, hold Ctrl (⌘ on a Mac) and click.
 2. Type, tick or choose.
-3. Press Tab for the next field, or Shift+Tab for the one before. Fields go top to bottom, page by page.
-   **Forms and sign > Fill fields** also goes to the next field.
+3. Press Tab for the next field, or Shift+Tab for the one before. Fields go page by page, each page's in the
+   form's own order ([The order of the fields](making-forms.md#the-order-of-the-fields)); fields not shown on
+   screen are skipped. **Forms and sign > Fill fields** also goes to the next field.
 4. Save with Ctrl+S, or use Save As (Ctrl+Shift+S) to keep the empty form as it was.
 
 <img src="images/forms.png" width="630" alt="A Site visit request form being filled in: name, organisation and email typed, a station chosen from a drop-down, the visit date and number of visitors filled in, two of the three checkboxes ticked, and the Notes field outlined with the text cursor after what is being typed">

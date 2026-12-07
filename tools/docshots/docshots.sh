@@ -283,6 +283,18 @@ take() {
         p:0.8 c:1110,558 p:0.8 w:960,800,2 p:1 c:713,962 p:1 t:signature p:0.5 k:Return p:0.8 c:1105,216 \
         p:0.8 h:1000,40 p:0.6
       crop making-forms 1696x940+304+160 ;;
+    # The site visit request; the form notice closed, Forms and sign > Form fields: the fields listed in tab
+    # order beside the page, each numbered on it.
+    making-forms-order)
+      shot "$OUT/raw/making-forms-order.png" "$OUT/fix/form.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 \
+        c:1354,216 p:1.2 h:1000,40 p:0.6
+      crop making-forms-order 1560x974+0+282 ;;
+    # As making-forms-order, then station clicked in the view (the drop-down list selected with the arrow) and
+    # the inspector scrolled two notches, to its look and first options; the inspector alone.
+    making-forms-properties)
+      shot "$OUT/raw/making-forms-properties.png" "$OUT/fix/form.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 \
+        c:1354,216 p:1.2 c:168,684 p:1 w:1790,900,2 p:1 h:1000,40 p:0.6
+      crop making-forms-properties 410x974+1590+282 ;;
     # Minimal from the window's top right, then Tools; the window's top right corner.
     minimal)
       shot "$OUT/raw/minimal.png" "$OUT/fix/field-report.pdf" p:1.5 c:1890,46 p:1 c:1690,116 p:0.8 \
@@ -329,8 +341,8 @@ take() {
   esac
 }
 
-ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms minimal organise
-  picture-text recognised-text redaction signatures-panel window-tour"
+ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-order
+  making-forms-properties minimal organise picture-text recognised-text redaction signatures-panel window-tour"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"

@@ -114,12 +114,23 @@ frame. `fields_ui` takes the pointer on a page before the arrow's own hits (a co
 comment's): a press on a handle or a field starts the shared `Drag` with its `field` set, so `drag_to` snaps it
 against the page, the objects and the other fields' boxes as it does objects, and `drag_done` gives one
 `Action::MoveField`. `draw_fields` outlines every field while `outlining()` (a field tool or the arrow), on screen
-only. The name typed in the inspector is `FieldInsp` (what is typed and the name it is kept over), its change taken
-once (`take_name_change`): on Enter or leaving the box, Esc, the next field put down, the selection moving elsewhere
-before the box sees it lose the keyboard (`sync_field`), and before commands (`Typed::FieldProps`); a refused name
-puts the field's own back (`name_refused`). `Tab::apply_actions` makes each change through core (`NewField`,
-`MoveField`, `DeleteField`, `LockField`, `RenameField`), each one undo step. Lock field and Unlock field are the field's
-right-click menu's, filtered to the one that applies; the tools are greyed in an XFA-only form (`Ctx::xfa_only`).
+only. The inspector (#231's stage 3, `field_inspector`) shows the field's whole `FieldProperties`, read with the
+selection: `FieldInsp` holds them as changed and as read (`was`), and the change is taken once, as a whole
+(`take_props_change`, one `Action::SetFieldProps`): on Enter or leaving a box, a tick, a list's choice or a colour
+once `settled` (no popup open, nothing held, no box with the keyboard), Esc, the next field put down, the selection
+moving elsewhere before the box sees it lose the keyboard (`sync_field`), and before commands (`Typed::FieldProps`);
+a change core refuses reads the field again (`props_refused`). Its controls are greyed but Locked for a locked field,
+and all of them for a signed one. `Tab::apply_actions` makes each change through core (`NewField`, `MoveField`,
+`DeleteField`, `LockField`, `SetFieldProps`), each one undo step. Lock field, Unlock field and Use this look for new
+fields are the field's right-click menu's, filtered to those that apply; the tools are greyed in an XFA-only form
+(`Ctx::xfa_only`). Use this look keeps the field's `NewLook` (`look_of`: its `FieldLook` and a button's mark) in
+`Settings::field_looks`, a `field_look` line per kind; the app lends them to each tab's editor (`Editor::new_looks`),
+and `Action::NewField` sets a new field's look (`with_look`, a font other than the three kept) in the same edit as
+it is made. The Form fields view is `tab/form_fields.rs` (`Side::FormFields`): `FormUi::tab_pages` gives each page's
+widgets in tab order, a drag moving one within its page and Order by rows or columns (`Pdf::tab_order_by`, every
+page) writing them with `set_tab_order` in one `edit_setting`, the editor then drawn again; while it is open,
+`Editor::numbering` outlines and numbers the fields (`FormUi::number`). `FormUi::load` orders each page's widgets by
+`Pdf::tab_order` (top to bottom first, for any it leaves out), so Tab while filling follows the form's order.
 
 Every dialog in the desktop app is built from the same parts in `crates/limarepdf-gui/src/dialogs.rs`, so they all
 look like Print: `Shell` (the window over the dimmed app, its title and file, and the dialogs' look from

@@ -484,7 +484,13 @@ static PAGES: &[Group] = &[
 static FORMS: &[Group] = &[
     group("Complete a form", &[FILL_FIELDS, Item::Sign]),
     group("Certificate signatures", &[DIGITAL_SIGNATURE]),
-    group("Authoring", &[CREATE_FIELDS]),
+    group(
+        "Authoring",
+        &[
+            CREATE_FIELDS,
+            b(Act::FormFieldsView, "Form fields", icon::TEXTBOX),
+        ],
+    ),
 ];
 
 static PROTECT: &[Group] = &[
@@ -1599,6 +1605,7 @@ mod tests {
                         | Act::RemoveLink
                         | Act::LockField
                         | Act::UnlockField
+                        | Act::UseFieldLook
                         | Act::MoveText
                         | Act::JoinHyphen
                         | Act::KeepHyphen

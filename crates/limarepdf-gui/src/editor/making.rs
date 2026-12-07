@@ -2,19 +2,25 @@
 //! of the usual size at a click, and stays on. With it and with the arrow every field is
 //! outlined, on screen only, and the selected one framed: moved and resized through the
 //! arrow's drag (snapping as objects do), nudged, deleted, locked or unlocked, each an undo
-//! step; its name in the inspector, ready to type over when it is new. Core makes each
-//! change (`form_make.rs`); filling stays `fields.rs`'.
+//! step; its properties in the inspector, its name ready to type over when it is new. While
+//! the Form fields view is open the fields are outlined and numbered in their pages' tab
+//! order. Core makes each change (`form_make.rs`); filling stays `fields.rs`'.
 
 use super::{
-    handle_cursor, handle_pos, norm, Action, Drag, Draw, Editor, Mode, Selection, Snapping, Tool,
+    color_button, handle_cursor, handle_pos, norm, settled, Action, Drag, Draw, Editor, Mode,
+    Selection, Snapping, Tool,
 };
 use crate::dialogs;
 use crate::fields;
 use crate::icon;
 use crate::inspector::{facts, note};
+use crate::spin::Spin;
 use crate::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use limarepdf_core::{FieldKind, NewField, Pdf};
+use limarepdf_core::{
+    Align, BorderStyle, ButtonMark, FieldFont, FieldKind, FieldProperties, FieldValue,
+    KindProperties, NewField, Pdf, Shown,
+};
 
 /// The size (points across and down) of the field a click puts down, as Acrobat's: a line
 /// of text, a box to tick, a list showing three options, a signature's room.
@@ -41,14 +47,228 @@ pub(super) struct FieldSel {
     /// Why it can't be moved, changed or deleted now (locked, or holding a digital
     /// signature), as core says.
     pub fixed: Option<String>,
+    /// Its properties, as core reads them; `None` when they can't be.
+    pub props: Option<FieldProperties>,
 }
 
-/// The selected field's name as typed in the inspector, and the name it is kept over: the
-/// field's when read, or the one last kept.
+/// The selected field's properties as typed and chosen in the inspector, and those they are
+/// kept over: the field's when read, or those last kept.
 pub(super) struct FieldInsp {
     pub key: FieldKey,
-    pub name: String,
-    pub was: String,
+    pub props: FieldProperties,
+    pub was: FieldProperties,
+}
+
+/// The look a new field of a kind is given (Use this look for new fields, #231): the field's
+/// look, and a checkbox's or radio button's mark. A font that isn't one of the standard
+/// three is left as a new field has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewLook {
+    pub look: limarepdf_core::FieldLook,
+    pub mark: Option<ButtonMark>,
+}
+
+/// The kind of new field a field of properties `kind` is; `None` for a push button, which
+/// isn't made.
+pub fn new_kind(kind: &KindProperties) -> Option<NewField> {
+    match kind {
+        KindProperties::Text { .. } => Some(NewField::Text),
+        KindProperties::Checkbox { .. } => Some(NewField::Checkbox),
+        KindProperties::Radio { .. } => Some(NewField::Radio),
+        KindProperties::Dropdown { .. } => Some(NewField::Dropdown),
+        KindProperties::List { .. } => Some(NewField::List),
+        KindProperties::Signature => Some(NewField::Signature),
+        KindProperties::Button => None,
+    }
+}
+
+/// The look `props` show, as a new field of their kind is given it.
+pub fn look_of(props: &FieldProperties) -> NewLook {
+    let mark = match props.kind {
+        KindProperties::Checkbox { mark, .. } | KindProperties::Radio { mark, .. } => Some(mark),
+        _ => None,
+    };
+    NewLook {
+        look: props.look.clone(),
+        mark,
+    }
+}
+
+/// `props` with the look `new` given: its font only when it is one of the standard three and
+/// the field sets text, its mark only for a checkbox or radio button.
+pub fn with_look(props: &FieldProperties, new: &NewLook) -> FieldProperties {
+    let mut out = props.clone();
+    let font = out.look.font.clone();
+    out.look = new.look.clone();
+    let buttons = matches!(
+        out.kind,
+        KindProperties::Checkbox { .. } | KindProperties::Radio { .. }
+    );
+    if buttons || matches!(new.look.font, FieldFont::Other(_)) {
+        out.look.font = font;
+    }
+    if let (KindProperties::Checkbox { mark, .. } | KindProperties::Radio { mark, .. }, Some(m)) =
+        (&mut out.kind, new.mark)
+    {
+        *mark = m;
+    }
+    out
+}
+
+/// Where a field is shown, as the inspector's Shown list names it.
+fn shown_name(s: Shown) -> &'static str {
+    match s {
+        Shown::Everywhere => "On screen and paper",
+        Shown::ScreenOnly => "On screen only",
+        Shown::PaperOnly => "On paper only",
+        Shown::Hidden => "Hidden",
+    }
+}
+
+fn mark_name(m: ButtonMark) -> &'static str {
+    match m {
+        ButtonMark::Check => "Check",
+        ButtonMark::Circle => "Circle",
+        ButtonMark::Cross => "Cross",
+        ButtonMark::Diamond => "Diamond",
+        ButtonMark::Square => "Square",
+        ButtonMark::Star => "Star",
+    }
+}
+
+fn style_name(s: BorderStyle) -> &'static str {
+    match s {
+        BorderStyle::Solid => "Solid",
+        BorderStyle::Dashed => "Dashed",
+        BorderStyle::Beveled => "Bevelled",
+        BorderStyle::Inset => "Inset",
+        BorderStyle::Underline => "Underline",
+    }
+}
+
+fn align_name(a: Align) -> &'static str {
+    match a {
+        Align::Centre => "Centred",
+        Align::Right => "Right",
+        _ => "Left",
+    }
+}
+
+fn font_name(f: &FieldFont) -> &str {
+    match f {
+        FieldFont::Helvetica => "Helvetica",
+        FieldFont::Times => "Times",
+        FieldFont::Courier => "Courier",
+        FieldFont::Other(name) => name,
+    }
+}
+
+/// A list called `name` showing `value` and offering `items`, each by `label`.
+fn pick<T: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut T,
+    items: &[T],
+    label: impl Fn(&T) -> String,
+) {
+    // The rest of its row, its text cut short to fit.
+    let r = egui::ComboBox::from_id_salt(name)
+        .width(ui.available_width())
+        .truncate()
+        .selected_text(label(value))
+        .show_ui(ui, |ui| {
+            for item in items {
+                let text = label(item);
+                ui.selectable_value(value, item.clone(), text);
+            }
+        });
+    dialogs::set_name(&r.response, name);
+}
+
+/// A row with `label` before a one-line text box named `label`, as wide as the panel.
+/// Returns whether the box let go of the keyboard this frame.
+fn text_row(ui: &mut egui::Ui, label: &str, text: &mut String) -> bool {
+    ui.label(label);
+    let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+    dialogs::set_name(&r, label);
+    r.lost_focus()
+}
+
+/// The first "Option N" no option of `options` is called or valued.
+fn new_option(options: &[(String, String)]) -> String {
+    (1..)
+        .map(|n| format!("Option {n}"))
+        .find(|o| !(options.iter()).any(|(v, t)| v == o || t == o))
+        .unwrap_or_default()
+}
+
+/// A drop-down list's or list box's options, two rows each: its text, then its value with up,
+/// down and Delete; Add option after them. A value that was its text follows the text as it
+/// is typed. Returns whether a box let go of the keyboard this frame.
+fn options_ui(ui: &mut egui::Ui, options: &mut Vec<(String, String)>) -> bool {
+    ui.label("Options");
+    let mut left = false;
+    let (mut up, mut down, mut delete) = (None, None, None);
+    let n = options.len();
+    for (i, (value, text)) in options.iter_mut().enumerate() {
+        let k = i + 1;
+        if i > 0 {
+            ui.add_space(4.0);
+        }
+        let follows = value == text;
+        let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+        dialogs::set_name(&r, &format!("Option {k} text"));
+        left |= r.lost_focus();
+        if follows {
+            value.clone_from(text);
+        }
+        ui.horizontal(|ui| {
+            // The buttons close together on little padding, so the value has most of the
+            // row: what they leave, a point short so rounding never widens the panel.
+            const TIGHT: f32 = 2.0;
+            let gap = ui.spacing().item_spacing.x;
+            ui.spacing_mut().button_padding = Vec2::splat(3.0);
+            let glyphs = [icon::ARROW_UP, icon::ARROW_DOWN, icon::TRASH];
+            let buttons: f32 = glyphs.map(|g| theme::icon_button_width(ui, g)).iter().sum();
+            let room = ui.available_width() - buttons - gap - 2.0 * TIGHT - 1.0;
+            let value_box = egui::TextEdit::singleline(value)
+                .hint_text("Value")
+                .desired_width(room);
+            let r = ui.add(value_box);
+            dialogs::set_name(&r, &format!("Option {k} value"));
+            r.clone().on_hover_text("What choosing it gives the field");
+            left |= r.lost_focus();
+            ui.spacing_mut().item_spacing.x = TIGHT;
+            let b = |ui: &mut egui::Ui, on, glyph, what: String| {
+                ui.add_enabled_ui(on, |ui| theme::icon_button(ui, glyph, &what).clicked())
+                    .inner
+            };
+            if b(ui, i > 0, icon::ARROW_UP, format!("Move option {k} up")) {
+                up = Some(i);
+            }
+            let last = i + 1 == n;
+            if b(ui, !last, icon::ARROW_DOWN, format!("Move option {k} down")) {
+                down = Some(i);
+            }
+            if b(ui, true, icon::TRASH, format!("Delete option {k}")) {
+                delete = Some(i);
+            }
+        });
+    }
+    if let Some(i) = up {
+        options.swap(i - 1, i);
+    }
+    if let Some(i) = down {
+        options.swap(i, i + 1);
+    }
+    if let Some(i) = delete {
+        options.remove(i);
+    }
+    if theme::glyph_button(ui, icon::PLUS, "Add option").clicked() {
+        let o = new_option(options);
+        options.push((o.clone(), o));
+    }
+    left
 }
 
 /// Where the pointer is on a page this frame and what it did there (page points): over it,
@@ -73,19 +293,19 @@ pub(super) struct Took {
 
 impl Editor {
     /// Whether every form field is outlined: a form is being made, with a field tool or the
-    /// arrow (#231).
+    /// arrow, or the Form fields view is open (#231).
     pub fn outlining(&self) -> bool {
-        matches!(self.tool, Tool::Select | Tool::Field(_))
+        matches!(self.tool, Tool::Select | Tool::Field(_)) || self.numbering
     }
 
     /// Read the selected form field again if the selection or the document changed since; let
     /// it go when it is gone (Undo took it away).
     pub fn sync_field(&mut self, pdf: &Pdf) {
-        // A name typed for a field no longer selected is kept, as leaving its box keeps it:
-        // a click on the page can select something else before the box sees it left.
+        // What was typed for a field no longer selected is kept, as leaving its box keeps
+        // it: a click on the page can select something else before the box sees it left.
         if (self.field_insp.as_ref()).is_some_and(|i| Some(i.key) != self.selection.field()) {
-            let rename = self.take_name_change();
-            self.actions.extend(rename);
+            let change = self.take_props_change();
+            self.actions.extend(change);
             self.field_insp = None;
         }
         let Some(key) = self.selection.field() else {
@@ -107,14 +327,30 @@ impl Editor {
         if self.field_fresh.is_some_and(|f| f != key) {
             self.field_fresh = None;
         }
+        let props = pdf.field_properties(key.1).ok();
         self.field_sel = Some(FieldSel {
             key,
             name,
             kind,
             bbox,
-            locked: pdf.field_properties(key.1).is_ok_and(|p| p.locked),
+            locked: props.as_ref().is_some_and(|p| p.locked),
             fixed: pdf.field_changeable(key.1).err().map(|e| e.to_string()),
+            props,
         });
+    }
+
+    /// The selected field's kind and look, for Use this look for new fields; `None` for a
+    /// push button, which isn't made.
+    pub fn field_look(&self) -> Option<(NewField, NewLook)> {
+        let f = self.field_sel.as_ref()?;
+        let props = f.props.as_ref()?;
+        let kind = new_kind(&props.kind)?;
+        (Some(f.key) == self.selection.field()).then(|| (kind, look_of(props)))
+    }
+
+    /// The look new fields of `kind` are given, if one was chosen.
+    pub fn new_field_look(&self, kind: NewField) -> Option<&NewLook> {
+        (self.new_looks.iter()).find_map(|(k, l)| (*k == kind).then_some(l))
     }
 
     /// The selected form field as last read: whether it is locked, and whether it can be
@@ -137,36 +373,43 @@ impl Editor {
         self.field_fresh = Some((page, id));
     }
 
-    /// The name typed in the inspector, when it isn't the one it is kept over.
-    pub(super) fn typed_name(&self) -> Option<&FieldInsp> {
-        self.field_insp.as_ref().filter(|i| i.name != i.was)
+    /// The properties typed and chosen in the inspector, when they aren't those they are
+    /// kept over.
+    pub(super) fn typed_props(&self) -> Option<&FieldInsp> {
+        self.field_insp.as_ref().filter(|i| i.props != i.was)
     }
 
-    /// The change that gives the field the name typed for it, once: taken, the name is no
-    /// longer waiting to be kept. A field that can't change has its box greyed, so nothing
-    /// is typed for it.
-    pub(super) fn take_name_change(&mut self) -> Option<Action> {
-        let i = self.field_insp.as_mut().filter(|i| i.name != i.was)?;
-        i.was = i.name.clone();
-        let ((page, id), name) = (i.key, &i.name);
-        Some(Action::RenameField(page, id, name.clone()))
+    /// The selected field's properties in the inspector, to change as the inspector does.
+    #[cfg(test)]
+    pub fn typed_field(&mut self) -> Option<&mut FieldProperties> {
+        self.field_insp.as_mut().map(|i| &mut i.props)
     }
 
-    /// The name typed for field `id` on `page` was refused (taken, or not allowed): its box
-    /// shows the field's name again.
-    pub fn name_refused(&mut self, page: usize, id: (u32, u16)) {
+    /// The change that gives the field the properties typed and chosen for it, once: taken,
+    /// they are no longer waiting to be kept. A field that can't change has its controls
+    /// greyed, so nothing is typed for it.
+    pub(super) fn take_props_change(&mut self) -> Option<Action> {
+        let i = self.field_insp.as_mut().filter(|i| i.props != i.was)?;
+        i.was = i.props.clone();
+        let (page, id) = i.key;
+        Some(Action::SetFieldProps(page, id, Box::new(i.props.clone())))
+    }
+
+    /// The properties set for field `id` on `page` were refused (a name taken, say): the
+    /// inspector shows the field as it is again.
+    pub fn props_refused(&mut self, page: usize, id: (u32, u16)) {
         self.field_insp.take_if(|i| i.key == (page, id));
     }
 
-    /// The field whose typed name waits to be kept, and the name it is kept over: what
+    /// The field whose typed properties wait to be kept, and those they are kept over: what
     /// [`Self::put_back`] restores should the change not be made.
-    pub(super) fn name_kept_over(&self) -> Option<(FieldKey, String)> {
-        self.typed_name().map(|i| (i.key, i.was.clone()))
+    pub(super) fn props_kept_over(&self) -> Option<(FieldKey, Box<FieldProperties>)> {
+        self.typed_props().map(|i| (i.key, Box::new(i.was.clone())))
     }
 
-    /// The name taken by [`Self::take_name_change`] is waiting to be kept again, its change
-    /// not made.
-    pub(super) fn name_put_back(&mut self, key: FieldKey, was: String) {
+    /// The properties taken by [`Self::take_props_change`] wait to be kept again, their
+    /// change not made.
+    pub(super) fn props_put_back(&mut self, key: FieldKey, was: FieldProperties) {
         if let Some(i) = self.field_insp.as_mut().filter(|i| i.key == key) {
             i.was = was;
         }
@@ -287,7 +530,8 @@ impl Editor {
     /// The form fields on `page` while a form is made, `r` the page on screen and `k` a
     /// point's size there: every field outlined, dashed when it isn't shown on screen; the
     /// selected one, as it is or being dragged, framed with its handles, or with a lock when
-    /// it can't change. On screen only: nothing is saved.
+    /// it can't change; while the Form fields view is open, each numbered at its top left in
+    /// its page's tab order. On screen only: nothing is saved.
     pub(super) fn draw_fields(
         &mut self,
         ui: &egui::Ui,
@@ -297,6 +541,10 @@ impl Editor {
     ) {
         self.sync_field(pdf);
         let widgets = self.form.on_page(pdf, page);
+        let numbers: Vec<Option<usize>> = match self.numbering {
+            true => (widgets.iter().map(|w| self.form.number(pdf, w.0))).collect(),
+            false => Vec::new(),
+        };
         let sel = self.selected_on(page);
         let (sel_id, sel_box) = (sel.map(|s| s.0), sel.map(|s| s.1));
         let changes = sel.is_some_and(|s| s.2);
@@ -346,6 +594,19 @@ impl Editor {
                     accent,
                 );
             }
+        }
+        // As Acrobat's Show tab numbers: white on the accent, over the field's corner.
+        for (&(_, b, _), n) in widgets.iter().zip(numbers) {
+            let Some(n) = n else { continue };
+            let corner = screen(b).left_top();
+            let font = egui::FontId::proportional(11.0);
+            let text = n.to_string();
+            let galley = painter.layout_no_wrap(text, font, egui::Color32::WHITE);
+            let size = galley.size() + Vec2::new(6.0, 2.0);
+            let tag = Rect::from_min_size(corner, Vec2::new(size.x.max(size.y), size.y));
+            painter.rect_filled(tag, 3.0, accent);
+            let at = tag.center() - galley.size() / 2.0;
+            painter.galley(at, galley, egui::Color32::WHITE);
         }
     }
 
@@ -412,76 +673,137 @@ impl Editor {
         took.tip
     }
 
-    /// Queue a new field of `kind` in box `rect` on `page`, the name typed for the selected
+    /// Queue a new field of `kind` in box `rect` on `page`, what was typed for the selected
     /// field kept first: a radio button joins the group of the radio button selected, if one
-    /// is, by that name.
+    /// is, by its name as typed.
     fn put_field(&mut self, page: usize, kind: NewField, rect: [f32; 4]) {
         let selected = self.selection.field();
-        let typed = self.typed_name().map(|i| i.name.clone());
+        let typed = self.typed_props().map(|i| i.props.name.clone());
         let group = (self.field_sel.as_ref())
             .filter(|f| kind == NewField::Radio && f.kind == FieldKind::Radio)
             .filter(|f| Some(f.key) == selected)
             .map(|f| typed.unwrap_or_else(|| f.name.clone()));
-        let rename = self.take_name_change();
-        self.actions.extend(rename);
+        let change = self.take_props_change();
+        self.actions.extend(change);
         self.actions.push(Action::NewField(page, kind, rect, group));
     }
 
-    /// The selected form field in the inspector, headed Form field: its name, to type over,
-    /// kept on Enter or on leaving the box (Esc lets the field go too), then its kind and
-    /// page, and why it can't change when it can't; Delete.
+    /// The selected form field in the inspector, headed Form field (#231): its name (to type
+    /// over when it is new), description, Required, Read only and Locked, where it is shown,
+    /// its default, its look, and what its kind has of its own; then its kind and page, why it
+    /// can't change when it can't, and Delete. Each change is kept as it is finished, one undo
+    /// step: what is typed on Enter, on leaving its box or before a command, a tick, a list's
+    /// choice or a colour once nothing is held or open. A locked field's are greyed but Locked;
+    /// a signed one's all. Esc in the name lets the field go.
     pub(super) fn field_inspector(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.field_sel.as_ref() else {
             ui.weak("Nothing selected.");
             return;
         };
-        let (key, fixed) = (f.key, f.fixed.clone());
+        let (key, fixed, read) = (f.key, f.fixed.clone(), f.props.clone());
         let page = (self.annot_page.clone()).unwrap_or_else(|| (key.0 + 1).to_string());
         let rows = [
             ("Kind", fields::kind_name(&f.kind).to_string()),
             ("Page", page),
         ];
+        let editable = fixed.is_none();
+        let Some(read) = read else {
+            // Its properties couldn't be read: what it is, and Delete.
+            facts(ui, "field-made", &rows);
+            if let Some(why) = &fixed {
+                note(ui, why);
+            }
+            self.delete_field_button(ui, key, editable);
+            return;
+        };
         if self.field_insp.as_ref().is_none_or(|i| i.key != key) {
-            let (name, was) = (f.name.clone(), f.name.clone());
-            self.field_insp = Some(FieldInsp { key, name, was });
+            let was = read.clone();
+            self.field_insp = Some(FieldInsp {
+                key,
+                props: read.clone(),
+                was,
+            });
         }
-        let id = self.scope.with(("field-name", key.1));
+        let name_id = self.scope.with(("field-name", key.1));
         let fresh = self.field_fresh == Some(key);
         let Some(insp) = self.field_insp.as_mut() else {
             return;
         };
-        ui.label("Name");
-        let editable = fixed.is_none();
-        let mut out = ui
-            .add_enabled_ui(editable, |ui| {
-                egui::TextEdit::singleline(&mut insp.name)
-                    .id(id)
-                    .desired_width(f32::INFINITY)
-                    .show(ui)
-            })
-            .inner;
-        let r = out.response.response.clone();
-        dialogs::set_name(&r, "Name");
-        // New, its name is selected with the keyboard in it, so typing replaces it. (Focus
-        // asked for in an earlier frame never shows as gained: all is selected as it's asked.)
-        if fresh && editable {
-            r.request_focus();
-            let all = egui::text::CCursorRange::select_all(&out.galley);
-            out.state.cursor.set_char_range(Some(all));
-            out.state.store(ui.ctx(), id);
-            self.field_fresh = None;
-        }
-        if r.lost_focus() {
-            let rename = self.take_name_change();
-            self.actions.extend(rename);
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.selection.clear_field();
+        let p = &mut insp.props;
+        // Locked, it can still be unlocked; signed, nothing changes.
+        let unlocks = editable || read.locked;
+        let (mut left, mut esc) = (false, false);
+        ui.add_enabled_ui(editable, |ui| {
+            ui.label("Name");
+            let mut out = egui::TextEdit::singleline(&mut p.name)
+                .id(name_id)
+                .desired_width(f32::INFINITY)
+                .show(ui);
+            let r = out.response.response.clone();
+            dialogs::set_name(&r, "Name");
+            if matches!(p.kind, KindProperties::Radio { .. }) {
+                r.clone()
+                    .on_hover_text("Its group's name: radio buttons of one name are one group");
             }
-        }
+            // New, its name is selected with the keyboard in it, so typing replaces it.
+            // (Focus asked for in an earlier frame never shows as gained: all is selected
+            // as it's asked.)
+            if fresh && editable {
+                r.request_focus();
+                let all = egui::text::CCursorRange::select_all(&out.galley);
+                out.state.cursor.set_char_range(Some(all));
+                out.state.store(ui.ctx(), name_id);
+                self.field_fresh = None;
+            }
+            if r.lost_focus() {
+                left = true;
+                esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            }
+            left |= text_row(ui, "Description", &mut p.description);
+        });
+        ui.horizontal_wrapped(|ui| {
+            let tick = |ui: &mut egui::Ui, on: bool, value: &mut bool, label: &str, tip: &str| {
+                ui.add_enabled(on, egui::Checkbox::new(value, label))
+                    .on_hover_text(tip);
+            };
+            let (must, cant) = ("It must be filled in", "It can't be filled in");
+            tick(ui, editable, &mut p.required, "Required", must);
+            tick(ui, editable, &mut p.read_only, "Read only", cant);
+            let lock_tip = "It can't be moved, changed or deleted until it is unlocked";
+            tick(ui, unlocks, &mut p.locked, "Locked", lock_tip);
+        });
+        ui.add_enabled_ui(editable, |ui| {
+            // Above its list, which takes the panel's width: "On screen and paper" fits.
+            ui.label("Shown");
+            let all = [
+                Shown::Everywhere,
+                Shown::ScreenOnly,
+                Shown::PaperOnly,
+                Shown::Hidden,
+            ];
+            pick(ui, "Shown", &mut p.shown, &all, |s| shown_name(*s).into());
+            left |= default_ui(ui, p);
+            ui.separator();
+            look_ui(ui, p);
+            left |= own_ui(ui, p);
+        });
+        ui.separator();
         facts(ui, "field-made", &rows);
         if let Some(why) = &fixed {
             note(ui, why);
         }
+        if settled(ui.ctx()) || left {
+            let change = self.take_props_change();
+            self.actions.extend(change);
+        }
+        if esc {
+            self.selection.clear_field();
+        }
+        self.delete_field_button(ui, key, editable);
+    }
+
+    /// Delete, for the selected field `key`; greyed when it can't change.
+    fn delete_field_button(&mut self, ui: &mut egui::Ui, key: FieldKey, editable: bool) {
         let delete = ui.add_enabled_ui(editable, |ui| {
             theme::glyph_button(ui, icon::TRASH, "Delete").clicked()
         });
@@ -489,4 +811,289 @@ impl Editor {
             self.actions.push(Action::DeleteField(key.0, key.1));
         }
     }
+}
+
+/// A field's default, as its kind has one: a text field's text, whether a checkbox is ticked
+/// or a radio button chosen, a list's option. Returns whether a box let go of the keyboard.
+fn default_ui(ui: &mut egui::Ui, p: &mut FieldProperties) -> bool {
+    let mut left = false;
+    match &p.kind {
+        KindProperties::Text { .. } => {
+            if let FieldValue::Text(t) = &mut p.default {
+                left = text_row(ui, "Default value", t);
+            }
+        }
+        KindProperties::Checkbox { .. } => {
+            let mut on = p.default == FieldValue::Check(true);
+            if ui.checkbox(&mut on, "Ticked by default").changed() {
+                p.default = FieldValue::Check(on);
+            }
+        }
+        KindProperties::Radio { choice, .. } => {
+            let mine = vec![choice.clone()];
+            let mut on = p.default == FieldValue::Choice(mine.clone());
+            if ui.checkbox(&mut on, "Chosen by default").changed() {
+                p.default = FieldValue::Choice(if on { mine } else { Vec::new() });
+            }
+        }
+        KindProperties::Dropdown { options, .. } | KindProperties::List { options, .. } => {
+            let chosen = match &p.default {
+                FieldValue::Choice(c) => c.clone(),
+                _ => Vec::new(),
+            };
+            let text_of = |v: &String| {
+                (options.iter())
+                    .find(|(e, _)| e == v)
+                    .map_or_else(|| v.clone(), |(_, t)| t.clone())
+            };
+            let shown = match chosen.as_slice() {
+                [] => "None".to_string(),
+                [v] => text_of(v),
+                _ => "Several".to_string(),
+            };
+            let mut new = None;
+            // Above its list, which takes the panel's width, as an option's text can be long.
+            ui.label("Default");
+            let r = egui::ComboBox::from_id_salt("Default")
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(chosen.is_empty(), "None").clicked() {
+                        new = Some(Vec::new());
+                    }
+                    for (e, t) in options {
+                        let on = chosen.len() == 1 && chosen[0] == *e;
+                        if ui.selectable_label(on, t).clicked() {
+                            new = Some(vec![e.clone()]);
+                        }
+                    }
+                });
+            dialogs::set_name(&r.response, "Default");
+            if let Some(c) = new {
+                p.default = FieldValue::Choice(c);
+            }
+        }
+        KindProperties::Signature | KindProperties::Button => {}
+    }
+    left
+}
+
+/// A field's look: a checkbox's or radio button's mark, or the font text is set in; the
+/// size, or Auto to fit; the text's colour; the border, its colour, width and style; the
+/// background; the alignment of text. A push button's stays as it was made.
+fn look_ui(ui: &mut egui::Ui, p: &mut FieldProperties) {
+    ui.label(egui::RichText::new("Look").strong());
+    let buttons = matches!(
+        p.kind,
+        KindProperties::Checkbox { .. } | KindProperties::Radio { .. }
+    );
+    match &mut p.kind {
+        KindProperties::Button => {
+            ui.weak("A push button keeps the look it was made with.");
+            return;
+        }
+        KindProperties::Checkbox { mark, .. } | KindProperties::Radio { mark, .. } => {
+            ui.horizontal(|ui| {
+                ui.label("Mark");
+                let all = [
+                    ButtonMark::Check,
+                    ButtonMark::Circle,
+                    ButtonMark::Cross,
+                    ButtonMark::Diamond,
+                    ButtonMark::Square,
+                    ButtonMark::Star,
+                ];
+                pick(ui, "Mark", mark, &all, |m| mark_name(*m).into());
+            });
+        }
+        _ => {
+            ui.horizontal(|ui| {
+                ui.label("Font");
+                let mut all = vec![FieldFont::Helvetica, FieldFont::Times, FieldFont::Courier];
+                // Another the field names is shown by its name, and kept unless changed.
+                if let FieldFont::Other(_) = &p.look.font {
+                    all.push(p.look.font.clone());
+                }
+                pick(ui, "Font", &mut p.look.font, &all, |f| font_name(f).into());
+            });
+        }
+    }
+    let l = &mut p.look;
+    ui.horizontal(|ui| {
+        ui.label("Size");
+        let mut auto = l.size == 0.0;
+        if ui.checkbox(&mut auto, "Auto").changed() {
+            l.size = if auto { 0.0 } else { 12.0 };
+        }
+        if !auto {
+            // The rest of the row: room for 1000.00 pt would widen the panel.
+            let spin = Spin::new(&mut l.size, 1.0..=1000.0)
+                .step(1.0)
+                .suffix(" pt")
+                .name("Text size")
+                .width(ui.available_width().min(96.0));
+            ui.add(spin);
+        }
+    });
+    ui.horizontal(|ui| {
+        let name = ["Text colour", "Mark colour"][usize::from(buttons)];
+        ui.label(name);
+        color_button(ui, &mut l.text_color, name);
+    });
+    ui.horizontal(|ui| {
+        let mut on = l.border_color.is_some();
+        if ui.checkbox(&mut on, "Border").changed() {
+            l.border_color = on.then_some([0.0; 3]);
+            if on && l.border_width == 0.0 {
+                l.border_width = 1.0;
+            }
+        }
+        if let Some(c) = l.border_color.as_mut() {
+            color_button(ui, c, "Border colour");
+        }
+    });
+    if l.border_color.is_some() {
+        ui.horizontal(|ui| {
+            ui.label("Border width");
+            let spin = Spin::new(&mut l.border_width, 0.0..=12.0)
+                .step(1.0)
+                .suffix(" pt")
+                .name("Border width")
+                .width(ui.available_width().min(96.0));
+            ui.add(spin);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Border style");
+            let all = [
+                BorderStyle::Solid,
+                BorderStyle::Dashed,
+                BorderStyle::Beveled,
+                BorderStyle::Inset,
+                BorderStyle::Underline,
+            ];
+            pick(ui, "Border style", &mut l.border_style, &all, |s| {
+                style_name(*s).into()
+            });
+        });
+    }
+    ui.horizontal(|ui| {
+        let mut on = l.fill_color.is_some();
+        if ui.checkbox(&mut on, "Background").changed() {
+            l.fill_color = on.then_some([0.9, 0.95, 1.0]);
+        }
+        if let Some(c) = l.fill_color.as_mut() {
+            color_button(ui, c, "Background colour");
+        }
+    });
+    let text = matches!(
+        p.kind,
+        KindProperties::Text { .. } | KindProperties::Dropdown { .. } | KindProperties::List { .. }
+    );
+    if text {
+        ui.horizontal(|ui| {
+            ui.label("Alignment");
+            let all = [Align::Left, Align::Centre, Align::Right];
+            pick(ui, "Alignment", &mut p.look.align, &all, |a| {
+                align_name(*a).into()
+            });
+        });
+    }
+}
+
+/// What a field's kind has of its own: a text field's lines, password, character limit and
+/// character boxes; a checkbox's value when ticked; a radio button's choice; a list's
+/// options and whether one may type or choose several. A chosen default follows a value
+/// changed or deleted. Returns whether a box let go of the keyboard.
+fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties) -> bool {
+    let mut left = false;
+    match &mut p.kind {
+        KindProperties::Text {
+            multiline,
+            password,
+            max_len,
+            comb,
+        } => {
+            ui.separator();
+            let mut changed = false;
+            ui.horizontal_wrapped(|ui| {
+                changed |= ui.checkbox(multiline, "Several lines").changed();
+                changed |= ui.checkbox(password, "Password").changed();
+            });
+            let mut limited = max_len.is_some();
+            if ui.checkbox(&mut limited, "Character limit").changed() {
+                *max_len = limited.then_some(10);
+                changed = true;
+            }
+            if let Some(n) = max_len.as_mut() {
+                ui.indent("character-limit", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Characters");
+                        let w = ui.available_width().min(96.0);
+                        let r = ui.add(Spin::new(n, 1..=10_000).name("Characters").width(w));
+                        changed |= r.changed();
+                    });
+                });
+            }
+            let can = max_len.is_some() && !*multiline && !*password;
+            // Boxes need a limit and one line, unhidden: they go when those do.
+            if changed && !can {
+                *comb = false;
+            }
+            let tip = "One character in each of as many equal boxes as the limit";
+            ui.add_enabled(can, egui::Checkbox::new(comb, "Character boxes"))
+                .on_hover_text(tip);
+        }
+        KindProperties::Checkbox { export, .. } => {
+            ui.separator();
+            left = text_row(ui, "Value when ticked", export);
+        }
+        KindProperties::Radio { choice, .. } => {
+            ui.separator();
+            let was = choice.clone();
+            left = text_row(ui, "Choice", choice);
+            if *choice != was && p.default == FieldValue::Choice(vec![was]) {
+                p.default = FieldValue::Choice(vec![choice.clone()]);
+            }
+        }
+        KindProperties::Dropdown { options, editable } => {
+            ui.separator();
+            let was = options.clone();
+            left = options_ui(ui, options);
+            follow_options(&was, options, &mut p.default);
+            ui.checkbox(editable, "Typing allowed")
+                .on_hover_text("A value of one's own can be typed");
+        }
+        KindProperties::List { options, multi } => {
+            ui.separator();
+            let was = options.clone();
+            left = options_ui(ui, options);
+            follow_options(&was, options, &mut p.default);
+            ui.checkbox(multi, "Several choices")
+                .on_hover_text("More than one option can be chosen");
+        }
+        KindProperties::Signature | KindProperties::Button => {}
+    }
+    left
+}
+
+/// A list's default after its options went from `was` to `now`: a value typed over follows,
+/// a value deleted goes. Options moved change nothing.
+fn follow_options(was: &[(String, String)], now: &[(String, String)], default: &mut FieldValue) {
+    if was == now {
+        return;
+    }
+    let FieldValue::Choice(chosen) = default else {
+        return;
+    };
+    if was.len() == now.len() {
+        for ((old, _), (new, _)) in was.iter().zip(now) {
+            if old != new && !now.iter().any(|(v, _)| v == old) {
+                for c in chosen.iter_mut().filter(|c| *c == old) {
+                    c.clone_from(new);
+                }
+            }
+        }
+    }
+    chosen.retain(|c| !was.iter().any(|(v, _)| v == c) || now.iter().any(|(v, _)| v == c));
 }

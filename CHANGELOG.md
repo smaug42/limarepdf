@@ -17,9 +17,20 @@
   field is outlined, and a click selects one to move, resize (snapping as objects do), nudge or delete, or to lock
   and unlock from its right-click menu, each one undo step. The read tool still fills fields in
   ([Making forms](docs/making-forms.md)) (#231).
+- Set a form field up in the inspector: its name, description, Required, Read only, Locked, where it is shown, its
+  default, its look (font or a checkbox's mark, size or Auto, text, border and background colours, border width
+  and style, alignment) and what its kind has of its own (several lines, password, a character limit and
+  character boxes; a checkbox's value; a radio button's choice; a list's options, with typing allowed or several
+  choices), each change one undo step. Right-click a field for **Use this look for new fields**, kept for the next
+  field of its kind. **Forms and sign > Form fields** lists the fields page by page in the order Tab takes, numbered
+  on the pages while it is open: drag one to change the order, or order every page by rows or by columns. Tab while
+  filling in now follows the form's order, not top to bottom
+  ([Making forms](docs/making-forms.md#set-a-fields-properties)) (#231).
 
 ### Fixed
 
+- The JSON library is updated (`serde_json` 1.0.157), which fixes two flaws in reading JSON (RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650). Both are in a part LimarePDF doesn't build (`RawValue`), so it wasn't affected.
 - Flatten form no longer drops a filled field whose drawing has no size, losing its value without a word. Such a
   field is now drawn like one with no drawing of its own, when the file opens as when flattening and printing, so
   its value shows; one LimarePDF can't draw is named, and flattening stops, as for other values it can't draw

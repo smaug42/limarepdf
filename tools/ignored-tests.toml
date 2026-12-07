@@ -217,6 +217,13 @@ file = "crates/limarepdf-core/tests/edit.rs"
 group = "G3"
 
 [[test]]
+name = "form_make::tab_orders_on_the_corpus"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_make.rs"
+group = "G3"
+
+[[test]]
 name = "paragraph_check::paragraph_check"
 crate = "limarepdf-core"
 target = "--test all"

@@ -4177,6 +4177,7 @@ impl App {
             Act::SearchView => self.show_view(Side::Search),
             Act::Bookmarks => self.show_view(Side::Bookmarks),
             Act::Comments => self.show_view(Side::Comments),
+            Act::FormFieldsView => self.show_view(Side::FormFields),
             Act::Spelling => self.show_view(Side::Spelling),
             // For every document, and remembered between runs.
             Act::SpellAsYouType => {
@@ -4307,6 +4308,13 @@ impl App {
                 if let Some((p, id)) = t.ed.selection.field() {
                     let lock = a == Act::LockField;
                     t.ed.actions.push(EdAction::LockField(p, id, lock));
+                }
+            }
+            Act::UseFieldLook => {
+                let t = &mut self.tabs[self.active];
+                if let Some((kind, look)) = t.ed.field_look() {
+                    self.settings.set_field_look(kind, look);
+                    t.notice = Some(format!("New {} will look like this one", kinds_of(kind)));
                 }
             }
             Act::Nudge(dx, dy) => {
@@ -7845,11 +7853,12 @@ fn inspector_head(ui: &mut egui::Ui, s: &mut Settings, t: &mut Tab, collapse: bo
 
 /// The side panel's views, top to bottom on the strip at the window's left edge: each with
 /// the command that shows it, for its icon, and its name.
-const SIDE_VIEWS: [(Side, Act, &str); 6] = [
+const SIDE_VIEWS: [(Side, Act, &str); 7] = [
     (Side::Pages, Act::PagesView, "Pages"),
     (Side::Search, Act::SearchView, "Search results"),
     (Side::Bookmarks, Act::Bookmarks, "Bookmarks"),
     (Side::Comments, Act::Comments, "Comments"),
+    (Side::FormFields, Act::FormFieldsView, "Form fields"),
     (Side::Spelling, Act::Spelling, "Spelling"),
     (Side::Signatures, Act::Signatures, "Digital signatures"),
 ];
@@ -7888,8 +7897,22 @@ fn side_panel(side: Side) -> (&'static str, f32) {
         Side::Search => ("side-search", SIDE_TEXT_WIDTH),
         Side::Bookmarks => ("side-bookmarks", SIDE_TEXT_WIDTH),
         Side::Comments => ("side-comments", SIDE_TEXT_WIDTH),
+        Side::FormFields => ("side-form-fields", SIDE_TEXT_WIDTH),
         Side::Spelling => ("side-spelling", SIDE_TEXT_WIDTH),
         Side::Signatures => ("side-signatures", SIDE_TEXT_WIDTH),
+    }
+}
+
+/// What new fields of `kind` are called, as Use this look for new fields says it.
+fn kinds_of(kind: limarepdf_core::NewField) -> &'static str {
+    use limarepdf_core::NewField as K;
+    match kind {
+        K::Text => "text fields",
+        K::Checkbox => "checkboxes",
+        K::Radio => "radio buttons",
+        K::Dropdown => "drop-down lists",
+        K::List => "list boxes",
+        K::Signature => "signature fields",
     }
 }
 
@@ -8166,20 +8189,10 @@ fn zoom_bar(ui: &mut egui::Ui, zoom: f32, organise: bool, c: &Ctx, acts: &mut Ve
     zoom_menu(ui, zoom, &c, acts);
 }
 
-/// An icon button with its name as tooltip and accessible name.
-fn icon_button(ui: &mut egui::Ui, glyph: &str, name: &str) -> egui::Response {
-    let b = egui::Button::new(theme::icon(glyph).size(16.0))
-        .frame_when_inactive(false)
-        .min_size(egui::vec2(26.0, 26.0));
-    let r = ui.add(b);
-    r.widget_info(|| named(name));
-    r.on_hover_text(name)
-}
-
 /// The button that takes docked selection buttons back to a bar by the selection.
 fn float_button(ui: &mut egui::Ui, acts: &mut Vec<Act>) {
     let name = "Float controls near selection";
-    if icon_button(ui, icon::PICTURE_IN_PICTURE, name).clicked() {
+    if theme::icon_button(ui, icon::PICTURE_IN_PICTURE, name).clicked() {
         acts.push(Act::ToggleDock);
     }
 }
@@ -8217,7 +8230,8 @@ fn inspector_strip(
     let mut clicked = (false, false);
     ui.vertical_centered(|ui| {
         ui.add_space(4.0);
-        clicked.0 = icon_button(ui, icon::CARET_DOUBLE_LEFT, "Expand the inspector").clicked();
+        let expand = "Expand the inspector";
+        clicked.0 = theme::icon_button(ui, icon::CARET_DOUBLE_LEFT, expand).clicked();
         ui.separator();
         if !groups.is_empty() {
             actions::context_buttons(ui, groups, c, acts);
@@ -8226,7 +8240,7 @@ fn inspector_strip(
             ui.separator();
         }
         let options = "Options for the selection or the document";
-        let r = icon_button(ui, icon::SLIDERS_HORIZONTAL, options);
+        let r = theme::icon_button(ui, icon::SLIDERS_HORIZONTAL, options);
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(POPOUT_OPENER), r.id));
         clicked.1 = r.clicked();
     });
@@ -8798,11 +8812,17 @@ impl eframe::App for App {
         if let Some(t) = t.filter(|t| enter && t.crop_view()) {
             t.end_crop();
         }
-        // Paragraph editing and snapping as the app has them, in every tab (a tab opened
-        // since too).
+        // Paragraph editing, snapping and the looks new form fields are given as the app has
+        // them, in every tab (a tab opened since too); the fields numbered where the Form
+        // fields view is shown.
+        let side = self.side.shown();
         for t in &mut self.tabs {
             t.ed.paragraphs = self.settings.paragraphs;
             t.ed.snap = self.settings.snap;
+            t.ed.numbering = side && t.side == Side::FormFields;
+            if t.ed.new_looks != self.settings.field_looks {
+                t.ed.new_looks.clone_from(&self.settings.field_looks);
+            }
         }
         self.type_over(&ctx);
         self.clipboard(&ctx);
@@ -9248,6 +9268,7 @@ impl eframe::App for App {
                         Side::Pages => t.show_thumbs(ui, &c),
                         Side::Bookmarks => t.show_outline(ui),
                         Side::Comments => t.show_comments(ui),
+                        Side::FormFields => t.show_form_fields(ui),
                         Side::Spelling => t.show_spelling(ui),
                         Side::Signatures => t.show_signatures(ui),
                         Side::Search => acts.extend(t.show_results(ui, &c)),
@@ -9690,6 +9711,7 @@ mod tests {
     mod clipboard_pictures;
     mod destinations;
     mod form_making;
+    mod form_props;
     mod forms;
     mod hidden;
     mod history;
@@ -9972,6 +9994,7 @@ mod tests {
             (Side::Search, "Search results"),
             (Side::Bookmarks, "Bookmarks"),
             (Side::Comments, "Comments"),
+            (Side::FormFields, "Form fields"),
         ] {
             app.tabs[0].side = side;
             clear_names(&mut app, &ctx, what, &mut bad);
@@ -10244,7 +10267,7 @@ mod tests {
         ctx.enable_accesskit();
         theme::install(&ctx);
         let mut app = app_with(&ctx, 1);
-        let mut reached = tab_walk(&mut app, &ctx, 1400.0, 44);
+        let mut reached = tab_walk(&mut app, &ctx, 1400.0, 45);
         // Not the zoom level, which depends on the window.
         reached.retain(|name| !name.ends_with('%'));
         // Redo is disabled, as nothing was undone, and Paste, Copy and the Font group as
@@ -10287,6 +10310,7 @@ mod tests {
             "Search results",
             "Bookmarks",
             "Comments",
+            "Form fields",
             "Spelling",
             "Digital signatures",
             "Page thumbnails",
@@ -12982,9 +13006,9 @@ mod tests {
         assert_eq!(inspector::title(&app.tabs[0]), "Selected text");
     }
 
-    /// What the inspector says: the names and texts of everything in it (in the region called
-    /// Inspector holding the most: the panel, or the pop-out beside its strip).
-    fn inspector_says(tree: &egui::accesskit::TreeUpdate) -> Vec<String> {
+    /// Everything in the inspector: the region called Inspector holding the most (the panel,
+    /// or the pop-out beside its strip).
+    fn inspector_nodes(tree: &egui::accesskit::TreeUpdate) -> Vec<&egui::accesskit::Node> {
         use egui::accesskit::{Node, NodeId, Role};
         use std::collections::HashMap;
         let nodes: HashMap<NodeId, &Node> = tree.nodes.iter().map(|(id, n)| (*id, n)).collect();
@@ -12998,14 +13022,17 @@ mod tests {
             }
             out
         };
-        let region = tree
-            .nodes
+        tree.nodes
             .iter()
             .filter(|(_, n)| n.role() == Role::Complementary && n.label() == Some("Inspector"))
             .map(|(id, _)| inside(*id))
             .max_by_key(Vec::len)
-            .expect("the inspector");
-        (region.into_iter())
+            .expect("the inspector")
+    }
+
+    /// What the inspector says: the names and texts of everything in it.
+    fn inspector_says(tree: &egui::accesskit::TreeUpdate) -> Vec<String> {
+        (inspector_nodes(tree).into_iter())
             .flat_map(|n| [n.label(), n.value()])
             .flatten()
             .map(str::to_string)
@@ -20004,16 +20031,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Takes in background results until `done`, for a few seconds at most.
+    /// Takes in background results until `done`, for half a minute at most: a busy test
+    /// machine can be slow (a save on CI's Windows took over the 5 s this was, after #405),
+    /// and a result that comes sooner ends the wait sooner.
     fn wait_for(app: &mut App, ctx: &egui::Context, done: impl Fn(&App) -> bool) {
-        for _ in 0..500 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(30) {
             app.poll_loads(ctx);
             if done(app) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        panic!("nothing came");
+        panic!("nothing came in {:.1} s", start.elapsed().as_secs_f32());
     }
 
     /// Takes in the results of the saves being written (ENH-35), once they are all written,

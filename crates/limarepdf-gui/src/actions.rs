@@ -119,6 +119,9 @@ pub enum Act {
     /// unlocked (#231); offered in its right-click menu.
     LockField,
     UnlockField,
+    /// Give new fields of the selected form field's kind its look (#231), remembered between
+    /// runs; offered in its right-click menu.
+    UseFieldLook,
     /// Copy the text of the selected lines of page text, in reading order.
     CopyObjectText,
     /// Put the keyboard in the inspector's text box for the selected text object.
@@ -198,6 +201,8 @@ pub enum Act {
     /// Show the side panel's Bookmarks view.
     Bookmarks,
     Comments,
+    /// Show the side panel's Form fields view: the fields by page in tab order (#231).
+    FormFieldsView,
     /// Show the side panel's Spelling view, which goes through the comments' and form
     /// fields' words spelt wrongly (NEW-06; Word's Review > Spelling, F7).
     Spelling,
@@ -352,6 +357,7 @@ impl Act {
             | Act::DeleteSelection
             | Act::LockField
             | Act::UnlockField
+            | Act::UseFieldLook
             | Act::Cut
             | Act::MoveText
             | Act::ReplaceImage
@@ -427,6 +433,7 @@ impl Act {
             | Act::SearchView
             | Act::Bookmarks
             | Act::Comments
+            | Act::FormFieldsView
             | Act::Spelling
             | Act::SpellAsYouType
             | Act::SpellingLanguage(_)
@@ -590,6 +597,8 @@ pub struct Ctx {
     pub field_sel: bool,
     pub field_locked: bool,
     pub field_changes: bool,
+    /// The selected form field's look can be given to new fields: it isn't a push button.
+    pub field_look: bool,
     /// The document's form is XFA-only: no form fields can be made in it.
     pub xfa_only: bool,
     /// The selected annotation can be moved with the current tool.
@@ -1682,6 +1691,14 @@ pub static ACTIONS: &[Action] = &[
         ..BASE
     },
     Action {
+        act: Act::FormFieldsView,
+        label: "Form fields",
+        icon: icon::TEXTBOX,
+        hint: "List the form's fields by page in the order Tab goes through them, to select \
+               them and change that order.",
+        ..BASE
+    },
+    Action {
         act: Act::Spelling,
         label: "Spelling",
         icon: icon::TEXT_AA,
@@ -2346,6 +2363,15 @@ pub static ACTIONS: &[Action] = &[
         ..BASE
     },
     Action {
+        act: Act::UseFieldLook,
+        label: "Use this look for new fields",
+        icon: icon::PALETTE,
+        enabled: |c| c.field_look,
+        hint: "Give new fields of the selected field's kind its font, size, colours, border \
+               and alignment, or its mark.",
+        ..BASE
+    },
+    Action {
         act: Act::FlattenAnnots,
         label: "Flatten annotations…",
         enabled: |c| c.doc && !c.busy,
@@ -2558,7 +2584,11 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         ],
         Selection::Annot { .. } => &[&[Act::DeleteSelection]],
         // As Acrobat's field menu has them; only the one of Lock and Unlock that applies.
-        Selection::Field { .. } => &[&[Act::LockField, Act::UnlockField], &[Act::DeleteSelection]],
+        Selection::Field { .. } => &[
+            &[Act::LockField, Act::UnlockField],
+            &[Act::UseFieldLook],
+            &[Act::DeleteSelection],
+        ],
         // Word's four for a link.
         Selection::Link { .. } => &[
             &[Act::EditLink, Act::OpenLink, Act::CopyLinkAddress],
@@ -2716,7 +2746,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 37] = [
+    let fixes: [Fix; 38] = [
         (|d| d.busy = false, BUSY),
         (|d| d.signed = false, SIGNED_KEEPS),
         (
@@ -2800,6 +2830,10 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         (
             |d| (d.field_sel, d.field_locked) = (true, true),
             "Select a locked form field first.",
+        ),
+        (
+            |d| d.field_look = true,
+            "Select a form field other than a push button first.",
         ),
         (
             |d| d.tool = Some(Tool::Select),

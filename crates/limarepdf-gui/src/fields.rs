@@ -1,10 +1,12 @@
 //! Filling in form fields on the page: tints, the text box over a field being typed in,
-//! the list of a choice's options, and moving between fields with Tab.
+//! the list of a choice's options, and moving between fields with Tab, in each page's tab
+//! order as other readers go (#231).
 
 use crate::editor::{Action, TextAlign};
 use eframe::egui::{self, Color32, CursorIcon, Key, Rect, Stroke, StrokeKind};
 use limarepdf_core::{BoxSetting, Field, FieldKind, FieldValue, Pdf, Widget};
 use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap};
 
 /// Required fields' outline while fields are highlighted.
 const REQUIRED: Color32 = Color32::from_rgb(220, 50, 50);
@@ -48,8 +50,13 @@ struct Left {
 pub struct FormUi {
     /// The document's fields, read again after every change.
     fields: Option<Vec<Field>>,
-    /// Tab order: (field, widget), by page, then top to bottom and left to right.
+    /// Tab order: (field, widget) of the widgets shown on screen, by page, each page's in
+    /// its tab order.
     order: Vec<(usize, usize)>,
+    /// Every widget of each page with fields, in the page's tab order ([`Pdf::tab_order`];
+    /// those it leaves out after, top to bottom), as the Form fields view lists them and
+    /// numbers them (#231).
+    pages: BTreeMap<usize, Vec<(u32, u16)>>,
     /// Tint every field, and outline the required ones.
     pub highlight: bool,
     focus: Option<Focus>,
@@ -69,6 +76,7 @@ impl Default for FormUi {
         Self {
             fields: None,
             order: Vec::new(),
+            pages: BTreeMap::new(),
             highlight: false,
             focus: None,
             left: None,
@@ -84,6 +92,22 @@ impl FormUi {
     pub fn invalidate(&mut self) {
         self.fields = None;
         self.order.clear();
+        self.pages.clear();
+    }
+
+    /// Each page with fields, and its widgets in its tab order (#231).
+    pub fn tab_pages(&mut self, pdf: &Pdf) -> &BTreeMap<usize, Vec<(u32, u16)>> {
+        self.load(pdf);
+        &self.pages
+    }
+
+    /// Widget `id`'s place in its page's tab order, from 1, as the Form fields view numbers
+    /// it (#231).
+    pub fn number(&mut self, pdf: &Pdf, id: (u32, u16)) -> Option<usize> {
+        self.load(pdf);
+        let (_, w) = self.widget(id)?;
+        let at = self.pages.get(&w.page)?.iter().position(|&x| x == id)?;
+        Some(at + 1)
     }
 
     /// The fields, once they have been read (on drawing the first page).
@@ -118,20 +142,32 @@ impl FormUi {
         }
         self.xfa_only = pdf.xfa_only();
         let fields = pdf.form_fields();
-        let mut order: Vec<(usize, usize)> = Vec::new();
+        // Each widget by its page, top to bottom, for those the page's tab order leaves out
+        // (not in its list of annotations).
+        let mut by_page: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
         for (fi, f) in fields.iter().enumerate() {
             for (wi, w) in f.widgets.iter().enumerate() {
-                if w.on_screen() {
-                    order.push((fi, wi));
-                }
+                by_page.entry(w.page).or_default().push((fi, wi));
             }
         }
-        let key = |&(fi, wi): &(usize, usize)| {
-            let w = &fields[fi].widgets[wi];
-            (w.page, (w.bbox[1] / 4.0) as i64, (w.bbox[0] * 10.0) as i64)
-        };
-        order.sort_by_key(key);
+        let widget = |&(fi, wi): &(usize, usize)| &fields[fi].widgets[wi];
+        let (mut order, mut pages) = (Vec::new(), BTreeMap::new());
+        for (page, mut here) in by_page {
+            here.sort_by_key(|x| {
+                let w = widget(x);
+                ((w.bbox[1] / 4.0) as i64, (w.bbox[0] * 10.0) as i64)
+            });
+            // As other readers go through them: the page's tab order.
+            let place: HashMap<(u32, u16), usize> = (pdf.tab_order(page).into_iter())
+                .enumerate()
+                .map(|(i, id)| (id, i))
+                .collect();
+            here.sort_by_key(|x| place.get(&widget(x).id).copied().unwrap_or(usize::MAX));
+            order.extend(here.iter().filter(|x| widget(x).on_screen()));
+            pages.insert(page, here.iter().map(|x| widget(x).id).collect());
+        }
         self.order = order;
+        self.pages = pages;
         self.fields = Some(fields);
         if self.focused().is_none() {
             self.focus = None;
@@ -914,12 +950,34 @@ mod tests {
             ui.step(true);
             seen.push(focused_name(&ui).unwrap().to_string());
         }
-        // Top to bottom on page 1 (the top is the larger height), then page 2, then
-        // round again; read-only fields and buttons are skipped.
-        assert_eq!(seen, ["high", "low", "p2", "high"]);
+        // Page 1 in its order, then page 2, then round again; read-only fields and buttons
+        // are skipped.
+        assert_eq!(seen, ["low", "high", "p2", "low"]);
         ui.step(false);
         assert_eq!(focused_name(&ui), Some("p2"));
         assert_eq!(ui.scroll_page(), Some(1));
+    }
+
+    /// #231: Tab follows each page's tab order, as other readers do: the page's own list of
+    /// fields when it asks for no order, so a field put down after another higher up comes
+    /// after it; row by row, top to bottom, when it asks for rows (`/Tabs /R`).
+    #[test]
+    fn tab_follows_each_pages_tab_order() {
+        let mut p = form(vec![
+            (0, 100, tx("low", 0)),
+            (0, 250, tx("high", 0)),
+            (1, 100, tx("p2 low", 0)),
+            (1, 250, tx("p2 high", 0)),
+        ]);
+        let second = p.page_ids()[1];
+        p.doc.get_dictionary_mut(second).unwrap().set("Tabs", "R");
+        let mut ui = loaded(&p);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            ui.step(true);
+            seen.push(focused_name(&ui).unwrap().to_string());
+        }
+        assert_eq!(seen, ["low", "high", "p2 high", "p2 low", "low"]);
     }
 
     #[test]

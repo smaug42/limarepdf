@@ -199,6 +199,29 @@ pub fn glyph_button(ui: &mut egui::Ui, glyph: &str, text: &str) -> egui::Respons
     r
 }
 
+/// The least an [`icon_button`] is wide and high.
+const ICON_BUTTON: f32 = 26.0;
+/// The size of an [`icon_button`]'s glyph.
+const ICON_SIZE: f32 = 16.0;
+
+/// A button showing `glyph` alone, framed when hovered: `name` is its tooltip and what
+/// screen readers say.
+pub fn icon_button(ui: &mut egui::Ui, glyph: &str, name: &str) -> egui::Response {
+    let b = egui::Button::new(icon(glyph).size(ICON_SIZE))
+        .frame_when_inactive(false)
+        .min_size(egui::Vec2::splat(ICON_BUTTON));
+    let r = ui.add(b);
+    crate::dialogs::set_name(&r, name);
+    r.on_hover_text(name)
+}
+
+/// How wide an [`icon_button`] showing `glyph` is, to keep room for it in a row.
+pub fn icon_button_width(ui: &egui::Ui, glyph: &str) -> f32 {
+    let font = egui::FontId::new(ICON_SIZE, icons());
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(glyph.into(), font, Color32::PLACEHOLDER));
+    (galley.size().x + 2.0 * ui.spacing().button_padding.x).max(ICON_BUTTON)
+}
+
 /// Install the fonts and the light and dark styles, and leave the zoom keys to the app.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
