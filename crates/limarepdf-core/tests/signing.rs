@@ -428,6 +428,31 @@ fn fields_made_after_signing_are_reported_as_not_allowed() {
     assert!(!rep.signatures[0].changes_allowed());
 }
 
+/// A field signed over, copied to another page after signing as the same field or as a
+/// separate one, is saved with it, each signature reporting the copy as a change it doesn't
+/// allow: the same field changed beyond its value, or a field added (#402).
+#[test]
+fn fields_copied_to_other_pages_after_signing_are_reported_as_not_allowed() {
+    let mut p = Pdf::from_bytes(&base_pdf(), None).unwrap();
+    p.insert_blank(1, 300.0, 200.0).unwrap();
+    let rect = [20.0, 120.0, 220.0, 140.0];
+    let t = p.add_form_field(0, NewField::Text, rect, None).unwrap();
+    let s = sign(&p.to_bytes().unwrap(), &req(rsa(), new_box(0))).bytes;
+    for (same, want) in [
+        (true, ChangeKind::FieldChanged("Text1".into())),
+        (false, ChangeKind::FieldAdded("Text2".into())),
+    ] {
+        let mut p = Pdf::from_bytes(&s, None).unwrap();
+        p.copy_fields_to_pages(&[t], &[1], same).unwrap();
+        let a = append_edits(&s, &p).unwrap();
+        assert!(a.disallowed.is_some(), "same {same}");
+        let rep = report(&a.bytes);
+        assert_eq!(rep.signatures[0].status, SigStatus::Valid, "same {same}");
+        assert!(kinds(&rep, 0).contains(&want), "{:?}", kinds(&rep, 0));
+        assert!(!rep.signatures[0].changes_allowed(), "same {same}");
+    }
+}
+
 #[test]
 fn signs_an_empty_signature_field() {
     let doc = form_doc(&[("Approver", None)], false);

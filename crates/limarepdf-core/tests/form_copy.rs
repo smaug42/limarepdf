@@ -4,12 +4,13 @@
 //! one button joining its own; pasted after a cut and a save, into another document, onto a
 //! turned page; the form's fonts reused where they are the same; refused in an XFA-only form.
 //! Copied to other pages as the same field, filled once and shown on each, or as separate
-//! fields; kept on a smaller page and upright on a turned one; a copy made separate.
+//! fields; kept on a smaller page and upright on a turned one; a copy made separate; copies
+//! removed with their page, flattened, redacted, cleared and set in a page's tab order.
 
 use crate::common;
 
 use common::saved::{tools, Saved};
-use limarepdf_core::{Field, FieldKind, FieldProperties, FieldValue, NewField, Pdf};
+use limarepdf_core::{Field, FieldKind, FieldProperties, FieldValue, Hidden, NewField, Pdf};
 use lopdf::{dictionary, Dictionary, Object, Stream};
 
 type Id = (u32, u16);
@@ -572,6 +573,50 @@ fn copies_go_with_their_page_and_flatten_page_by_page() {
     for i in 0..2 {
         assert!(back.page_text(i).contains("Ada"), "page {}", i + 1);
     }
+}
+
+/// The same field on three pages, filled in: a redaction over one copy takes that copy
+/// alone, the field keeping its value on the other two, as redacting a word on one page
+/// leaves it on another; Remove hidden data's form values clear it on each page; each
+/// page's tab order lists its copy, which is set there as any widget is.
+#[test]
+fn the_same_field_on_other_pages_is_redacted_cleared_and_ordered_page_by_page() {
+    let filled = || {
+        let mut p = pages();
+        let t = add(&mut p, NewField::Text, [10.0, 10.0, 110.0, 30.0]);
+        let new = p.copy_fields_to_pages(&[t], &[1, 2], true).unwrap();
+        p.set_field("Text1", FieldValue::Text("Ada".into()))
+            .unwrap();
+        (p, [t, new[0], new[1]])
+    };
+    let ids = |f: &Field| f.widgets.iter().map(|w| w.id).collect::<Vec<_>>();
+
+    let (mut p, w) = filled();
+    p.redact(&[(1, [5.0, 5.0, 115.0, 35.0])]).unwrap();
+    let f = field(&p, "Text1");
+    assert_eq!(ids(&f), [w[0], w[2]]);
+    assert_eq!(f.value, FieldValue::Text("Ada".into()));
+    assert_eq!(p.form_field_copies(w[0]).unwrap(), [0, 2]);
+    let back = reopened(&mut p);
+    assert_eq!(ids(&field(&back, "Text1")), [w[0], w[2]]);
+    assert!(back.tab_order(1).is_empty());
+
+    let (mut p, _) = filled();
+    p.remove_hidden(&[Hidden::FormValues]).unwrap();
+    let saved = Saved::of(&mut p);
+    saved.assert_gone(&["Ada"]);
+    let back = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    assert_eq!(names(&back), ["Text1"]);
+    assert_eq!(ids(&field(&back, "Text1")), w);
+
+    let (mut p, w) = filled();
+    let other = p.add_form_field(1, NewField::Text, [10.0, 50.0, 110.0, 70.0], None);
+    let other = other.unwrap();
+    assert_eq!(p.tab_order(1), [w[1], other]);
+    p.set_tab_order(1, &[other, w[1]]).unwrap();
+    let back = reopened(&mut p);
+    assert_eq!(back.tab_order(1), [other, w[1]]);
+    assert_eq!(ids(&field(&back, "Text1")), w);
 }
 
 /// Make this one separate: the copy becomes a field of its own, named on, showing what it
