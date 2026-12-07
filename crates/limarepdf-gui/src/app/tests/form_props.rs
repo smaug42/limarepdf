@@ -51,7 +51,7 @@ fn props(app: &App, id: Id) -> FieldProperties {
 /// Select field `id` on `page` with the arrow: its properties in the inspector.
 fn select(app: &mut App, ctx: &egui::Context, page: usize, id: Id) {
     run(app, ctx, Act::Tool(Tool::Select));
-    app.tabs[app.active].ed.selection = Selection::Field { page, id };
+    app.tabs[app.active].ed.selection = Selection::one_field(page, id);
     settle(app, ctx);
 }
 

@@ -528,11 +528,12 @@ pub enum Action {
     /// A form field of a kind made in a box (displayed-page points) with its tool (#231); a
     /// radio button joining the group named, if one is.
     NewField(usize, NewField, [f32; 4], Option<String>),
-    /// Give a form field's widget a new box (displayed-page points).
-    MoveField(usize, (u32, u16), [f32; 4]),
-    DeleteField(usize, (u32, u16)),
-    /// Lock a form field, or unlock it.
-    LockField(usize, (u32, u16), bool),
+    /// Give form fields' widgets on a page new boxes (displayed-page points), in one step.
+    MoveFields(usize, Vec<making::FieldBox>),
+    /// Delete form fields' widgets on a page, in one step.
+    DeleteFields(usize, Vec<(u32, u16)>),
+    /// Lock form fields on a page, or unlock them, in one step: those already so are left.
+    LockFields(usize, Vec<(u32, u16)>, bool),
     /// Give a form field the properties typed and chosen in the inspector.
     SetFieldProps(usize, (u32, u16), Box<limarepdf_core::FieldProperties>),
     /// The Sign tool's picked item.
@@ -667,8 +668,10 @@ struct Drag {
     id: usize,
     /// Moving an annotation, not object `id`.
     annot: Option<(u32, u16)>,
-    /// Moving a form field's widget (#231), not object `id`.
-    field: Option<(u32, u16)>,
+    /// Moving or resizing form fields' widgets (#231, #402), not object `id`: each with its
+    /// box as it was. A move takes them all, `orig` and `cur` the box round them; a resize
+    /// one, the field framed with handles.
+    fields: Vec<making::FieldBox>,
     mode: Mode,
     start: Pos2,
     orig: [f32; 4],
@@ -1991,9 +1994,9 @@ pub struct Editor {
     link_insp: Option<LinkInsp>,
     /// Filling in form fields.
     pub form: FormUi,
-    /// The selected form field as last read, until the selection or the document changes
-    /// (#231).
-    field_sel: Option<making::FieldSel>,
+    /// The selected form fields as last read, in the order selected, until the selection or
+    /// the document changes (#231, #402).
+    field_sel: Vec<making::FieldSel>,
     /// The selected form field's properties as typed and chosen in the inspector.
     field_insp: Option<making::FieldInsp>,
     /// A field just made with its tool: its name, when the inspector first shows it, is
@@ -2166,7 +2169,7 @@ impl Default for Editor {
             page_count: 1,
             link_insp: None,
             form: FormUi::default(),
-            field_sel: None,
+            field_sel: Vec::new(),
             field_insp: None,
             field_fresh: None,
             numbering: false,
@@ -2502,7 +2505,7 @@ impl Editor {
         self.link_drag = None;
         self.form.invalidate();
         // Read again from the field, whose name may be what was typed.
-        self.field_sel = None;
+        self.field_sel.clear();
         self.field_insp = None;
         self.annots.clear();
         self.annot_insp = None;
@@ -3856,7 +3859,7 @@ impl Editor {
         self.annot_insp = None;
         self.link_drag = None;
         self.link_insp = None;
-        self.field_sel = None;
+        self.field_sel.clear();
         self.field_insp = None;
         self.field_fresh = None;
         self.digital_place = None;
@@ -5002,7 +5005,7 @@ impl Editor {
             page,
             id: 0,
             annot: Some(a.id),
-            field: None,
+            fields: Vec::new(),
             mode,
             start,
             orig: a.bbox,
@@ -5024,7 +5027,7 @@ impl Editor {
                     page,
                     id: 0,
                     annot: Some(*id),
-                    field: None,
+                    fields: Vec::new(),
                     mode: Mode::Rotate,
                     start: p,
                     orig: *b,
@@ -5037,7 +5040,7 @@ impl Editor {
                     page,
                     id: 0,
                     annot: Some(id),
-                    field: None,
+                    fields: Vec::new(),
                     mode: Mode::End(i),
                     start: p,
                     orig: ends,
@@ -6139,10 +6142,14 @@ impl Editor {
                 }
                 return;
             }
-            // A form field, while a form is made (#231): Lock or Unlock, and Delete.
+            // A form field, while a form is made (#231): Lock or Unlock, and Delete. One of
+            // the fields selected keeps them all, framed with handles (#402).
             (Tool::Select | Tool::Field(_), Some(p)) if self.field_at(pdf, page, p).is_some() => {
                 if let Some((id, _)) = self.field_at(pdf, page, p) {
-                    self.selection = Selection::Field { page, id };
+                    match self.selection.holds_field(page, id) {
+                        true => self.selection.lead_to(id),
+                        false => self.selection = Selection::one_field(page, id),
+                    }
                 }
                 return;
             }
@@ -6211,7 +6218,7 @@ impl Editor {
                 page,
                 id,
                 annot: None,
-                field: None,
+                fields: Vec::new(),
                 mode,
                 start,
                 orig: o.bbox,
@@ -6232,7 +6239,7 @@ impl Editor {
             page,
             id: group[0].0,
             annot: None,
-            field: None,
+            fields: Vec::new(),
             mode: Mode::Move,
             start,
             orig: b,
@@ -6265,13 +6272,22 @@ impl Editor {
             .collect()
     }
 
-    /// The rectangle on `page` was let go: what it wholly holds is selected, added to the
-    /// objects selected when it was started with Shift. Holding nothing, it clears the
-    /// selection, as a click on nothing does, or with Shift leaves it as it was.
+    /// The rectangle on `page` was let go: what it wholly holds is selected, added to what
+    /// was selected when it was started with Shift. Form fields come first (#402): holding
+    /// any, it selects them and no objects. Holding nothing, it clears the selection, as a
+    /// click on nothing does, or with Shift leaves it as it was.
     fn marquee_done(&mut self, page: usize) {
         let Some(m) = self.marquee.take().filter(|m| m.page == page) else {
             return;
         };
+        let fields = self.fields_inside(page, m.rect());
+        if !fields.is_empty() {
+            if !m.add {
+                self.selection.clear_field();
+            }
+            self.selection.add_fields(page, &fields);
+            return;
+        }
         let new = self.inside_rect(page, m.rect());
         if m.add {
             let mut ids = (self.selection.object_ids())
@@ -6318,15 +6334,17 @@ impl Editor {
         let objs = self.objs.get(&page).map_or(&[][..], |v| v);
         let (snap, shown) = (self.snap && !free, self.show_hidden);
         let reach = arrange::SNAP_PX / self.zoom.max(0.01);
-        // A form field snaps to the page's other fields too (#231).
-        let moved = self.drag.as_ref().and_then(|d| d.field);
-        let fields: Vec<[f32; 4]> = match moved {
-            Some(f) => (self.form.fields().iter())
+        // Form fields snap to the page's other fields too (#231), not those moving with them.
+        let moved: Vec<(u32, u16)> = (self.drag.iter())
+            .flat_map(|d| d.fields.iter().map(|f| f.0))
+            .collect();
+        let fields: Vec<[f32; 4]> = match moved.is_empty() {
+            false => (self.form.fields().iter())
                 .flat_map(|x| &x.widgets)
-                .filter(|w| w.page == page && w.id != f)
+                .filter(|w| w.page == page && !moved.contains(&w.id))
                 .map(|w| w.bbox)
                 .collect(),
-            None => Vec::new(),
+            true => Vec::new(),
         };
         let Some(d) = self.drag.as_mut().filter(|d| d.page == page) else {
             return;
@@ -6339,7 +6357,7 @@ impl Editor {
         let snaps = match snap && objects {
             true => Some(&*d.snapping.lines.get_or_insert_with(|| {
                 let moving =
-                    |i: usize| moved.is_none() && (i == id || group.iter().any(|g| g.0 == i));
+                    |i: usize| moved.is_empty() && (i == id || group.iter().any(|g| g.0 == i));
                 let others = (objs.iter().enumerate())
                     .filter(|&(i, o)| !moving(i) && (shown || !o.hidden))
                     .filter(|(_, o)| o.decorates.is_none())
@@ -6421,8 +6439,15 @@ impl Editor {
             Mode::Rotate => d.cur[0].abs() > 0.1,
             _ => d.cur.iter().zip(&d.orig).any(|(a, b)| (a - b).abs() > 0.5),
         };
-        if let Some(field) = d.field.filter(|_| d.page == page && moved) {
-            self.actions.push(Action::MoveField(d.page, field, d.cur));
+        if !d.fields.is_empty() && d.page == page && moved {
+            let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
+            let to = match d.mode {
+                Mode::Handle(_) => vec![(d.fields[0].0, d.cur)],
+                _ => (d.fields.iter())
+                    .map(|&(id, b)| (id, shifted(b, dx, dy)))
+                    .collect(),
+            };
+            self.actions.push(Action::MoveFields(d.page, to));
         } else if d.page == page && moved {
             let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
             self.actions.push(match (d.annot, d.mode) {
@@ -6481,7 +6506,7 @@ impl Editor {
         ) || self.has_object()
             || self.selection.annot().is_some()
             || self.selection.link().is_some()
-            || self.selection.field().is_some()
+            || self.selection.fields().is_some()
             || self.words_panel()
     }
 
@@ -6499,9 +6524,11 @@ impl Editor {
         if self.selection.link().is_some() {
             return "Link".into();
         }
-        // As the field being filled in is headed (#230).
-        if self.selection.field().is_some() {
-            return "Form field".into();
+        // As the field being filled in is headed (#230); several as objects are (#402).
+        match self.selection.fields() {
+            Some((_, [_])) => return "Form field".into(),
+            Some((_, ids)) => return format!("{} form fields", ids.len()),
+            None => {}
         }
         if self.words_panel() {
             return "Selected text".into();
@@ -6719,18 +6746,22 @@ impl Editor {
             self.actions.push(Action::RemoveLink(p, id));
         } else if let Some(a) = self.selected_annot().filter(|a| !a.locked()) {
             self.actions.push(Action::DeleteAnnot(a.page, a.id));
-        } else if let Some((p, id)) = self.changeable_field().map(|f| f.key) {
-            self.actions.push(Action::DeleteField(p, id));
+        } else if let Some((p, fields)) = self.changeable_fields() {
+            let ids = fields.into_iter().map(|f| f.0).collect();
+            self.actions.push(Action::DeleteFields(p, ids));
         }
     }
 
     /// Move the selected objects, or annotation (arrow tool), by (dx, dy) points.
     pub fn nudge(&mut self, dx: f32, dy: f32) {
-        // A form field, unless it is locked or signed (#231).
-        if let Some(f) = self.changeable_field() {
-            let ((p, id), b) = (f.key, f.bbox);
-            self.actions
-                .push(Action::MoveField(p, id, shifted(b, dx, dy)));
+        // Form fields, unless one of them is locked or signed (#231, #402).
+        if self.selection.fields().is_some() {
+            if let Some((p, fields)) = self.changeable_fields() {
+                let to = (fields.into_iter())
+                    .map(|(id, b)| (id, shifted(b, dx, dy)))
+                    .collect();
+                self.actions.push(Action::MoveFields(p, to));
+            }
             return;
         }
         // A link selected with the Link tool, as a drag moves it.
@@ -6846,9 +6877,9 @@ impl Editor {
             self.selection.clear_link();
             return;
         }
-        // So with a form field, what was typed in its inspector kept; a radio button put down
+        // So with form fields, what was typed in the inspector kept; a radio button put down
         // next then starts a group of its own (#231).
-        if self.selection.field().is_some() {
+        if self.selection.fields().is_some() {
             let change = self.take_props_change();
             self.actions.extend(change);
             self.selection.clear_field();
@@ -7779,7 +7810,7 @@ impl Editor {
             self.link_inspector(ui);
             return;
         }
-        if self.selection.field().is_some() {
+        if self.selection.fields().is_some() {
             self.field_inspector(ui);
             return;
         }

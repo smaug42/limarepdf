@@ -592,8 +592,8 @@ pub struct Ctx {
     /// An annotation is selected, and whether it may be changed.
     pub annot: bool,
     pub annot_locked: bool,
-    /// A form field is selected (#231); whether it is locked, and whether it can be moved,
-    /// changed or deleted now (not locked, nor a signed signature field).
+    /// Form fields are selected (#231, #402); whether any is locked, and whether every one
+    /// can be moved, changed or deleted now (not locked, nor a signed signature field).
     pub field_sel: bool,
     pub field_locked: bool,
     pub field_changes: bool,
@@ -719,7 +719,7 @@ fn object(c: &Ctx) -> bool {
 fn nudgeable(c: &Ctx) -> bool {
     c.object_moves || c.annot_moves || (c.link && c.tool == Some(Tool::Link)) || field_moves(c)
 }
-/// A form field selected that can be moved: with the arrow or a field tool, not locked nor
+/// Form fields selected that can be moved: with the arrow or a field tool, none locked nor
 /// signed.
 fn field_moves(c: &Ctx) -> bool {
     c.field_sel && c.field_changes && !c.busy
@@ -2350,7 +2350,7 @@ pub static ACTIONS: &[Action] = &[
         label: "Lock field",
         icon: icon::LOCK,
         enabled: |c| c.field_sel && c.field_changes && !c.busy,
-        hint: "Keep the selected field from being moved, changed or deleted until it is \
+        hint: "Keep the selected fields from being moved, changed or deleted until they are \
                unlocked.",
         ..BASE
     },
@@ -2359,7 +2359,7 @@ pub static ACTIONS: &[Action] = &[
         label: "Unlock field",
         icon: icon::LOCK_OPEN,
         enabled: |c| c.field_sel && c.field_locked && !c.busy,
-        hint: "Let the selected field be moved, changed or deleted again.",
+        hint: "Let the selected fields that are locked be moved, changed or deleted again.",
         ..BASE
     },
     Action {
@@ -2584,7 +2584,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         ],
         Selection::Annot { .. } => &[&[Act::DeleteSelection]],
         // As Acrobat's field menu has them; only the one of Lock and Unlock that applies.
-        Selection::Field { .. } => &[
+        Selection::Fields { .. } => &[
             &[Act::LockField, Act::UnlockField],
             &[Act::UseFieldLook],
             &[Act::DeleteSelection],
@@ -2825,7 +2825,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         (|d| d.field = true, "Click in a form field first."),
         (
             |d| (d.field_sel, d.field_changes) = (true, true),
-            "Select a form field that isn't locked or signed first.",
+            "Select form fields that aren't locked or signed first.",
         ),
         (
             |d| (d.field_sel, d.field_locked) = (true, true),

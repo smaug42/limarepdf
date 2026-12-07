@@ -404,7 +404,8 @@ them up or space them out), Cut (when they are all lines of text) and Delete. Ea
 
 Several objects are selected on one page at a time. They move, restyle and delete together, and line up or space
 out evenly with **Align objects** (see [Line up objects](#line-up-objects)), but are resized one at a time.
-Comments and markup are selected one at a time, never with page objects.
+Comments and markup are selected one at a time, never with page objects. Form fields are selected several at a time
+too, but only with each other ([Select several fields](making-forms.md#select-several-fields)).
 
 ## Line up objects
 

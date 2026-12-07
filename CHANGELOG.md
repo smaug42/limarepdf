@@ -26,6 +26,10 @@
   on the pages while it is open: drag one to change the order, or order every page by rows or by columns. Tab while
   filling in now follows the form's order, not top to bottom
   ([Making forms](docs/making-forms.md#set-a-fields-properties)) (#231).
+- Lay a form's fields out: select several with Shift+click, or a rectangle with the arrow, and move, nudge,
+  delete, lock or unlock them together, each one undo step. The last one clicked has handles, to resize it, and
+  the inspector says how many there are and which can't change
+  ([Making forms](docs/making-forms.md#select-several-fields)) (#402).
 
 ### Fixed
 

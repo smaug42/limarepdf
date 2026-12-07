@@ -1503,20 +1503,32 @@ impl Tab {
                         }
                     }
                 }
-                Action::MoveField(p, id, to) => {
-                    self.edit_pages(ctx, &[p], |pdf| pdf.move_form_field(p, id, to));
+                Action::MoveFields(p, to) => {
+                    self.edit_pages(ctx, &[p], |pdf| {
+                        (to.iter()).try_for_each(|&(id, b)| pdf.move_form_field(p, id, b))
+                    });
                 }
-                Action::DeleteField(p, id) => {
-                    if self.edit_pages(ctx, &[p], |pdf| pdf.delete_form_field(id)) {
+                Action::DeleteFields(p, ids) => {
+                    let delete =
+                        |pdf: &mut Pdf| (ids.iter()).try_for_each(|&id| pdf.delete_form_field(id));
+                    if self.edit_pages(ctx, &[p], delete) {
                         self.ed.selection.clear_field();
-                        self.notice = Some("Deleted the field".into());
+                        self.notice = Some(match ids.len() {
+                            1 => "Deleted the field".into(),
+                            n => format!("Deleted {n} fields"),
+                        });
                     }
                 }
-                Action::LockField(p, id, on) => {
+                Action::LockFields(p, ids, on) => {
                     self.edit_pages(ctx, &[p], |pdf| {
-                        let mut props = pdf.field_properties(id)?;
-                        props.locked = on;
-                        pdf.set_field_properties(id, &props)
+                        for &id in &ids {
+                            let mut props = pdf.field_properties(id)?;
+                            if props.locked != on {
+                                props.locked = on;
+                                pdf.set_field_properties(id, &props)?;
+                            }
+                        }
+                        Ok(())
                     });
                 }
                 Action::SetFieldProps(p, id, props) => {
@@ -3202,7 +3214,7 @@ impl Tab {
         c.annot = annot.is_some();
         c.annot_locked = annot.is_some_and(|a| a.locked());
         c.annot_moves = self.ed.annot_moves();
-        c.field_sel = self.ed.selection.field().is_some();
+        c.field_sel = self.ed.selection.fields().is_some();
         (c.field_locked, c.field_changes) = self.ed.field_state().unwrap_or_default();
         c.field_look = self.ed.field_look().is_some();
         c.xfa_only = self.ed.form.xfa_only();

@@ -107,14 +107,18 @@ order: `tab_order` follows `/Tabs` R, C and S (the structure tree's object refer
 and `set_tab_order` writes the order into the list and removes `/Tabs`, so every reader follows the list.
 
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
-is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Field` a field's
-widget selected with a field tool or the arrow. The selected field is read once a selection or document change
-(`FieldSel`, through `sync_field`), with `Pdf::field_changeable`'s reason when it can't change, so nothing is read a
-frame. `fields_ui` takes the pointer on a page before the arrow's own hits (a comment over a field stays the
-comment's): a press on a handle or a field starts the shared `Drag` with its `field` set, so `drag_to` snaps it
-against the page, the objects and the other fields' boxes as it does objects, and `drag_done` gives one
-`Action::MoveField`. `draw_fields` outlines every field while `outlining()` (a field tool or the arrow), on screen
-only. The inspector (#231's stage 3, `field_inspector`) shows the field's whole `FieldProperties`, read with the
+is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the
+widgets selected on one page with a field tool or the arrow (#402), in the order selected, the last framed with
+handles (`lead_field`); never together with objects. The selected fields are read once a selection or document
+change (`FieldSel`s, through `sync_field`), each with `Pdf::field_changeable`'s reason when it can't change, so
+nothing is read a frame. `fields_ui` takes the pointer on a page before the arrow's own hits (a comment over a field
+stays the comment's): Shift+click toggles a field (`toggle_field`), a press on the framed field's handle or on a
+field starts the shared `Drag` with its `fields` set (all those selected for a move, unless one can't change; the
+framed one for a resize), so `drag_to` snaps their box against the page, the objects and the other fields' boxes as
+it does objects, and `drag_done` gives one `Action::MoveFields`. The arrow's rectangle (`marquee_done`) selects the
+fields wholly inside it before any objects (`fields_inside`). Nudges, Delete and Lock act on them all, each one step
+(`MoveFields`, `DeleteFields`, `LockFields`, run in one `edit_pages`, put back whole if one fails). `draw_fields`
+outlines every field while `outlining()` (a field tool or the arrow), on screen only. The inspector (#231's stage 3, `field_inspector`) shows the field's whole `FieldProperties`, read with the
 selection: `FieldInsp` holds them as changed and as read (`was`), and the change is taken once, as a whole
 (`take_props_change`, one `Action::SetFieldProps`): on Enter or leaving a box, a tick, a list's choice or a colour
 once `settled` (no popup open, nothing held, no box with the keyboard), Esc, the next field put down, the selection

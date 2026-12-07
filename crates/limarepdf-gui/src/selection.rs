@@ -118,9 +118,11 @@ pub enum Selection {
     Annot { page: usize, id: (u32, u16) },
     /// One link (ENH-17), by its page and id.
     Link { page: usize, id: LinkId },
-    /// One form field's widget (#231), by its page and object id: selected to move, resize,
-    /// delete, lock or rename it, as a form is made.
-    Field { page: usize, id: (u32, u16) },
+    /// Form fields' widgets on one page (#231, #402), by their object ids, in the order they
+    /// were selected; never empty. Selected to move, resize, line up, delete, lock or
+    /// rename them, as a form is made. The last is framed with handles: it alone resizes by
+    /// them, and its size is the one Same width, Same height and Same size give the others.
+    Fields { page: usize, ids: Vec<(u32, u16)> },
 }
 
 impl Selection {
@@ -302,17 +304,108 @@ impl Selection {
         }
     }
 
-    /// The selected form field's page and widget.
+    /// Form field `id` on `page` selected alone.
+    pub fn one_field(page: usize, id: (u32, u16)) -> Self {
+        Selection::Fields {
+            page,
+            ids: vec![id],
+        }
+    }
+
+    /// The selected form field's page and widget, when one field is selected.
     pub fn field(&self) -> Option<(usize, (u32, u16))> {
-        match *self {
-            Selection::Field { page, id } => Some((page, id)),
+        match self {
+            Selection::Fields { page, ids } if ids.len() == 1 => Some((*page, ids[0])),
             _ => None,
+        }
+    }
+
+    /// The selected form fields' page and widgets, one or more, in the order selected.
+    pub fn fields(&self) -> Option<(usize, &[(u32, u16)])> {
+        match self {
+            Selection::Fields { page, ids } => Some((*page, ids)),
+            _ => None,
+        }
+    }
+
+    /// The selected form field framed with handles: the last selected.
+    pub fn lead_field(&self) -> Option<(usize, (u32, u16))> {
+        let (page, ids) = self.fields()?;
+        Some((page, *ids.last()?))
+    }
+
+    /// Whether form field `id` on `page` is selected.
+    pub fn holds_field(&self, page: usize, id: (u32, u16)) -> bool {
+        self.fields()
+            .is_some_and(|(p, ids)| p == page && ids.contains(&id))
+    }
+
+    /// Shift+click on form field `id` on `page`: taken out of the fields selected there, or
+    /// added to them and framed with handles; anything else selected gives way to it.
+    pub fn toggle_field(&mut self, page: usize, id: (u32, u16)) {
+        match self {
+            Selection::Fields { page: on, ids } if *on == page => {
+                match ids.iter().position(|&i| i == id) {
+                    Some(at) => {
+                        ids.remove(at);
+                        if ids.is_empty() {
+                            *self = Selection::None;
+                        }
+                    }
+                    None => ids.push(id),
+                }
+            }
+            _ => *self = Selection::one_field(page, id),
+        }
+    }
+
+    /// Form fields `new` on `page` added to those selected there, in their order, the last
+    /// framed with handles; any already selected stay where they are. Anything else
+    /// selected gives way to them. Nothing changes when `new` is empty.
+    pub fn add_fields(&mut self, page: usize, new: &[(u32, u16)]) {
+        if new.is_empty() {
+            return;
+        }
+        match self {
+            Selection::Fields { page: on, ids } if *on == page => {
+                for &id in new {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            _ => {
+                *self = Selection::Fields {
+                    page,
+                    ids: new.to_vec(),
+                }
+            }
+        }
+    }
+
+    /// Frame form field `id` with handles, if it is selected.
+    pub fn lead_to(&mut self, id: (u32, u16)) {
+        if let Selection::Fields { ids, .. } = self {
+            if let Some(at) = ids.iter().position(|&i| i == id) {
+                let id = ids.remove(at);
+                ids.push(id);
+            }
+        }
+    }
+
+    /// Let go of the selected form fields `gone` names, the others staying as they are.
+    pub fn let_go_fields(&mut self, gone: impl Fn((u32, u16)) -> bool) {
+        if let Selection::Fields { ids, .. } = self {
+            ids.retain(|&id| !gone(id));
+            if ids.is_empty() {
+                *self = Selection::None;
+            }
         }
     }
 
     /// Clear a form field selection; anything else stays.
     pub fn clear_field(&mut self) {
-        if matches!(self, Selection::Field { .. }) {
+        if matches!(self, Selection::Fields { .. }) {
             *self = Selection::None;
         }
     }
@@ -351,6 +444,7 @@ impl Selection {
             Selection::Objects { page, .. }
             | Selection::Annot { page, .. }
             | Selection::Link { page, .. }
+            | Selection::Fields { page, .. }
                 if *page >= n =>
             {
                 *self = Selection::None
@@ -458,6 +552,41 @@ mod tests {
         };
         s.retain_pages(3);
         assert_eq!(s, Selection::None);
+    }
+
+    /// Fields are selected on one page, in the order selected, the last framed with
+    /// handles; Shift+click takes one out or adds it; anything else gives way to them.
+    #[test]
+    fn fields_are_added_taken_out_and_framed() {
+        let (a, b, c) = ((5, 0), (7, 0), (9, 0));
+        let mut s = Selection::one_field(2, a);
+        assert_eq!(s.field(), Some((2, a)));
+        s.toggle_field(2, b);
+        s.toggle_field(2, c);
+        assert_eq!(s.fields(), Some((2, &[a, b, c][..])));
+        assert_eq!((s.field(), s.lead_field()), (None, Some((2, c))));
+        assert!(s.holds_field(2, b) && !s.holds_field(1, b));
+        s.lead_to(a);
+        assert_eq!(s.fields(), Some((2, &[b, c, a][..])));
+        s.toggle_field(2, c);
+        assert_eq!(s.fields(), Some((2, &[b, a][..])));
+        // On another page, a field starts afresh; so does one after objects.
+        s.toggle_field(3, c);
+        assert_eq!(s, Selection::one_field(3, c));
+        let path = obj(ObjectKind::Path, [0.0, 0.0, 10.0, 10.0], None);
+        let mut s = Selection::objects_from(3, vec![Selected::of(0, &path)]);
+        s.add_fields(3, &[a, b]);
+        assert_eq!(s.fields(), Some((3, &[a, b][..])));
+        s.add_fields(3, &[b, c]);
+        assert_eq!(s.fields(), Some((3, &[a, b, c][..])), "b twice");
+        s.add_fields(3, &[]);
+        s.let_go_fields(|id| id != b);
+        assert_eq!(s, Selection::one_field(3, b));
+        s.toggle_field(3, b);
+        assert_eq!(s, Selection::None);
+        let mut s = Selection::one_field(4, a);
+        s.retain_pages(4);
+        assert_eq!(s, Selection::None, "its page gone");
     }
 
     #[test]

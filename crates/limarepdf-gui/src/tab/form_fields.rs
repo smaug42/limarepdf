@@ -107,7 +107,8 @@ impl Tab {
         let high = ui.spacing().interact_size.y;
         let pitch = high + GAP;
         let dark = ui.visuals().dark_mode;
-        let selected = self.ed.selection.field();
+        // Every field selected, as several can be (#402).
+        let selected = self.ed.selection.clone();
         let dragging = self.field_list.drag;
         let mut drag = dragging;
         let names: Vec<String> = (rows.iter())
@@ -147,7 +148,7 @@ impl Tab {
                     };
                     let rid = egui::Id::unique(("form field", self.id, id));
                     let resp = ui.interact(rect, rid, Sense::CLICK | Sense::DRAG);
-                    let on = selected == Some((page, id));
+                    let on = selected.holds_field(page, id);
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(egui::Role::Button, true, on, name)
                     });
@@ -269,7 +270,7 @@ impl Tab {
                     if !matches!(self.ed.tool, Tool::Select | Tool::Field(_)) {
                         self.ed.set_tool(Tool::Select);
                     }
-                    self.ed.selection = Selection::Field { page, id };
+                    self.ed.selection = Selection::one_field(page, id);
                     self.go_to(page);
                 }
                 Asked::Move(page, from, to) => {

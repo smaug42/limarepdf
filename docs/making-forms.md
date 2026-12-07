@@ -94,6 +94,23 @@ Each change is one undo step, and Undo after putting a field down takes the fiel
 The read tool still fills in fields, as does a Ctrl+click (⌘ on a Mac) with another tool on ([Filling in
 forms](forms.md)).
 
+## Select several fields
+
+With the arrow or a field tool on, hold **Shift** and click fields to add them to the selection; Shift+click one
+again to take it out. A click without Shift selects one alone. With the arrow you can also drag a rectangle from an
+empty part of the page: the fields wholly inside it are selected, or with Shift added to those selected. A
+rectangle round fields and other things selects only the fields: fields aren't selected together with the page's
+text, pictures and shapes. Fields are selected on one page at a time.
+
+Each selected field is framed, and marked in the Form fields view. The last one you clicked has handles (after a
+rectangle, the one nearest its top left), and it alone is resized by them. Drag any of the selected fields, or use
+the arrow keys, to move them together; Delete removes them all. Each change is one undo step. Right-click one of
+them for the menu for them all: that one then has the handles. The inspector is headed with how many there are,
+says what kinds they are, and has Delete.
+
+If one of them is locked or digitally signed, none of them moves or is deleted: it shows its lock, and the
+inspector says which it is.
+
 ## Lock a field
 
 Right-click a field for **Lock field**, **Use this look for new fields** and **Delete the selection**. A locked
@@ -109,7 +126,7 @@ the Form fields view in the side panel: the form's fields under their pages, eac
 through them while the form is filled in. While the view is open, the fields are outlined and numbered on the pages
 in that order.
 
-- **Click** a field to select it and go to its page.
+- **Click** a field to select it and go to its page. The fields selected are marked.
 - **Drag** a field up or down to change its place in its page's order.
 - **Order by rows** puts every page's fields in rows, left to right, the rows top to bottom; **Order by columns**
   in columns, top to bottom, the columns left to right.

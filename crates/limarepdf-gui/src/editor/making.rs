@@ -7,8 +7,8 @@
 //! order. Core makes each change (`form_make.rs`); filling stays `fields.rs`'.
 
 use super::{
-    color_button, handle_cursor, handle_pos, norm, settled, Action, Drag, Draw, Editor, Mode,
-    Selection, Snapping, Tool,
+    color_button, handle_cursor, handle_pos, norm, settled, shifted, union, Action, Drag, Draw,
+    Editor, Mode, Selection, Snapping, Tool,
 };
 use crate::dialogs;
 use crate::fields;
@@ -35,6 +35,9 @@ pub fn usual_size(kind: NewField) -> (f32, f32) {
 
 /// A form field's widget and the page it is on.
 pub(super) type FieldKey = (usize, (u32, u16));
+
+/// A form field's widget and its box (displayed-page points).
+pub type FieldBox = ((u32, u16), [f32; 4]);
 
 /// The selected form field as last read.
 pub(super) struct FieldSel {
@@ -298,54 +301,82 @@ impl Editor {
         matches!(self.tool, Tool::Select | Tool::Field(_)) || self.numbering
     }
 
-    /// Read the selected form field again if the selection or the document changed since; let
-    /// it go when it is gone (Undo took it away).
+    /// Read the selected form fields again if the selection or the document changed since;
+    /// let go of those gone (Undo took them away).
     pub fn sync_field(&mut self, pdf: &Pdf) {
-        // What was typed for a field no longer selected is kept, as leaving its box keeps
-        // it: a click on the page can select something else before the box sees it left.
+        // What was typed for a field no longer selected alone is kept, as leaving its box
+        // keeps it: a click on the page can select something else before the box sees it
+        // left.
         if (self.field_insp.as_ref()).is_some_and(|i| Some(i.key) != self.selection.field()) {
             let change = self.take_props_change();
             self.actions.extend(change);
             self.field_insp = None;
         }
-        let Some(key) = self.selection.field() else {
-            self.field_sel = None;
+        let Some((page, ids)) = (self.selection.fields()).map(|(p, ids)| (p, ids.to_vec())) else {
+            self.field_sel.clear();
             return;
         };
-        if self.field_sel.as_ref().is_some_and(|f| f.key == key) {
+        let keys: Vec<FieldKey> = ids.iter().map(|&id| (page, id)).collect();
+        if (self.field_sel.iter().map(|f| f.key)).eq(keys.iter().copied()) {
             return;
         }
         self.form.load(pdf);
-        let found = (self.form.widget(key.1))
-            .filter(|(_, w)| w.page == key.0)
-            .map(|(f, w)| (f.name.clone(), f.kind.clone(), w.bbox));
-        let Some((name, kind, bbox)) = found else {
-            self.selection.clear_field();
-            self.field_sel = None;
-            return;
-        };
-        if self.field_fresh.is_some_and(|f| f != key) {
+        // Those read already are as they were: the document hasn't changed since.
+        let mut read = std::mem::take(&mut self.field_sel);
+        let mut now = Vec::new();
+        for key in keys {
+            match read.iter().position(|f| f.key == key) {
+                Some(i) => now.push(read.swap_remove(i)),
+                None => now.extend(self.read_field(pdf, key)),
+            }
+        }
+        if now.len() < ids.len() {
+            self.selection
+                .let_go_fields(|id| !now.iter().any(|f| f.key.1 == id));
+        }
+        let alone = self.selection.field();
+        if self.field_fresh.is_some_and(|f| alone != Some(f)) {
             self.field_fresh = None;
         }
+        self.field_sel = now;
+    }
+
+    /// Form field `key` as it is now, if it is still on its page.
+    fn read_field(&self, pdf: &Pdf, key: FieldKey) -> Option<FieldSel> {
+        let (f, w) = (self.form.widget(key.1)).filter(|(_, w)| w.page == key.0)?;
         let props = pdf.field_properties(key.1).ok();
-        self.field_sel = Some(FieldSel {
+        Some(FieldSel {
             key,
-            name,
-            kind,
-            bbox,
+            name: f.name.clone(),
+            kind: f.kind.clone(),
+            bbox: w.bbox,
             locked: props.as_ref().is_some_and(|p| p.locked),
             fixed: pdf.field_changeable(key.1).err().map(|e| e.to_string()),
             props,
-        });
+        })
+    }
+
+    /// The selected form fields as last read, when they are those selected now.
+    fn selected_read(&self) -> Option<&[FieldSel]> {
+        let (page, ids) = self.selection.fields()?;
+        let keys = ids.iter().map(|&id| (page, id));
+        let same = (self.field_sel.iter().map(|f| f.key)).eq(keys);
+        same.then_some(&self.field_sel[..])
+    }
+
+    /// The form field selected alone, as last read.
+    fn lone_field(&self) -> Option<&FieldSel> {
+        match self.selected_read()? {
+            [f] => Some(f),
+            _ => None,
+        }
     }
 
     /// The selected field's kind and look, for Use this look for new fields; `None` for a
-    /// push button, which isn't made.
+    /// push button, which isn't made, and for several fields.
     pub fn field_look(&self) -> Option<(NewField, NewLook)> {
-        let f = self.field_sel.as_ref()?;
-        let props = f.props.as_ref()?;
-        let kind = new_kind(&props.kind)?;
-        (Some(f.key) == self.selection.field()).then(|| (kind, look_of(props)))
+        let props = self.lone_field()?.props.as_ref()?;
+        Some((new_kind(&props.kind)?, look_of(props)))
     }
 
     /// The look new fields of `kind` are given, if one was chosen.
@@ -353,24 +384,49 @@ impl Editor {
         (self.new_looks.iter()).find_map(|(k, l)| (*k == kind).then_some(l))
     }
 
-    /// The selected form field as last read: whether it is locked, and whether it can be
-    /// moved, changed or deleted now.
+    /// The selected form fields as last read: whether any is locked, and whether every one
+    /// can be moved, changed or deleted now.
     pub fn field_state(&self) -> Option<(bool, bool)> {
-        let f = self.field_sel.as_ref()?;
-        (Some(f.key) == self.selection.field()).then_some((f.locked, f.fixed.is_none()))
+        let read = self.selected_read()?;
+        let locked = read.iter().any(|f| f.locked);
+        Some((locked, read.iter().all(|f| f.fixed.is_none())))
     }
 
-    /// The selected form field, if it can be moved, changed or deleted now.
-    pub(super) fn changeable_field(&self) -> Option<&FieldSel> {
-        let f = self.field_sel.as_ref()?;
-        (Some(f.key) == self.selection.field() && f.fixed.is_none()).then_some(f)
+    /// The selected form fields' page, and each one's widget and box, if every one can be
+    /// moved, changed or deleted now: none locked nor signed.
+    pub(super) fn changeable_fields(&self) -> Option<(usize, Vec<FieldBox>)> {
+        let read = self.selected_read()?;
+        let page = read.first()?.key.0;
+        let all = read.iter().all(|f| f.fixed.is_none());
+        all.then(|| (page, read.iter().map(|f| (f.key.1, f.bbox)).collect()))
     }
 
     /// A field was made with its tool: it is selected, its name ready to type over.
     pub fn made_field(&mut self, page: usize, id: (u32, u16)) {
-        self.selection = Selection::Field { page, id };
-        self.field_sel = None;
+        self.selection = Selection::one_field(page, id);
+        self.field_sel.clear();
         self.field_fresh = Some((page, id));
+    }
+
+    /// The form fields on `page` wholly inside `rect` (page points), as a rectangle selects
+    /// them (#402): in reading order, the one nearest its top left last, to be framed with
+    /// handles.
+    pub(super) fn fields_inside(&self, page: usize, rect: [f32; 4]) -> Vec<(u32, u16)> {
+        let mut found: Vec<FieldBox> = (self.form.fields().iter())
+            .flat_map(|f| &f.widgets)
+            .filter(|w| w.page == page && super::inside(w.bbox, rect))
+            .map(|w| (w.id, w.bbox))
+            .collect();
+        found.sort_by(|a, b| (a.1[1].total_cmp(&b.1[1])).then(a.1[0].total_cmp(&b.1[0])));
+        let corner = |b: [f32; 4]| (b[0] - rect[0]) + (b[1] - rect[1]);
+        let nearest = (found.iter().enumerate())
+            .min_by(|a, b| corner(a.1 .1).total_cmp(&corner(b.1 .1)))
+            .map(|(i, _)| i);
+        if let Some(i) = nearest {
+            let lead = found.remove(i);
+            found.push(lead);
+        }
+        found.into_iter().map(|f| f.0).collect()
     }
 
     /// The properties typed and chosen in the inspector, when they aren't those they are
@@ -431,22 +487,32 @@ impl Editor {
             .map(|(id, b, _)| (id, b))
     }
 
-    /// The selected form field, if it is on `page`: its widget, its box as it is or being
+    /// The selected form fields on `page`: each one's widget, its box as it is or being
     /// dragged, and whether it can change (not locked nor signed).
-    fn selected_on(&self, page: usize) -> Option<((u32, u16), [f32; 4], bool)> {
-        let f = self.field_sel.as_ref().filter(|f| f.key.0 == page)?;
-        let id = f.key.1;
-        let dragged = (self.drag.as_ref())
-            .filter(|d| d.page == page && d.field == Some(id))
-            .map(|d| d.cur);
-        Some((id, dragged.unwrap_or(f.bbox), f.fixed.is_none()))
+    fn selected_on(&self, page: usize) -> Vec<((u32, u16), [f32; 4], bool)> {
+        let d = self.drag.as_ref().filter(|d| d.page == page);
+        let (dx, dy) = d.map_or((0.0, 0.0), |d| (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]));
+        (self.field_sel.iter())
+            .filter(|f| f.key.0 == page)
+            .map(|f| {
+                let id = f.key.1;
+                let b = match d.filter(|d| d.fields.iter().any(|g| g.0 == id)) {
+                    Some(d) if matches!(d.mode, Mode::Handle(_)) => d.cur,
+                    Some(_) => shifted(f.bbox, dx, dy),
+                    None => f.bbox,
+                };
+                (id, b, f.fixed.is_none())
+            })
+            .collect()
     }
 
     /// The form fields on `page` while a form is made (#231), `k` a point's size on screen:
-    /// a press on the selected one's handle resizes it; a press on a field selects it and
-    /// moves it, as the arrow moves objects; a click on one selects it (Shift+click does
-    /// nothing there). Under a comment, the arrow takes the comment. Returns what it took;
-    /// [`Self::draw_fields`] draws them.
+    /// a press on the handle of the one framed with handles resizes it alone; a press on one
+    /// selected moves them all, unless one is locked or signed; a press on another selects it
+    /// and moves it, as the arrow moves objects. A click on one selects it alone, with Shift
+    /// adds it to those selected or takes it out (#402). With Shift, a press on a field not
+    /// selected is left to the arrow, for a rectangle. Under a comment, the arrow takes the
+    /// comment. Returns what it took; [`Self::draw_fields`] draws them.
     pub(super) fn fields_ui(
         &mut self,
         ui: &egui::Ui,
@@ -459,10 +525,14 @@ impl Editor {
         let mut took = Took::default();
         let htol = 6.0 / k;
         let sel = self.selected_on(page);
-        let (sel_id, sel_box) = (sel.map(|s| s.0), sel.map(|s| s.1));
-        let changes = sel.is_some_and(|s| s.2);
+        let all_change = !sel.is_empty() && sel.iter().all(|s| s.2);
+        // The one framed with handles, if it can change.
+        let lead = self.selection.lead_field().filter(|l| l.0 == page);
+        let lead_box = (sel.iter())
+            .find(|s| lead.is_some_and(|l| l.1 == s.0) && s.2)
+            .map(|s| (s.0, s.1));
         let handle = |ed: &Self, p: Pos2| {
-            let b = sel_box.filter(|_| changes)?;
+            let (_, b) = lead_box?;
             ed.handle_hit(b, p, htol)
         };
         let under = |ed: &mut Self, p: Pos2| {
@@ -477,8 +547,8 @@ impl Editor {
                 ui.ctx().set_cursor_icon(handle_cursor(h));
                 took.hover = true;
             } else if let Some((id, _)) = under(self, p) {
-                let fixed = sel_id == Some(id) && !changes;
-                if !fixed {
+                let held = sel.iter().any(|s| s.0 == id);
+                if !held || all_change {
                     ui.ctx().set_cursor_icon(CursorIcon::Grab);
                 }
                 took.tip = (self.form.widget(id))
@@ -486,40 +556,52 @@ impl Editor {
                 took.hover = true;
             }
         }
-        let drag = |id: (u32, u16), mode: Mode, start: Pos2, b: [f32; 4]| Drag {
-            page,
-            id: 0,
-            annot: None,
-            field: Some(id),
-            mode,
-            start,
-            orig: b,
-            cur: b,
-            group: Vec::new(),
-            snapping: Snapping::default(),
+        let drag = |fields: Vec<FieldBox>, mode: Mode, start: Pos2| {
+            let b = fields.iter().map(|f| f.1).reduce(union)?;
+            Some(Drag {
+                page,
+                id: 0,
+                annot: None,
+                fields,
+                mode,
+                start,
+                orig: b,
+                cur: b,
+                group: Vec::new(),
+                snapping: Snapping::default(),
+            })
         };
         if let Some(p) = at.begins {
-            if let (Some(h), Some(id), Some(b)) = (handle(self, p), sel_id, sel_box) {
-                self.drag = Some(drag(id, Mode::Handle(h), p, b));
+            if let (Some(h), Some(lead)) = (handle(self, p), lead_box) {
+                self.drag = drag(vec![lead], Mode::Handle(h), p);
                 took.press = true;
             } else if let Some((id, b)) = under(self, p) {
-                self.selection = Selection::Field { page, id };
-                let can = match sel_id == Some(id) {
-                    true => changes,
-                    false => pdf.field_changeable(id).is_ok(),
-                };
-                if can {
-                    self.drag = Some(drag(id, Mode::Move, p, b));
+                if self.selection.holds_field(page, id) {
+                    // Any of those selected moves them all, unless one of them can't move.
+                    if all_change {
+                        let all = sel.iter().map(|s| (s.0, s.1)).collect();
+                        self.drag = drag(all, Mode::Move, p);
+                    }
+                    took.press = true;
+                } else if !at.shift {
+                    self.selection = Selection::one_field(page, id);
+                    if pdf.field_changeable(id).is_ok() {
+                        self.drag = drag(vec![(id, b)], Mode::Move, p);
+                    }
+                    took.press = true;
+                } else if self.tool != Tool::Select {
+                    // A field tool puts nothing down over a field.
+                    took.press = true;
                 }
-                took.press = true;
             }
         }
         if let Some(p) = at.click {
             if handle(self, p).is_some() {
                 took.click = true;
             } else if let Some((id, _)) = under(self, p) {
-                if !at.shift {
-                    self.selection = Selection::Field { page, id };
+                match at.shift {
+                    true => self.selection.toggle_field(page, id),
+                    false => self.selection = Selection::one_field(page, id),
                 }
                 took.click = true;
             }
@@ -528,10 +610,10 @@ impl Editor {
     }
 
     /// The form fields on `page` while a form is made, `r` the page on screen and `k` a
-    /// point's size there: every field outlined, dashed when it isn't shown on screen; the
-    /// selected one, as it is or being dragged, framed with its handles, or with a lock when
-    /// it can't change; while the Form fields view is open, each numbered at its top left in
-    /// its page's tab order. On screen only: nothing is saved.
+    /// point's size there: every field outlined, dashed when it isn't shown on screen; those
+    /// selected, as they are or being dragged, framed, the last selected with its handles,
+    /// and any that can't change with a lock; while the Form fields view is open, each
+    /// numbered at its top left in its page's tab order. On screen only: nothing is saved.
     pub(super) fn draw_fields(
         &mut self,
         ui: &egui::Ui,
@@ -546,8 +628,7 @@ impl Editor {
             false => Vec::new(),
         };
         let sel = self.selected_on(page);
-        let (sel_id, sel_box) = (sel.map(|s| s.0), sel.map(|s| s.1));
-        let changes = sel.is_some_and(|s| s.2);
+        let lead = (self.selection.lead_field()).and_then(|l| (l.0 == page).then_some(l.1));
         let screen = |b: [f32; 4]| {
             let at = |x: f32, y: f32| Pos2::new(r.min.x + x * k, r.min.y + y * k);
             Rect::from_min_max(at(b[0], b[1]), at(b[2], b[3]))
@@ -556,7 +637,7 @@ impl Editor {
         let accent = ui.visuals().selection.stroke.color;
         let line = Stroke::new(1.0, accent.gamma_multiply(0.8));
         for &(id, b, shown) in &widgets {
-            if Some(id) == sel_id {
+            if sel.iter().any(|s| s.0 == id) {
                 continue;
             }
             let s = screen(b);
@@ -573,10 +654,10 @@ impl Editor {
                 painter.extend(egui::Shape::dashed_line(&corners, line, 4.0, 3.0));
             }
         }
-        if let Some(b) = sel_box {
+        for &(id, b, changes) in &sel {
             let s = screen(b);
             painter.rect_stroke(s, 0.0, Stroke::new(2.0, accent), StrokeKind::Outside);
-            if changes {
+            if changes && Some(id) == lead {
                 let fill = ui.visuals().extreme_bg_color;
                 for h in 0..8 {
                     let (x, y) = handle_pos(b, h);
@@ -585,7 +666,7 @@ impl Editor {
                     painter.rect_filled(dot, 1.0, fill);
                     painter.rect_stroke(dot, 1.0, Stroke::new(1.0, accent), StrokeKind::Inside);
                 }
-            } else {
+            } else if !changes {
                 painter.text(
                     s.right_top() + Vec2::new(3.0, -3.0),
                     egui::Align2::LEFT_BOTTOM,
@@ -677,11 +758,9 @@ impl Editor {
     /// field kept first: a radio button joins the group of the radio button selected, if one
     /// is, by its name as typed.
     fn put_field(&mut self, page: usize, kind: NewField, rect: [f32; 4]) {
-        let selected = self.selection.field();
         let typed = self.typed_props().map(|i| i.props.name.clone());
-        let group = (self.field_sel.as_ref())
+        let group = (self.lone_field())
             .filter(|f| kind == NewField::Radio && f.kind == FieldKind::Radio)
-            .filter(|f| Some(f.key) == selected)
             .map(|f| typed.unwrap_or_else(|| f.name.clone()));
         let change = self.take_props_change();
         self.actions.extend(change);
@@ -696,7 +775,11 @@ impl Editor {
     /// choice or a colour once nothing is held or open. A locked field's are greyed but Locked;
     /// a signed one's all. Esc in the name lets the field go.
     pub(super) fn field_inspector(&mut self, ui: &mut egui::Ui) {
-        let Some(f) = self.field_sel.as_ref() else {
+        if self.selection.field().is_none() {
+            self.fields_inspector(ui);
+            return;
+        }
+        let Some(f) = self.lone_field() else {
             ui.weak("Nothing selected.");
             return;
         };
@@ -808,9 +891,58 @@ impl Editor {
             theme::glyph_button(ui, icon::TRASH, "Delete").clicked()
         });
         if delete.inner {
-            self.actions.push(Action::DeleteField(key.0, key.1));
+            self.actions.push(Action::DeleteFields(key.0, vec![key.1]));
         }
     }
+
+    /// Several form fields selected (#402), headed "3 form fields": how many of each kind,
+    /// their page, why any of them can't change, and Delete, greyed then.
+    fn fields_inspector(&mut self, ui: &mut egui::Ui) {
+        let Some(read) = self.selected_read() else {
+            ui.weak("Nothing selected.");
+            return;
+        };
+        let page = read[0].key.0;
+        let page = (self.annot_page.clone()).unwrap_or_else(|| (page + 1).to_string());
+        let rows = [("Fields", kinds_count(read)), ("Page", page)];
+        facts(ui, "fields-made", &rows);
+        let fixed: Vec<String> = read.iter().filter_map(|f| f.fixed.clone()).collect();
+        for why in &fixed {
+            note(ui, why);
+        }
+        let delete = ui.add_enabled_ui(fixed.is_empty(), |ui| {
+            theme::glyph_button(ui, icon::TRASH, "Delete").clicked()
+        });
+        if delete.inner {
+            self.delete_selected();
+        }
+    }
+}
+
+/// How many fields of each kind `read` holds, in the order first met: "2 text fields, 1
+/// checkbox".
+fn kinds_count(read: &[FieldSel]) -> String {
+    let names = |k: &FieldKind| match k {
+        FieldKind::Text { .. } => ("text field", "text fields"),
+        FieldKind::Check => ("checkbox", "checkboxes"),
+        FieldKind::Radio => ("radio button", "radio buttons"),
+        FieldKind::Choice { combo: true, .. } => ("drop-down list", "drop-down lists"),
+        FieldKind::Choice { .. } => ("list box", "list boxes"),
+        FieldKind::Button => ("push button", "push buttons"),
+        FieldKind::Signature => ("signature field", "signature fields"),
+    };
+    let mut counts: Vec<((&str, &str), usize)> = Vec::new();
+    for f in read {
+        let n = names(&f.kind);
+        match counts.iter_mut().find(|c| c.0 == n) {
+            Some(c) => c.1 += 1,
+            None => counts.push((n, 1)),
+        }
+    }
+    (counts.iter())
+        .map(|&((one, many), n)| format!("{n} {}", if n == 1 { one } else { many }))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A field's default, as its kind has one: a text field's text, whether a checkbox is ticked

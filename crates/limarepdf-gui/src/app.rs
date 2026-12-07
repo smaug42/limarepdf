@@ -4305,9 +4305,10 @@ impl App {
             }
             Act::LockField | Act::UnlockField => {
                 let t = &mut self.tabs[self.active];
-                if let Some((p, id)) = t.ed.selection.field() {
+                if let Some((p, ids)) = t.ed.selection.fields() {
                     let lock = a == Act::LockField;
-                    t.ed.actions.push(EdAction::LockField(p, id, lock));
+                    let ids = ids.to_vec();
+                    t.ed.actions.push(EdAction::LockFields(p, ids, lock));
                 }
             }
             Act::UseFieldLook => {
@@ -8275,10 +8276,10 @@ fn inspector_body(
         t.ed.sign_kit = s.sign.clone();
         // Lent for the tools' placing; the pin in the heading changes it (`inspector_head`).
         t.ed.keep.clone_from(&s.keep_tools);
-        // The selected comment's or form field's page by its label, as the Comments view
+        // The selected comment's or form fields' page by its label, as the Comments view
         // names it.
         let sel = &t.ed.selection;
-        let page = sel.annot().map(|(p, _)| p).or(sel.field().map(|(p, _)| p));
+        let page = sel.annot().map(|(p, _)| p).or(sel.fields().map(|(p, _)| p));
         t.ed.annot_page = page.map(|p| t.page_name(p));
         // For the selected link's page box.
         t.ed.page_count = t.page_count();
@@ -9710,6 +9711,7 @@ mod tests {
     mod bookmarks;
     mod clipboard_pictures;
     mod destinations;
+    mod form_layout;
     mod form_making;
     mod form_props;
     mod forms;
