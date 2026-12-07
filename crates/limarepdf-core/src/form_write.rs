@@ -528,15 +528,25 @@ impl Pdf {
         }
     }
 
-    /// Whether a widget has a normal appearance.
+    /// Whether a widget has a normal appearance that can be placed on its page: one whose
+    /// drawing has no size ([`Pdf::sizeless`]) is drawn anew, as one with none is.
     fn has_appearance(&self, widget: ObjectId) -> bool {
-        self.doc
-            .get_dictionary(widget)
-            .ok()
+        let Some(normal) = (self.doc.get_dictionary(widget).ok())
             .and_then(|d| d.get(b"AP").ok())
             .and_then(|o| self.doc.dereference(o).ok())
             .and_then(|(_, o)| o.as_dict().ok())
-            .is_some_and(|ap| ap.has(b"N"))
+            .and_then(|ap| ap.get(b"N").ok())
+        else {
+            return false;
+        };
+        // A drawing that can't be placed is none (#179), for a checkbox's states too.
+        match self.doc.dereference(normal) {
+            Ok((Some(id), Object::Stream(_))) => !self.sizeless(id),
+            Ok((_, Object::Dictionary(states))) => !states
+                .iter()
+                .any(|(_, s)| s.as_reference().is_ok_and(|id| self.sizeless(id))),
+            _ => true,
+        }
     }
 
     /// Draw a text field's or a choice's widget showing `value`.

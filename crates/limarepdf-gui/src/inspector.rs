@@ -30,9 +30,9 @@ use crate::theme;
 use eframe::egui::{self, Ui};
 use limarepdf_core::render::{ImageFormat, MAX_DPI, MIN_DPI};
 use limarepdf_core::{
-    parse_page_range, Bates, Cipher, EditableFonts, Encryption, HeaderFooter, Info, LabelRange,
-    LabelStyle, OcrLanguage, OpenLayout, OpenPanel, Restrictions, ScanMode, ScanOptions, ViewPrefs,
-    Watermark,
+    parse_page_range, Bates, Cipher, EditableFonts, Encryption, FieldKind, HeaderFooter, Info,
+    LabelRange, LabelStyle, OcrLanguage, OpenLayout, OpenPanel, Restrictions, ScanMode,
+    ScanOptions, ViewPrefs, Watermark,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -676,14 +676,17 @@ impl Tab {
 }
 
 /// The panel's heading, drawn by the app beside the button that hides the panel: what the
-/// editor's section shows ("Selected text", "New rectangle"), else the task open, the
-/// selected pages or "Document".
+/// editor's section shows ("Selected text", "New rectangle"), else the task open, the form
+/// field with the keyboard ("Form field"), the selected pages or "Document".
 pub fn title(t: &Tab) -> String {
     if t.ed.owns_panel() {
         return t.ed.heading();
     }
     if let Some(task) = t.forms.task {
         return task.title().into();
+    }
+    if t.ed.form.focused_field().is_some() {
+        return "Form field".into();
     }
     match t.ed.selection.pages() {
         Some(p) if p.len() == 1 => "Selected page".into(),
@@ -756,8 +759,11 @@ pub fn show(ui: &mut Ui, t: &mut Tab, c: &Ctx) -> Option<Apply> {
             _ => 0,
         },
     };
+    // The field with the keyboard has the panel, but for a task open (#230).
+    let field = field_facts(t).filter(|_| t.forms.task.is_none());
     let said = match (&t.forms.task, &pages) {
         (Some(_), _) => Vec::new(),
+        _ if field.is_some() => field.clone().unwrap_or_default(),
         (None, Some(pages)) => page_facts(t, pages),
         (None, None) => document_facts(t),
     };
@@ -790,6 +796,18 @@ pub fn show(ui: &mut Ui, t: &mut Tab, c: &Ctx) -> Option<Apply> {
         (Some(task), _) => {
             apply = tool_ui(ui, task, f, &parts);
             sections.open.push(task);
+        }
+        _ if field.is_some() => {
+            facts(ui, "field-facts", &said);
+            ui.add_space(8.0);
+            if let Some(a) = field_ui(ui, &t.ed.form, c) {
+                apply = Some(Apply::Act(a));
+            }
+            sections.show(ui, None, "Form", |ui| {
+                if let Some(a) = form_ui(ui, c) {
+                    apply = Some(Apply::Act(a));
+                }
+            });
         }
         (None, Some(pages)) => {
             note(ui, pages_of(pages, count));
@@ -847,7 +865,7 @@ pub fn show(ui: &mut Ui, t: &mut Tab, c: &Ctx) -> Option<Apply> {
             });
             if c.form {
                 sections.show(ui, None, "Form", |ui| {
-                    if let Some(a) = form_ui(ui, &t.ed.form, c) {
+                    if let Some(a) = form_ui(ui, c) {
                         apply = Some(Apply::Act(a));
                     }
                 });
@@ -1080,7 +1098,8 @@ fn orientation(size: (f32, f32)) -> &'static str {
 }
 
 /// The inspector's facts about something: a label at the left, muted, its value at the
-/// right, a row each, in 12 points, as close together as the workspace has them.
+/// right, a row each, in 12 points, as close together as the workspace has them. A value
+/// too long for its row (a form field's name or kind, say) goes on to the lines below.
 pub fn facts(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
     let muted = theme::muted(ui.visuals().dark_mode);
     egui::Grid::new(id)
@@ -1090,12 +1109,28 @@ pub fn facts(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
         .show(ui, |ui| {
             for (label, value) in rows {
                 ui.label(egui::RichText::new(*label).size(12.0).color(muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(value).size(12.0));
-                });
+                fact_value(ui, value);
                 ui.end_row();
             }
         });
+}
+
+/// A fact's value at the right of its cell, wrapped to the cell's width. It is laid out
+/// before its cell is taken, so the cell is as tall as the value: a layout filling the
+/// row's height (from the frame before) would keep a row that was tall once, as on the
+/// grid's first frame, when its column is still narrow, tall for good.
+fn fact_value(ui: &mut Ui, value: &str) {
+    let width = ui.available_width();
+    let text = egui::WidgetText::from(egui::RichText::new(value).size(12.0));
+    let (font, valign) = (egui::FontSelection::Default, egui::Align::Center);
+    let job = text.into_layout_job(ui.style(), font, valign);
+    let mut job = std::sync::Arc::unwrap_or_clone(job);
+    job.wrap = egui::text::TextWrapping::wrap_at_width(width);
+    job.halign = egui::Align::RIGHT;
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    let size = egui::vec2(width, galley.size().y);
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| ui.add(egui::Label::new(galley)));
 }
 
 /// A short line in the inspector: 12 points, muted.
@@ -1116,37 +1151,54 @@ pub fn section_name(title: &str) -> egui::RichText {
     egui::RichText::new(title).size(12.0)
 }
 
-/// The form: the field with the keyboard, if any, and commands for the whole form (the
-/// document's facts say how many fields it has).
-fn form_ui(ui: &mut Ui, form: &FormUi, c: &Ctx) -> Option<Act> {
-    let mut act = None;
-    if let Some(f) = form.focused_field() {
-        ui.strong(&f.name);
-        if let Some(tip) = &f.tooltip {
-            ui.label(tip);
-        }
-        let mut flags = Vec::new();
-        if f.required {
-            flags.push("Required");
-        }
-        if let Some(why) = fields::why_not(f) {
-            flags.push(why);
-        }
-        if !flags.is_empty() {
-            note(ui, flags.join(" · "));
-        }
-        // Words of the value the field's font lacks, which go to an installed font (the
-        // text design's question 4: allowed, and said).
-        if let Some((said, why)) = form
-            .typed_text()
-            .and_then(|t| crate::page_text::fallback_note(&[(f.font, t)]))
-        {
-            note(ui, &said).on_hover_text(why);
-        }
-        if act_button(ui, Act::ClearField, c) {
-            act = Some(Act::ClearField);
-        }
+/// The facts of the form field with the keyboard, as the inspector shows them (#230): its
+/// name, kind, page and whether it is required, and its length when it sets one. `None`
+/// when no field has the keyboard.
+pub fn field_facts(t: &Tab) -> Option<Vec<(&'static str, String)>> {
+    let form = &t.ed.form;
+    let f = form.focused_field()?;
+    let required = if f.required { "Yes" } else { "No" };
+    let mut rows = vec![
+        ("Name", f.name.clone()),
+        ("Kind", fields::kind_name(&f.kind).into()),
+        ("Page", t.page_name(form.focused_page()?)),
+        ("Required", required.into()),
+    ];
+    if let FieldKind::Text {
+        max_len: Some(n), ..
+    } = f.kind
+    {
+        let s = if n == 1 { "" } else { "s" };
+        rows.push(("Length", format!("Up to {n} character{s}")));
     }
+    Some(rows)
+}
+
+/// The form field with the keyboard, under its facts: its description, why it can't be
+/// filled in if it can't, the words its font lacks, and Clear field.
+fn field_ui(ui: &mut Ui, form: &FormUi, c: &Ctx) -> Option<Act> {
+    let f = form.focused_field()?;
+    if let Some(tip) = &f.tooltip {
+        ui.label(tip);
+    }
+    if let Some(why) = fields::why_not(f) {
+        note(ui, why);
+    }
+    // Words of the value the field's font lacks, which go to an installed font (the text
+    // design's question 4: allowed, and said).
+    if let Some((said, why)) = form
+        .typed_text()
+        .and_then(|t| crate::page_text::fallback_note(&[(f.font, t)]))
+    {
+        note(ui, &said).on_hover_text(why);
+    }
+    act_button(ui, Act::ClearField, c).then_some(Act::ClearField)
+}
+
+/// Commands for the whole form, in the document's view and the field's (the document's
+/// facts say how many fields it has).
+fn form_ui(ui: &mut Ui, c: &Ctx) -> Option<Act> {
+    let mut act = None;
     let mut shown = c.fields_shown;
     if ui.checkbox(&mut shown, "Highlight fields").changed() {
         act = Some(Act::ToggleFields);

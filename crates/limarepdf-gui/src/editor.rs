@@ -6333,8 +6333,13 @@ impl Editor {
 
     /// Whether the inspector shows the editor's section: a selected object or comment,
     /// selected words whose look can change (their font, Bold, Italic, size and colour), or
-    /// a tool that adds content (its options). Otherwise it shows pages or the document.
+    /// a tool that adds content (its options). Otherwise it shows the form field with the
+    /// keyboard, which takes the panel from a tool's options too, as a click on a field
+    /// fills it in with the Text tool on (#230); else pages or the document.
     pub fn owns_panel(&self) -> bool {
+        if self.form.focused_field().is_some() {
+            return false;
+        }
         matches!(
             self.tool,
             Tool::Text

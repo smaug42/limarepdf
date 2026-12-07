@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- While you fill in a form field, the inspector is headed **Form field** and shows that field: its name, its kind
+  (a text field, a checkbox, a drop-down list and so on), its page, whether it is required and how many characters
+  it takes when it limits them, then its description and Clear field, with the form's commands folded under Form.
+  Before, it stayed headed Document, the field's name and description in its folded Form section
+  ([Filling in forms](docs/forms.md#the-field-and-the-form-in-the-inspector)) (#230).
+
+### Fixed
+
+- Flatten form no longer drops a filled field whose drawing has no size, losing its value without a word. Such a
+  field is now drawn like one with no drawing of its own, when the file opens as when flattening and printing, so
+  its value shows; one LimarePDF can't draw is named, and flattening stops, as for other values it can't draw
+  (#179).
+
 ## [0.15.0] - 2026-12-06
 
 ### Added

@@ -475,7 +475,8 @@ impl Pdf {
     }
 
     /// The drawing of an annotation as it looks now: its normal appearance, or for one with
-    /// states (checkboxes, radio buttons), the current state's.
+    /// states (checkboxes, radio buttons), the current state's. One that can't be placed
+    /// ([`Pdf::sizeless`]) counts as none.
     fn drawing(&self, d: &Dictionary) -> Option<ObjectId> {
         let normal = self.dict_of(d.get(b"AP").ok()?)?.get(b"N").ok()?;
         let id = match self.doc.dereference(normal).ok()? {
@@ -486,8 +487,38 @@ impl Pdf {
             }
             _ => return None,
         };
-        self.doc.get_object(id).ok()?.as_stream().ok()?;
+        self.drawn_box(id)?;
         Some(id)
+    }
+
+    /// The box drawing `id` (an appearance stream) draws in: its `/BBox` after its own
+    /// `/Matrix`. `None` when it isn't a stream, or the box isn't there or has no size.
+    fn drawn_box(&self, id: ObjectId) -> Option<[f32; 4]> {
+        let s = self.doc.get_object(id).ok()?.as_stream().ok()?;
+        let bbox = self.rect(s.dict.get(b"BBox").ok()?)?;
+        let matrix: M = s
+            .dict
+            .get(b"Matrix")
+            .ok()
+            .and_then(|o| self.doc.dereference(o).ok())
+            .and_then(|(_, o)| o.as_array().ok())
+            .and_then(|a| {
+                let v: Vec<f32> = a.iter().filter_map(|x| self.num(x)).collect();
+                v.try_into().ok()
+            })
+            .unwrap_or(mx::ID);
+        let b = mx::transform_rect(matrix, bbox);
+        (b[2] - b[0] >= 1e-3 && b[3] - b[1] >= 1e-3).then_some(b)
+    }
+
+    /// Whether `id` is a drawing that can't be placed on a page: an appearance stream whose
+    /// box, after its own `/Matrix`, isn't there or has no size, so it can't be fitted to its
+    /// widget. Such a drawing counts as none: LimarePDF draws the field anew where it can,
+    /// when the file opens as when flattening and printing, and names the value as lost
+    /// where it can't (#179).
+    pub(crate) fn sizeless(&self, id: ObjectId) -> bool {
+        let stream = (self.doc.get_object(id).ok()).is_some_and(|o| o.as_stream().is_ok());
+        stream && self.drawn_box(id).is_none()
     }
 
     /// A shown widget's current appearance, and the matrix that puts it on the page: the
@@ -503,24 +534,8 @@ impl Pdf {
         }
         let rect = self.rect(d.get(b"Rect").ok()?)?;
         let id = self.drawing(d)?;
-        let s = self.doc.get_object(id).ok()?.as_stream().ok()?;
-        let bbox = self.rect(s.dict.get(b"BBox").ok()?)?;
-        let matrix: M = s
-            .dict
-            .get(b"Matrix")
-            .ok()
-            .and_then(|o| self.doc.dereference(o).ok())
-            .and_then(|(_, o)| o.as_array().ok())
-            .and_then(|a| {
-                let v: Vec<f32> = a.iter().filter_map(|x| self.num(x)).collect();
-                v.try_into().ok()
-            })
-            .unwrap_or(mx::ID);
-        let b = mx::transform_rect(matrix, bbox);
+        let b = self.drawn_box(id)?;
         let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
-        if bw < 1e-3 || bh < 1e-3 {
-            return None;
-        }
         let (sx, sy) = ((rect[2] - rect[0]) / bw, (rect[3] - rect[1]) / bh);
         Some((
             id,
