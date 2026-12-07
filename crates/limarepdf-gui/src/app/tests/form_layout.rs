@@ -1,11 +1,12 @@
 //! #402: laying out a form's fields. Several fields selected, with Shift and a click or a
 //! rectangle dragged round them with the arrow, moved, nudged and deleted together, each
 //! an undo step; the last one clicked framed with handles; a locked field among them
-//! keeping them all in place.
+//! keeping them all in place. Lined up, spaced out and given one size, by the menus.
 
 use super::align::drag_with;
 use super::form_making::{near, right_click, run, steps, tap, text_field, widget};
 use super::*;
+use crate::editor::{Align, Axis, Extent};
 
 /// Three text fields down the right of [`objects_tab`]'s first page, clear of its objects:
 /// Text1, Text2 and Text3.
@@ -225,4 +226,191 @@ fn a_locked_field_among_them_keeps_them_all_in_place() {
     let [na, nb, _] = boxes(&app);
     assert!(near(na, A) && near(nb, B), "moved: {na:?} {nb:?}");
     assert_eq!(steps(&app), before, "changed");
+}
+
+/// Text2 narrower and further right, taller, and Text3 further down and right: boxes that
+/// line up and size differently.
+const B2: [f32; 4] = [460.0, 150.0, 560.0, 180.0];
+const C2: [f32; 4] = [440.0, 260.0, 584.0, 282.0];
+
+/// [`three_fields`] with Text2 at [`B2`] and Text3 at [`C2`], the fields in `order` (of
+/// 0, 1, 2) selected, the last framed with handles.
+fn placed_fields(ctx: &egui::Context, order: &[usize]) -> (App, [(u32, u16); 3]) {
+    let (mut app, ids) = three_fields(ctx);
+    let [_, b, c] = ids;
+    let place = |p: &mut limarepdf_core::Pdf| {
+        p.move_form_field(0, b, B2)?;
+        p.move_form_field(0, c, C2)
+    };
+    assert!(app.tabs[0].edit(ctx, place));
+    for (i, &f) in order.iter().enumerate() {
+        click_page(&mut app, ctx, mid([A, B2, C2][f]), i > 0);
+    }
+    assert_eq!(fields(&app).map(|f| f.1.len()), Some(order.len()));
+    (app, ids)
+}
+
+/// Fields line up and space out as objects do, each an undo step, staying selected: Align
+/// left puts them at the leftmost's edge; Distribute down evens their gaps, the top and
+/// bottom ones staying; one alone lines up by the page.
+#[test]
+fn fields_line_up_and_space_out_with_one_undo_each() {
+    let ctx = new_ctx();
+    let (mut app, _) = placed_fields(&ctx, &[0, 1, 2]);
+    let before = steps(&app);
+    run(&mut app, &ctx, Act::Align(Align::Left));
+    let [na, nb, nc] = boxes(&app);
+    assert!(near(na, A), "Text1 moved: {na:?}");
+    assert!(near(nb, [430.0, 150.0, 530.0, 180.0]), "Text2: {nb:?}");
+    assert!(near(nc, [430.0, 260.0, 574.0, 282.0]), "Text3: {nc:?}");
+    assert_eq!(steps(&app), before + 1, "one undo step");
+    assert_eq!(fields(&app).map(|f| f.1.len()), Some(3), "let go");
+
+    // From 100 down to 282, 74 of it the fields: two gaps of 54.
+    run(&mut app, &ctx, Act::Distribute(Axis::Down));
+    let [na, nb, nc] = boxes(&app);
+    assert!(near(nb, [430.0, 176.0, 530.0, 206.0]), "Text2: {nb:?}");
+    let outer = near(na, A) && near(nc, [430.0, 260.0, 574.0, 282.0]);
+    assert!(outer, "the outer two moved: {na:?} {nc:?}");
+    assert_eq!(steps(&app), before + 2, "one undo step");
+    run(&mut app, &ctx, Act::Undo);
+    let nb = boxes(&app)[1];
+    assert!(near(nb, [430.0, 150.0, 530.0, 180.0]), "not undone: {nb:?}");
+
+    // One alone, by the page.
+    click_page(&mut app, &ctx, mid(A), false);
+    run(&mut app, &ctx, Act::Align(Align::Top));
+    let na = boxes(&app)[0];
+    assert!(near(na, [430.0, 0.0, 574.0, 22.0]), "Text1: {na:?}");
+}
+
+/// Same width, Same height and Same size give the fields selected the size of the one
+/// framed with handles, each keeping its top left corner, one undo step each; a right-click
+/// on another of them makes that one the model.
+#[test]
+fn same_size_matches_the_field_with_handles() {
+    let ctx = new_ctx();
+    // Text2, 100 by 30, framed.
+    let (mut app, [a, _, _]) = placed_fields(&ctx, &[0, 2, 1]);
+    let before = steps(&app);
+    run(&mut app, &ctx, Act::SameSize(Extent::Width));
+    let [na, nb, nc] = boxes(&app);
+    assert!(near(na, [430.0, 100.0, 530.0, 122.0]), "Text1: {na:?}");
+    assert!(near(nc, [440.0, 260.0, 540.0, 282.0]), "Text3: {nc:?}");
+    assert!(near(nb, B2), "the model changed: {nb:?}");
+    assert_eq!(steps(&app), before + 1, "one undo step");
+    run(&mut app, &ctx, Act::Undo);
+
+    run(&mut app, &ctx, Act::SameSize(Extent::Height));
+    let [na, _, nc] = boxes(&app);
+    assert!(near(na, [430.0, 100.0, 574.0, 130.0]), "Text1: {na:?}");
+    assert!(near(nc, [440.0, 260.0, 584.0, 290.0]), "Text3: {nc:?}");
+    run(&mut app, &ctx, Act::Undo);
+
+    run(&mut app, &ctx, Act::SameSize(Extent::Both));
+    let [na, _, nc] = boxes(&app);
+    assert!(near(na, [430.0, 100.0, 530.0, 130.0]), "Text1: {na:?}");
+    assert!(near(nc, [440.0, 260.0, 540.0, 290.0]), "Text3: {nc:?}");
+    assert_eq!(steps(&app), before + 1, "one undo step");
+    run(&mut app, &ctx, Act::Undo);
+
+    // Text1 right-clicked: the model, 144 wide.
+    right_click(&mut app, &ctx, mid(A));
+    assert_eq!(lead(&app), Some(a));
+    run(&mut app, &ctx, Act::SameSize(Extent::Width));
+    let nb = boxes(&app)[1];
+    assert!(near(nb, [460.0, 150.0, 604.0, 180.0]), "Text2: {nb:?}");
+}
+
+/// Same width, height and size are for two or more form fields, and say so greyed: for
+/// objects, for one field, and for nothing selected. A locked field among two greys every
+/// arranging command, saying why; Distribute wants three fields.
+#[test]
+fn same_size_waits_for_two_fields_that_can_change() {
+    let ctx = new_ctx();
+    let (mut app, [_, b, _]) = three_fields(&ctx);
+    let why = |app: &mut App, act| {
+        let state = app.state(&ctx);
+        let a = actions::get(act);
+        ((a.enabled)(&state), actions::why_not(&state, a))
+    };
+    let width = Act::SameSize(Extent::Width);
+    let left = Act::Align(Align::Left);
+    let two = (false, "Select two or more form fields first.");
+    assert_eq!(why(&mut app, width), two, "nothing selected");
+    click_page(&mut app, &ctx, (340.0, 90.0), false);
+    click_page(&mut app, &ctx, (350.0, 200.0), true);
+    assert_eq!(held(&app).map(|h| h.1.len()), Some(2));
+    assert_eq!(why(&mut app, width), two, "objects");
+    assert!(why(&mut app, left).0, "objects don't align");
+    click_page(&mut app, &ctx, mid(A), false);
+    assert_eq!(why(&mut app, width), two, "one field");
+    assert!(why(&mut app, left).0, "one field doesn't align");
+
+    click_page(&mut app, &ctx, mid(B), true);
+    for act in [width, Act::SameSize(Extent::Both), Act::Align(Align::Top)] {
+        assert!(why(&mut app, act).0, "{act:?} greyed");
+    }
+    let three = (false, "Select three or more form fields first.");
+    assert_eq!(why(&mut app, Act::Distribute(Axis::Down)), three);
+    click_page(&mut app, &ctx, mid(C), true);
+    assert!(why(&mut app, Act::Distribute(Axis::Down)).0, "three fields");
+
+    let lock = |p: &mut limarepdf_core::Pdf| {
+        let mut props = p.field_properties(b)?;
+        props.locked = true;
+        p.set_field_properties(b, &props)
+    };
+    assert!(app.tabs[0].edit(&ctx, lock));
+    settle(&mut app, &ctx);
+    assert_eq!(fields(&app).map(|f| f.1.len()), Some(3), "let go");
+    let fixed = "Select form fields that aren't locked or signed first.";
+    for act in [width, left, Act::Distribute(Axis::Across)] {
+        assert_eq!(why(&mut app, act), (false, fixed), "{act:?}");
+    }
+    let before = boxes(&app);
+    run(&mut app, &ctx, width);
+    run(&mut app, &ctx, Act::Align(Align::Right));
+    assert_eq!(boxes(&app), before, "changed");
+}
+
+/// The fields' right-click menu has Align objects, with the three sizes; so do the band's
+/// Align objects menu and ☰ > Edit's, after a line, and the command search; the floating
+/// bar keeps to its own few buttons.
+#[test]
+fn same_size_is_in_the_menus_and_the_search() {
+    let ctx = new_ctx();
+    let (mut app, [a, _, _]) = three_fields(&ctx);
+    let groups = actions::context_items(&Selection::one_field(0, a));
+    let sizes = [Extent::Width, Extent::Height, Extent::Both].map(Act::SameSize);
+    let submenu = groups.iter().find(|g| g.contains(&Act::Align(Align::Left)));
+    let submenu = submenu.expect("no Align objects in the fields' menu");
+    assert!(sizes.iter().all(|s| submenu.contains(s)), "{submenu:?}");
+    let order = crate::menu::order();
+    assert!(sizes.iter().all(|s| order.contains(s)), "not in ☰ > Edit");
+    let line = crate::menu::line_before(sizes[0]);
+    assert!(line, "no line before Same width");
+
+    click_page(&mut app, &ctx, mid(A), false);
+    click_page(&mut app, &ctx, mid(B), true);
+    click_named(&mut app, &ctx, "Align objects");
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    for name in ["Same width", "Same height", "Same size", "Align left"] {
+        assert!(super::align::listed(&tree, name), "no {name}");
+    }
+    super::align::click_item(&mut app, &ctx, "Same height");
+    assert!(!egui::Popup::is_any_open(&ctx), "the menu stayed open");
+
+    let sel = app.tabs[0].ed.selection.clone();
+    let bar = actions::toolbar_items(&sel, &app.state(&ctx));
+    let arranged = |a: &&&actions::Action| {
+        matches!(a.act, Act::Align(_) | Act::Distribute(_) | Act::SameSize(_))
+    };
+    let on_bar = (bar.iter().flatten()).filter(arranged).count();
+    assert_eq!(on_bar, 0, "on the bar");
+
+    let found = |q| actions::palette_matches(q).first().map(|a| a.act);
+    assert_eq!(found("same width"), Some(sizes[0]));
+    assert_eq!(found("same height"), Some(sizes[1]));
+    assert_eq!(found("same size"), Some(sizes[2]));
 }

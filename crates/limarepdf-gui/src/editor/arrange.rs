@@ -1,7 +1,8 @@
 //! Lining objects up on a page (NEW-08, batch 46's stage 5): Align and Distribute for the
-//! objects selected with the arrow, and the snapping of an object moved or resized to the
-//! page's and the other objects' edges and middles, as word processors line up shapes and
-//! pictures. Boxes are page points as shown, y down: `[left, top, right, bottom]`.
+//! objects or form fields selected with the arrow, Same width, height and size for the
+//! fields (#402), and the snapping of an object moved or resized to the page's and the
+//! other objects' edges and middles, as word processors line up shapes and pictures. Boxes
+//! are page points as shown, y down: `[left, top, right, bottom]`.
 
 use super::{shifted, union};
 
@@ -24,6 +25,15 @@ pub enum Axis {
     Down,
 }
 
+/// What Same width, Same height and Same size give the form fields (#402): the model's
+/// width, its height, or both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Extent {
+    Width,
+    Height,
+    Both,
+}
+
 /// How close to a line an edge or middle snaps to it, in pixels on screen.
 pub const SNAP_PX: f32 = 6.0;
 
@@ -36,14 +46,15 @@ fn mid(b: [f32; 4], i: usize) -> f32 {
 }
 
 /// Box `b` of object `id` moved by `(dx, dy)`, if that moves it.
-fn moved(id: usize, b: [f32; 4], dx: f32, dy: f32) -> Option<(usize, [f32; 4])> {
+fn moved<I>(id: I, b: [f32; 4], dx: f32, dy: f32) -> Option<(I, [f32; 4])> {
     (dx.abs() > STILL || dy.abs() > STILL).then(|| (id, shifted(b, dx, dy)))
 }
 
 /// The objects' boxes `boxes` aligned as `how` says: two or more by the box round them all,
 /// as word processors align objects to each other; one alone by the page (`page`, its width
-/// and height). Only the boxes that move are given.
-pub fn align(boxes: &[(usize, [f32; 4])], how: Align, page: (f32, f32)) -> Vec<(usize, [f32; 4])> {
+/// and height). Only the boxes that move are given. The objects are named by `I`: an
+/// object's place on its page, or a form field's widget.
+pub fn align<I: Copy>(boxes: &[(I, [f32; 4])], how: Align, page: (f32, f32)) -> Vec<(I, [f32; 4])> {
     let frame = match boxes {
         [_] => [0.0, 0.0, page.0, page.1],
         _ => match boxes.iter().map(|b| b.1).reduce(union) {
@@ -69,7 +80,7 @@ pub fn align(boxes: &[(usize, [f32; 4])], how: Align, page: (f32, f32)) -> Vec<(
 /// The objects' boxes spaced out evenly along `axis`, three or more: the first and the last
 /// (by their middles) stay where they are, and those between go with equal gaps, as word
 /// processors distribute objects. Only the boxes that move are given.
-pub fn distribute(boxes: &[(usize, [f32; 4])], axis: Axis) -> Vec<(usize, [f32; 4])> {
+pub fn distribute<I: Copy + Ord>(boxes: &[(I, [f32; 4])], axis: Axis) -> Vec<(I, [f32; 4])> {
     if boxes.len() < 3 {
         return Vec::new();
     }
@@ -92,6 +103,28 @@ pub fn distribute(boxes: &[(usize, [f32; 4])], axis: Axis) -> Vec<(usize, [f32; 
                 Axis::Across => moved(id, b, d, 0.0),
                 Axis::Down => moved(id, b, 0.0, d),
             }
+        })
+        .collect()
+}
+
+/// The boxes given the width, the height or both of box `model`, each keeping its top left
+/// corner, as Acrobat's Match Size gives form fields one size (#402). Only the boxes that
+/// change are given.
+pub fn same_size<I: Copy>(
+    boxes: &[(I, [f32; 4])],
+    model: [f32; 4],
+    how: Extent,
+) -> Vec<(I, [f32; 4])> {
+    let (w, h) = (model[2] - model[0], model[3] - model[1]);
+    (boxes.iter())
+        .filter_map(|&(id, b)| {
+            let (right, bottom) = match how {
+                Extent::Width => (b[0] + w, b[3]),
+                Extent::Height => (b[2], b[1] + h),
+                Extent::Both => (b[0] + w, b[1] + h),
+            };
+            let changed = (right - b[2]).abs() > STILL || (bottom - b[3]).abs() > STILL;
+            changed.then_some((id, [b[0], b[1], right, bottom]))
         })
         .collect()
 }
@@ -309,7 +342,7 @@ mod tests {
         assert!(close(page(Align::Top), [100.0, 0.0, 300.0, 150.0]));
         assert!(close(page(Align::Middle), [100.0, 321.0, 300.0, 471.0]));
         assert!(close(page(Align::Bottom), [100.0, 642.0, 300.0, 792.0]));
-        assert!(align(&[], Align::Left, PAGE).is_empty());
+        assert!(align::<usize>(&[], Align::Left, PAGE).is_empty());
     }
 
     /// Distribute leaves the first and last (by their middles) where they are and spaces
@@ -344,6 +377,22 @@ mod tests {
         let now = after(&down, &distribute(&down, Axis::Down));
         assert!(close(now[1], [0.0, 45.0, 10.0, 55.0]), "{now:?}");
         assert!(distribute(&down[..2], Axis::Down).is_empty());
+    }
+
+    /// Same width, height or size give each box the model's, keeping its top left corner;
+    /// only the boxes that change are given.
+    #[test]
+    fn same_size_keeps_each_top_left_corner() {
+        let both = [(0, PHOTO), (1, CAPTION)];
+        let now = |how| after(&both, &same_size(&both, PHOTO, how));
+        assert!(close(now(Extent::Width)[1], [150.0, 260.0, 350.0, 274.0]));
+        assert!(close(now(Extent::Height)[1], [150.0, 260.0, 330.0, 410.0]));
+        assert!(close(now(Extent::Both)[1], [150.0, 260.0, 350.0, 410.0]));
+        let changed = same_size(&both, CAPTION, Extent::Height);
+        assert_eq!(changed.iter().map(|m| m.0).collect::<Vec<_>>(), [0]);
+        assert!(close(changed[0].1, [100.0, 100.0, 300.0, 114.0]));
+        assert!(same_size(&both, [0.0, 0.0, 180.0, 1.0], Extent::Width).len() == 1);
+        assert!(same_size(&[(0, PHOTO)], PHOTO, Extent::Both).is_empty());
     }
 
     /// A move snaps the nearest of the box's edges and middles to the nearest line within

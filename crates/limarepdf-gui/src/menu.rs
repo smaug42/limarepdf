@@ -5,7 +5,7 @@
 //! last. The commands are the registry's ([`crate::actions`]); this is only where they go.
 
 use crate::actions::{self, Act, Ctx, PageMove};
-use crate::editor::{Align, Axis, TextAlign, Tool};
+use crate::editor::{Align, Axis, Extent, TextAlign, Tool};
 use crate::markup::Mark;
 use crate::selection::Toward;
 use crate::settings::{Accent, Layout, PageLook};
@@ -146,6 +146,10 @@ static EDIT: &[Entry] = &[
             Sep,
             Cmd(Act::Distribute(Axis::Across)),
             Cmd(Act::Distribute(Axis::Down)),
+            Sep,
+            Cmd(Act::SameSize(Extent::Width)),
+            Cmd(Act::SameSize(Extent::Height)),
+            Cmd(Act::SameSize(Extent::Both)),
             Sep,
             Cmd(Act::ToggleSnap),
         ],

@@ -29,7 +29,9 @@
 - Lay a form's fields out: select several with Shift+click, or a rectangle with the arrow, and move, nudge,
   delete, lock or unlock them together, each one undo step. The last one clicked has handles, to resize it, and
   the inspector says how many there are and which can't change
-  ([Making forms](docs/making-forms.md#select-several-fields)) (#402).
+  ([Making forms](docs/making-forms.md#select-several-fields)). Align objects lines fields up and spaces them out
+  as it does objects, and its new Same width, Same height and Same size give them the size of the one with
+  handles ([Line fields up and size them](docs/making-forms.md#line-fields-up-and-size-them)) (#402).
 
 ### Fixed
 

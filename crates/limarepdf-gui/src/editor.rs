@@ -32,7 +32,7 @@ mod making;
 mod paragraph;
 mod replace;
 mod replace_all;
-pub use arrange::{Align, Axis};
+pub use arrange::{Align, Axis, Extent};
 /// How a paragraph's text is aligned (NEW-15), as core reads and sets it; [`Align`] lines
 /// objects up.
 pub use limarepdf_core::Align as TextAlign;
@@ -6792,14 +6792,23 @@ impl Editor {
         }
     }
 
-    /// Line up the objects selected, if the tool in use can move them (NEW-08): two or more
-    /// by the box round them all, one alone by its page (its size in `sizes`, the pages'
-    /// as shown), in one change. Already lined up, nothing changes.
+    /// Line up the objects selected, if the tool in use can move them (NEW-08), or the form
+    /// fields selected, unless one is locked or signed (#402): two or more by the box round
+    /// them all, one alone by its page (its size in `sizes`, the pages' as shown), in one
+    /// change. Already lined up, nothing changes.
     pub fn align(&mut self, how: Align, sizes: &[(f32, f32)]) {
+        let size = |page: usize| sizes.get(page).copied();
+        if self.selection.fields().is_some() {
+            if let Some((page, fields)) = self.changeable_fields() {
+                let to = size(page).map(|s| arrange::align(&fields, how, s));
+                self.move_fields(page, to.unwrap_or_default());
+            }
+            return;
+        }
         let Some((page, _)) = self.selection.objects().filter(|_| self.object_moves()) else {
             return;
         };
-        let Some(&size) = sizes.get(page) else {
+        let Some(size) = size(page) else {
             return;
         };
         let boxes = arrange::align(&self.held_boxes(page), how, size);
@@ -6809,14 +6818,44 @@ impl Editor {
     }
 
     /// Space out three or more objects selected evenly along `axis`, the outer two staying,
-    /// if the tool in use can move them, in one change.
+    /// if the tool in use can move them, or three or more form fields, unless one is locked
+    /// or signed (#402), in one change.
     pub fn distribute(&mut self, axis: Axis) {
+        if self.selection.fields().is_some() {
+            if let Some((page, fields)) = self.changeable_fields() {
+                self.move_fields(page, arrange::distribute(&fields, axis));
+            }
+            return;
+        }
         let Some((page, _)) = self.selection.objects().filter(|_| self.object_moves()) else {
             return;
         };
         let boxes = arrange::distribute(&self.held_boxes(page), axis);
         if !boxes.is_empty() {
             self.actions.push(Action::SetBox(page, boxes));
+        }
+    }
+
+    /// Give the form fields selected the width, height or both of the one framed with
+    /// handles (#402), each keeping its top left corner, unless one of them is locked or
+    /// signed, in one change.
+    pub fn same_size(&mut self, how: Extent) {
+        let Some((page, fields)) = self.changeable_fields() else {
+            return;
+        };
+        let lead = self.selection.lead_field().map(|f| f.1);
+        let Some(&(_, model)) = fields.iter().find(|f| Some(f.0) == lead) else {
+            return;
+        };
+        if fields.len() >= 2 {
+            self.move_fields(page, arrange::same_size(&fields, model, how));
+        }
+    }
+
+    /// Move the form fields `to` their boxes on `page`, in one change; none, nothing.
+    fn move_fields(&mut self, page: usize, to: Vec<making::FieldBox>) {
+        if !to.is_empty() {
+            self.actions.push(Action::MoveFields(page, to));
         }
     }
 

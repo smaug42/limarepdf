@@ -111,13 +111,33 @@ says what kinds they are, and has Delete.
 If one of them is locked or digitally signed, none of them moves or is deleted: it shows its lock, and the
 inspector says which it is.
 
+## Line fields up and size them
+
+**Edit > Align objects ▾** lines up the selected fields or spaces them out, as it does objects ([Line up
+objects](content-editing.md#line-up-objects)): two or more fields line up with each other, by the box round them
+all, and one on its own with the page; **Distribute horizontally** and **Distribute vertically** space out three
+or more. For fields the menu also has:
+
+- **Same width**, which makes the selected fields as wide as the one with handles.
+- **Same height**, which makes them as tall as it.
+- **Same size**, which gives them both its width and its height.
+
+Each field keeps its top left corner. To size them like another of the selected fields, right-click that one: it
+then has the handles. These three are for two or more fields: with objects or a single field selected they are
+greyed, and say "Select two or more form fields first."
+
+The same commands are in ☰ > Edit > Align objects, in the command search (Ctrl+Shift+P: type "align", "distribute"
+or "same") and in an **Align objects** submenu when you right-click the selected fields. Each is one undo step.
+While one of the fields is locked or digitally signed they are greyed, and say "Select form fields that aren't
+locked or signed first."
+
 ## Lock a field
 
-Right-click a field for **Lock field**, **Use this look for new fields** and **Delete the selection**. A locked
-field is framed with a lock and no handles: it can't be moved, resized, changed or deleted until you right-click it
-for **Unlock field** or untick **Locked** in the inspector, where its other properties are greyed. The lock is kept
-in the file, for other PDF editors that respect it. A digitally signed signature field stays put the same way, its
-properties all greyed, as changing it would break the signature.
+Right-click a field for **Lock field**, **Use this look for new fields**, **Align objects** and **Delete the
+selection**. A locked field is framed with a lock and no handles: it can't be moved, resized, changed or deleted
+until you right-click it for **Unlock field** or untick **Locked** in the inspector, where its other properties are
+greyed. The lock is kept in the file, for other PDF editors that respect it. A digitally signed signature field
+stays put the same way, its properties all greyed, as changing it would break the signature.
 
 ## The order of the fields
 

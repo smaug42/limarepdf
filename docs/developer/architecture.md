@@ -117,7 +117,8 @@ field starts the shared `Drag` with its `fields` set (all those selected for a m
 framed one for a resize), so `drag_to` snaps their box against the page, the objects and the other fields' boxes as
 it does objects, and `drag_done` gives one `Action::MoveFields`. The arrow's rectangle (`marquee_done`) selects the
 fields wholly inside it before any objects (`fields_inside`). Nudges, Delete and Lock act on them all, each one step
-(`MoveFields`, `DeleteFields`, `LockFields`, run in one `edit_pages`, put back whole if one fails). `draw_fields`
+(`MoveFields`, `DeleteFields`, `LockFields`, run in one `edit_pages`, put back whole if one fails), and so do Align
+objects' commands (see Align, distribute and snap below). `draw_fields`
 outlines every field while `outlining()` (a field tool or the arrow), on screen only. The inspector (#231's stage 3, `field_inspector`) shows the field's whole `FieldProperties`, read with the
 selection: `FieldInsp` holds them as changed and as read (`was`), and the change is taken once, as a whole
 (`take_props_change`, one `Action::SetFieldProps`): on Enter or leaving a box, a tick, a list's choice or a colour
@@ -820,7 +821,12 @@ shapes and `loose` text) and queue one `Action::SetBox` holding only the boxes t
 rewrite and one undo step, none when nothing moves, the selection following through `Selection::expect`. Two or
 more align by the box round them (`union`), as Word aligns selected objects; one alone by its page, its size from
 `Tab::sizes` (as the view draws it). Distribute orders the boxes by their middles (ties by index), keeps the first
-and last where they are and gives the rest equal gaps, negative when the boxes are wider than the room. Snapping
+and last where they are and gives the rest equal gaps, negative when the boxes are wider than the room. Both are
+generic over what names a box, so form fields selected (#402) go through them too, by widget, unless one can't
+change (`changeable_fields`), as one `Action::MoveFields`; `Act::SameSize(Extent)` (`arrange::same_size`, each box
+keeping its top left corner) gives them the width, height or both of the field framed with handles. Fields' Align
+objects is `actions::FIELD_ALIGNS`, the band's and ☰ > Edit's have the three sizes too, and `Ctx::fields` counts
+the fields for Distribute's three and the sizes' two. Snapping
 lives in `drag_to`: the first time a move (`Mode::Move`) or resize (`Mode::Handle`) of objects follows the pointer
 it reads an `arrange::Snaps` into `Drag::snapping`, the edges and middles of the page (its size as drawn, `r / k`)
 and of the page's other objects a click could select (not those moving, nor a line's decorations, invisible text

@@ -3215,6 +3215,7 @@ impl Tab {
         c.annot_locked = annot.is_some_and(|a| a.locked());
         c.annot_moves = self.ed.annot_moves();
         c.field_sel = self.ed.selection.fields().is_some();
+        c.fields = self.ed.selection.fields().map_or(0, |(_, ids)| ids.len());
         (c.field_locked, c.field_changes) = self.ed.field_state().unwrap_or_default();
         c.field_look = self.ed.field_look().is_some();
         c.xfa_only = self.ed.form.xfa_only();

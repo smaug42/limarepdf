@@ -2,7 +2,7 @@
 //! (Ctrl+Shift+P) and the keyboard shortcuts are all built from [`ACTIONS`]; what a command
 //! does is in `App::act`.
 
-use crate::editor::{Align, Aligns, Axis, TextAlign, Tool};
+use crate::editor::{Align, Aligns, Axis, Extent, TextAlign, Tool};
 use crate::icon;
 use crate::markup::{self, Mark};
 use crate::menu;
@@ -157,6 +157,9 @@ pub enum Act {
     Align(Align),
     /// Space out three or more selected objects evenly, the outer two staying.
     Distribute(Axis),
+    /// Give the form fields selected the width, height or both of the one framed with
+    /// handles (#402).
+    SameSize(Extent),
     /// Snap objects moved or resized to the page's and the other objects' edges and
     /// middles, or not.
     ToggleSnap,
@@ -365,6 +368,7 @@ impl Act {
             | Act::Nudge(..)
             | Act::Align(_)
             | Act::Distribute(_)
+            | Act::SameSize(_)
             | Act::SignDigital
             | Act::Certify
             | Act::DigitalPlaced
@@ -506,6 +510,8 @@ pub struct Ctx {
     pub object: bool,
     /// How many objects are selected.
     pub objects: usize,
+    /// How many form fields are selected (#402).
+    pub fields: usize,
     /// The selected objects can be moved with the current tool: page text only with the
     /// arrow, or just after it was added.
     pub object_moves: bool,
@@ -738,13 +744,19 @@ pub const FIELD_TOOLS: [Act; 6] = [
 fn fields_made(c: &Ctx) -> bool {
     c.doc && !c.xfa_only && !c.busy && !c.organise
 }
-/// Objects selected that the current tool can move: what Align lines up.
+/// Objects selected that the current tool can move, or form fields that can be (#402):
+/// what Align lines up.
 fn alignable(c: &Ctx) -> bool {
-    c.object_moves
+    c.object_moves || field_moves(c)
 }
 /// Three or more of them, which Distribute spaces out.
 fn distributable(c: &Ctx) -> bool {
-    c.object_moves && c.objects >= 3
+    (c.object_moves && c.objects >= 3) || (field_moves(c) && c.fields >= 3)
+}
+/// Two or more form fields that can be moved, which Same width, height and size match to
+/// the one framed with handles (#402).
+fn sizable(c: &Ctx) -> bool {
+    field_moves(c) && c.fields >= 2
 }
 fn words_selected(c: &Ctx) -> bool {
     c.words
@@ -1474,6 +1486,31 @@ pub static ACTIONS: &[Action] = &[
         enabled: distributable,
         hint: "Space three or more selected objects evenly down the page, the top and \
                bottom ones staying where they are.",
+        ..BASE
+    },
+    // Acrobat's Match Size, for form fields (#402): to the field framed with handles.
+    Action {
+        act: Act::SameSize(Extent::Width),
+        label: "Same width",
+        icon: icon::ARROWS_OUT_LINE_HORIZONTAL,
+        enabled: sizable,
+        hint: "Make the selected form fields as wide as the one with handles.",
+        ..BASE
+    },
+    Action {
+        act: Act::SameSize(Extent::Height),
+        label: "Same height",
+        icon: icon::ARROWS_OUT_LINE_VERTICAL,
+        enabled: sizable,
+        hint: "Make the selected form fields as tall as the one with handles.",
+        ..BASE
+    },
+    Action {
+        act: Act::SameSize(Extent::Both),
+        label: "Same size",
+        icon: icon::CORNERS_OUT,
+        enabled: sizable,
+        hint: "Make the selected form fields the size of the one with handles.",
         ..BASE
     },
     Action {
@@ -2587,6 +2624,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         Selection::Fields { .. } => &[
             &[Act::LockField, Act::UnlockField],
             &[Act::UseFieldLook],
+            &FIELD_ALIGNS,
             &[Act::DeleteSelection],
         ],
         // Word's four for a link.
@@ -2650,6 +2688,27 @@ pub const ALIGNS: [Act; 8] = [
     Act::Distribute(Axis::Down),
 ];
 
+/// The form fields' Align objects (#402): [`ALIGNS`], then Same width, height and size.
+pub const FIELD_ALIGNS: [Act; 11] = [
+    Act::Align(Align::Left),
+    Act::Align(Align::Centre),
+    Act::Align(Align::Right),
+    Act::Align(Align::Top),
+    Act::Align(Align::Middle),
+    Act::Align(Align::Bottom),
+    Act::Distribute(Axis::Across),
+    Act::Distribute(Axis::Down),
+    Act::SameSize(Extent::Width),
+    Act::SameSize(Extent::Height),
+    Act::SameSize(Extent::Both),
+];
+
+/// Whether `group` is a right-click menu's Align objects: shown as a submenu, and not on
+/// the floating bar.
+fn aligns(group: &[Act]) -> bool {
+    group == ALIGNS || group == FIELD_ALIGNS
+}
+
 /// The text styles, as word processors' menus and bars list them.
 const STYLES: &[Act] = &[Act::Bold, Act::Italic, Act::Underline, Act::Strikethrough];
 
@@ -2698,7 +2757,7 @@ fn menu_of(ui: &mut egui::Ui, groups: &[&[Act]], c: &Ctx, acts: &mut Vec<Act>) {
             ui.menu_button("Move pages", |ui| menu_list(ui, items, c, acts));
             continue;
         }
-        if group == &ALIGNS {
+        if aligns(group) {
             ui.menu_button("Align objects", |ui| menu_list(ui, items, c, acts));
             continue;
         }
@@ -2717,6 +2776,9 @@ const NOT_NOW: &str = "Not available just now.";
 const SELECT_TEXT: &str = "Select some text first.";
 const SELECT_LINE: &str = "Select a line of text first.";
 const BUSY: &str = "Waits until the task under way finishes.";
+/// What a greyed command that moves or changes form fields says when one selected is
+/// locked or signed, or none is.
+const FIELDS_FIXED: &str = "Select form fields that aren't locked or signed first.";
 /// Why Reduce file size is off for a signed document (ENH-19's plan, Q2).
 pub const SIGNED_KEEPS: &str =
     "Signed documents keep exactly what was signed, so they can't be made smaller.";
@@ -2746,7 +2808,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 38] = [
+    let fixes: [Fix; 41] = [
         (|d| d.busy = false, BUSY),
         (|d| d.signed = false, SIGNED_KEEPS),
         (
@@ -2769,6 +2831,8 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         (|d| d.docs = 2, "Open another document first."),
         (|d| d.can_undo = true, "Nothing to undo."),
         (|d| d.can_redo = true, "Nothing to redo."),
+        // Form fields selected that would do, but for one locked or signed (#402).
+        (|d| d.field_changes |= d.field_sel, FIELDS_FIXED),
         // In Organise's grid, where nothing is typed or selected but pages, these first.
         (|d| d.cut |= d.organise, "Cut or copy pages first."),
         (|d| d.pages |= d.organise, "Select pages first."),
@@ -2802,6 +2866,19 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
             |d| d.objects = d.objects.max(3),
             "Select three or more objects first.",
         ),
+        // Same width, height and size, then Distribute, for form fields (#402).
+        (
+            |d| (d.field_sel, d.field_changes, d.fields) = (true, true, d.fields.max(2)),
+            "Select two or more form fields first.",
+        ),
+        (
+            |d| {
+                if d.field_sel {
+                    d.fields = d.fields.max(3);
+                }
+            },
+            "Select three or more form fields first.",
+        ),
         // A link selected that goes where the command can't, before a link at all.
         (
             |d| d.link_opens = true,
@@ -2825,7 +2902,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         (|d| d.field = true, "Click in a form field first."),
         (
             |d| (d.field_sel, d.field_changes) = (true, true),
-            "Select form fields that aren't locked or signed first.",
+            FIELDS_FIXED,
         ),
         (
             |d| (d.field_sel, d.field_locked) = (true, true),
@@ -2976,9 +3053,7 @@ pub fn toolbar_items(sel: &Selection, c: &Ctx) -> Vec<Vec<&'static Action>> {
         context_items(sel)
     };
     // Align and Distribute are the menus' only, as word processors' floating bars have it.
-    let mut groups: Vec<&[Act]> = (items.iter().copied())
-        .filter(|g| g[..] != ALIGNS[..])
-        .collect();
+    let mut groups: Vec<&[Act]> = (items.iter().copied()).filter(|g| !aligns(g)).collect();
     if !c.line_edit {
         let after = |g: &&[Act]| g.contains(&Act::Bold) || g.contains(&Act::EditObjectText);
         if let Some(at) = groups.iter().position(after) {

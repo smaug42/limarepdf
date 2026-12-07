@@ -4329,6 +4329,7 @@ impl App {
                 t.ed.align(how, &t.sizes);
             }
             Act::Distribute(axis) => self.tabs[self.active].ed.distribute(axis),
+            Act::SameSize(how) => self.tabs[self.active].ed.same_size(how),
             Act::ToggleSnap => {
                 self.settings.snap = !self.settings.snap;
                 self.settings.save();
