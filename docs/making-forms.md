@@ -16,7 +16,7 @@ to a form you already have.
 3. Type the field's name (see below), then put the next field down. The tool stays on until you press Esc or
    choose another tool.
 
-<img src="images/making-forms.png" width="848" alt="The site visit request being made: Forms and sign's Create fields menu open, listing Text field, Checkbox, Radio button, Drop-down list, List box and Signature field, with Signature field the tool in use; every field on the page outlined, and a new signature field below Notes selected with its handles; the inspector headed Form field, with Name signature, Kind Signature field, Page 1 and Delete">
+<img src="images/making-forms.png" width="848" alt="The site visit request being made: Forms and sign's Create fields menu open, listing Text field, Checkbox, Radio button, Drop-down list, List box and Signature field, with Signature field the tool in use, and Form fields beside it; every field on the page outlined, and a new signature field below Notes selected with its handles; the inspector headed Form field, with Name signature, an empty Description, Required, Read only and Locked unticked, Shown On screen and paper, then its look: Font Helvetica, Size 11 pt, a black Text colour and Border unticked">
 
 New fields are named as Acrobat names them, with the first number no field has: Text1, Checkbox1, Group1 (radio
 buttons), Dropdown1, List1 and Signature1. Text fields, lists and signature fields have no border or background,
@@ -27,16 +27,45 @@ While a field tool or the arrow (Edit > Select) is on, every field is outlined, 
 off screen, so you can see the form you are making. The outlines are on screen only: they aren't printed or
 saved. Hovering over a field shows its name and kind.
 
-## Name a field
+## Set a field's properties
 
 A new field is selected, and the inspector at the right is headed **Form field**, with its name selected in the
-**Name** box, so what you type replaces it. Press Enter, click elsewhere or put the next field down to keep the
-name; each new name is one undo step. Under the name are the field's kind and page.
+**Name** box, so what you type replaces it. Select any field with the arrow or a field tool to see and change its
+properties there:
 
-The name is what the field's value is saved under, and what `limarepdf-cli form fill --set` and other apps use.
-A name another field has is refused, with a message, and the box shows the field's own name again. A name with
-periods, such as `address.city`, puts the field under the one named before the last period (`address`), as other
-PDF apps read such names.
+- **Name**: what the field's value is saved under, and what `limarepdf-cli form fill --set` and other apps use.
+  A name with periods, such as `address.city`, puts the field under the one named before the last period
+  (`address`), as other PDF apps read such names. A radio button's name is its group's.
+- **Description**: what the field asks for, said by screen readers and shown on hover in many apps.
+- **Required**, **Read only** (it can't be filled in) and **Locked** ([Lock a field](#lock-a-field)).
+- **Shown**: on screen and paper, on screen only, on paper only, or hidden.
+- The default, which Reset form puts back: a text field's **Default value**, a checkbox's **Ticked by default**, a
+  radio button's **Chosen by default**, or a list's **Default** option.
+- **Look**: the font (Helvetica, Times or Courier) or, for a checkbox or radio button, its mark (check, circle,
+  cross, diamond, square or star); the size, or **Auto** to fit the field; the text or mark colour; a **Border**,
+  its colour, width and style (solid, dashed, bevelled, inset or underline); a **Background** colour; and the
+  alignment of text.
+- What its kind has of its own: a text field's **Several lines**, **Password**, **Character limit** and
+  **Character boxes** (one character in each of as many boxes as the limit, for one line that isn't a password); a
+  checkbox's **Value when ticked**; a radio button's **Choice**, the value its group takes when it is chosen; a
+  drop-down list's or list box's **Options**, each a text shown and a value saved (while they are the same, the
+  value follows the text as you type), added with **Add option** and moved or deleted with the buttons beside its
+  value, then **Typing allowed** (a drop-down list) or **Several choices** (a list box).
+
+Under them are the field's kind and page, and Delete.
+
+<img src="images/making-forms-properties.png" width="205" alt="The inspector headed Form field for the site visit request's station drop-down list, scrolled to Shown On screen and paper and Default None, then its look (Font Helvetica, Size 11 pt with Auto unticked, a black Text colour, Border and Background unticked, Alignment Left) and its first options, Station 1 and Station 2 (above the weir): each its text, then its value beside buttons to move it up or down and to delete it">
+
+Each change is one undo step, kept as you finish it: what you type when you press Enter, click elsewhere or use a
+command, and a tick, a choice in a list or a colour at once. A change the field can't take, such as a name another
+field has or two options with one value, is refused with a message, and the inspector shows the field as it is
+again. A font the form names other than those three is shown by its name, and kept unless you choose another.
+
+## Use a field's look for new fields
+
+Right-click a field for **Use this look for new fields**: from then on, new fields of its kind are made with its
+font, size, colours, border and alignment (a checkbox's or radio button's mark), until you choose another field of
+that kind. The look is kept for the next time you open LimarePDF.
 
 ## Radio buttons
 
@@ -58,7 +87,7 @@ With the arrow or a field tool on:
   (Option on a Mac) to place it freely.
 - **The arrow keys** move it by 1 point, 10 with Shift.
 - **Delete** removes it.
-- **Esc** lets go of it, keeping the name you typed.
+- **Esc** lets go of it, keeping what you typed in the inspector.
 
 Each change is one undo step, and Undo after putting a field down takes the field away.
 
@@ -67,16 +96,33 @@ forms](forms.md)).
 
 ## Lock a field
 
-Right-click a field for **Lock field** and **Delete the selection**. A locked field is framed with a lock and no
-handles: it can't be moved, resized, renamed or deleted until you right-click it for **Unlock field**. The lock is
-kept in the file, for other PDF editors that respect it. A digitally signed signature field stays put the same
-way, as changing it would break the signature.
+Right-click a field for **Lock field**, **Use this look for new fields** and **Delete the selection**. A locked
+field is framed with a lock and no handles: it can't be moved, resized, changed or deleted until you right-click it
+for **Unlock field** or untick **Locked** in the inspector, where its other properties are greyed. The lock is kept
+in the file, for other PDF editors that respect it. A digitally signed signature field stays put the same way, its
+properties all greyed, as changing it would break the signature.
+
+## The order of the fields
+
+**Forms and sign > Form fields** (also in ☰ > Forms and sign, the command search and the strip at the left) opens
+the Form fields view in the side panel: the form's fields under their pages, each page's in the order Tab goes
+through them while the form is filled in. While the view is open, the fields are outlined and numbered on the pages
+in that order.
+
+- **Click** a field to select it and go to its page.
+- **Drag** a field up or down to change its place in its page's order.
+- **Order by rows** puts every page's fields in rows, left to right, the rows top to bottom; **Order by columns**
+  in columns, top to bottom, the columns left to right.
+
+<img src="images/making-forms-order.png" width="780" alt="The Form fields view in the side panel beside the site visit request: Order by rows and Order by columns, then Page 1's fields in tab order, each numbered with its name and kind: name, organisation and email (text fields), station (a drop-down list), date and visitors (text fields), the checkboxes safety, parking and samples, and notes (a text field of several lines); on the page each field outlined, its number at its top left corner">
+
+Each change is one undo step, and the order is kept in the file, for other apps too. Until you set one, a form's
+order is its own: by rows or columns when it asks for them, else the order its fields were made in.
 
 ## What can't be made yet
 
-- Only a field's name can be set in the app. The other properties (a list's options, required, read-only, the
-  default value, the font, colours and border, the description) and the order Tab goes through the fields can't
-  be set yet; a new drop-down list or list box has no options.
+- Push buttons can't be made, and a push button's look can't be changed.
+- Text is set in Helvetica, Times or Courier: other fonts can't be chosen.
 - Fields can't be added to forms made for Adobe Reader (XFA forms): the Create fields tools are greyed, and
   hovering over one says why.
 

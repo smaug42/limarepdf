@@ -8,7 +8,7 @@
 //! files stay on this computer. Failing to read them is not an error; failing to write them
 //! is said ([`Unsaved`]), and what was changed works until the app closes.
 
-use crate::editor::Tool;
+use crate::editor::{NewLook, Tool};
 use crate::signing::SignKit;
 use anyhow::Context as _;
 use eframe::egui::ThemePreference;
@@ -17,7 +17,9 @@ use limarepdf_core::print::{
     Binding, Orientation, PageOrder, PerSheet, Scale, MAX_PERCENT, PAGES_PER_SHEET,
 };
 pub use limarepdf_core::settings_dir;
-use limarepdf_core::{OpenLayout, StampColor};
+use limarepdf_core::{
+    Align, BorderStyle, ButtonMark, FieldFont, FieldLook, NewField, OpenLayout, StampColor,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -288,6 +290,9 @@ pub struct Settings {
     pub stamp_wordings: Vec<(String, StampColor)>,
     /// Saved signatures and initials, kept in their own file beside this one.
     pub sign: SignKit,
+    /// The look each kind of new form field is given, chosen with Use this look for new
+    /// fields (#231): one a kind at most.
+    pub field_looks: Vec<(NewField, NewLook)>,
     /// Keep recovery copies of documents with unsaved changes (on unless turned off).
     pub recovery: bool,
     /// Whether the user wants the navigation panel and the inspector open (both on
@@ -367,6 +372,122 @@ pub struct Settings {
     sign_unsaved: Option<String>,
 }
 
+/// Each kind of new form field, as its remembered look's line names it.
+const FIELD_KINDS: [(NewField, &str); 6] = [
+    (NewField::Text, "text"),
+    (NewField::Checkbox, "checkbox"),
+    (NewField::Radio, "radio"),
+    (NewField::Dropdown, "dropdown"),
+    (NewField::List, "list"),
+    (NewField::Signature, "signature"),
+];
+const BORDER_STYLES: [(BorderStyle, &str); 5] = [
+    (BorderStyle::Solid, "solid"),
+    (BorderStyle::Dashed, "dashed"),
+    (BorderStyle::Beveled, "bevelled"),
+    (BorderStyle::Inset, "inset"),
+    (BorderStyle::Underline, "underline"),
+];
+const ALIGNS: [(Align, &str); 3] = [
+    (Align::Left, "left"),
+    (Align::Centre, "centre"),
+    (Align::Right, "right"),
+];
+const MARKS: [(ButtonMark, &str); 6] = [
+    (ButtonMark::Check, "check"),
+    (ButtonMark::Circle, "circle"),
+    (ButtonMark::Cross, "cross"),
+    (ButtonMark::Diamond, "diamond"),
+    (ButtonMark::Square, "square"),
+    (ButtonMark::Star, "star"),
+];
+
+/// The name `names` gives `v`, or the value it names.
+fn named<T: PartialEq + Copy>(names: &[(T, &'static str)], v: T) -> &'static str {
+    names.iter().find(|(x, _)| *x == v).map_or("", |(_, n)| n)
+}
+fn by_name<T: Copy>(names: &[(T, &str)], n: &str) -> Option<T> {
+    names.iter().find(|(_, x)| *x == n).map(|(v, _)| *v)
+}
+
+/// A field look's line: its kind, then each part, the font last, as its name may hold spaces.
+fn field_look_line(kind: NewField, l: &NewLook) -> String {
+    let colour = |c: Option<[f32; 3]>| c.map_or("none".into(), |[r, g, b]| format!("{r},{g},{b}"));
+    let f = &l.look;
+    let font: String = match &f.font {
+        FieldFont::Helvetica => "Helvetica".into(),
+        FieldFont::Times => "Times".into(),
+        FieldFont::Courier => "Courier".into(),
+        FieldFont::Other(name) => name.chars().filter(|c| !c.is_control()).collect(),
+    };
+    format!(
+        "{} size={} text={} border={} fill={} width={} style={} align={} mark={} font={font}",
+        named(&FIELD_KINDS, kind),
+        f.size,
+        colour(Some(f.text_color)),
+        colour(f.border_color),
+        colour(f.fill_color),
+        f.border_width,
+        named(&BORDER_STYLES, f.border_style),
+        named(&ALIGNS, f.align),
+        l.mark.map_or("none", |m| named(&MARKS, m)),
+    )
+}
+
+/// The field look a line holds ([`field_look_line`]), if each part is one core takes: a
+/// size of 1 to 1000 points or 0 (Auto), a border up to 12 points wide, colours' parts from
+/// 0 to 1. `None` otherwise, as a look that can't be given would stop new fields being made.
+fn read_field_look(value: &str) -> Option<(NewField, NewLook)> {
+    let (kind, rest) = value.split_once(' ')?;
+    let kind = by_name(&FIELD_KINDS, kind)?;
+    let (parts, font) = rest.split_once(" font=")?;
+    let unit = |v: &str| v.parse::<f32>().ok().filter(|x| (0.0..=1.0).contains(x));
+    let colour = |v: &str| -> Option<Option<[f32; 3]>> {
+        if v == "none" {
+            return Some(None);
+        }
+        let mut it = v.split(',');
+        let c = [unit(it.next()?)?, unit(it.next()?)?, unit(it.next()?)?];
+        it.next().is_none().then_some(Some(c))
+    };
+    let (mut size, mut text, mut border, mut fill) = (None, None, None, None);
+    let (mut width, mut style, mut align, mut mark) = (None, None, None, None);
+    for part in parts.split(' ') {
+        let (k, v) = part.split_once('=')?;
+        match k {
+            "size" => size = v.parse::<f32>().ok(),
+            "text" => text = colour(v)?,
+            "border" => border = colour(v),
+            "fill" => fill = colour(v),
+            "width" => width = v.parse::<f32>().ok(),
+            "style" => style = by_name(&BORDER_STYLES, v),
+            "align" => align = by_name(&ALIGNS, v),
+            "mark" if v == "none" => mark = Some(None),
+            "mark" => mark = Some(Some(by_name(&MARKS, v)?)),
+            _ => return None,
+        }
+    }
+    let size = size.filter(|&s| s == 0.0 || (1.0..=1000.0).contains(&s))?;
+    let font = match font {
+        "Helvetica" => FieldFont::Helvetica,
+        "Times" => FieldFont::Times,
+        "Courier" => FieldFont::Courier,
+        "" => return None,
+        other => FieldFont::Other(other.to_string()),
+    };
+    let look = FieldLook {
+        font,
+        size,
+        text_color: text?,
+        border_color: border?,
+        fill_color: fill?,
+        border_width: width.filter(|w| (0.0..=12.0).contains(w))?,
+        border_style: style?,
+        align: align?,
+    };
+    Some((kind, NewLook { look, mark: mark? }))
+}
+
 /// The name of the user logged in, or empty.
 fn system_user() -> String {
     ["USER", "USERNAME", "LOGNAME"]
@@ -412,6 +533,7 @@ impl Settings {
                     .and_then(|f| f.parent())
                     .map(|d| d.join("signatures.txt")),
             ),
+            field_looks: Vec::new(),
             recovery: true,
             navigation_panel: true,
             inspector_panel: true,
@@ -614,6 +736,12 @@ impl Settings {
                 "stamp_picture" if !value.is_empty() && s.stamp_pictures.len() < STAMP_PICTURES => {
                     s.stamp_pictures.push(PathBuf::from(value));
                 }
+                "field_look" => {
+                    if let Some((kind, look)) = read_field_look(value) {
+                        s.field_looks.retain(|(k, _)| *k != kind);
+                        s.field_looks.push((kind, look));
+                    }
+                }
                 "stamp_wording" if s.stamp_wordings.len() < STAMP_WORDINGS => {
                     let (color, text) = value.split_once(' ').unwrap_or((value, ""));
                     if let (Some(color), Ok(text)) = (
@@ -627,6 +755,20 @@ impl Settings {
             }
         }
         s
+    }
+
+    /// The look new form fields of `kind` are given, if one was chosen (#231). The app reads
+    /// them all, lent to each tab's editor (`Editor::new_looks`).
+    #[cfg(test)]
+    pub fn field_look(&self, kind: NewField) -> Option<&NewLook> {
+        (self.field_looks.iter()).find_map(|(k, l)| (*k == kind).then_some(l))
+    }
+
+    /// Give new form fields of `kind` the look `look` from now on, and save it.
+    pub fn set_field_look(&mut self, kind: NewField, look: NewLook) {
+        self.field_looks.retain(|(k, _)| *k != kind);
+        self.field_looks.push((kind, look));
+        self.save();
     }
 
     /// The name to write into new comments and markup; may be empty.
@@ -865,6 +1007,9 @@ impl Settings {
         }
         for (wording, color) in &self.stamp_wordings {
             text += &format!("stamp_wording = {} {wording}\n", color.name());
+        }
+        for (kind, look) in &self.field_looks {
+            text += &format!("field_look = {}\n", field_look_line(*kind, look));
         }
         if let Some(u) = unsaved("its settings", write_own(file, text.as_bytes())) {
             self.unsaved = Some(u);
@@ -1405,6 +1550,67 @@ mod tests {
         let mut s = Settings::from_file(Some(f.clone()));
         s.keep_window(Some([9000.0, 200.0]), false);
         assert_eq!(s.window, [WINDOW_MAX[0], WINDOW_MIN[1]]);
+    }
+
+    /// #231: the look each kind of new form field is given (Use this look for new fields) is
+    /// kept between runs; a line that isn't one gives none.
+    #[test]
+    fn new_fields_looks_are_kept() {
+        use limarepdf_core::{Align, BorderStyle, ButtonMark, FieldFont, FieldLook, NewField};
+        let f = file("field-looks");
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert!(s.field_look(NewField::Text).is_none());
+        let text = NewLook {
+            look: FieldLook {
+                font: FieldFont::Courier,
+                size: 14.0,
+                text_color: [0.0, 0.2, 1.0],
+                border_color: Some([1.0, 0.0, 0.0]),
+                fill_color: None,
+                border_width: 2.5,
+                border_style: BorderStyle::Dashed,
+                align: Align::Centre,
+            },
+            mark: None,
+        };
+        let check = NewLook {
+            look: FieldLook {
+                font: FieldFont::Other("Zapf Dingbats".into()),
+                size: 0.0,
+                text_color: [0.0; 3],
+                border_color: None,
+                fill_color: Some([0.9, 0.9, 1.0]),
+                border_width: 1.0,
+                border_style: BorderStyle::Inset,
+                align: Align::Left,
+            },
+            mark: Some(ButtonMark::Star),
+        };
+        s.set_field_look(NewField::Text, text.clone());
+        s.set_field_look(NewField::Checkbox, check.clone());
+        let back = Settings::from_file(Some(f.clone()));
+        assert_eq!(back.field_look(NewField::Text), Some(&text));
+        assert_eq!(back.field_look(NewField::Checkbox), Some(&check));
+        assert_eq!(back.field_look(NewField::Radio), None);
+        let good = "size=14 text=0,0,0 border=none fill=none width=1 style=solid align=left \
+                    mark=none font=Helvetica";
+        std::fs::write(&f, format!("field_look = list {good}\n")).unwrap();
+        assert!(Settings::from_file(Some(f.clone()))
+            .field_look(NewField::List)
+            .is_some());
+        for bad in [
+            "field_look = walrus",
+            "field_look = list size=14",
+            &format!("field_look = list {}", good.replace("size=14", "size=-3")),
+            &format!("field_look = list {}", good.replace("width=1", "width=99")),
+            &format!("field_look = list {}", good.replace("=0,0,0", "=0,2,0")),
+            &format!("field_look = list {}", good.replace("=left", "=both")),
+        ] {
+            std::fs::write(&f, format!("{bad}\n")).unwrap();
+            let s = Settings::from_file(Some(f.clone()));
+            assert_eq!(s.field_look(NewField::List), None, "{bad}");
+        }
+        std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
     }
 
     #[test]

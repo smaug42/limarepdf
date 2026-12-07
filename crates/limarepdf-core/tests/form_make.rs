@@ -959,6 +959,68 @@ fn cross_check_made_fields_with_poppler() {
     assert_eq!(dark_in([0, 60, 300, 200]), 0);
 }
 
+/// Opt-in, a count for #231's stage 3: in the fetched samples' forms, the pages of two fields
+/// or more whose tab order isn't row by row, top to bottom (Tab went that way before it
+/// followed each page's order), and the pages that ask for an order (`/Tabs`). Not pass or
+/// fail, but every page's order is read whole. `TAB_ORDERS_ONLY=name` for some.
+#[test]
+#[ignore = "needs the fetched samples: sh tools/fetch-render-samples.sh"]
+fn tab_orders_on_the_corpus() {
+    use std::collections::{BTreeMap, HashSet};
+    let only = std::env::var("TAB_ORDERS_ONLY").unwrap_or_default();
+    let samples: Vec<_> = (common::corpus::samples(&only).into_iter())
+        .filter(|s| s.path().exists())
+        .collect();
+    assert!(
+        !samples.is_empty(),
+        "no samples: run sh tools/fetch-render-samples.sh"
+    );
+    let (mut forms, mut pages, mut differ, mut differ_forms) = (0, 0, 0, 0);
+    let mut asked: BTreeMap<String, usize> = BTreeMap::new();
+    for s in &samples {
+        // Named first, so a file that ends the process is known.
+        eprintln!("{}", s.name);
+        let bytes = std::fs::read(s.path()).unwrap();
+        let Ok(p) = Pdf::from_bytes(&bytes, s.password.as_deref()) else {
+            continue;
+        };
+        let fields = p.form_fields();
+        let with: HashSet<usize> = (fields.iter())
+            .flat_map(|f| f.widgets.iter().map(|w| w.page))
+            .collect();
+        if with.is_empty() {
+            continue;
+        }
+        forms += 1;
+        let mut this_differs = false;
+        for &page in &with {
+            let order = p.tab_order(page);
+            if order.len() < 2 {
+                continue;
+            }
+            pages += 1;
+            let tabs = (p.doc.get_dictionary(p.page_ids()[page]).ok())
+                .and_then(|d| d.get(b"Tabs").ok())
+                .and_then(|o| o.as_name().ok())
+                .map(|n| String::from_utf8_lossy(n).into_owned());
+            if let Some(t) = tabs {
+                *asked.entry(t).or_default() += 1;
+            }
+            if order != p.tab_order_by(page, TabOrder::Rows) {
+                differ += 1;
+                this_differs = true;
+                eprintln!("  page {}: not row by row", page + 1);
+            }
+        }
+        differ_forms += usize::from(this_differs);
+    }
+    eprintln!(
+        "{} samples, {forms} with fields; {pages} pages of two fields or more, {differ} of them \
+         (in {differ_forms} forms) not row by row; pages asking for an order: {asked:?}",
+        samples.len()
+    );
+}
+
 #[test]
 fn a_document_holds_no_new_field_without_a_page() {
     let mut p = page();

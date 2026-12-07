@@ -17,6 +17,15 @@
   field is outlined, and a click selects one to move, resize (snapping as objects do), nudge or delete, or to lock
   and unlock from its right-click menu, each one undo step. The read tool still fills fields in
   ([Making forms](docs/making-forms.md)) (#231).
+- Set a form field up in the inspector: its name, description, Required, Read only, Locked, where it is shown, its
+  default, its look (font or a checkbox's mark, size or Auto, text, border and background colours, border width
+  and style, alignment) and what its kind has of its own (several lines, password, a character limit and
+  character boxes; a checkbox's value; a radio button's choice; a list's options, with typing allowed or several
+  choices), each change one undo step. Right-click a field for **Use this look for new fields**, kept for the next
+  field of its kind. **Forms and sign > Form fields** lists the fields page by page in the order Tab takes, numbered
+  on the pages while it is open: drag one to change the order, or order every page by rows or by columns. Tab while
+  filling in now follows the form's order, not top to bottom
+  ([Making forms](docs/making-forms.md#set-a-fields-properties)) (#231).
 
 ### Fixed
 
