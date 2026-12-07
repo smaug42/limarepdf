@@ -724,6 +724,17 @@ and `editable-text` show the inspector's facts 3.5 points closer (egui 0.38, abo
 found the app's log named after the picture's whole path, a folder that isn't there, so the app never started and
 "no window" was reported; it is named after the picture now (`OUT/app-NAME.log`).
 
+For #230 (2026-12-06) `docshots.sh` gained recipes for the three pictures taken until then with
+`target/dialog-shots/`'s tools, `limarepdf`, `window-tour` (its numbers drawn on by the script's `markers`, each
+now centred in its disc, where they sat 7 pixels high) and `minimal`, and for the new `form-field` (the inspector
+while Notes is typed in). Taken with the branch's release build, the three show the inspector's facts 3.5 points
+closer, as egui 0.38 lays them out (above), and were retaken. The other ten, taken again, are the same pixel for
+pixel (`editable-text`, `fill-and-sign`, `picture-text`, `recognised-text`) or differ only in the page text's
+anti-aliasing, the day's date and the text cursor's edge, so they stay. Taking `form-field` found the facts
+cutting a kind's words short ("Text field, several ..."); values wrap now, and taking all fourteen again found the
+wrapping keeping rows tall in Fill and sign and Editable text, fixed before the merge (`a_long_value_wraps_in_its_row`
+above).
+
 `tools/docshots/session.sh` keeps one release app running on a virtual display of its own, to use it a step at a
 time and look between steps, as #355's click-through did: `start` opens a file, `do` takes `docshots.sh`'s steps
 (shared in `steps.sh`) and saves the screen, `open` restarts the app on another file with its settings kept, and

@@ -5,9 +5,10 @@
 #   tools/docshots/docshots.sh OUT try FILE STEP...   one run, to find click points: OUT/try.png
 #
 # Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb
-# (xvfb-run), xdotool, ImageMagick 7 and the DejaVu Serif, Liberation Serif and Liberation Sans fonts. The
-# made-up report and form (mkreport.py), the field notes scanned for the Recognised text and Editable text
-# pictures, and the report page with a gauge log pictured in it for the Picture text one, go into OUT/fix.
+# (xvfb-run), xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
+# Liberation Serif and Liberation Sans fonts. The made-up report and form (mkreport.py), the field notes
+# scanned for the Recognised text and Editable text pictures, and the report page with a gauge log pictured
+# in it for the Picture text one, go into OUT/fix.
 # Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
 # removed after): the light theme, LimarePDF's teal, "Pat Example" as the name for comments, and Sam Lee's
 # typed signatures and initials saved. The app's output goes to OUT/app-NAME.log. Only the Digital signatures
@@ -203,6 +204,23 @@ crop() {
   magick "$OUT/raw/$1.png" -crop "$2" +repage -strip -define png:compression-level=9 "$OUT/$1.png"
 }
 
+# markers NAME X,Y...: OUT/NAME.png numbered, 1 at the first point and so on: white DejaVu Sans Bold digits
+# on #D9480F discs 46 pixels across, ringed in white.
+markers() {
+  local name=$1 n=0 p x y args=()
+  shift
+  for p in "$@"; do
+    n=$((n + 1))
+    IFS=, read x y <<< "$p"
+    magick -size 60x60 xc:none -fill white -draw "circle 30,30 30,58" -fill '#D9480F' -draw "circle 30,30 30,53" \
+      \( -background none -fill white -font DejaVu-Sans-Bold -pointsize 30 label:$n -trim +repage \) \
+      -gravity center -composite "$OUT/marker-$n.png"
+    args+=("$OUT/marker-$n.png" -geometry +$((x - 30))+$((y - 30)) -composite)
+  done
+  magick "$OUT/$name.png" "${args[@]}" -strip -define png:compression-level=9 "$OUT/$name.png"
+  rm -f "$OUT"/marker-*.png
+}
+
 if [ "${1:-}" = try ]; then
   [ $# -ge 2 ] || { echo "docshots.sh: try needs a file" >&2; exit 2; }
   file=$2
@@ -237,6 +255,11 @@ take() {
         p:0.5 c:720,960 p:0.8 c:536,224 p:0.6 c:556,418 p:0.5 c:1030,1135 p:0.8 c:536,224 p:0.6 c:590,606 \
         p:0.5 c:1000,846 p:0.8 c:1950,124 p:0.8 h:1000,40 p:0.5
       crop fill-and-sign 1670x1004+330+228 ;;
+    # The site visit request filled in but for Notes, as in forms; the inspector alone, headed Form field.
+    form-field)
+      shot "$OUT/raw/form-field.png" "$OUT/fix/form-filled.pdf" p:2 c:1503,342 p:1 c:1060,1187 p:0.8 \
+        "t:We will arrive by minibus at about 10:00" p:0.5 h:1000,40 p:0.5 k:period
+      crop form-field 410x520+1590+282 ;;
     # The site visit request filled in but for Notes; the form notice closed, Notes clicked and typed into.
     # The full stop is typed last: the text cursor blinks from the last change, so the picture, about 1.2
     # seconds later, catches it on.
@@ -248,6 +271,15 @@ take() {
     inspector)
       shot "$OUT/raw/inspector.png" "$OUT/fix/field-report.pdf" p:1.5 c:1232,976 p:0.5
       crop inspector 1000x820+1000+282 ;;
+    # The report as it opens, the whole window.
+    limarepdf)
+      shot "$OUT/raw/limarepdf.png" "$OUT/fix/field-report.pdf" p:1.5 h:1000,40 p:0.5
+      crop limarepdf 2000x1320+0+0 ;;
+    # Minimal from the window's top right, then Tools; the window's top right corner.
+    minimal)
+      shot "$OUT/raw/minimal.png" "$OUT/fix/field-report.pdf" p:1.5 c:1890,46 p:1 c:1690,116 p:0.8 \
+        h:1000,40 p:0.5
+      crop minimal 880x1120+1120+0 ;;
     # Organise pages from the status bar on the 12-page document, the cards a step smaller (four to a row),
     # and pages 2 and 4 ticked.
     organise)
@@ -280,12 +312,17 @@ take() {
       SETTINGS=$OUT/signed-cfg shot "$OUT/raw/signatures-panel.png" "$OUT/fix/field-report-signed.pdf" p:2 \
         c:1368,348 p:1
       crop signatures-panel 1480x840+0+282 ;;
+    # The report as it opens, numbered: the commands, the thumbnails, the page, the inspector, the bottom bar.
+    window-tour)
+      shot "$OUT/raw/window-tour.png" "$OUT/fix/field-report.pdf" p:1.5 h:1000,40 p:0.5
+      crop window-tour 2000x1320+0+0
+      markers window-tour 1600,118 344,598 1120,880 1750,1181 760,1287 ;;
     *) echo "docshots.sh: no picture called $1" >&2; return 1 ;;
   esac
 }
 
-ALL="comments editable-text fill-and-sign forms inspector organise picture-text recognised-text redaction
-  signatures-panel"
+ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf minimal organise picture-text
+  recognised-text redaction signatures-panel window-tour"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"

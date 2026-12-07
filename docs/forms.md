@@ -46,6 +46,8 @@ what you type, how many characters it takes. Under them are the field's descript
 **Forms and sign > Fill fields ▾** too), which empties the field. A cleared list stays empty, also one in a group
 of fields that has a value of its own.
 
+<img src="images/form-field.png" width="205" alt="The inspector headed Form field while the Notes field is typed in: Name notes, Kind Text field, several lines, Page 1, Required No, then the field's description, Anything we should know, Clear field, and the folded Form section">
+
 When you leave the field, the inspector shows the document again, and says how many form fields it has. Both views
 have a folded **Form** section with the commands for the whole form, which are in **Forms and sign > Fill fields ▾**
 too:
