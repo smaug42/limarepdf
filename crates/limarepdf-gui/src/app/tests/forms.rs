@@ -417,3 +417,147 @@ fn a_field_reached_with_tab_from_a_text_box_takes_its_keys() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Sets `entries` on the field called `name` in `p`.
+fn set_on(p: &mut Pdf, name: &str, entries: Dictionary) {
+    let id = (p.doc.objects.iter())
+        .find(|(_, o)| {
+            let t = o.as_dict().ok().and_then(|d| d.get(b"T").ok());
+            t.and_then(|t| t.as_str().ok()) == Some(name.as_bytes())
+        })
+        .map(|(&id, _)| id)
+        .unwrap_or_else(|| panic!("no {name}"));
+    let d = p.doc.get_dictionary_mut(id).unwrap();
+    for (k, v) in entries {
+        d.set(k, v);
+    }
+}
+
+/// The screen bounds of the text starting with `text` that `tree` shows, if it does: the
+/// whole text's, not one of its lines' (a text run, as egui gives each line of a label).
+fn shown(tree: &egui::accesskit::TreeUpdate, text: &str) -> Option<egui::Rect> {
+    let run = egui::accesskit::Role::TextRun;
+    let (_, n) = (tree.nodes.iter())
+        .find(|(_, n)| n.role() != run && n.value().is_some_and(|v| v.starts_with(text)))?;
+    let b = n.bounds()?;
+    Some(egui::Rect::from_min_max(
+        egui::pos2(b.x0 as f32, b.y0 as f32),
+        egui::pos2(b.x1 as f32, b.y1 as f32),
+    ))
+}
+
+/// #230: while a field has the keyboard the inspector is headed Form field and shows that
+/// field: its name, kind, page and whether it is required, its length when it sets one,
+/// its description, and Clear field, with the form's commands folded under Form; of each
+/// kind [`mixed_form`] has. Back to the document's view once the field is left. Failed
+/// first on the old code, headed Document (D-14 kept that heading over the document's
+/// rows, the field's own to come).
+#[test]
+fn the_inspector_shows_the_field_typed_in() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let mut pdf = mixed_form();
+    let about = "Your given name, as on your passport";
+    let first = dictionary! {
+        "TU" => Object::string_literal(about), "Ff" => 1 << 1, "MaxLen" => 20,
+    };
+    set_on(&mut pdf, "First name", first);
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    let row = |k: &'static str, v: &str| (k, v.to_string());
+    let rows = |name: &str, kind: &str, required: &str| {
+        vec![
+            row("Name", name),
+            row("Kind", kind),
+            row("Page", "1"),
+            row("Required", required),
+        ]
+    };
+    let mut first = rows("First name", "Text field", "Yes");
+    first.push(row("Length", "Up to 20 characters"));
+    let cases = [
+        ("First name", 0, first),
+        ("Last name", 0, rows("Last name", "Text field", "No")),
+        ("Newsletter", 0, rows("Newsletter", "Checkbox", "No")),
+        ("Size", 1, rows("Size", "Radio button", "No")),
+        ("Colour", 0, rows("Colour", "Drop-down list", "No")),
+        ("Pets", 0, rows("Pets", "List box", "No")),
+    ];
+    for (name, widget, rows) in cases {
+        ty.click_field(&mut app, name, widget);
+        let tree = ty.pause(&mut app);
+        assert_eq!(inspector::title(&app.tabs[0]), "Form field", "{name}");
+        assert_eq!(inspector::field_facts(&app.tabs[0]), Some(rows), "{name}");
+        let clear = node(&tree, "Clear field").is_some();
+        assert!(clear, "{name}: no Clear field");
+        assert!(node(&tree, "Form").is_some(), "{name}: no Form section");
+        let described = shown(&tree, about).is_some();
+        assert_eq!(described, name == "First name", "{name}: the description");
+        ty.key(&mut app, Key::Escape, NONE);
+        ty.pause(&mut app);
+    }
+    // Esc leaves a text field: the document's view again, without the field's.
+    ty.click_field(&mut app, "Last name", 0);
+    ty.key(&mut app, Key::Escape, NONE);
+    let tree = ty.pause(&mut app);
+    assert!(app.tabs[0].ed.form.focused_field().is_none(), "still in it");
+    assert_eq!(inspector::title(&app.tabs[0]), "Document");
+    assert_eq!(inspector::field_facts(&app.tabs[0]), None);
+    let clear = node(&tree, "Clear field").is_some();
+    assert!(!clear, "Clear field, no field");
+}
+
+/// #230: a value too long for its row in the inspector, a long field name (forms made with
+/// Adobe's tools have them) or a kind's words in the panel's first width, goes on to the
+/// lines below, whole, between its label and the panel's edge, the labels where a short
+/// value's are; rows of one line stay evenly spaced, as they open and after a wrapped one.
+/// Cut short, a kind read "Text field, several ..." (#230's picture); not wrapped at all, a
+/// long name pushed the labels about 500 points left, out of the panel; wrapped in a
+/// layout that filled the row's height, a row tall once (on the grid's first frame, its
+/// column narrow) stayed tall, seen in the retaken Fill and sign and Editable text pictures.
+#[test]
+fn a_long_value_wraps_in_its_row() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let long = "ApplicantFamilyNameAsShownOnThePassportOrOtherTravelDocument";
+    let mut pdf = mixed_form();
+    let named = dictionary! { "T" => Object::string_literal(long) };
+    set_on(&mut pdf, "Town", named);
+    set_on(&mut pdf, "Street", dictionary! { "Ff" => 1 << 12 });
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    // From the Name label to Kind's, and from Kind's to Required's (two rows) halved.
+    let pitch = |tree: &egui::accesskit::TreeUpdate| {
+        let y = |t: &str| shown(tree, t).expect(t).center().y;
+        (y("Kind") - y("Name"), (y("Required") - y("Kind")) / 2.0)
+    };
+    ty.click_field(&mut app, "Last name", 0);
+    let tree = ty.pause(&mut app);
+    let (first, rest) = pitch(&tree);
+    assert!((first - rest).abs() < 0.5, "rows {first} and {rest} apart");
+    let labels = shown(&tree, "Name").expect("the Name row").min.x;
+    let edge = shown(&tree, "Last name").expect("the name").max.x;
+    let cases = [
+        (long, "Name", "ApplicantFamily"),
+        ("Street", "Kind", "Text field, several lines"),
+    ];
+    for (field, row, value) in cases {
+        ty.click_field(&mut app, field, 0);
+        let tree = ty.pause(&mut app);
+        assert_eq!(inspector::title(&app.tabs[0]), "Form field");
+        let label = shown(&tree, row).expect("the row");
+        let v = shown(&tree, value).expect("the value");
+        assert_eq!(label.min.x, labels, "{field}: the labels moved");
+        assert!(v.min.x >= label.max.x, "{field}: {v:?} runs over {label:?}");
+        let inside = v.max.x <= edge + 0.5;
+        assert!(inside, "{field}: {v:?} past the panel's edge {edge}");
+        let lines = v.height() > 1.5 * label.height();
+        assert!(lines, "{field}: {v:?} on one line, cut short");
+    }
+    ty.key(&mut app, Key::Escape, NONE);
+    ty.pause(&mut app);
+    ty.click_field(&mut app, "Last name", 0);
+    let tree = ty.pause(&mut app);
+    let again = pitch(&tree);
+    assert_eq!(again, (first, rest), "the rows moved after a wrapped value");
+}

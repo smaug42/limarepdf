@@ -124,6 +124,12 @@ impl FormUi {
         self.focused().map(|(fi, _)| &self.fields()[fi])
     }
 
+    /// The page (zero-based) of the focused field's widget with the keyboard.
+    pub fn focused_page(&self) -> Option<usize> {
+        let (fi, wi) = self.focused()?;
+        Some(self.fields()[fi].widgets[wi].page)
+    }
+
     /// A page the focused field is on that should be brought into view, until it is.
     pub fn scroll_page(&self) -> Option<usize> {
         let (fi, wi) = self.focused().filter(|_| self.scroll)?;
@@ -729,6 +735,30 @@ fn label(f: &Field) -> String {
     s
 }
 
+/// What kind of field it is, in the words the inspector shows (#230).
+pub fn kind_name(kind: &FieldKind) -> &'static str {
+    match *kind {
+        FieldKind::Text { password: true, .. } => "Password field",
+        FieldKind::Text { comb: true, .. } => "Text field, one character a box",
+        FieldKind::Text {
+            multiline: true, ..
+        } => "Text field, several lines",
+        FieldKind::Text { .. } => "Text field",
+        FieldKind::Check => "Checkbox",
+        FieldKind::Radio => "Radio button",
+        FieldKind::Choice {
+            combo: true,
+            editable: true,
+            ..
+        } => "Drop-down list you can type in",
+        FieldKind::Choice { combo: true, .. } => "Drop-down list",
+        FieldKind::Choice { multi: true, .. } => "List box, several choices",
+        FieldKind::Choice { .. } => "List box",
+        FieldKind::Button => "Button",
+        FieldKind::Signature => "Signature field",
+    }
+}
+
 /// Why a field can't be filled in, if it can't.
 pub fn why_not(f: &Field) -> Option<&'static str> {
     match f.kind {
@@ -788,6 +818,51 @@ mod tests {
 
     fn focused_name(ui: &FormUi) -> Option<&str> {
         ui.focused_field().map(|f| f.name.as_str())
+    }
+
+    /// #230: each kind of field, as its flags make it, in the inspector's words.
+    #[test]
+    fn each_kind_of_field_is_named() {
+        let field = |ft: &str, ff: i64| {
+            let d = dictionary! { "FT" => ft, "T" => text(&format!("{ft}{ff}")), "Ff" => ff };
+            (0, 10, d)
+        };
+        let mut comb = field("Tx", 1 << 24);
+        comb.2.set("MaxLen", 6);
+        let p = form(vec![
+            field("Tx", 0),
+            field("Tx", 1 << 12),
+            field("Tx", 1 << 13),
+            comb,
+            field("Btn", 0),
+            field("Btn", 1 << 15),
+            field("Btn", 1 << 16),
+            field("Ch", 1 << 17),
+            field("Ch", (1 << 17) | (1 << 18)),
+            field("Ch", 0),
+            field("Ch", 1 << 21),
+            field("Sig", 0),
+        ]);
+        let named: Vec<&str> = (p.form_fields().iter())
+            .map(|f| kind_name(&f.kind))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                "Text field",
+                "Text field, several lines",
+                "Password field",
+                "Text field, one character a box",
+                "Checkbox",
+                "Radio button",
+                "Button",
+                "Drop-down list",
+                "Drop-down list you can type in",
+                "List box",
+                "List box, several choices",
+                "Signature field",
+            ]
+        );
     }
 
     #[test]

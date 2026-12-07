@@ -733,8 +733,12 @@ tool but Image. `band::is_on` presses Edit text by `Ctx::edit_text` (`Editor::ed
 paragraph being edited, or the Text tool chosen with Edit text (`Editor::edit_text`, its `by_edit_text`, which
 every `set_tool` clears), so Insert > Text's tool alone doesn't press it. `Editor::page_ui` gives form fields the
 Text tool's plain click as the read tool's (`typing_tool` beside `filling`; links still take Ctrl+click), keeping
-new text being typed first (`finish_adding`). `inspector::title` is "Form field" while a field has the keyboard
-(`form.focused_field()`), and the app clears the selected words then, after `settle_look`.
+new text being typed first (`finish_adding`). A field with the keyboard (`form.focused_field()`) has the inspector
+(#230): `Editor::owns_panel` is false then, so it takes the panel from a tool's options, and only a task opened
+(`Tab::forms`' `task`) keeps it; `inspector::title` is "Form field", and `inspector::show` gives the field's facts
+(`field_facts`: `fields::kind_name`, `FormUi::focused_page`), `field_ui` (its description, Clear field) and the
+form's commands (`form_ui`, the document's view's too). The app clears the selected words then, after
+`settle_look`.
 
 Selected objects (ENH-06, batch 25; design `limarepdf-multiselect-design.md`) are one `Selection::Objects`: a page
 and one or more `selection::Selected` (the object's index in `Pdf::page_objects`, its kind, box and a line's text),
@@ -2754,7 +2758,8 @@ Landscape, Square or Mixed), from `Tab::sizes`, the pages as shown, after rotati
 with `paper` (Letter, Legal, Tabloid, Executive, A3, A4, A5 and B5, either way round, within 2 points; else "W × H
 pt"), "Mixed" when they differ, and `pages_of` writes the selection as people do ("Pages 1–2, 5 of 9"). The look is
 four functions the editor's section uses too: `facts` (moved from `editor.rs`: muted 12-point labels at the left,
-values at the right), `note` (a 12-point muted line, in place of `ui.weak`), `section` (a thin separator, then a
+values at the right; `fact_value` lays a value out wrapped to its cell's width before taking a cell its height, as a
+layout filling the row's height kept a row tall once, as on the grid's first frame, tall for good: #230), `note` (a 12-point muted line, in place of `ui.weak`), `section` (a thin separator, then a
 `CollapsingHeader`) and `section_name` (its 12-point name); the heading stays 15-point medium (`inspector_heading`),
 and `inspector_body` sets the indent to 10 points. `facts` rows are at least 17 points high (egui's grid would make
 them the interact height, 24), 8 apart, as the mockup's. The panel is `theme::inspector_frame`: the band's surface

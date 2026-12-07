@@ -38,14 +38,18 @@ remembered between runs.
 A field the document keeps off screen (one marked to be printed only, or never shown) isn't highlighted, and Tab
 and clicks pass it by, as in other PDF readers. It still prints if the document says so.
 
-## The Form section
+## The field and the form in the inspector
 
-With nothing selected, the inspector says how many form fields the document has, and its folded **Form** section
-shows the field you are in: its name, its description and whether it is required. It also has these, which are in
-**Forms and sign > Fill fields ▾** too:
+While you fill in a field, the inspector at the right is headed **Form field** and shows that field: its name, its
+kind (a text field, a checkbox, a drop-down list and so on), its page, whether it is required and, when it limits
+what you type, how many characters it takes. Under them are the field's description and **Clear field** (in
+**Forms and sign > Fill fields ▾** too), which empties the field. A cleared list stays empty, also one in a group
+of fields that has a value of its own.
 
-- **Clear field**, which empties the field you are in. A cleared list stays empty, also one in a group of fields
-  that has a value of its own.
+When you leave the field, the inspector shows the document again, and says how many form fields it has. Both views
+have a folded **Form** section with the commands for the whole form, which are in **Forms and sign > Fill fields ▾**
+too:
+
 - **Highlight fields**, the same switch as above.
 - **Reset form**, which puts every field back to its default. If one can't be (its default has characters
   LimarePDF can't write, say), none is, and a message says why. A form whose fields are nested more than 32
