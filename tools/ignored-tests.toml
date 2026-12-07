@@ -411,6 +411,22 @@ group = "G6"
 needs = ["openssl"]
 
 [[test]]
+name = "form_copy::cross_check_pasted_fields_with_qpdf"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_copy.rs"
+group = "G6"
+needs = ["qpdf"]
+
+[[test]]
+name = "form_copy::cross_check_the_same_field_on_other_pages_with_qpdf_and_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_copy.rs"
+group = "G6"
+needs = ["qpdf", "pdftoppm"]
+
+[[test]]
 name = "form_fill::cross_check_cleared_choice_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"
