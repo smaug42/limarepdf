@@ -519,12 +519,19 @@ impl Pdf {
     /// (read through a reference once). The whole tree is read, each node once, however
     /// deep it is.
     pub(crate) fn tree_dests(&self) -> Vec<(Vec<u8>, Object)> {
+        self.tree_names(b"Dests")
+    }
+
+    /// The names of the catalog's name tree `key` (`/Names /Dests`, `/Names /JavaScript`),
+    /// in its order, with their values (read through a reference once). The whole tree is
+    /// read, each node once, however deep it is.
+    pub(crate) fn tree_names(&self, key: &[u8]) -> Vec<(Vec<u8>, Object)> {
         let mut out = Vec::new();
         let resolve = |o: &Object| self.resolved(o);
         let tree = (self.doc.catalog().ok())
             .and_then(|c| c.get(b"Names").ok())
             .map(|o| self.resolved_dict(Some(o)))
-            .and_then(|n| n.get(b"Dests").ok().cloned());
+            .and_then(|n| n.get(key).ok().cloned());
         // Nodes are taken from a list, not by recursion, so depth costs no stack; nodes that
         // are objects are read once, so loops end, and direct ones can't loop. Kids are taken
         // in their order, so the names come in the tree's.

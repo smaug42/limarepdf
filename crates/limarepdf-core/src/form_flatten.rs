@@ -97,6 +97,30 @@ fn flat_widget(_: &Pdf, d: &Dictionary) -> Flat {
     }
 }
 
+/// A file joining another document draws the widgets of its signed signature fields (#235)
+/// and keeps everything else: a signature covers only its own file.
+fn signed_signature(pdf: &Pdf, d: &Dictionary) -> Flat {
+    if d.get(b"Subtype").and_then(|o| o.as_name()).ok() != Some(b"Widget") {
+        return Flat::Keep;
+    }
+    // The widget, then the fields above it.
+    let (mut kind, mut signed, mut at) = (None, false, Some(d));
+    for _ in 0..=MAX_DEPTH {
+        let Some(node) = at else {
+            break;
+        };
+        kind = kind.or_else(|| node.get(b"FT").ok().and_then(|o| pdf.name_value(o)));
+        signed |= node.has(b"V");
+        at = (node.get(b"Parent").ok())
+            .and_then(|o| o.as_reference().ok())
+            .and_then(|p| pdf.doc.get_dictionary(p).ok());
+    }
+    match kind == Some(b"Sig") && signed {
+        true => Flat::Draw,
+        false => Flat::Keep,
+    }
+}
+
 /// Printing draws the widgets meant for print, drops the others (buttons such as Print
 /// Form usually), and keeps everything else.
 fn print_widget(pdf: &Pdf, d: &Dictionary) -> Flat {
@@ -123,6 +147,26 @@ impl Pdf {
     /// form ([`crate::TooComplex`]). Returns how many widgets were drawn.
     pub fn flatten_form(&mut self, pages: Option<&[usize]>) -> Result<usize> {
         self.flatten_widgets(pages, flat_widget, true)
+    }
+
+    /// Draw the signed signature fields onto their pages as they look and remove them, the
+    /// fields with them, for a file whose pages join another document (#235): a signature
+    /// covers only its own file. Refused, with nothing changed, as [`Pdf::flatten_form`]
+    /// refuses a form it can't follow to its end. Returns their names.
+    pub(crate) fn draw_signatures(&mut self) -> Result<Vec<String>> {
+        let names: Vec<String> = (self.form_nodes().into_iter())
+            .filter(|(f, n)| {
+                f.kind == crate::FieldKind::Signature
+                    && self.doc.get_dictionary(n.id).is_ok_and(|d| d.has(b"V"))
+            })
+            .map(|(f, _)| f.name)
+            .collect();
+        if !names.is_empty() {
+            // Every page, named: flattening the whole form would take every field away.
+            let pages: Vec<usize> = (0..self.page_count()).collect();
+            self.flatten_widgets(Some(&pages), signed_signature, true)?;
+        }
+        Ok(names)
     }
 
     /// Flatten the whole form for printing: widgets with the Print flag are drawn, the

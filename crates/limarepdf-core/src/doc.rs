@@ -1022,12 +1022,9 @@ impl Pdf {
         self.set_page_order(&new)
     }
 
-    /// Append the pages of `others` to this document, with their bookmarks after its own
-    /// and their named destinations (see [`Pdf::insert_pages`]). Their forms aren't merged
-    /// into this one's, so their fields can't be filled in here, and values without a
-    /// drawing of their own show blank: callers first ask to draw them onto the pages with
-    /// [`Pdf::flatten_form`] ([`Pdf::undrawable_fields`] names what it would refuse).
-    pub fn append(&mut self, others: Vec<Pdf>) -> Result<()> {
+    /// Append the pages of `others` to this document, with their bookmarks after its own,
+    /// their named destinations and their forms (see [`Pdf::insert_pages`]).
+    pub fn append(&mut self, others: Vec<Pdf>) -> Result<Vec<crate::FormJoined>> {
         self.insert_pages(self.page_count(), others)
     }
 
@@ -1035,32 +1032,47 @@ impl Pdf {
     /// (0-based; the page count puts them at the end). Their bookmarks come too, at the top
     /// level in page order: after the last bookmark there going to a page before `at`. So
     /// do their named destinations, one taken already renamed (`intro-2`) along with what
-    /// goes to it. Their forms aren't merged, as for [`Pdf::append`]. Refused, with nothing
-    /// changed, when it fails.
-    pub fn insert_pages(&mut self, at: usize, others: Vec<Pdf>) -> Result<()> {
+    /// goes to it. Their forms join this one's, their fields fillable here (`form_merge.rs`):
+    /// returns for each what that changed, such as the fields renamed. Refused, with nothing
+    /// changed, when it fails, also for a file made for Adobe Reader alone (an XFA form,
+    /// whose pages are a notice) and for fields to join such a form: callers draw those onto
+    /// their pages first ([`Pdf::flatten_form`]).
+    pub fn insert_pages(&mut self, at: usize, others: Vec<Pdf>) -> Result<Vec<crate::FormJoined>> {
         if at > self.page_count() {
             bail!("position {at} is beyond the end of the document");
         }
         self.atomically(|p| p.put_pages(at, others))
     }
 
-    fn put_pages(&mut self, at: usize, others: Vec<Pdf>) -> Result<()> {
+    fn put_pages(&mut self, at: usize, others: Vec<Pdf>) -> Result<Vec<crate::FormJoined>> {
         self.flatten()?;
         let mut ids = self.page_ids();
         let mut carried = self.carrying(at);
         let mut added = Vec::new();
+        let mut joined = Vec::new();
         for mut o in others {
             o.flatten()?;
+            let mut j = crate::FormJoined::default();
+            let undrawn = o.ready_to_join(self, &mut j)?;
             o.doc.renumber_objects_with(self.doc.max_id + 1);
             o.carry(&mut carried)?;
+            let form = match undrawn {
+                Some(undrawn) => o.take_form(self, undrawn, &mut j)?,
+                None => None,
+            };
             let new_ids = o.page_ids();
             self.doc.max_id = self.doc.max_id.max(o.doc.max_id);
             self.doc.objects.extend(o.doc.objects);
             added.extend(new_ids);
+            if let Some(form) = form {
+                self.join_form(form)?;
+            }
+            joined.push(j);
         }
         ids.splice(at..at, added);
         self.set_page_order(&ids)?;
-        self.put_carried(carried)
+        self.put_carried(carried)?;
+        Ok(joined)
     }
 
     /// Merge documents in order into a new one.

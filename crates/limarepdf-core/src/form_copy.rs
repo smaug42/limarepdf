@@ -12,10 +12,9 @@
 
 use crate::annots::LOCKED;
 use crate::doc::encode_text;
-use crate::edit::numbered;
 use crate::form_ap::nums;
 use crate::form_make::{INHERITED, XFA_ONLY};
-use crate::form_write::{encode_da, parse_da};
+use crate::form_write::{parse_da, rename_da};
 use crate::forms::button_export;
 use crate::matrix as mx;
 use crate::{FieldKind, Pdf, Result};
@@ -235,18 +234,6 @@ fn da_font(d: &Dictionary) -> Option<Vec<u8>> {
     match d.get(b"DA").ok()? {
         Object::String(s, _) => parse_da(s).0,
         _ => None,
-    }
-}
-
-/// `d`'s `/DA` naming its font as `renamed` says, when it names one renamed.
-fn rename_da(d: &mut Dictionary, renamed: &HashMap<Vec<u8>, Vec<u8>>) {
-    let Ok(Object::String(s, _)) = d.get(b"DA") else {
-        return;
-    };
-    let (font, size, colour) = parse_da(s);
-    if let Some(new) = font.and_then(|f| renamed.get(&f)) {
-        let da = encode_da(new, size, colour.as_ref());
-        d.set("DA", Object::String(da, StringFormat::Literal));
     }
 }
 
@@ -917,37 +904,17 @@ impl Pdf {
         }
     }
 
-    /// The fonts of `c`'s fields in the form's fonts: under their names, or where the form
-    /// holds another font under one, under a free name. Returns the names changed.
+    /// The fonts of `c`'s fields in the form's fonts ([`Pdf::put_form_fonts`]). Returns the
+    /// names changed.
     fn put_fonts(
         &mut self,
         c: &CopiedFields,
         to: &HashMap<ObjectId, Object>,
     ) -> Result<HashMap<Vec<u8>, Vec<u8>>> {
-        let mut renamed = HashMap::new();
-        for (name, font) in &c.fonts {
-            let font = rewrite(font, to, 0);
-            let shown = |p: &Pdf, o: &Object| p.doc.dereference(o).ok().map(|(_, o)| o.clone());
-            let name = match self.dr_font(name) {
-                None => name.clone(),
-                Some(have) if have == font || shown(self, &have) == shown(self, &font) => continue,
-                Some(_) => {
-                    let stem = String::from_utf8_lossy(name).into_owned();
-                    let free = (numbered(&stem))
-                        .find(|n| self.dr_font(n.as_bytes()).is_none())
-                        .expect("some number is free");
-                    renamed.insert(name.clone(), free.clone().into_bytes());
-                    free.into_bytes()
-                }
-            };
-            let id = match font {
-                Object::Reference(id) => id,
-                Object::Null => continue,
-                o => self.doc.add_object(o),
-            };
-            self.add_dr_font(&name, id)?;
-        }
-        Ok(renamed)
+        let fonts: Vec<(Vec<u8>, Object)> = (c.fonts.iter())
+            .map(|(name, font)| (name.clone(), rewrite(font, to, 0)))
+            .collect();
+        self.put_form_fonts(&fonts)
     }
 
     /// The copied widget `w` as a new widget at `place`: in its box moved there, unlocked,
@@ -1094,7 +1061,7 @@ impl Pdf {
     }
 
     /// The form's calculation order (`/CO`), and the array object it is in when it is one.
-    fn calculation_order(&mut self) -> Result<(Option<ObjectId>, Vec<Object>)> {
+    pub(crate) fn calculation_order(&mut self) -> Result<(Option<ObjectId>, Vec<Object>)> {
         let form = self.acro_form_id()?;
         let co = self.doc.get_dictionary(form)?.get(b"CO").ok();
         let at = co.and_then(|o| o.as_reference().ok());
@@ -1107,7 +1074,11 @@ impl Pdf {
 
     /// Write `list` as the form's calculation order, in the array object `at` when it is
     /// one; none written when there was none and `list` is empty.
-    fn set_calculation_order(&mut self, at: Option<ObjectId>, list: Vec<Object>) -> Result<()> {
+    pub(crate) fn set_calculation_order(
+        &mut self,
+        at: Option<ObjectId>,
+        list: Vec<Object>,
+    ) -> Result<()> {
         match at {
             Some(r) if self.doc.get_object(r).is_ok_and(|o| o.as_array().is_ok()) => {
                 *self.doc.get_object_mut(r)? = Object::Array(list);

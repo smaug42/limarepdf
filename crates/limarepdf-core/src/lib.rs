@@ -31,6 +31,7 @@ mod form_copy;
 mod form_data;
 mod form_flatten;
 mod form_make;
+mod form_merge;
 mod form_write;
 mod forms;
 mod glyph_ink;
@@ -144,6 +145,7 @@ pub use form_make::{
     BorderStyle, ButtonMark, FieldFont, FieldLook, FieldProperties, KindProperties, NewField,
     Shown, TabOrder,
 };
+pub use form_merge::FormJoined;
 pub use form_write::{FillRefused, FillReport};
 pub use forms::{Field, FieldKind, FieldValue, Widget};
 pub use history::{Before, Restore};

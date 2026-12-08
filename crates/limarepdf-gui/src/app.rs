@@ -5676,7 +5676,7 @@ impl App {
             PagesGo::After(None) => 0,
             PagesGo::After(Some(id)) => t.page_of(id).map_or(n, |p| p + 1),
         };
-        let added = t.arrange(ctx, &[], |p| p.insert_pages(at, docs));
+        let added = t.arrange(ctx, &[], |p| p.insert_pages(at, docs).map(drop));
         if added {
             t.copy.protected |= protected;
             if to != PagesGo::End {

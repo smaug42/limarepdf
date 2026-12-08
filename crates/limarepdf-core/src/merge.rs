@@ -126,29 +126,38 @@ impl Pdf {
             self.fix_outline_counts()?;
         }
         if !carried.names.is_empty() {
-            let mut all = self.tree_dests();
-            all.extend(carried.names);
-            // A name a file has twice keeps the value found first, as looking it up would.
-            let mut seen = HashSet::new();
-            all.retain(|(k, _)| seen.insert(k.clone()));
-            all.sort_by(|a, b| a.0.cmp(&b.0));
-            let pairs = (all.into_iter())
-                .flat_map(|(k, v)| [Object::String(k, StringFormat::Literal), v])
-                .collect::<Vec<_>>();
-            let tree = self.doc.add_object(dictionary! { "Names" => pairs });
-            // The catalog's Names may be an object of its own, holding other trees too.
-            let names = self.doc.catalog()?.get(b"Names").ok();
-            let names = names.and_then(|o| o.as_reference().ok());
-            match names.filter(|&id| self.doc.get_dictionary(id).is_ok()) {
-                Some(id) => self.doc.get_dictionary_mut(id)?.set("Dests", tree),
-                None => {
-                    let catalog = self.doc.catalog_mut()?;
-                    let direct = catalog.get(b"Names").is_ok_and(|o| o.as_dict().is_ok());
-                    if direct {
-                        catalog.get_mut(b"Names")?.as_dict_mut()?.set("Dests", tree);
-                    } else {
-                        catalog.set("Names", dictionary! { "Dests" => tree });
-                    }
+            self.add_to_tree(b"Dests", carried.names)?;
+        }
+        Ok(())
+    }
+
+    /// Put `added` in the catalog's name tree `key` after its own names, written again as one
+    /// node in order.
+    pub(crate) fn add_to_tree(&mut self, key: &[u8], added: Vec<(Vec<u8>, Object)>) -> Result<()> {
+        let mut all = self.tree_names(key);
+        all.extend(added);
+        // A name a file has twice keeps the value found first, as looking it up would.
+        let mut seen = HashSet::new();
+        all.retain(|(k, _)| seen.insert(k.clone()));
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        let pairs = (all.into_iter())
+            .flat_map(|(k, v)| [Object::String(k, StringFormat::Literal), v])
+            .collect::<Vec<_>>();
+        let tree = self.doc.add_object(dictionary! { "Names" => pairs });
+        // The catalog's Names may be an object of its own, holding other trees too.
+        let names = self.doc.catalog()?.get(b"Names").ok();
+        let names = names.and_then(|o| o.as_reference().ok());
+        match names.filter(|&id| self.doc.get_dictionary(id).is_ok()) {
+            Some(id) => self.doc.get_dictionary_mut(id)?.set(key, tree),
+            None => {
+                let catalog = self.doc.catalog_mut()?;
+                let direct = catalog.get(b"Names").is_ok_and(|o| o.as_dict().is_ok());
+                if direct {
+                    catalog.get_mut(b"Names")?.as_dict_mut()?.set(key, tree);
+                } else {
+                    let mut names = Dictionary::new();
+                    names.set(key, tree);
+                    catalog.set("Names", names);
                 }
             }
         }
@@ -158,7 +167,7 @@ impl Pdf {
 
 /// `name`, or the first of `name-2`, `name-3` and so on that `taken` hasn't, in UTF-16 for
 /// a name written in it.
-fn free_name(name: &[u8], taken: &HashSet<Vec<u8>>) -> Vec<u8> {
+pub(crate) fn free_name(name: &[u8], taken: &HashSet<Vec<u8>>) -> Vec<u8> {
     let utf16 = name.starts_with(&[0xFE, 0xFF]);
     let mut new = name.to_vec();
     let mut n = 1;

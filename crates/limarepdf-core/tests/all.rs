@@ -24,6 +24,7 @@ mod form_data;
 mod form_fill;
 mod form_flatten;
 mod form_make;
+mod form_merge;
 mod forms;
 mod harness;
 mod history;
