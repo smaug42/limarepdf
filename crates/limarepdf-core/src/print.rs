@@ -767,10 +767,11 @@ mod tests {
     }
 
     /// The deadline for [`escaping`]'s script: time for its process to leave the group on a
-    /// busy machine (stopped with the group before it does, it never writes its id), and far
-    /// short of the 30 seconds it holds the pipes.
+    /// busy machine (stopped with the group before it does, it never writes its id: at 2
+    /// seconds, it once didn't in a run of all core's tests on a busy machine), and far short
+    /// of the 30 seconds it holds the pipes.
     #[cfg(unix)]
-    const ESCAPE: Duration = Duration::from_secs(2);
+    const ESCAPE: Duration = Duration::from_secs(5);
 
     /// A script that starts a process outside its group (in a session of its own, as a
     /// daemon would), holding its pipes open for 30 seconds, writes that process's id to

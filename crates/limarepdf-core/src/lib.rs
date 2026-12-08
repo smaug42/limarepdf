@@ -163,6 +163,8 @@ pub use layout::{fallback_faces, fallbacks, set_in, set_unseen, warm_fallbacks, 
 pub use links::{email_link, web_link, Link, LinkId, LinkTarget, Unfollowed};
 pub use objects::{words_text, ObjectKind, PageObject, PageWord, TextSpan};
 pub use ocr::{Ocr, OcrLine, OcrResult, OcrWord, Tilt};
+#[cfg(any(test, feature = "test-seams"))]
+pub use ocr_editable::find_lines_seam;
 pub use ocr_editable::EditableFonts;
 pub use ocr_languages::{LanguageFile, LanguageFiles, OcrLanguage};
 #[cfg(any(test, feature = "test-seams"))]
