@@ -2441,6 +2441,7 @@ dependencies = [
  "png",
  "rayon",
  "rc2",
+ "roxmltree",
  "rsa",
  "rten",
  "rten-imageproc",

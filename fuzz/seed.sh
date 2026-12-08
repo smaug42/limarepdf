@@ -144,8 +144,8 @@ EOF
 corpus=$PWD/corpus
 if ! (cd .. && LIMAREPDF_FUZZ_SEEDS="$corpus" cargo test -q --locked -p limarepdf-core \
     --test all -- signatures:: signature_trust:: signature_changes:: signing:: too_complex:: \
-    redact:: sanitise:: compact:: form_fill:: many_annotations:: blank:: import:: pictures:: \
-    render_region::)
+    redact:: sanitise:: compact:: form_fill:: form_data:: many_annotations:: blank:: import:: \
+    pictures:: render_region::)
 then
     warning="the regression tests that build seeds failed, so some of their seeds may be missing"
     if [ "${GITHUB_ACTIONS:-}" = true ]; then

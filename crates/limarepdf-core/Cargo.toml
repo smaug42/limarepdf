@@ -43,6 +43,9 @@ png = "0.18"
 skrifa = { version = "0.50", features = ["type1"] }
 # Installed fonts, for fonts a PDF names but doesn't embed (installed_fonts.rs).
 fontdb = "0.24"
+# Reading XFDF form data files (form_data.rs), with document type declarations refused; fontdb
+# already uses it.
+roxmltree = "0.21.2"
 # Fonts embedded in PDFs for text beyond Western European and in installed fonts (embed.rs):
 # cut down to the glyphs used. `variable-fonts` sets a variable font at the chosen weight; it
 # brings `write-fonts` and its own `skrifa` and `read-fonts` versions.

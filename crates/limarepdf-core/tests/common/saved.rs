@@ -996,4 +996,30 @@ pub mod tools {
     pub fn pdfinfo_js(bytes: &[u8]) -> String {
         run("pdfinfo", &["-js", "{}"], bytes)
     }
+
+    /// qpdf's reading of the form (`qpdf --json`): each field's full name, type and value, and
+    /// the page its widget is on.
+    pub fn qpdf_fields(bytes: &[u8]) -> Vec<(String, String, String, i64)> {
+        let out = run("qpdf", &["--json=2", "--json-key=acroform", "{}"], bytes);
+        let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let form = &json["acroform"];
+        assert_eq!(form["hasacroform"], serde_json::Value::Bool(true), "{out}");
+        let fields = form["fields"].as_array().unwrap();
+        (fields.iter())
+            .map(|f| {
+                let page = f["pageposfrom1"].as_i64().unwrap();
+                let (name, kind) = (qpdf_text(&f["fullname"]), qpdf_text(&f["fieldtype"]));
+                (name, kind, qpdf_text(&f["value"]), page)
+            })
+            .collect()
+    }
+
+    /// A PDF object as qpdf's JSON writes it, as text: a text string after "u:", a name with
+    /// its slash, anything else as JSON.
+    pub fn qpdf_text(v: &serde_json::Value) -> String {
+        match v {
+            serde_json::Value::String(s) => s.strip_prefix("u:").unwrap_or(s).to_string(),
+            v => v.to_string(),
+        }
+    }
 }

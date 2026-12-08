@@ -11,7 +11,7 @@ use std::convert::Infallible;
 use std::rc::Rc;
 
 /// Limits that keep a malformed or hostile file from running away.
-const MAX_FIELDS: usize = 10_000;
+pub(crate) const MAX_FIELDS: usize = 10_000;
 pub(crate) const MAX_DEPTH: usize = 32;
 
 /// What reading the form's fields is called when its budget refuses it.

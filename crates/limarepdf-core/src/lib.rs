@@ -28,6 +28,7 @@ mod excerpt;
 mod fonts;
 mod form_ap;
 mod form_copy;
+mod form_data;
 mod form_flatten;
 mod form_make;
 mod form_write;
@@ -135,10 +136,15 @@ pub use embed::{
 pub use fonts::{winansi_byte, Family, FontChoice};
 pub use form_ap::BoxSetting;
 pub use form_copy::{CopiedFields, SIGNATURE_COPIES};
+pub use form_data::{
+    read_form_data, write_form_data, DataFormat, DataLeftOut, DataValue, FormData, WrittenData,
+    MAX_DATA_BYTES,
+};
 pub use form_make::{
     BorderStyle, ButtonMark, FieldFont, FieldLook, FieldProperties, KindProperties, NewField,
     Shown, TabOrder,
 };
+pub use form_write::{FillRefused, FillReport};
 pub use forms::{Field, FieldKind, FieldValue, Widget};
 pub use history::{Before, Restore};
 #[cfg(any(test, feature = "test-seams"))]

@@ -133,6 +133,24 @@ widgets of the same state. `separate_form_field` takes one out of its field's ki
 (`standalone`, named by `next_free`), a checkbox on only when it was; a radio button instead gets the group's
 first free choice, off.
 
+Form data files are read and written in `form_data.rs` (#233): FDF (ISO 32000 §12.7.8) and XFDF (ISO 19444-1), told
+apart by content (`read_form_data`: `%FDF-` within the first 1,024 bytes, or XML). An FDF file is loaded by lopdf
+with a `%PDF-` header in its place, one without a cross-reference table through `repair::rebuild`; an encrypted one
+is refused, and text in a legacy `/Encoding` is read only when it is plain ASCII. XFDF is read with roxmltree, which
+refuses a document type declaration (`allow_dtd` off, so no entity is ever expanded) and more than 1,000,000 nodes.
+Only values are taken (`FormData`, `DataValue`): scripts and actions, comments, changes to how fields look or work
+(`FIELD_CHANGES`), rich text's styling and other parts are counted in `DataLeftOut`, whose sentences the CLI and the
+app show. A file is held to 64 MiB (`MAX_DATA_BYTES`), 10,000 values (`MAX_FIELDS`), names `MAX_DEPTH` levels deep
+and a work budget (16 steps a field) against fields that share their kids. `write_form_data` nests names by their
+parts (`name_tree`); a second value for a name, and in XFDF a value XML can't hold (a control character), is left out
+and named. `Pdf::form_data` gives every field's value but push buttons', signatures' and password fields', a
+checkbox's or radio button's as its on-state's name, and the file name and `/ID`; it refuses an XFA-only form and
+fields the walk left out. `Pdf::import_form_data` and `Pdf::fill_fields` (`form fill`'s `--values` and `--set`) go
+through `form_write.rs`'s `fill_many`, the one owner of filling several fields: each value is converted for its field
+and checked as `set_field` checks one (`fill_staged`: a read-only field holding the same value is kept, another
+value refused), then all are written in one `commit_values`. When a value doesn't fit, nothing is filled
+(`FillRefused`, naming each) unless `partial` is asked, which fills the rest and names it in the `FillReport`.
+
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
 is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the
 widgets selected on one page with a field tool or the arrow (#402), in the order selected, the last framed with

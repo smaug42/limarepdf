@@ -671,15 +671,8 @@ fn cross_check_pasted_fields_with_qpdf() {
     let choice = FieldValue::Choice(vec!["Choice1".into()]);
     p.set_field("Group2", choice).unwrap();
     let bytes = Saved::of(&mut p).bytes;
-    let out = tools::run("qpdf", &["--json=2", "--json-key=acroform", "{}"], &bytes);
-    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let fields = json["acroform"]["fields"].as_array().unwrap();
-    let text = |v: &serde_json::Value| match v {
-        serde_json::Value::String(s) => s.strip_prefix("u:").unwrap_or(s).to_string(),
-        v => v.to_string(),
-    };
-    let mut got: Vec<(String, String)> = (fields.iter())
-        .map(|f| (text(&f["fullname"]), text(&f["value"])))
+    let mut got: Vec<(String, String)> = (tools::qpdf_fields(&bytes).into_iter())
+        .map(|(name, _, value, _)| (name, value))
         .collect();
     got.sort();
     let want = [
@@ -707,18 +700,8 @@ fn cross_check_the_same_field_on_other_pages_with_qpdf_and_poppler() {
     p.set_field("Text1", FieldValue::Text("Ada".into()))
         .unwrap();
     let bytes = Saved::of(&mut p).bytes;
-    let out = tools::run("qpdf", &["--json=2", "--json-key=acroform", "{}"], &bytes);
-    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let fields = json["acroform"]["fields"].as_array().unwrap();
-    let text = |v: &serde_json::Value| match v {
-        serde_json::Value::String(s) => s.strip_prefix("u:").unwrap_or(s).to_string(),
-        v => v.to_string(),
-    };
-    let got: Vec<(String, String, i64)> = (fields.iter())
-        .map(|f| {
-            let page = f["pageposfrom1"].as_i64().unwrap();
-            (text(&f["fullname"]), text(&f["value"]), page)
-        })
+    let got: Vec<(String, String, i64)> = (tools::qpdf_fields(&bytes).into_iter())
+        .map(|(name, _, value, page)| (name, value, page))
         .collect();
     let want: Vec<(String, String, i64)> =
         (1..=3).map(|i| ("Text1".into(), "Ada".into(), i)).collect();
