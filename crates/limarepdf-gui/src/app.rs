@@ -116,10 +116,10 @@ enum PagesGo {
     After(Option<(u32, u16)>),
 }
 
-/// The documents read to add to a tab's document, some with form fields, waiting for the
-/// go-ahead to draw those fields onto their pages (BUG-19): pages are added without their
-/// forms, so the fields couldn't be filled in, and answers with no drawing of their own
-/// would show blank.
+/// The documents read to add to a form made for Adobe Reader alone (XFA), some with form
+/// fields, waiting for the go-ahead to draw those fields onto their pages (BUG-19, #235):
+/// other fields can't join such a form, so they couldn't be filled in, and answers with no
+/// drawing of their own would show blank.
 struct AppendForms {
     asked: Asked,
     to: PagesGo,
@@ -5607,8 +5607,11 @@ impl App {
 
     /// Adds the pages of the files read for `a` to its tab, where they go, in one step. Pages
     /// from a password-protected document make the tab protected: its recovery copies are
-    /// withdrawn first, as for a password, and it gets no more. Files with form fields are
-    /// asked about first; with an answer LimarePDF can't draw, nothing is added.
+    /// withdrawn first, as for a password, and it gets no more. Their form fields join the
+    /// document's (#235), and a message says what that changed. A form made for Adobe Reader
+    /// alone (XFA) adds nothing, named. Into one, files with form fields are asked about
+    /// first, their fields drawn onto their pages; with an answer LimarePDF can't draw,
+    /// nothing is added.
     fn append_read(&mut self, ctx: &egui::Context, a: Appending) {
         let Some(i) = self.tabs.iter().position(|t| t.id == a.tab) else {
             self.show(Dialog::Message(
@@ -5617,47 +5620,56 @@ impl App {
             ));
             return;
         };
-        let (mut docs, mut names) = (Vec::new(), Vec::new());
+        let into_xfa = self.tabs[i].pdf.xfa_only();
+        let (mut docs, mut names, mut asked_about) = (Vec::new(), Vec::new(), Vec::new());
         for (f, d) in a.files.iter().zip(a.read) {
             let Some(d) = d else { continue };
-            if !d.form_fields().is_empty() {
-                let name = f.file_name().unwrap_or(f.as_os_str());
-                let name = name.to_string_lossy().into_owned();
+            let name = f.file_name().unwrap_or(f.as_os_str());
+            let name = name.to_string_lossy().into_owned();
+            if d.xfa_only() {
+                self.show(xfa_pages(&name));
+                return;
+            }
+            if into_xfa && !d.form_fields().is_empty() {
                 if let Some(stop) = undrawable(&d, &name) {
                     self.show(stop);
                     return;
                 }
-                names.push(name);
+                asked_about.push(name.clone());
             }
+            names.push(name);
             docs.push(d);
         }
         if docs.is_empty() {
             return;
         }
-        if !names.is_empty() {
+        if !asked_about.is_empty() {
             let asked = Asked::of(&self.tabs[i]);
             self.show(Dialog::ConfirmAppendForms(Box::new(AppendForms {
                 asked,
                 to: a.to,
                 docs,
-                names,
+                names: asked_about,
                 protected: false,
                 cut_from: None,
             })));
             return;
         }
-        self.add_pages(ctx, i, docs, a.to, false);
+        self.add_pages(ctx, i, docs, &names, a.to, false);
     }
 
-    /// Adds the pages of `docs` to tab `i`'s document where they go, in one step: after the
-    /// page named, first, or at the end (also when that page has gone since). Pages of a
-    /// password-protected document (or `protected`, from one) make the tab protected.
-    /// Whether they were added.
+    /// Adds the pages of `docs` (named `names`, for what is said) to tab `i`'s document
+    /// where they go, in one step: after the page named, first, or at the end (also when that
+    /// page has gone since). Pages of a password-protected document (or `protected`, from
+    /// one) make the tab protected. Their form fields join the document's: a message says
+    /// which were renamed, and which signatures were drawn onto their pages. Whether they
+    /// were added.
     fn add_pages(
         &mut self,
         ctx: &egui::Context,
         i: usize,
         docs: Vec<Pdf>,
+        names: &[String],
         to: PagesGo,
         protected: bool,
     ) -> bool {
@@ -5676,11 +5688,18 @@ impl App {
             PagesGo::After(None) => 0,
             PagesGo::After(Some(id)) => t.page_of(id).map_or(n, |p| p + 1),
         };
-        let added = t.arrange(ctx, &[], |p| p.insert_pages(at, docs).map(drop));
+        let mut joined = Vec::new();
+        let added = t.arrange(ctx, &[], |p| {
+            joined = p.insert_pages(at, docs)?;
+            Ok(())
+        });
         if added {
             t.copy.protected |= protected;
             if to != PagesGo::End {
                 t.placed(at, t.page_count() - n);
+            }
+            if let Some(text) = joined_said(names, &joined) {
+                self.show(Dialog::Message("Pages added".into(), text));
             }
         }
         added
@@ -5886,9 +5905,10 @@ impl App {
     /// Pastes the pages cut or copied into the tab in front, where pages go there
     /// ([`Tab::insert_at`]), in one step, selected (PF-48): pages cut in it move; pages cut
     /// in another tab are added, then taken out of their own, as text cut in one document
-    /// and pasted in another moves; pages copied are added, each time. Pages with form
-    /// fields are asked about first, as Append PDFs asks. Like the band's Paste, it waits
-    /// for the task under way.
+    /// and pasted in another moves; pages copied are added, each time. Their form fields
+    /// join the document's, as Append PDFs joins them (#235); into a form made for Adobe
+    /// Reader alone (XFA) they are asked about first. Like the band's Paste, it waits for
+    /// the task under way.
     fn paste_pages(&mut self, ctx: &egui::Context) {
         let i = self.active;
         let t = &mut self.tabs[i];
@@ -5938,7 +5958,11 @@ impl App {
         let t = &self.tabs[i];
         let at = t.insert_at();
         let to = PagesGo::After(at.checked_sub(1).and_then(|p| t.page_id(p)));
-        if !doc.form_fields().is_empty() {
+        if doc.xfa_only() {
+            self.show(xfa_pages(&name));
+            return;
+        }
+        if t.pdf.xfa_only() && !doc.form_fields().is_empty() {
             if let Some(stop) = undrawable(&doc, &name) {
                 self.show(stop);
                 return;
@@ -5954,7 +5978,7 @@ impl App {
             })));
             return;
         }
-        if self.add_pages(ctx, i, vec![doc], to, protected) {
+        if self.add_pages(ctx, i, vec![doc], &[name], to, protected) {
             self.take_out_cut(ctx, cut_from);
         }
     }
@@ -7212,10 +7236,11 @@ impl App {
                     Ask::new(
                         "Add pages with form fields?",
                         &format!(
-                            "{has} LimarePDF can't combine forms yet, so the fields are drawn \
+                            "{has} This document is a form made for Adobe Reader (an XFA \
+                             form), which other form fields can't join, so they are drawn \
                              onto {their} pages with their answers, as they look now, and can \
-                             no longer be filled in. This document's own fields stay as they \
-                             are. Undo removes the added pages."
+                             no longer be filled in. This document's own form stays as it is. \
+                             Undo removes the added pages."
                         ),
                         Btn::primary("Add pages"),
                     )
@@ -7231,7 +7256,7 @@ impl App {
                             match drawn {
                                 Ok(()) => {
                                     let (i, to) = (self.active, q.to);
-                                    if self.add_pages(ctx, i, docs, to, q.protected) {
+                                    if self.add_pages(ctx, i, docs, &[], to, q.protected) {
                                         self.take_out_cut(ctx, q.cut_from.take());
                                     }
                                 }
@@ -7712,8 +7737,9 @@ impl App {
     }
 }
 
-/// Why the pages of `d` (from `name`) can't be added to a document: an answer in its form
-/// fields that LimarePDF can't draw would be lost, so nothing is added.
+/// Why the pages of `d` (from `name`) can't be added to a form made for Adobe Reader alone
+/// (XFA), where their form fields are drawn onto them: an answer LimarePDF can't draw would
+/// be lost, so nothing is added. Elsewhere the fields join the document's (#235).
 fn undrawable(d: &Pdf, name: &str) -> Option<Dialog> {
     let lost = d.undrawable_fields();
     if lost.is_empty() {
@@ -7731,6 +7757,49 @@ fn undrawable(d: &Pdf, name: &str) -> Option<Dialog> {
             limarepdf_core::quoted_list(&lost)
         ),
     ))
+}
+
+/// Why the pages of `name`, a form made for Adobe Reader alone (XFA), aren't added: they
+/// hold only a notice in place of the form (#235).
+fn xfa_pages(name: &str) -> Dialog {
+    Dialog::Message(
+        "Pages not added".into(),
+        format!(
+            "“{name}” is a form made for Adobe Reader (an XFA form): its pages hold only a \
+             notice, such as “Please wait...”, in place of the form, so nothing was added."
+        ),
+    )
+}
+
+/// What joining the form fields of the files `names` to a document's changed (#235), for
+/// the message after adding their pages: the fields renamed, as the document had fields of
+/// the same names, and the signed signatures drawn onto their pages. `None` when nothing.
+fn joined_said(names: &[String], joined: &[limarepdf_core::FormJoined]) -> Option<String> {
+    const SHOWN: usize = 12;
+    let mut said = Vec::new();
+    for (name, j) in names.iter().zip(joined) {
+        if !j.renamed.is_empty() {
+            let mut text = format!(
+                "Form fields of “{name}” were renamed, as the document already has fields of \
+                 the same names:"
+            );
+            for (old, new) in j.renamed.iter().take(SHOWN) {
+                text += &format!("\n• “{old}” is now “{new}”");
+            }
+            if j.renamed.len() > SHOWN {
+                text += &format!("\n• and {} more", j.renamed.len() - SHOWN);
+            }
+            said.push(text);
+        }
+        if !j.signatures_drawn.is_empty() {
+            said.push(format!(
+                "The signed signature fields of “{name}” ({}) were drawn onto its pages, as a \
+                 signature covers only the file it was made in.",
+                limarepdf_core::quoted_list(&j.signatures_drawn)
+            ));
+        }
+    }
+    (!said.is_empty()).then(|| said.join("\n\n") + "\n\nUndo takes the added pages back.")
 }
 
 /// What the system's clipboard gets for pages cut or copied: their names, so that the
@@ -22274,17 +22343,41 @@ mod tests {
         pdf.save(path).unwrap();
     }
 
-    /// The audit's A16 (BUG-19): Append PDFs asks before adding a file with form fields,
-    /// whose answers are then drawn onto its pages; the document's own fields stay
-    /// fillable, and Undo removes the pages. Cancel adds nothing; nor does an answer
-    /// LimarePDF can't draw, which is named.
+    /// A one-page form made for Adobe Reader alone (XFA), its pages holding only a notice,
+    /// at `path`.
+    fn xfa_file(path: &Path) {
+        use lopdf::{dictionary, Object};
+        let mut pdf = Pdf::new();
+        pdf.insert_blank(0, 612.0, 792.0).unwrap();
+        let only = dictionary! {
+            "Fields" => Vec::<Object>::new(),
+            "XFA" => Object::string_literal("<xdp/>"),
+        };
+        pdf.doc.catalog_mut().unwrap().set("AcroForm", only);
+        pdf.save(path).unwrap();
+    }
+
+    /// The names and values of `pdf`'s form fields.
+    fn field_values(pdf: &Pdf) -> Vec<(String, limarepdf_core::FieldValue)> {
+        let fields = pdf.form_fields().into_iter();
+        fields.map(|f| (f.name, f.value)).collect()
+    }
+
+    /// #235: Append PDFs adds a file with form fields without asking, its fields fillable
+    /// beside the document's, one named as the document's renamed, which a message says;
+    /// Undo removes the pages and their fields in one step. An answer LimarePDF can't draw
+    /// is left for other readers to draw. A form made for Adobe Reader alone (XFA) adds
+    /// nothing, named; into one, the fields are drawn onto their pages once asked (the
+    /// audit's A16, BUG-19), and Cancel, or an answer LimarePDF can't draw, adds nothing.
     #[test]
-    fn append_draws_the_form_fields_of_added_pages_once_asked() {
+    fn append_keeps_the_form_fields_of_added_pages_fillable() {
+        use limarepdf_core::FieldValue::Text;
         let ctx = egui::Context::default();
         let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
         let dir = test_dir("append-forms");
         let (own, filled) = (dir.join("own.pdf"), dir.join("filled.pdf"));
         let (plain, foreign) = (dir.join("plain.pdf"), dir.join("foreign.pdf"));
+        let xfa = dir.join("xfa.pdf");
         form_file(&own, "Grace");
         undrawn_form_file(&filled, lopdf::Object::string_literal("Ada Lovelace"));
         pages_file(&plain, 100.0, 1, None);
@@ -22295,9 +22388,54 @@ mod tests {
             &foreign,
             lopdf::Object::String(utf16, lopdf::StringFormat::Hexadecimal),
         );
+        xfa_file(&xfa);
         open_and_wait(&mut app, &ctx, &own, 1);
-        let state = app.tabs[0].state();
 
+        app.merge_files(&ctx, &[plain.clone(), filled.clone()]);
+        wait_for(&mut app, &ctx, |a| !a.busy);
+        let (title, text) = message(&app);
+        assert_eq!(title, "Pages added");
+        assert_eq!(
+            text,
+            "Form fields of “filled.pdf” were renamed, as the document already has fields \
+             of the same names:\n• “Name” is now “Name-2”\n\nUndo takes the added pages back."
+        );
+        click(&mut app, &ctx, "OK");
+        let mut pdf = app.tabs[0].pdf.clone();
+        assert_eq!(pdf.page_count(), 3);
+        let own_fields = [
+            ("Name".to_string(), Text("Grace".into())),
+            ("Notes".to_string(), Text(String::new())),
+        ];
+        let mut want = own_fields.to_vec();
+        want.push(("Name-2".to_string(), Text("Ada Lovelace".into())));
+        assert_eq!(field_values(&pdf), want);
+        pdf.set_field("Name-2", Text("Hopper".into())).unwrap();
+        assert_eq!(field_values(&pdf)[0], own_fields[0], "filled together");
+        app.act(&ctx, Act::Undo);
+        assert_eq!(app.tabs[0].pdf.page_count(), 1, "not one step");
+        assert_eq!(field_values(&app.tabs[0].pdf), own_fields);
+
+        app.merge_files(&ctx, std::slice::from_ref(&foreign));
+        wait_for(&mut app, &ctx, |a| !a.busy);
+        click(&mut app, &ctx, "OK");
+        let pdf = &app.tabs[0].pdf;
+        assert_eq!(field_values(pdf)[2], ("Name-2".into(), Text("שלום".into())));
+        app.act(&ctx, Act::Undo);
+
+        let state = app.tabs[0].state();
+        app.merge_files(&ctx, &[plain.clone(), xfa.clone()]);
+        wait_for(&mut app, &ctx, |a| !a.busy);
+        let (title, text) = message(&app);
+        assert_eq!(title, "Pages not added");
+        let named = text.starts_with("“xfa.pdf” is a form made for Adobe Reader");
+        assert!(named, "{text}");
+        assert!(app.tabs[0].state() == state);
+        click(&mut app, &ctx, "OK");
+
+        // Into a form made for Adobe Reader alone, the fields are drawn once asked.
+        open_and_wait(&mut app, &ctx, &xfa, 2);
+        let state = app.tabs[1].state();
         app.merge_files(&ctx, &[plain.clone(), filled.clone()]);
         wait_for(&mut app, &ctx, |a| !a.busy);
         let Dialog::ConfirmAppendForms(q) = &app.dialog else {
@@ -22306,27 +22444,21 @@ mod tests {
         assert_eq!(q.names, ["filled.pdf"]);
         click(&mut app, &ctx, "Cancel");
         assert!(matches!(app.dialog, Dialog::None));
-        assert!(app.tabs[0].state() == state, "Cancel changed it");
+        assert!(app.tabs[1].state() == state, "Cancel changed it");
 
         app.merge_files(&ctx, &[plain.clone(), filled.clone()]);
         wait_for(&mut app, &ctx, |a| !a.busy);
         click(&mut app, &ctx, "Add pages");
         assert!(matches!(app.dialog, Dialog::None));
-        let mut pdf = app.tabs[0].pdf.clone();
+        let pdf = &app.tabs[1].pdf;
         assert_eq!(pdf.page_count(), 3);
-        assert!(
-            pdf.page_text(2).contains("Ada Lovelace"),
-            "answer not drawn"
-        );
-        let names: Vec<String> = pdf.form_fields().into_iter().map(|f| f.name).collect();
-        assert_eq!(names, ["Name", "Notes"]);
-        pdf.set_field("Name", limarepdf_core::FieldValue::Text("Hopper".into()))
-            .unwrap();
-        assert!(pdf.page_text(2).contains("Ada Lovelace"));
+        let drawn = pdf.page_text(2).contains("Ada Lovelace");
+        assert!(drawn, "answer not drawn");
+        assert!(pdf.form_fields().is_empty() && pdf.xfa_only());
         app.act(&ctx, Act::Undo);
-        assert_eq!(app.tabs[0].pdf.page_count(), 1, "not one step");
+        assert_eq!(app.tabs[1].pdf.page_count(), 1, "not one step");
 
-        let state = app.tabs[0].state();
+        let state = app.tabs[1].state();
         app.merge_files(&ctx, &[filled.clone(), foreign.clone()]);
         wait_for(&mut app, &ctx, |a| !a.busy);
         let (title, text) = message(&app);
@@ -22335,7 +22467,7 @@ mod tests {
             text.contains("\"Name\" in “foreign.pdf”") && text.ends_with("Nothing was added."),
             "{text}"
         );
-        assert!(app.tabs[0].state() == state);
+        assert!(app.tabs[1].state() == state);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

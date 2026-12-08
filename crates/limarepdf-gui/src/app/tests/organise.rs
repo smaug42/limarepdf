@@ -1322,10 +1322,17 @@ fn pages_of_a_protected_document_make_the_tab_protected() {
     assert!(app.tabs[1].copy.protected, "not protected");
 }
 
-/// PF-48: pages with form fields pasted into another tab are asked about first, as Append
-/// PDFs asks, their answers drawn onto them once agreed; Cancel adds nothing.
+/// The names and text answers of tab `i`'s form fields.
+fn answers(app: &App, i: usize) -> Vec<(String, String)> {
+    let fields = app.tabs[i].pdf.form_fields().into_iter();
+    fields.map(|f| (f.name, format!("{:?}", f.value))).collect()
+}
+
+/// PF-48, #235: pages with form fields pasted into another tab bring their fields,
+/// fillable, without asking, as Append PDFs does; pasted again, the copy's field is
+/// renamed, and said. So too pasted in their own tab.
 #[test]
-fn pages_with_form_fields_are_asked_about_when_pasted() {
+fn pages_with_form_fields_keep_them_when_pasted() {
     let ctx = test_ctx();
     let ty = Typist::new(&ctx);
     let mut app = grid_tab(&ctx, 1);
@@ -1338,23 +1345,27 @@ fn pages_with_form_fields_are_asked_about_when_pasted() {
     copied_by(&mut app, &ctx, vec![egui::Event::Copy]);
     app.active = 0;
     paste_keys(&mut app, &ty);
-    let Dialog::ConfirmAppendForms(q) = &app.dialog else {
-        panic!("not asked");
-    };
-    assert_eq!(q.names, ["form.pdf"]);
-    click(&mut app, &ctx, "Cancel");
-    assert_eq!(page_widths(&app), [0], "Cancel added them");
+    assert!(matches!(app.dialog, Dialog::None), "asked");
+    assert_eq!(app.tabs[0].page_count(), 2);
+    let grace = format!("{:?}", limarepdf_core::FieldValue::Text("Grace".into()));
+    assert_eq!(answers(&app, 0), [("Name".into(), grace.clone())]);
+
     ty.pause(&mut app);
     paste_keys(&mut app, &ty);
-    assert!(
-        matches!(app.dialog, Dialog::ConfirmAppendForms(_)),
-        "not asked again"
-    );
-    click(&mut app, &ctx, "Add pages");
-    let t = &app.tabs[0];
-    assert_eq!(t.page_count(), 2);
-    assert!(t.pdf.page_text(1).contains("Grace"), "answer not drawn");
-    assert!(t.pdf.form_fields().is_empty(), "the fields came too");
+    let (title, text) = message(&app);
+    assert_eq!(title, "Pages added");
+    let renamed = text.contains("“form.pdf”") && text.contains("“Name” is now “Name-2”");
+    assert!(renamed, "{text}");
+    app.dialog = Dialog::None;
+    let names: Vec<String> = answers(&app, 0).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["Name", "Name-2"]);
+
+    app.active = 1;
+    ty.pause(&mut app);
+    paste_keys(&mut app, &ty);
+    assert_eq!(message(&app).0, "Pages added");
+    let want = [("Name".into(), grace.clone()), ("Name-2".into(), grace)];
+    assert_eq!(answers(&app, 1), want);
 }
 
 /// PB-204's move: the first of the pages "Seal one" and "Seal two" cut, new text "Walrus"
@@ -1561,9 +1572,10 @@ fn ctrl_v_pastes_pages_once_the_task_under_way_ends() {
     assert_eq!(app.tabs[0].page_count(), 2, "not taken out");
 }
 
-/// Pages with form fields cut in one tab and pasted in another are asked about first. When
-/// the tab they were cut from is read again from its file while the question is open, the
-/// pages asked about are no longer its own: the answer pastes nothing, and says why.
+/// Pages with form fields cut in one tab and pasted in a form made for Adobe Reader alone
+/// (XFA) are asked about first. When the tab they were cut from is read again from its file
+/// while the question is open, the pages asked about are no longer its own: the answer
+/// pastes nothing, and says why.
 #[test]
 fn pages_asked_about_are_not_pasted_once_their_tab_is_read_again() {
     let ctx = test_ctx();
@@ -1581,6 +1593,17 @@ fn pages_asked_about_are_not_pasted_once_their_tab_is_read_again() {
     // What Reload records as it starts reading the file (`App::reload`).
     let into = Some((app.tabs[0].id, app.tabs[0].revision));
     text_tab(&mut app, &ctx, &["Otter one"]);
+    let xfa = {
+        use lopdf::{dictionary, Object};
+        dictionary! {
+            "Fields" => Vec::<Object>::new(),
+            "XFA" => Object::string_literal("<xdp/>"),
+        }
+    };
+    assert!(app.tabs[1].edit(&ctx, |p| {
+        p.doc.catalog_mut()?.set("AcroForm", xfa);
+        Ok(())
+    }));
     paste_keys(&mut app, &ty);
     assert!(
         matches!(app.dialog, Dialog::ConfirmAppendForms(_)),
@@ -1961,10 +1984,10 @@ fn cut_puts_the_names_of_the_pages_on_the_clipboard() {
     assert_eq!(cut(&app), [1, 2]);
 }
 
-/// Insert PDF pages from a file with form fields asks first, as Append PDFs does; once
-/// answered, its page goes after the page selected, and is selected.
+/// Insert PDF pages from a file with form fields adds its page after the page selected,
+/// selected, its fields fillable, without asking (#235), as Append PDFs does.
 #[test]
-fn insert_pdf_pages_with_form_fields_go_where_asked_once_answered() {
+fn insert_pdf_pages_with_form_fields_go_where_asked_fillable() {
     let ctx = test_ctx();
     let ty = Typist::new(&ctx);
     let dir = test_dir("insert-pdf-form");
@@ -1975,17 +1998,13 @@ fn insert_pdf_pages_with_form_fields_go_where_asked_once_answered() {
     click_as(&mut app, &ty, "Page 2", egui::Modifiers::NONE);
     app.insert_files(&ctx, std::slice::from_ref(&file));
     wait_for(&mut app, &ctx, |a| !a.busy);
-    let asked = matches!(app.dialog, Dialog::ConfirmAppendForms(_));
-    assert!(asked, "not asked about the form fields");
-    assert_eq!(widths(&app, 0).len(), 6, "added before the answer");
-    click(&mut app, &ctx, "Add pages");
-    assert!(matches!(app.dialog, Dialog::None), "the question stayed");
-    // The dialog's clicks moved egui's clock on: the typist's goes on from there.
-    ty.time.set(ctx.input(|i| i.time));
+    assert!(matches!(app.dialog, Dialog::None), "asked");
     ty.pause(&mut app);
     let after = [400.0, 401.0, 612.0, 402.0, 403.0, 404.0, 405.0];
     assert_eq!(widths(&app, 0), after, "not after the page selected");
     assert_eq!(chosen(&app), [2], "the page inserted isn't selected");
+    let names: Vec<String> = answers(&app, 0).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["Name", "Notes"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
