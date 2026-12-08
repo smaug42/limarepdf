@@ -3062,6 +3062,60 @@ impl Page {
     }
 }
 
+/// [`Sheet::find_lines`] for a test that keeps every core busy with it, so runs in a program of
+/// its own (`tests/ocr_editable_threads.rs`): beside other tests, it would slow those that time
+/// their work. Built only for tests (core's own, and through the `test-seams` feature).
+#[cfg(any(test, feature = "test-seams"))]
+pub mod find_lines_seam {
+    use super::{Drawn, Line, Pic, Plan, Sheet, Tilting};
+    use image::GrayImage;
+    use lopdf::Dictionary;
+
+    /// How many of `lines` [`Sheet::find_lines`] answers for on the page `grey`, its print black
+    /// on white, drawn whole as one picture at a pixel a point: each line its words' boxes, in
+    /// pixels, and whether it is in Chinese, Japanese or Korean.
+    pub fn answered(grey: &GrayImage, lines: &[(Vec<[f32; 4]>, bool)]) -> usize {
+        let (w, h) = grey.dimensions();
+        let line = |(i, (boxes, cjk)): (usize, &(Vec<[f32; 4]>, bool))| Line {
+            text: "东京".into(),
+            key: (i.to_string(), (0, 0)),
+            words: boxes.iter().map(|&b| ("东京".to_string(), b)).collect(),
+            cjk: *cjk,
+            why: None,
+            uncertain: 0,
+            asked: true,
+        };
+        let pic = Pic {
+            name: b"Im0".to_vec(),
+            id: (2, 0),
+            ctm: [w as f32, 0.0, 0.0, h as f32, 0.0, 0.0],
+        };
+        let plan = Plan {
+            p: 0,
+            id: (1, 0),
+            to_shown: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            lines: lines.iter().enumerate().map(line).collect(),
+            drawn: vec![Drawn {
+                bbox: [0.0, 0.0, w as f32, h as f32],
+                pic: Ok(pic),
+            }],
+            spaces: Dictionary::new(),
+            cjk: String::new(),
+            text: String::new(),
+            tilting: Tilting::Level,
+        };
+        let mut sheet = Sheet {
+            grey: grey.clone(),
+            ink: grey.clone(),
+            rgba: vec![255; (w * h * 4) as usize],
+            scale: 1.0,
+            slope: 0.0,
+            middle: w as f32 / 2.0,
+        };
+        sheet.find_lines(&plan).len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3306,80 +3360,5 @@ mod tests {
         // One character, or too narrow to cut: as it is.
         assert_eq!(cuts("年", &px), units(&[("年", 0, 40)]));
         assert_eq!(cuts("东京", &block(0, 1, &[])), units(&[("东京", 0, 1)]));
-    }
-
-    /// [`Sheet::find_lines`] ends: four pages of lettered rows, a line in Chinese, Japanese or
-    /// Korean every four, each looked at 25 times over at once on eight threads of their own
-    /// (#410: a page's slope was measured on rayon's threads as the first such line needed it,
-    /// and one of them, waiting in the measure, took up the look for another such line, which
-    /// waited for the measure that thread was making: every thread stopped, as the tests' runs
-    /// on Windows did now and then. This test stopped so in each of ten runs, within 30 of its
-    /// 100 looks).
-    #[test]
-    fn lines_are_found_while_the_slope_is_measured() {
-        let (w, h) = (850, 700);
-        // Letters 22 by 30 pixels every 40 across, in rows every 60 down; a line a row, of five
-        // words of three letters.
-        let letters = |x: u32, y: u32| Luma([if x % 40 < 22 && y % 60 < 30 { 0 } else { 255 }]);
-        let line = |i: usize| {
-            let y = 60.0 * i as f32;
-            let words = (0..5).map(|k| {
-                let x = 160.0 * k as f32;
-                ("东京".to_string(), [x, y, x + 102.0, y + 30.0])
-            });
-            Line {
-                text: "东京".into(),
-                key: (i.to_string(), (0, 0)),
-                words: words.collect(),
-                cjk: i.is_multiple_of(4),
-                why: None,
-                uncertain: 0,
-                asked: true,
-            }
-        };
-        let pic = Pic {
-            name: b"Im0".to_vec(),
-            id: (2, 0),
-            ctm: [w as f32, 0.0, 0.0, h as f32, 0.0, 0.0],
-        };
-        let plan = std::sync::Arc::new(Plan {
-            p: 0,
-            id: (1, 0),
-            to_shown: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            lines: (0..11).map(line).collect(),
-            drawn: vec![Drawn {
-                bbox: [0.0, 0.0, w as f32, h as f32],
-                pic: Ok(pic),
-            }],
-            spaces: Dictionary::new(),
-            cjk: String::new(),
-            text: String::new(),
-            tilting: Tilting::Level,
-        });
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build();
-        let pool = std::sync::Arc::new(pool.expect("eight threads"));
-        let (done, ended) = std::sync::mpsc::channel();
-        for _ in 0..4 {
-            let (pool, plan, done) = (pool.clone(), plan.clone(), done.clone());
-            std::thread::spawn(move || {
-                for _ in 0..25 {
-                    let mut sheet = Sheet {
-                        grey: GrayImage::from_fn(w, h, letters),
-                        ink: GrayImage::from_fn(w, h, letters),
-                        rgba: vec![255; (w * h * 4) as usize],
-                        scale: 1.0,
-                        slope: 0.0,
-                        middle: w as f32 / 2.0,
-                    };
-                    let found = pool.install(|| sheet.find_lines(&plan));
-                    done.send(found.len()).expect("the test waits");
-                }
-            });
-        }
-        drop(done);
-        for _ in 0..4 * 25 {
-            let found = ended.recv_timeout(std::time::Duration::from_secs(60));
-            assert_eq!(found, Ok(11), "every thread stopped");
-        }
     }
 }

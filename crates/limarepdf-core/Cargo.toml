@@ -136,6 +136,10 @@ name = "mesh_fill_memory"
 path = "tests/mesh_fill_memory.rs"
 
 [[test]]
+name = "ocr_editable_threads"
+path = "tests/ocr_editable_threads.rs"
+
+[[test]]
 name = "shared_kids_memory"
 path = "tests/shared_kids_memory.rs"
 
