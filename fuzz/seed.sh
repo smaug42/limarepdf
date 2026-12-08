@@ -9,10 +9,10 @@ set -eu
 cd "$(dirname "$0")"
 data=../crates/limarepdf-core/tests/data
 signatures="$data/signatures/pyhanko $data/signatures/node-signpdf"
-mkdir -p corpus/open corpus/readers corpus/content corpus/draw corpus/images \
+mkdir -p corpus/open corpus/readers corpus/merge corpus/content corpus/draw corpus/images \
     corpus/verify corpus/signature corpus/trustfiles corpus/pkcs12 corpus/ipp
 
-for target in open readers; do
+for target in open readers merge; do
     # shellcheck disable=SC2086 # $signatures is two folders
     find "$data/paragraphs/madeup" $signatures -name '*.pdf' -size -200k \
         -exec cp {} "corpus/$target/" \;

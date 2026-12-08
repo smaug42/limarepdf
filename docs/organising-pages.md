@@ -109,10 +109,11 @@ gets the pages' names, such as "Pages 2, 3 of report.pdf", not the pages themsel
 into another app.
 
 Pasting pages that come from a password-protected document makes the document you paste into protected too:
-LimarePDF keeps no recovery copies of it. Pages with form fields are asked about first, as when you
-[add pages from a file](#when-the-files-added-have-form-fields): the fields are drawn onto the pages with their
-answers and can't be filled in afterwards. If the document they were cut from changes, or is closed or reloaded,
-before you answer, nothing is pasted; cut them again.
+LimarePDF keeps no recovery copies of it. Pages with form fields bring their fields, still fillable, as when you
+[add pages from a file](#when-the-files-added-have-form-fields); pasted in their own document, the copy's fields
+are renamed (`Name-2`). Pasted into a form made for Adobe Reader (an XFA form), they are asked about first, and if
+the document they were cut from changes, or is closed or reloaded, before you answer, nothing is pasted; cut them
+again.
 
 ## Rotate, delete and extract pages
 
@@ -153,18 +154,33 @@ gets no [recovery copies](gui.md#recovery-copies) while it is open.
 
 ### When the files added have form fields
 
-LimarePDF can't combine forms yet: the fields of the files you add can't stay fillable. When a file added has form
-fields, **Add pages with form fields?** asks first, naming the files:
+The form fields of the files you add come with their pages and stay fillable beside the document's own, with their
+answers, their look, and the calculations and scripts that go with them. Ctrl+Z takes the pages back with their
+fields, in one step.
+
+- A field whose name the document already has is renamed, as two fields of one name share one answer: the second
+  copy of a form's `Name` becomes `Name-2`, with the fields below it (`address.city` becomes `address-2.city`), and
+  the scripts and buttons of its own file that name it follow. A message after adding lists the fields renamed.
+- An answer with no drawing of its own, as some apps save it, is drawn as its field joins. One LimarePDF can't draw
+  (text in characters it can't write in a field yet, say) is left for the reader to draw, as the file left it.
+- A digital signature covers only the file it was made in, so a signed signature field added is drawn onto its
+  page, and the message says so; it can no longer be checked there. An empty signature field stays one, ready to
+  sign. Fields added to a signed document show among the changes made after it was signed.
+
+A form with both ordinary fields and a part for Adobe Reader (an XFA part) takes in the fields added through its
+ordinary fields, and loses that part, which wouldn't have them. A form made for Adobe Reader alone (an XFA form) has
+pages that hold only a notice, such as "Please wait...", in place of the form, so adding one adds nothing, and a
+message names it. Adding files with form fields to such a form, which other fields can't join, asks first: **Add
+pages with form fields?** names the files.
 
 - **Add pages** draws their fields onto their pages with their answers, as they look now, so they show in every
-  reader but can no longer be filled in. The document's own fields stay as they are. Undo removes the added pages.
+  reader but can no longer be filled in. The document's own form stays as it is. Undo removes the added pages.
 - **Cancel** adds nothing, not even the files without fields.
 
-If LimarePDF can't draw an answer (text in characters it can't write in a field yet, say), it doesn't ask: nothing
-is added, and a message names the field and the file. A digital signature in a file added doesn't carry over
-either, as a signature covers only its own file: its field is drawn onto the page like the others. On the command
-line, `limarepdf-cli merge` refuses a later file with form fields unless `--flatten-forms` is given, which draws
-them the same way ([Pages](cli.md#pages)).
+If LimarePDF can't draw an answer there, it doesn't ask: nothing is added, and a message names the field and the
+file. On the command line, `limarepdf-cli merge` keeps every file's fields the same way and lists the fields
+renamed; `--flatten-forms` draws the fields of the files after the first onto their pages instead
+([Pages](cli.md#pages)).
 
 ## Split into files
 

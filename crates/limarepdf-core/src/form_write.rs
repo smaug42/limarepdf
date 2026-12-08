@@ -1201,18 +1201,61 @@ impl Pdf {
 
     /// A font in the form's default resources (`/DR /Font`), as stored there.
     pub(crate) fn dr_font(&self, name: &[u8]) -> Option<Object> {
-        let dr = self.acro_form()?.get(b"DR").ok()?;
-        let dr = self.doc.dereference(dr).ok()?.1.as_dict().ok()?;
-        let fonts = self.doc.dereference(dr.get(b"Font").ok()?).ok()?.1;
-        fonts.as_dict().ok()?.get(name).ok().cloned()
+        self.dr_resource(b"Font", name)
     }
 
     pub(crate) fn add_dr_font(&mut self, name: &[u8], font: ObjectId) -> Result<()> {
+        self.add_dr_resource(b"Font", name, font.into())
+    }
+
+    /// A resource of the kind `kind` (`Font`, `ColorSpace`…) in the form's default
+    /// resources (`/DR`), as stored there.
+    pub(crate) fn dr_resource(&self, kind: &[u8], name: &[u8]) -> Option<Object> {
+        let dr = self.acro_form()?.get(b"DR").ok()?;
+        let dr = self.doc.dereference(dr).ok()?.1.as_dict().ok()?;
+        let of_kind = self.doc.dereference(dr.get(kind).ok()?).ok()?.1;
+        of_kind.as_dict().ok()?.get(name).ok().cloned()
+    }
+
+    pub(crate) fn add_dr_resource(&mut self, kind: &[u8], name: &[u8], o: Object) -> Result<()> {
         let form = self.acro_form_id()?;
         let dr = self.indirect_entry(form, b"DR")?;
-        let fonts = self.indirect_entry(dr, b"Font")?;
-        self.doc.get_dictionary_mut(fonts)?.set(name, font);
+        let of_kind = self.indirect_entry(dr, kind)?;
+        self.doc.get_dictionary_mut(of_kind)?.set(name, o);
         Ok(())
+    }
+
+    /// The fonts `fonts` (their references this document's) in the form's fonts: each under
+    /// its name, or where the form holds another font under it, under a free one (`Helv` to
+    /// `Helv1`); one the form holds already under its name is used. Returns the names
+    /// changed, for the fields' `/DA` ([`rename_da`]).
+    pub(crate) fn put_form_fonts(
+        &mut self,
+        fonts: &[(Vec<u8>, Object)],
+    ) -> Result<std::collections::HashMap<Vec<u8>, Vec<u8>>> {
+        let mut renamed = std::collections::HashMap::new();
+        for (name, font) in fonts {
+            let shown = |p: &Pdf, o: &Object| p.doc.dereference(o).ok().map(|(_, o)| o.clone());
+            let name = match self.dr_font(name) {
+                None => name.clone(),
+                Some(have) if have == *font || shown(self, &have) == shown(self, font) => continue,
+                Some(_) => {
+                    let stem = String::from_utf8_lossy(name).into_owned();
+                    let free = (numbered(&stem))
+                        .find(|n| self.dr_font(n.as_bytes()).is_none())
+                        .expect("some number is free");
+                    renamed.insert(name.clone(), free.clone().into_bytes());
+                    free.into_bytes()
+                }
+            };
+            let id = match font {
+                Object::Reference(id) => *id,
+                Object::Null => continue,
+                o => self.doc.add_object(o.clone()),
+            };
+            self.add_dr_font(&name, id)?;
+        }
+        Ok(renamed)
     }
 
     /// The `/AcroForm` dictionary's object, made indirect if it was written in the
@@ -1395,4 +1438,16 @@ pub(crate) fn encode_da(font: &[u8], size: f32, color: Option<&Operation>) -> Ve
     )];
     ops.extend(color.cloned());
     Content { operations: ops }.encode().unwrap_or_default()
+}
+
+/// `d`'s `/DA` naming its font as `renamed` says, when it names one renamed.
+pub(crate) fn rename_da(d: &mut Dictionary, renamed: &std::collections::HashMap<Vec<u8>, Vec<u8>>) {
+    let Ok(Object::String(s, _)) = d.get(b"DA") else {
+        return;
+    };
+    let (font, size, colour) = parse_da(s);
+    if let Some(new) = font.and_then(|f| renamed.get(&f)) {
+        let da = encode_da(new, size, colour.as_ref());
+        d.set("DA", Object::String(da, StringFormat::Literal));
+    }
 }

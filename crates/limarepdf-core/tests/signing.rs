@@ -428,6 +428,44 @@ fn fields_made_after_signing_are_reported_as_not_allowed() {
     assert!(!rep.signatures[0].changes_allowed());
 }
 
+/// Pages with form fields added to a signed document are saved after what was signed: the
+/// signature still valid, their field reported as added, which it doesn't allow (#235).
+#[test]
+fn form_fields_of_pages_added_after_signing_are_reported_as_added() {
+    let s = sign(&form_doc(&[], false), &req(rsa(), new_box(0))).bytes;
+    let mut p = Pdf::from_bytes(&s, None).unwrap();
+    let other = Pdf::from_bytes(&form_doc(&[], false), None).unwrap();
+    let joined = p.append(vec![other]).unwrap();
+    let renamed = ("Name".to_string(), "Name-2".to_string());
+    assert_eq!(joined[0].renamed, [renamed]);
+    let a = append_edits(&s, &p).unwrap();
+    assert!(a.disallowed.is_some());
+    let rep = report(&a.bytes);
+    assert_eq!(rep.signatures[0].status, SigStatus::Valid);
+    let added = ChangeKind::FieldAdded("Name-2".into());
+    assert!(kinds(&rep, 0).contains(&added), "{:?}", kinds(&rep, 0));
+    assert!(!rep.signatures[0].changes_allowed());
+}
+
+/// A signed file added to another document: its signature covers only its own file, so it
+/// is drawn onto its page and its field goes; its other fields join the document's (#235).
+#[test]
+fn a_signed_file_added_has_its_signature_drawn_onto_its_page() {
+    let doc = form_doc(&[("Approver", None)], false);
+    let s = sign(&doc, &req(rsa(), field("Approver"))).bytes;
+    let added = Pdf::from_bytes(&s, None).unwrap();
+    assert_eq!(added.signature_count(), 1);
+    let mut p = Pdf::from_bytes(&form_doc(&[], false), None).unwrap();
+    let joined = p.append(vec![added]).unwrap();
+    assert_eq!(joined[0].signatures_drawn, ["Approver"]);
+    let renamed = ("Name".to_string(), "Name-2".to_string());
+    assert_eq!(joined[0].renamed, [renamed]);
+    assert_eq!(p.signature_count(), 0);
+    let names: Vec<String> = p.form_fields().into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["Name", "Name-2"]);
+    assert!(report(&p.to_bytes().unwrap()).signatures.is_empty());
+}
+
 /// A field signed over, copied to another page after signing as the same field or as a
 /// separate one, is saved with it, each signature reporting the copy as a change it doesn't
 /// allow: the same field changed beyond its value, or a field added (#402).

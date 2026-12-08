@@ -116,9 +116,11 @@ forms), whose fields only Adobe software reaches. From the command line, `limare
   the placeholder page the file contains, often "Please wait...". Forms with both kinds of field are filled in
   through their ordinary fields.
 - Form JavaScript doesn't run, so fields that calculate or check values don't.
-- Forms can't be combined: inserting or appending a file with form fields (Insert PDF pages… or Append PDFs…)
-  draws its fields onto its pages with their answers, after asking, and they can't be filled in afterwards (see
-  [Add pages, and merge documents](organising-pages.md#add-pages-and-merge-documents)).
+- A form made only for Adobe Reader can't take in other fields: inserting or appending a file with form fields
+  into one (Insert PDF pages… or Append PDFs…) draws its fields onto its pages with their answers, after asking,
+  and they can't be filled in afterwards. Into any other document, the fields of the files added stay fillable,
+  one named as the document's renamed `Name-2` (see
+  [When the files added have form fields](organising-pages.md#when-the-files-added-have-form-fields)).
 
 ## How values are written
 

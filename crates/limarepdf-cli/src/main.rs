@@ -89,8 +89,9 @@ enum Cmd {
         #[arg(short, long)]
         output: PathBuf,
         /// Draw the form fields of the second and later inputs onto their pages with their
-        /// answers (they can no longer be filled in). Merge can't combine forms, so it
-        /// refuses inputs after the first with form fields unless this is given
+        /// answers (they can no longer be filled in) rather than keep them fillable. Needed
+        /// when the first input is a form made for Adobe Reader alone (XFA), which other
+        /// fields can't join
         #[arg(long)]
         flatten_forms: bool,
     },
@@ -3560,20 +3561,35 @@ fn run(cmd: Cmd) -> Result<()> {
                 .par_iter()
                 .map(|p| open(p, &None))
                 .collect::<Result<Vec<_>>>()?;
-            // The first input's form is kept; the others' fields can't be combined with it,
-            // and answers with no drawing of their own would show blank (BUG-19).
+            let names: Vec<String> = (inputs.iter())
+                .map(|p| shown(&p.display().to_string()))
+                .collect();
+            // Every input's fields join the first input's form (#235), unless asked to be
+            // drawn onto their pages, as they must be for a form made for Adobe Reader alone.
+            let first_xfa = docs[0].xfa_only();
             let mut drawn = Vec::new();
-            for (p, d) in inputs.iter().zip(&mut docs).skip(1) {
+            for (name, d) in names.iter().zip(&mut docs).skip(1) {
+                if d.xfa_only() {
+                    bail!(
+                        "{name} is a form made for Adobe Reader (an XFA form): its pages hold \
+                         only a notice, such as \"Please wait...\", in place of the form. \
+                         Nothing was written."
+                    );
+                }
                 if d.form_fields().is_empty() {
                     continue;
                 }
-                let name = shown(&p.display().to_string());
                 if !flatten_forms {
-                    bail!(
-                        "{name} has form fields, which merge can't keep fillable. Give \
-                         --flatten-forms to draw them onto its pages with their answers (they \
-                         can no longer be filled in). Nothing was written."
-                    );
+                    if first_xfa {
+                        bail!(
+                            "{} is a form made for Adobe Reader (an XFA form), so the form \
+                             fields of {name} can't join it. Give --flatten-forms to draw them \
+                             onto its pages with their answers (they can no longer be filled \
+                             in). Nothing was written.",
+                            names[0]
+                        );
+                    }
+                    continue;
                 }
                 let lost = d.undrawable_fields();
                 if !lost.is_empty() {
@@ -3586,11 +3602,31 @@ fn run(cmd: Cmd) -> Result<()> {
                 d.flatten_form(None)?;
                 drawn.push(name);
             }
-            let mut m = Pdf::merge(docs)?;
+            let mut m = docs.remove(0);
+            let joined = m.append(docs)?;
             saved(m.save(&output))?;
             out!("wrote {} ({} pages)", output.display(), m.page_count());
             for name in drawn {
                 out!("drew the form fields of {name} onto its pages");
+            }
+            for (name, j) in names.iter().skip(1).zip(&joined) {
+                if !j.renamed.is_empty() {
+                    let renamed: Vec<String> = (j.renamed.iter())
+                        .map(|(old, new)| format!("\"{}\" to \"{}\"", shown(old), shown(new)))
+                        .collect();
+                    out!(
+                        "renamed fields of {name}, as an earlier input has fields of the same \
+                         names: {}",
+                        renamed.join(", ")
+                    );
+                }
+                if !j.signatures_drawn.is_empty() {
+                    out!(
+                        "drew the signed signature fields of {name} onto its pages, as a \
+                         signature covers only its own file: {}",
+                        limarepdf_core::quoted_list(&j.signatures_drawn)
+                    );
+                }
             }
         }
         Cmd::Split {

@@ -434,12 +434,12 @@ fn bookmark_changes_failing_late_change_nothing() {
         (
             "pages with a bookmark inserted",
             outlined(&["A"]),
-            Box::new(move |p| p.insert_pages(0, vec![inserted])),
+            Box::new(move |p| p.insert_pages(0, vec![inserted]).map(drop)),
         ),
         (
             "pages with a bookmark added at the end",
             outlined(&["A"]),
-            Box::new(move |p| p.append(vec![appended])),
+            Box::new(move |p| p.append(vec![appended]).map(drop)),
         ),
     ];
     outline_seam::failing(|| all_change_nothing(cases));

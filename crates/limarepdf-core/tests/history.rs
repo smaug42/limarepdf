@@ -366,12 +366,12 @@ fn each_kind_of_edit_is_undone_and_redone_byte_for_byte() {
         (
             "another document's pages inserted",
             three,
-            Box::new(|p| p.insert_pages(1, vec![pages(2)]).unwrap()),
+            Box::new(|p| drop(p.insert_pages(1, vec![pages(2)]).unwrap())),
         ),
         (
             "another document's pages inserted, with its bookmarks and named destinations",
             named_pages,
-            Box::new(|p| p.insert_pages(1, vec![named_pages()]).unwrap()),
+            Box::new(|p| drop(p.insert_pages(1, vec![named_pages()]).unwrap())),
         ),
         (
             "a page cropped",
