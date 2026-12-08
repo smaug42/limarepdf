@@ -12,10 +12,10 @@ use crate::sigkit;
 
 use limarepdf_core::{
     append_edits, sign_document, verify_signatures, AnnotKind, AppendedEdits, ChangeKind, Cipher,
-    DisallowedChanges, Encryption, FieldValue, IdStore, Info, InkColor, LockAction, NewField,
-    NewId, Pdf, Permissions, Restrictions, SigKind, SigStatus, SignArt, SignPlace, SignRequest,
-    SignRole, SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust, TrustList,
-    TrustRole, UnlockedId,
+    DataValue, DisallowedChanges, Encryption, FieldValue, FormData, IdStore, Info, InkColor,
+    LockAction, NewField, NewId, Pdf, Permissions, Restrictions, SigKind, SigStatus, SignArt,
+    SignPlace, SignRequest, SignRole, SignStyle, SignatureReport, SignedDocument, Stamp,
+    StampPlace, Trust, TrustList, TrustRole, UnlockedId,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
 use sigkit::*;
@@ -876,6 +876,24 @@ fn form_values_filled_since_opening_ride_along() {
         .find(|f| f.name == "Name")
         .unwrap();
     assert_eq!(name.value, FieldValue::Text("Jane Doe".into()));
+}
+
+/// A form filled from a data file (#233) after it was signed is filled in, as by hand: a
+/// change the signature allows.
+#[test]
+fn form_values_imported_since_signing_are_filled_in_as_by_hand() {
+    let doc = form_doc(&[("Other", None)], false);
+    let s1 = sign(&doc, &req(p256(), field("Other")));
+    let mut p = Pdf::from_bytes(&s1.bytes, None).unwrap();
+    let data = FormData {
+        values: vec![("Name".into(), DataValue::Text("Jane Doe".into()))],
+        ..Default::default()
+    };
+    assert_eq!(p.import_form_data(&data, false).unwrap().filled, 1);
+    let s2 = sign_document(&s1.bytes, Some(&p), &req(rsa(), new_box(2))).unwrap();
+    let rep = newest_is_good(&s2.bytes, rsa());
+    assert!(rep.signatures[0].changes_allowed());
+    assert!(kinds(&rep, 0).contains(&ChangeKind::FieldFilled("Name".into())));
 }
 
 #[test]

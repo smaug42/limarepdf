@@ -12,6 +12,7 @@ development.
 | `content` | A page's content stream, read for its text, editable objects and paragraphs |
 | `draw` | The same, drawn as the app draws a page, on a 200-point page so the picture stays small |
 | `readers` | Any bytes opened as a PDF, then its annotations, form fields, bookmarks and first pages' text read |
+| `form_data` | Any bytes read as a form data file (FDF or XFDF); what reads is written in both formats and read again, the FDF with the same values |
 | `images` | Any bytes imported as a picture page (PNG, JPEG, TIFF) |
 | `verify` | Any bytes opened as a PDF and its signatures checked as the app checks them, then against a trust list of the test certificates |
 | `signature` | Any bytes as a signature's `/Contents`, in a one-page PDF signed over the rest; the first byte picks the `/SubFilter` (CMS, a timestamp token, or PKCS#1 beside a test certificate) |

@@ -40,6 +40,16 @@
   them on other pages where they are on their own, as the same field, filled in once and shown on each page, or
   as separate fields; the inspector says where a field's copies are, and Make this one separate makes one a field
   of its own ([Copy fields to other pages](docs/making-forms.md#copy-fields-to-other-pages)) (#402).
+- Import and export form data: **Import form data…** and **Export form data…** in **Forms and sign > Fill
+  fields ▾**, the inspector's Form section, ☰ > Forms and sign and the command search save a form's values as an
+  FDF or XFDF file, which Acrobat and other PDF apps import, and fill a form in from one, saved by LimarePDF or
+  another app; a data file dropped on the window fills in the form in front. The values that fit are filled in as
+  one undo step, and a message names each one that didn't and why. Only values are taken: scripts, actions,
+  comments and changes to how fields look or work are left out, and the message says what was
+  ([Import and export form data](docs/forms.md#import-and-export-form-data)). On the command line,
+  `limarepdf-cli form export` writes the file, and `form fill --values` takes FDF and XFDF besides JSON. `form
+  fill` now lists every value that doesn't fit, not only the first, and writes nothing; `--partial` fills in the
+  others ([Command-line reference](docs/cli.md#forms)) (#233).
 
 ### Fixed
 

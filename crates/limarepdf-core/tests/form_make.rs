@@ -853,28 +853,6 @@ fn fields_made_are_flattened_redacted_cleared_and_removed_with_their_pages() {
     assert_eq!(names(&back), ["Text1", "Checkbox1"]);
 }
 
-/// qpdf's reading of the form (`qpdf --json`): each field's full name, type and value, and
-/// the page its widget is on.
-fn qpdf_fields(bytes: &[u8]) -> Vec<(String, String, String, i64)> {
-    let out = tools::run("qpdf", &["--json=2", "--json-key=acroform", "{}"], bytes);
-    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let form = &json["acroform"];
-    assert_eq!(form["hasacroform"], serde_json::Value::Bool(true), "{out}");
-    let fields = form["fields"].as_array().unwrap();
-    // A value is written as a PDF object: a text string after "u:", a name with its slash.
-    let text = |v: &serde_json::Value| match v {
-        serde_json::Value::String(s) => s.strip_prefix("u:").unwrap_or(s).to_string(),
-        v => v.to_string(),
-    };
-    (fields.iter())
-        .map(|f| {
-            let page = f["pageposfrom1"].as_i64().unwrap();
-            let (name, kind) = (text(&f["fullname"]), text(&f["fieldtype"]));
-            (name, kind, text(&f["value"]), page)
-        })
-        .collect()
-}
-
 /// Fields made in LimarePDF are read by qpdf as LimarePDF reads them, filled in and after a
 /// field was renamed into another, moved, a radio button joined another group and a widget
 /// was deleted.
@@ -907,7 +885,7 @@ fn cross_check_made_fields_with_qpdf() {
     p.set_field("Dropdown1", FieldValue::Choice(vec!["us".into()]))
         .unwrap();
     let bytes = Saved::of(&mut p).bytes;
-    let mut got = qpdf_fields(&bytes);
+    let mut got = tools::qpdf_fields(&bytes);
     got.sort();
     let want = [
         ("Checkbox1", "/Btn", "/Yes", 1),

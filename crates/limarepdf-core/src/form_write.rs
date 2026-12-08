@@ -14,6 +14,67 @@ use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFo
 
 /// The check mark in ZapfDingbats, drawn when a checkbox has no appearance of its own.
 const CHECK: u8 = b'4';
+
+/// Why an XFA-only form's fields can't be filled from values given together.
+pub(crate) const XFA_FILL: &str =
+    "This form was made for Adobe Reader (an XFA form): its fields are laid out from data only \
+     Adobe software reads, so LimarePDF can't fill them in or export their values.";
+
+/// What filling several fields did ([`Pdf::fill_fields`], [`Pdf::import_form_data`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FillReport {
+    /// The fields given their value.
+    pub filled: usize,
+    /// Read-only fields given the value they hold, left as they are.
+    pub kept: usize,
+    /// The names given that no field of the form has.
+    pub not_found: Vec<String>,
+    /// The fields not filled in, each with a sentence naming it and saying why: its value
+    /// doesn't suit it or can't be written, it is read-only, or it was given twice.
+    pub not_filled: Vec<(String, String)>,
+}
+
+impl FillReport {
+    /// Whether every value given was filled in (or, read-only, held already).
+    pub fn is_complete(&self) -> bool {
+        self.not_found.is_empty() && self.not_filled.is_empty()
+    }
+
+    /// Each value not filled in, as a sentence naming its field, ready to show: those of no
+    /// field first. Each is cleaned as [`crate::display_line`] cleans text from a file, and one
+    /// longer than 300 characters is cut in its middle, so what it says of a long name stays.
+    pub fn problems(&self) -> Vec<String> {
+        let missing =
+            (self.not_found.iter()).map(|n| format!("\"{n}\" isn't a field of this form"));
+        missing
+            .chain(self.not_filled.iter().map(|(_, why)| why.clone()))
+            .map(|p| crate::display::display_ends(&p, 300))
+            .collect()
+    }
+}
+
+/// Filling several fields refused, as some values couldn't be filled in; nothing was changed.
+/// Found through the error's chain (`downcast_ref`), like [`crate::TooComplex`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FillRefused(pub FillReport);
+
+impl std::fmt::Display for FillRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let problems = self.0.problems();
+        write!(
+            f,
+            "nothing was filled in, as {} couldn't be: {}",
+            match problems.len() {
+                1 => "1 value".to_string(),
+                n => format!("{n} values"),
+            },
+            problems.join("; ")
+        )
+    }
+}
+
+impl std::error::Error for FillRefused {}
+
 /// The name of an embedded font in the appearances that use one.
 const EMBEDDED: &[u8] = b"LimareEm";
 
@@ -103,18 +164,106 @@ impl Pdf {
     /// given back.
     pub fn set_field(&mut self, name: &str, value: FieldValue) -> Result<()> {
         let (field, node) = self.named_node(name)?;
+        if let Some(staged) = self.fill_staged(&field, &node, value)? {
+            self.commit_values(vec![staged])?;
+            self.form_changed();
+        }
+        Ok(())
+    }
+
+    /// Fill in several fields, each by its full name, as one change: each as
+    /// [`Pdf::set_field`] fills one. A name given twice is filled with its first value. When a
+    /// value can't be filled in (no field has its name, it doesn't suit its field, the field is
+    /// read-only, or it can't be written), nothing is filled and [`FillRefused`] lists every
+    /// one; with `partial`, the others are filled and the report lists those that weren't.
+    pub fn fill_fields(
+        &mut self,
+        values: &[(String, FieldValue)],
+        partial: bool,
+    ) -> Result<FillReport> {
+        self.fill_fields_with(values, |_, v| Ok(v.clone()), partial)
+    }
+
+    /// [`Pdf::fill_fields`] for values that take their field to read, such as text typed for
+    /// it: each made the value of the field it names by `convert`, given that field, or refused
+    /// saying why, a refusal listed with the others.
+    pub fn fill_fields_with<V>(
+        &mut self,
+        values: &[(String, V)],
+        convert: impl Fn(&Field, &V) -> std::result::Result<FieldValue, String>,
+        partial: bool,
+    ) -> Result<FillReport> {
+        self.fill_many(values, convert, FillReport::default(), partial)
+    }
+
+    /// What filling `field` with `value` writes, as filling it in by hand does: `None` for a
+    /// read-only field given the value it holds, which stays as it is; refused for a read-only
+    /// field given another, a value that doesn't suit the field ([`check_value`]), or one that
+    /// can't be written.
+    fn fill_staged(&self, field: &Field, node: &Node, value: FieldValue) -> Result<Option<Staged>> {
         if field.read_only {
             // Compared before the value is checked: one read may be text LimarePDF can't write.
             if value != FieldValue::None && value == field.value {
-                return Ok(());
+                return Ok(None);
             }
-            bail!("the field \"{name}\" is read-only");
+            bail!("the field \"{}\" is read-only", field.name);
         }
-        let value = check_value(&field, value)?;
-        let staged = self.stage_value(&field, &node, &value)?;
-        self.commit_values(vec![staged])?;
-        self.form_changed();
-        Ok(())
+        let value = check_value(field, value)?;
+        self.stage_value(field, node, &value).map(Some)
+    }
+
+    /// [`Pdf::fill_fields`] for values of another kind (`V`), each made a field's value by
+    /// `convert`, or refused saying why; `report` holds what was refused before.
+    pub(crate) fn fill_many<V>(
+        &mut self,
+        values: &[(String, V)],
+        convert: impl Fn(&Field, &V) -> std::result::Result<FieldValue, String>,
+        mut report: FillReport,
+        partial: bool,
+    ) -> Result<FillReport> {
+        if self.xfa_only() {
+            bail!(XFA_FILL);
+        }
+        let (all, left_out) = self.field_nodes(Reach::Every);
+        let mut by_name = std::collections::HashMap::new();
+        for (i, (f, _)) in all.iter().enumerate() {
+            by_name.entry(f.name.as_str()).or_insert(i);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut staged = Vec::new();
+        for (name, v) in values {
+            if !seen.insert(name.as_str()) {
+                let why = format!("\"{name}\" is given more than once; its first value was used");
+                report.not_filled.push((name.clone(), why));
+                continue;
+            }
+            let Some(&i) = by_name.get(name.as_str()) else {
+                // It may be among the fields past what was read.
+                if left_out == Some(LeftOut::Large) {
+                    return Err(forms::too_large().into());
+                }
+                report.not_found.push(name.clone());
+                continue;
+            };
+            let (field, node) = &all[i];
+            let staged_one = convert(field, v)
+                .map_err(|why| anyhow!(why))
+                .and_then(|value| self.fill_staged(field, node, value));
+            match staged_one {
+                Ok(Some(s)) => staged.push(s),
+                Ok(None) => report.kept += 1,
+                Err(e) => report.not_filled.push((name.clone(), format!("{e:#}"))),
+            }
+        }
+        if !partial && !report.is_complete() {
+            return Err(FillRefused(report).into());
+        }
+        report.filled = staged.len();
+        if !staged.is_empty() {
+            self.commit_values(staged)?;
+            self.form_changed();
+        }
+        Ok(report)
     }
 
     /// Put every field back to its default value (`/DV`), or empty when it has none.

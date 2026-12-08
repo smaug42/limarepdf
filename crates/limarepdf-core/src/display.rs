@@ -40,6 +40,21 @@ pub fn display_line(s: &str, max: usize) -> String {
     shorten(out, max)
 }
 
+/// `s` as [`display_line`] shows it, but cut in its middle when longer than `max` characters,
+/// so both its ends stay: a sentence naming a long name keeps what it says of it.
+pub(crate) fn display_ends(s: &str, max: usize) -> String {
+    let s = display_line(s, usize::MAX);
+    let n = s.chars().count();
+    if n <= max {
+        return s;
+    }
+    let start = max / 2;
+    let end = max.saturating_sub(start + 1);
+    let first: String = s.chars().take(start).collect();
+    let last: String = s.chars().skip(n - end).collect();
+    format!("{}…{}", first.trim_end(), last.trim_start())
+}
+
 /// `s` as text that may run over several lines, such as a comment: like [`display_line`],
 /// but line breaks are kept (`\r\n` and `\r` become `\n`) and tabs stay.
 pub fn display_text(s: &str, max: usize) -> String {
@@ -125,6 +140,20 @@ mod tests {
         assert_eq!(display_line("abcdefg", 6), "abcde…");
         assert_eq!(display_line("ééééééé", 3), "éé…");
         assert_eq!(display_line("", 3), "");
+    }
+
+    #[test]
+    fn shortens_in_the_middle() {
+        assert_eq!(display_ends("abcdefghij", 10), "abcdefghij");
+        assert_eq!(display_ends("abcdefghij", 5), "ab…ij");
+        assert_eq!(display_ends("\"aaaa\u{1b}[31m\" isn't", 9), "\"aaa…sn't");
+        let long = format!("\"{}\" isn't a field of this form", "a".repeat(1000));
+        let shown = display_ends(&long, 300);
+        assert_eq!(shown.chars().count(), 300);
+        assert!(
+            shown.ends_with("aaa\" isn't a field of this form"),
+            "{shown}"
+        );
     }
 
     #[test]

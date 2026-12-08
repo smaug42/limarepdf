@@ -49,6 +49,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "form_data"
+path = "fuzz_targets/form_data.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "images"
 path = "fuzz_targets/images.rs"
 test = false

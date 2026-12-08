@@ -108,9 +108,10 @@ jobs:
             echo "::error::clippy found problems on:$failed"; exit 1
           fi
 
-  # The cross-checks, group G6 of tools/ignored-tests.toml: Poppler, Ghostscript, OpenSSL and
-  # qpdf read what LimarePDF wrote. tools/run-cross-checks.sh fails when one of them is missing,
-  # and when the tests that ran and passed aren't exactly the list's.
+  # The cross-checks, group G6 of tools/ignored-tests.toml: Poppler, Ghostscript, OpenSSL, qpdf
+  # and Python's XML reader (the runner's python3) read what LimarePDF wrote.
+  # tools/run-cross-checks.sh fails when one of them is missing, and when the tests that ran and
+  # passed aren't exactly the list's.
   cross-check:
     runs-on: ubuntu-latest
     steps:

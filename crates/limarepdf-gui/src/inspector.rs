@@ -1203,7 +1203,12 @@ fn form_ui(ui: &mut Ui, c: &Ctx) -> Option<Act> {
     if ui.checkbox(&mut shown, "Highlight fields").changed() {
         act = Some(Act::ToggleFields);
     }
-    for a in [Act::ResetForm, Act::FlattenForm] {
+    for a in [
+        Act::ResetForm,
+        Act::ImportFormData,
+        Act::ExportFormData,
+        Act::FlattenForm,
+    ] {
         if act_button(ui, a, c) {
             act = Some(a);
         }

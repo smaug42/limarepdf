@@ -20,6 +20,7 @@ mod excerpt;
 mod export;
 mod font_scan;
 mod form_copy;
+mod form_data;
 mod form_fill;
 mod form_flatten;
 mod form_make;

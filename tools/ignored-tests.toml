@@ -475,6 +475,22 @@ group = "G6"
 needs = ["qpdf"]
 
 [[test]]
+name = "form_data::cross_check_form_data_with_qpdf"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_data.rs"
+group = "G6"
+needs = ["qpdf"]
+
+[[test]]
+name = "form_data::cross_check_xfdf_with_python"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_data.rs"
+group = "G6"
+needs = ["python3"]
+
+[[test]]
 name = "form_make::cross_check_made_fields_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"
