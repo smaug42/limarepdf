@@ -684,14 +684,15 @@ fn value(p: &Pdf, name: &str) -> FieldValue {
     p.form_field(name).unwrap().value
 }
 
-/// The blank form, filled in by hand.
+/// The blank form, filled in by hand. The Greek isn't in PDFDocEncoding, so the value is
+/// kept as UTF-16; the bundled Liberation Sans draws it, so no installed font is needed.
 fn filled_form() -> Pdf {
     let mut p = blank_form();
     let t = |s: &str| FieldValue::Text(s.into());
     let choice = |c: &[&str]| FieldValue::Choice(c.iter().map(|s| s.to_string()).collect());
     for (name, v) in [
         ("applicant.name", t("Ada Lovelace")),
-        ("applicant.address.city", t("Montréal 東京")),
+        ("applicant.address.city", t("Montréal Αθήνα")),
         ("notes", t("one\rtwo")),
         ("code", t("V8W1A")),
         ("secret", t("hunter2")),
