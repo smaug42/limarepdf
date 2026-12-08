@@ -64,14 +64,18 @@ the status it would have had otherwise.
 | Command | What it does |
 | --- | --- |
 | `limarepdf-cli form fill in.pdf -o out.pdf --set name=Ann --set agree=on` | Fill in fields. Checkboxes take `on` or `off`; a multi-select list takes its choices separated by `\|` |
-| `limarepdf-cli form fill in.pdf -o out.pdf --values values.json` | Fill in fields from a JSON object in the form `limarepdf-cli form list --json` prints, so you can list, edit and fill. A read-only field given the value it holds, as listed, is left as it is, and the report says how many were. A choice can be given by its export value or by the text shown for it. `--set` can be added and is applied after the file |
+| `limarepdf-cli form fill in.pdf -o out.pdf --values values.json` | Fill in fields from a JSON object in the form `limarepdf-cli form list --json` prints, so you can list, edit and fill. A read-only field given the value it holds, as listed, is left as it is, and the report says how many were. A choice can be given by its export value or by the text shown for it. `--set` can be added: it is applied after the file, and takes the place of the file's value for its field |
+| `limarepdf-cli form export in.pdf -o data.fdf` | Export the form's values as form data, which Acrobat and other PDF apps import: every field holding a value, empty ones too, but push buttons, signatures and password fields. The output's ending gives the format, `.fdf` (FDF) or `.xfdf` (XFDF, the same values as XML); `--format fdf` or `--format xfdf` gives it for another name. The file names the PDF by its name alone, without its folder |
+| `limarepdf-cli form fill in.pdf -o out.pdf --values data.fdf` | Fill in fields from form data, FDF or XFDF, from LimarePDF or another PDF app; `--values` tells it from JSON by what the file holds. Only values are taken: scripts, actions, comments and changes to how fields look or work are left out, and a note says what was. Checkboxes and radio buttons take their states' names or their export values. An encrypted FDF file is refused |
+| `limarepdf-cli form fill in.pdf -o out.pdf --values data.xfdf --partial` | Fill in the values that fit, and list the others in a warning |
 | `limarepdf-cli form reset in.pdf -o out.pdf` | Put every field back to its default value. Refuses a form whose fields are nested more than 32 levels deep, which LimarePDF can't follow to the end |
 | `limarepdf-cli form flatten in.pdf -o out.pdf` | Draw the fields into the pages as they look now and remove them, so they can no longer be filled in. `--pages 1-3` flattens only those pages; fields elsewhere stay fillable. Refuses, naming the fields, when a shown value has no drawing and LimarePDF can't draw it (Hebrew, Arabic and other right-to-left or shaped scripts, emoji made of several characters and characters no installed font has), rather than lose it, and refuses a form whose fields are nested more than 32 levels deep, which LimarePDF can't follow to the end |
 | `limarepdf-cli form fill in.pdf -o out.pdf --values values.json --flatten` | Fill in, then flatten |
 
 Filling checks every value first: an unknown field name, a read-only field given a value other than its own, text
-too long for the field, a line break in a single-line field, or an option the field doesn't have stops it before
-anything is written. LimarePDF draws
+too long for the field, a line break in a single-line field, an option the field doesn't have, or a value for a
+signature field stops it before anything is written, and every one of them is listed. With `--partial` the
+values that fit are filled in and the others listed in a warning. LimarePDF draws
 each filled field itself, so the values show in every reader. Field text can be Latin, Greek, Cyrillic, Chinese,
 Japanese, Korean or single emoji; Hebrew, Arabic and other right-to-left or shaped scripts, emoji made of several
 characters and characters no installed font has are refused rather than written wrongly. When the field's own
@@ -85,13 +89,14 @@ Flattening keeps each field's look exactly, including checkboxes and borders; hi
 being drawn. Once no fields are left the form itself is removed, so readers no longer offer to fill it in.
 
 Forms made only for Adobe Reader (XFA forms, whose pages say "Please wait..." elsewhere) have no fields LimarePDF can
-reach: `form list` says so (with `--json` it prints `{}` and the reason on standard error), and `form fill` stops
-with that reason. Hybrid forms, which carry ordinary fields alongside the XFA, are filled as usual.
+reach: `form list` says so (with `--json` it prints `{}` and the reason on standard error), and `form fill` and
+`form export` stop with that reason. Hybrid forms, which carry ordinary fields alongside the XFA, are filled and
+exported as usual.
 
 A form whose fields hold more than LimarePDF reads of a form (their names, values and options taking tens of
 megabytes, as no real form's do) is read only that far: `form list` lists the fields read, and `form flatten`,
 `form reset`, `sanitise --also form-values` and `redact` stop, changing nothing ("reading the form's fields would
-take more than 67108864 steps"), as does `form fill` naming a field past those read. `verify` and `sign` stop the
+take more than 67108864 steps"), as do `form export` and `form fill` naming a field past those read. `verify` and `sign` stop the
 same way, as signatures may be among the fields not read.
 
 ## Annotations

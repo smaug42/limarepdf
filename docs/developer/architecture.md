@@ -145,11 +145,14 @@ and a work budget (16 steps a field) against fields that share their kids. `writ
 parts (`name_tree`); a second value for a name, and in XFDF a value XML can't hold (a control character), is left out
 and named. `Pdf::form_data` gives every field's value but push buttons', signatures' and password fields', a
 checkbox's or radio button's as its on-state's name, and the file name and `/ID`; it refuses an XFA-only form and
-fields the walk left out. `Pdf::import_form_data` and `Pdf::fill_fields` (`form fill`'s `--values` and `--set`) go
-through `form_write.rs`'s `fill_many`, the one owner of filling several fields: each value is converted for its field
-and checked as `set_field` checks one (`fill_staged`: a read-only field holding the same value is kept, another
-value refused), then all are written in one `commit_values`. When a value doesn't fit, nothing is filled
-(`FillRefused`, naming each) unless `partial` is asked, which fills the rest and names it in the `FillReport`.
+fields the walk left out. `Pdf::import_form_data`, `Pdf::fill_fields` and `Pdf::fill_fields_with` (for values
+converted by their field: `form fill`'s JSON values and `--set`) go through `form_write.rs`'s `fill_many`, the one
+owner of filling several fields: each value is converted for its field and checked as `set_field` checks one
+(`fill_staged`: a read-only field holding the same value is kept, another value refused), then all are written in
+one `commit_values`. When a value doesn't fit, nothing is filled (`FillRefused`, naming each) unless `partial` is
+asked, which fills the rest and names it in the `FillReport`; `FillReport::problems` cleans each sentence for
+showing and cuts a long one in its middle (`display_ends`), so a long name doesn't hide what is said of it. The CLI
+tells a values file's kind by what it holds (`DataFormat::of`, else JSON).
 
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
 is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the

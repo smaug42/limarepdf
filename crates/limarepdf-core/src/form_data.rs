@@ -64,6 +64,19 @@ impl DataFormat {
             DataFormat::Xfdf => "XFDF",
         }
     }
+
+    /// The format `bytes` seem to be in, as [`read_form_data`] tells them apart: FDF with
+    /// `%FDF-` in its first 1,024 bytes, XFDF beginning as XML does (a byte order mark, or `<`
+    /// after any spaces); `None` for anything else, a PDF document among them.
+    pub fn of(bytes: &[u8]) -> Option<DataFormat> {
+        if fdf_at(bytes).is_some() {
+            Some(DataFormat::Fdf)
+        } else if is_xml(bytes) {
+            Some(DataFormat::Xfdf)
+        } else {
+            None
+        }
+    }
 }
 
 /// A value as a data file holds it. Which kind a field takes is up to the field: importing
@@ -111,17 +124,23 @@ impl DataLeftOut {
                     .to_string(),
             );
         }
-        if self.comments > 0 {
-            out.push(format!(
-                "It holds {}, which weren't imported: only form values are.",
-                count(self.comments, "comment", "comments")
-            ));
+        match self.comments {
+            0 => {}
+            1 => out.push(
+                "It holds a comment, which wasn't imported: only form values are.".to_string(),
+            ),
+            n => out.push(format!(
+                "It holds {n} comments, which weren't imported: only form values are."
+            )),
         }
-        if self.field_changes > 0 {
-            out.push(format!(
-                "It would change how {} look or work; only values were taken.",
-                count(self.field_changes, "field", "fields")
-            ));
+        match self.field_changes {
+            0 => {}
+            1 => out.push(
+                "It would change how a field looks or works; only its value was taken.".to_string(),
+            ),
+            n => out.push(format!(
+                "It would change how {n} fields look or work; only values were taken."
+            )),
         }
         if self.styled > 0 {
             out.push(format!(
@@ -140,11 +159,6 @@ impl DataLeftOut {
         }
         out
     }
-}
-
-/// `n` and the word for it: "1 comment", "3 comments".
-fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// A form's values, as a data file holds them.
@@ -184,25 +198,37 @@ pub fn read_form_data(bytes: &[u8]) -> Result<(DataFormat, FormData)> {
             MAX_DATA_BYTES >> 20
         );
     }
-    let head = &bytes[..bytes.len().min(HEADER_WITHIN)];
-    if let Some(at) = find(head, b"%FDF-") {
+    if let Some(at) = fdf_at(bytes) {
         return Ok((DataFormat::Fdf, read_fdf(bytes, at)?));
     }
-    if find(head, b"%PDF-").is_some() {
+    if find(head(bytes), b"%PDF-").is_some() {
         bail!("this is a PDF document, not a form data file (FDF or XFDF)");
     }
-    let start = head
-        .iter()
-        .position(|b| !b" \t\r\n".contains(b))
-        .map(|i| &head[i..]);
-    let xml = bytes.starts_with(&[0xEF, 0xBB, 0xBF])
-        || bytes.starts_with(&[0xFF, 0xFE])
-        || bytes.starts_with(&[0xFE, 0xFF])
-        || start.is_some_and(|s| s.starts_with(b"<"));
-    if xml {
+    if is_xml(bytes) {
         return Ok((DataFormat::Xfdf, read_xfdf(bytes)?));
     }
     bail!("this isn't a form data file: LimarePDF reads FDF and XFDF files")
+}
+
+/// The first bytes, where a file's header is looked for.
+fn head(bytes: &[u8]) -> &[u8] {
+    &bytes[..bytes.len().min(HEADER_WITHIN)]
+}
+
+/// Where an FDF file's header (`%FDF-`) is, within its first bytes.
+fn fdf_at(bytes: &[u8]) -> Option<usize> {
+    find(head(bytes), b"%FDF-")
+}
+
+/// Whether `bytes` begin as XML does: a byte order mark, or `<` after any spaces.
+fn is_xml(bytes: &[u8]) -> bool {
+    let start = (head(bytes).iter())
+        .position(|b| !b" \t\r\n".contains(b))
+        .map(|i| &bytes[i..]);
+    bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+        || bytes.starts_with(&[0xFF, 0xFE])
+        || bytes.starts_with(&[0xFE, 0xFF])
+        || start.is_some_and(|s| s.starts_with(b"<"))
 }
 
 /// Write `data`'s values, file name and identifier as a data file in `format`. Fields are

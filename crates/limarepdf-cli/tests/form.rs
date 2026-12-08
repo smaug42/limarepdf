@@ -1,6 +1,8 @@
 //! `limarepdf-cli form fill`: a field past the 10,000 LimarePDF lists is filled by name, as
 //! any other (PB-174). It was refused as not there. The values `form list --json` prints are
-//! taken back with a read-only field among them (PB-207).
+//! taken back with a read-only field among them (PB-207). `form export` writes form data (FDF
+//! or XFDF), which `form fill --values` takes back; values that don't fit are each listed,
+//! and filled around with `--partial` (#233).
 
 use limarepdf_core::{FieldValue, Pdf};
 use std::path::{Path, PathBuf};
@@ -160,8 +162,9 @@ fn fill_sets_a_field_past_those_listed() {
 /// A form whose 1,100 fields share a 64 KiB title holds more than LimarePDF reads of one
 /// (2²⁶ steps, the bytes of their names among them): `form fill` naming a field past those
 /// read says so, writing nothing. It said there was no such field. Among 1,000, read whole,
-/// a field that isn't there is not there. The name is given in a values file, looked up as
-/// `--set`'s are: Windows takes a command line of 32,767 characters at most.
+/// a field that isn't there is not there, named by its name's two ends (#233). The name is
+/// given in a values file, looked up as `--set`'s are: Windows takes a command line of 32,767
+/// characters at most.
 #[test]
 fn fill_says_a_field_past_what_is_read_may_be_there() {
     let title = "a".repeat(65_536);
@@ -171,7 +174,8 @@ fn fill_says_a_field_past_what_is_read_may_be_there() {
             1_100,
             "reading the form's fields would take more than 67108864 steps",
         ),
-        (1_000, "no form field named"),
+        // The name's end and what is said of it shown, its middle left out.
+        (1_000, "a.k1099\" isn't a field of this form"),
     ] {
         let dir = folder(&format!("past-read-{kids}"));
         make_titled(&dir, kids);
@@ -253,4 +257,169 @@ fn fill_takes_back_the_values_listed() {
         );
         assert!(!dir.join("changed.pdf").exists(), "{args:?}");
     }
+}
+
+/// `res`'s exit code, standard output and standard error.
+fn said(res: &Output) -> (Option<i32>, String, String) {
+    let out = String::from_utf8_lossy(&res.stdout).into_owned();
+    let err = String::from_utf8_lossy(&res.stderr).into_owned();
+    (res.status.code(), out, err)
+}
+
+/// `form export` writes the form's values as FDF or XFDF, by the output's ending or
+/// `--format`, naming the PDF by its name alone, and `form fill --values` takes either back,
+/// told apart by what it holds; the read-only field given the value it holds is left, as
+/// with JSON (#233). An ending that names no format, without `--format`, is refused.
+#[test]
+fn exported_values_fill_the_form_back_in_both_formats() {
+    let dir = folder("export");
+    make_read_only(&dir);
+    let res = run(
+        &dir,
+        &[
+            "form",
+            "fill",
+            "in.pdf",
+            "--set",
+            "Name=Bert",
+            "-o",
+            "bert.pdf",
+        ],
+    );
+    assert_eq!(res.status.code(), Some(0), "{}", said(&res).2);
+    for (args, file, starts) in [
+        (&["-o", "data.fdf"][..], "data.fdf", "%FDF-1.2"),
+        (&["-o", "data.xfdf"], "data.xfdf", "<?xml"),
+        (&["-o", "data.txt", "--format", "xfdf"], "data.txt", "<?xml"),
+    ] {
+        let res = run(&dir, &[&["form", "export", "bert.pdf"], args].concat());
+        let (code, out, err) = said(&res);
+        assert_eq!(code, Some(0), "{file}: {err}");
+        assert!(out.starts_with("exported 2 field value(s) as "), "{out}");
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        assert!(bytes.starts_with(starts.as_bytes()), "{file}");
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("bert.pdf"),
+            "{file}"
+        );
+        let filled = format!("from-{file}.pdf");
+        let res = run(
+            &dir,
+            &["form", "fill", "in.pdf", "--values", file, "-o", &filled],
+        );
+        let (code, out, err) = said(&res);
+        assert_eq!(code, Some(0), "{file}: {err}");
+        assert!(
+            out.starts_with("filled 1 field(s); left 1 read-only field(s) as they were; wrote "),
+            "{file}: {out}"
+        );
+        let pdf = Pdf::open(dir.join(&filled), None).unwrap();
+        let name = pdf.form_field("Name").unwrap();
+        assert_eq!(name.value, FieldValue::Text("Bert".into()), "{file}");
+    }
+    let res = run(&dir, &["form", "export", "bert.pdf", "-o", "data.dat"]);
+    let (code, _, err) = said(&res);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("give --format fdf or --format xfdf"), "{err}");
+    assert!(!dir.join("data.dat").exists());
+}
+
+/// Values that don't fit are each listed and nothing is written, unless `--partial`, which
+/// fills the others in and lists those it didn't. What a data file holds besides values is
+/// said and not taken. A `--set` takes the place of the file's value for its field (#233).
+#[test]
+fn values_that_dont_fit_are_listed_and_partial_fills_the_rest() {
+    let dir = folder("partial");
+    make_read_only(&dir);
+    let xfdf = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+        <xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields>\
+        <field name=\"Name\"><value>Cy</value></field>\
+        <field name=\"Phone\"><value>555-0100</value></field>\
+        <field name=\"Reference\"><value>A-200</value></field>\
+        </fields><annots><text page=\"0\" rect=\"0,0,10,10\"/></annots></xfdf>";
+    std::fs::write(dir.join("data.xfdf"), xfdf).unwrap();
+    let fill = |extra: &[&str]| {
+        let args = [&["form", "fill", "in.pdf", "--values", "data.xfdf"], extra].concat();
+        said(&run(&dir, &args))
+    };
+    let note = "note: data.xfdf: It holds a comment, which wasn't imported";
+
+    let (code, out, err) = fill(&["-o", "out.pdf"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(out, "");
+    assert!(
+        err.contains(
+            "2 values couldn't be filled in:\n  - \"Phone\" isn't a field of this form\n  - the \
+             field \"Reference\" is read-only\nNothing was written. Add --partial"
+        ),
+        "{err}"
+    );
+    assert!(err.contains(note), "{err}");
+    assert!(!dir.join("out.pdf").exists());
+
+    let (code, out, err) = fill(&["--partial", "-o", "out.pdf"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.starts_with("filled 1 field(s); wrote "), "{out}");
+    assert!(
+        err.contains("warning: 2 values weren't filled in:\n  - \"Phone\""),
+        "{err}"
+    );
+    assert!(err.contains(note), "{err}");
+    let pdf = Pdf::open(dir.join("out.pdf"), None).unwrap();
+    let value = |name: &str| pdf.form_field(name).unwrap().value;
+    assert_eq!(value("Name"), FieldValue::Text("Cy".into()));
+    assert_eq!(value("Reference"), FieldValue::Text("A-100".into()));
+    assert!(pdf.annotations().is_empty(), "no comment taken");
+
+    // The file's value for Reference set aside for --set's, its own given as it is.
+    let (code, out, err) = fill(&["--set", "Reference=A-100", "--partial", "-o", "set.pdf"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        out.starts_with("filled 1 field(s); left 1 read-only field(s) as they were; wrote "),
+        "{out}"
+    );
+    assert!(
+        err.contains("warning: 1 value wasn't filled in:\n  - \"Phone\""),
+        "{err}"
+    );
+    assert!(!err.contains("read-only"), "{err}");
+}
+
+/// A values file of no kind LimarePDF reads, a PDF among them, is refused naming the kinds
+/// it takes, and a document without a form has no values to export (#233).
+#[test]
+fn other_files_and_documents_without_a_form_are_refused() {
+    let dir = folder("refused");
+    make_read_only(&dir);
+    std::fs::write(dir.join("values.csv"), "Name,Bert\n").unwrap();
+    std::fs::copy(dir.join("in.pdf"), dir.join("other.pdf")).unwrap();
+    for values in ["values.csv", "other.pdf"] {
+        let res = run(
+            &dir,
+            &[
+                "form", "fill", "in.pdf", "--values", values, "-o", "out.pdf",
+            ],
+        );
+        let (code, _, err) = said(&res);
+        assert_eq!(code, Some(1), "{values}");
+        assert!(err.contains("holds no values LimarePDF reads"), "{err}");
+        assert!(
+            err.contains("a JSON object") && err.contains("FDF or XFDF"),
+            "{err}"
+        );
+        assert!(!dir.join("out.pdf").exists(), "{values}");
+    }
+    write_pdf(
+        &dir,
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+        ],
+    );
+    let res = run(&dir, &["form", "export", "in.pdf", "-o", "data.fdf"]);
+    let (code, _, err) = said(&res);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("has no form fields"), "{err}");
+    assert!(!dir.join("data.fdf").exists());
 }

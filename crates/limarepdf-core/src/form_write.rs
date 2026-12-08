@@ -40,13 +40,15 @@ impl FillReport {
         self.not_found.is_empty() && self.not_filled.is_empty()
     }
 
-    /// Each value not filled in, as a sentence naming its field: those of no field first.
-    /// Names are as the file or the data has them; showing them is the caller's to clean.
+    /// Each value not filled in, as a sentence naming its field, ready to show: those of no
+    /// field first. Each is cleaned as [`crate::display_line`] cleans text from a file, and one
+    /// longer than 300 characters is cut in its middle, so what it says of a long name stays.
     pub fn problems(&self) -> Vec<String> {
         let missing =
             (self.not_found.iter()).map(|n| format!("\"{n}\" isn't a field of this form"));
         missing
             .chain(self.not_filled.iter().map(|(_, why)| why.clone()))
+            .map(|p| crate::display::display_ends(&p, 300))
             .collect()
     }
 }
@@ -66,10 +68,7 @@ impl std::fmt::Display for FillRefused {
                 1 => "1 value".to_string(),
                 n => format!("{n} values"),
             },
-            (problems.iter())
-                .map(|p| crate::display_line(p, 300))
-                .collect::<Vec<_>>()
-                .join("; ")
+            problems.join("; ")
         )
     }
 }
@@ -182,7 +181,19 @@ impl Pdf {
         values: &[(String, FieldValue)],
         partial: bool,
     ) -> Result<FillReport> {
-        self.fill_many(values, |_, v| Ok(v.clone()), FillReport::default(), partial)
+        self.fill_fields_with(values, |_, v| Ok(v.clone()), partial)
+    }
+
+    /// [`Pdf::fill_fields`] for values that take their field to read, such as text typed for
+    /// it: each made the value of the field it names by `convert`, given that field, or refused
+    /// saying why, a refusal listed with the others.
+    pub fn fill_fields_with<V>(
+        &mut self,
+        values: &[(String, V)],
+        convert: impl Fn(&Field, &V) -> std::result::Result<FieldValue, String>,
+        partial: bool,
+    ) -> Result<FillReport> {
+        self.fill_many(values, convert, FillReport::default(), partial)
     }
 
     /// What filling `field` with `value` writes, as filling it in by hand does: `None` for a

@@ -40,6 +40,11 @@
   them on other pages where they are on their own, as the same field, filled in once and shown on each page, or
   as separate fields; the inspector says where a field's copies are, and Make this one separate makes one a field
   of its own ([Copy fields to other pages](docs/making-forms.md#copy-fields-to-other-pages)) (#402).
+- Form data: `limarepdf-cli form export` writes a form's values as an FDF or XFDF file, which Acrobat and other PDF
+  apps import, and `form fill --values` takes those files back, from LimarePDF or another app, besides JSON. Only
+  values are taken: scripts, actions, comments and changes to how fields look or work are left out, and a note
+  says what was. `form fill` now lists every value that doesn't fit, not only the first, and writes nothing;
+  `--partial` fills in the others ([Command-line reference](docs/cli.md#forms)) (#233).
 
 ### Fixed
 

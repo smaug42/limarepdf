@@ -16,6 +16,9 @@ use limarepdf_core::{
     Pdf, PictureQuality, ReduceOptions, Restrictions, ScanMode, ScanOptions, ScanResult, SplitBy,
     Stamp, StampColor, StampKind, StampPlace, Tilt, ViewPrefs, Watermark,
 };
+use limarepdf_core::{
+    read_form_data, write_form_data, DataFormat, FillRefused, FillReport, FormData,
+};
 use limarepdf_core::{short_list, EditableFonts, LanguageFiles, OcrLanguage};
 use limarepdf_core::{sign_label, InkColor, SignArt, SignRole, SignStyle};
 use limarepdf_core::{
@@ -731,6 +734,14 @@ enum FormatArg {
 }
 
 #[derive(Copy, Clone, ValueEnum)]
+enum DataFormatArg {
+    /// Forms Data Format, which Acrobat and most PDF apps read
+    Fdf,
+    /// XML Forms Data Format, the same values as XML
+    Xfdf,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
 enum LabelStyleArg {
     /// 1, 2, 3
     Decimal,
@@ -1261,7 +1272,8 @@ enum FormCmd {
         password: Option<String>,
     },
     /// Fill in fields and write the result. A values file is applied first, then each
-    /// --set; any unknown name or unsuitable value stops it before anything is written
+    /// --set, which takes the place of the file's value for its field. Any unknown name or
+    /// unsuitable value stops it before anything is written, each one listed, unless --partial
     Fill {
         #[command(flatten)]
         io: Io,
@@ -1269,12 +1281,29 @@ enum FormCmd {
         /// its choices separated by |
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
-        /// A JSON object of values, as `limarepdf-cli form list --json` prints them
+        /// A file of values: a JSON object, as `limarepdf-cli form list --json` prints them,
+        /// or form data from another PDF app (FDF or XFDF), told apart by what it holds
         #[arg(long, value_name = "FILE")]
         values: Option<PathBuf>,
+        /// Fill in the values that fit and list the others, instead of writing nothing
+        #[arg(long)]
+        partial: bool,
         /// Then flatten the form, so the fields can no longer be filled in
         #[arg(long)]
         flatten: bool,
+    },
+    /// Export the form's values as form data (FDF or XFDF), which other PDF apps import:
+    /// every field holding a value, but push buttons, signatures and password fields
+    Export {
+        input: PathBuf,
+        /// The data file to write; its ending, .fdf or .xfdf, gives the format
+        #[arg(short, long)]
+        output: PathBuf,
+        /// The format, when the file name's ending doesn't give it
+        #[arg(long, value_enum)]
+        format: Option<DataFormatArg>,
+        #[arg(long)]
+        password: Option<String>,
     },
     /// Put every field back to its default value
     Reset {
@@ -1479,71 +1508,185 @@ const XFA_ONLY: &str =
     "this form was made for Adobe Reader (an XFA form): its fields are built by \
                         Adobe software, so LimarePDF can't list or fill them";
 
-fn form_fill(io: &Io, set: &[String], values: &Option<PathBuf>, flatten: bool) -> Result<()> {
+/// The values in a `--values` file.
+enum Values {
+    /// A JSON object, as `form list --json` prints them.
+    Json(Vec<(String, serde_json::Value)>),
+    /// Form data from another PDF app.
+    Data(FormData),
+}
+
+/// Reads a `--values` file: form data (FDF or XFDF) or a JSON object, told apart by what it
+/// holds.
+fn read_values(path: &Path) -> Result<Values> {
+    let shown = display_line(&path.display().to_string(), 300);
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {shown}"))?;
+    if DataFormat::of(&bytes).is_some() {
+        let (_, data) = read_form_data(&bytes).with_context(|| format!("reading {shown}"))?;
+        return Ok(Values::Data(data));
+    }
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    if !matches!(text.trim_ascii_start().first(), Some(b'{' | b'[')) {
+        bail!(
+            "{shown} holds no values LimarePDF reads: --values takes a JSON object of field \
+             names and values (as `limarepdf-cli form list --json` prints them), or form data \
+             from another PDF app (an FDF or XFDF file)"
+        );
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(text).with_context(|| format!("{shown} is not valid JSON"))?;
+    let serde_json::Value::Object(map) = json else {
+        bail!("{shown} must hold a JSON object of field names and values");
+    };
+    Ok(Values::Json(map.into_iter().collect()))
+}
+
+/// Adds what one filling did to `all`; a refusal's report too, so every problem is listed.
+fn add_report(filled: Result<FillReport>, all: &mut FillReport) -> Result<()> {
+    let report = match filled {
+        Ok(r) => r,
+        Err(e) => e.downcast::<FillRefused>()?.0,
+    };
+    all.filled += report.filled;
+    all.kept += report.kept;
+    all.not_found.extend(report.not_found);
+    all.not_filled.extend(report.not_filled);
+    Ok(())
+}
+
+fn form_fill(
+    io: &Io,
+    set: &[String],
+    values: &Option<PathBuf>,
+    partial: bool,
+    flatten: bool,
+) -> Result<()> {
+    let mut sets = Vec::new();
+    for s in set {
+        let Some((name, v)) = s.split_once('=') else {
+            bail!("--set takes NAME=VALUE, not \"{}\"", display_line(s, 300));
+        };
+        sets.push((name.to_string(), v.to_string()));
+    }
+    if values.is_none() && sets.is_empty() {
+        bail!("nothing to fill in: give --set NAME=VALUE or --values FILE");
+    }
     let (mut pdf, original) = open_io(io)?;
     if pdf.xfa_only() {
         bail!("{XFA_ONLY}");
     }
-    let fields = pdf.every_form_field();
-    let field = |name: &str| -> Result<Field> {
-        match fields.iter().find(|f| f.name == name) {
-            Some(f) => Ok(f.clone()),
-            // Says whether it may be past what is read of the form.
-            None => pdf.form_field(name),
-        }
-    };
-    // Each value, and whether its field is read-only.
-    let mut todo: Vec<(String, FieldValue, bool)> = Vec::new();
+    // A field --set names takes that value, not the file's.
+    let overridden = |name: &str| sets.iter().any(|s| s.0 == name);
+    let mut report = FillReport::default();
     if let Some(path) = values {
         not_an_input(&[path], &io.output)?;
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("cannot read {}", path.display()))?;
-        let json: serde_json::Value = serde_json::from_str(&text)
-            .with_context(|| format!("{} is not valid JSON", path.display()))?;
-        let serde_json::Value::Object(map) = json else {
+        let filled = match read_values(path)? {
+            Values::Json(mut map) => {
+                map.retain(|(name, _)| !overridden(name));
+                let convert = |f: &Field, v: &serde_json::Value| {
+                    value_from_json(f, v).map_err(|e| format!("{e:#}"))
+                };
+                pdf.fill_fields_with(&map, convert, partial)
+            }
+            Values::Data(mut data) => {
+                let file = display_line(&path.display().to_string(), 300);
+                for said in data.left_out.sentences() {
+                    eprintln!("note: {file}: {said}");
+                }
+                data.values.retain(|(name, _)| !overridden(name));
+                data.unreadable.retain(|(name, _)| !overridden(name));
+                pdf.import_form_data(&data, partial)
+            }
+        };
+        add_report(filled, &mut report)?;
+    }
+    if !sets.is_empty() {
+        let convert = |f: &Field, v: &String| value_from_text(f, v).map_err(|e| format!("{e:#}"));
+        add_report(pdf.fill_fields_with(&sets, convert, partial), &mut report)?;
+    }
+    let problems = report.problems();
+    let list =
+        |problems: &[String]| -> String { problems.iter().map(|p| format!("\n  - {p}")).collect() };
+    if !problems.is_empty() {
+        let (count, were) = match problems.len() {
+            1 => ("1 value".to_string(), "wasn't"),
+            n => (format!("{n} values"), "weren't"),
+        };
+        if !partial {
             bail!(
-                "{} must hold a JSON object of field names and values",
-                path.display()
+                "{count} couldn't be filled in:{}\nNothing was written. Add --partial to fill in \
+                 those that can be.",
+                list(&problems)
             );
-        };
-        for (name, v) in &map {
-            let f = field(name)?;
-            todo.push((name.clone(), value_from_json(&f, v)?, f.read_only));
         }
-    }
-    for s in set {
-        let Some((name, v)) = s.split_once('=') else {
-            bail!("--set takes NAME=VALUE, not \"{s}\"");
-        };
-        let f = field(name)?;
-        todo.push((name.to_string(), value_from_text(&f, v)?, f.read_only));
-    }
-    if todo.is_empty() {
-        bail!("nothing to fill in: give --set NAME=VALUE or --values FILE");
-    }
-    for (name, v, _) in &todo {
-        pdf.set_field(name, v.clone())?;
+        eprintln!("warning: {count} {were} filled in:{}", list(&problems));
     }
     if flatten {
         pdf.flatten_form(None)?;
     }
     save_edited(io, &mut pdf, &original, false)?;
-    // A read-only field's value is taken only when it is the one it holds, and left.
-    let left = todo.iter().filter(|t| t.2).count();
     out!(
         "filled {} field(s){}{}; wrote {}",
-        todo.len() - left,
+        report.filled,
         if flatten {
             " and flattened the form"
         } else {
             ""
         },
-        if left > 0 {
-            format!("; left {left} read-only field(s) as they were")
+        if report.kept > 0 {
+            format!("; left {} read-only field(s) as they were", report.kept)
         } else {
             String::new()
         },
         io.output.display()
+    );
+    Ok(())
+}
+
+/// `form export`: the form's values written as form data.
+fn form_export(
+    input: &Path,
+    output: &Path,
+    format: Option<DataFormatArg>,
+    password: &Option<String>,
+) -> Result<()> {
+    not_an_input(&[input], output)?;
+    let by_name =
+        (output.extension().and_then(|e| e.to_str())).and_then(DataFormat::from_extension);
+    let format = match (format, by_name) {
+        (Some(DataFormatArg::Fdf), _) => DataFormat::Fdf,
+        (Some(DataFormatArg::Xfdf), _) => DataFormat::Xfdf,
+        (None, Some(f)) => f,
+        (None, None) => bail!(
+            "give --format fdf or --format xfdf, or an output file name ending in .fdf or .xfdf"
+        ),
+    };
+    let pdf = open(input, password)?;
+    if !pdf.xfa_only() && pdf.form_fields().is_empty() {
+        bail!(
+            "{} has no form fields",
+            display_line(&input.display().to_string(), 300)
+        );
+    }
+    // The file's name alone, as other apps look for it beside the data.
+    let name = input.file_name().map(|n| n.to_string_lossy().into_owned());
+    let data = pdf.form_data(name.as_deref())?;
+    let written = write_form_data(&data, format)?;
+    saved(
+        limarepdf_core::write_file(output, &written.bytes)
+            .with_context(|| format!("writing {}", output.display())),
+    )?;
+    for (name, why) in &written.left_out {
+        eprintln!(
+            "warning: \"{}\" was left out: {why}",
+            display_line(name, 300)
+        );
+    }
+    out!(
+        "exported {} field value(s) as {} to {}",
+        data.values.len() - written.left_out.len(),
+        format.name(),
+        output.display()
     );
     Ok(())
 }
@@ -4301,8 +4444,15 @@ fn run(cmd: Cmd) -> Result<()> {
                 io,
                 set,
                 values,
+                partial,
                 flatten,
-            } => form_fill(&io, &set, &values, flatten)?,
+            } => form_fill(&io, &set, &values, partial, flatten)?,
+            FormCmd::Export {
+                input,
+                output,
+                format,
+                password,
+            } => form_export(&input, &output, format, &password)?,
             FormCmd::Reset { io } => run_edit(&io, |p| p.reset_form())?,
             FormCmd::Flatten { io, pages } => {
                 let (mut p, original) = open_io(&io)?;

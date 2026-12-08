@@ -257,6 +257,20 @@ fn only_values_are_taken_from_an_fdf_file() {
     for part in ["scripts", "2 comments", "3 fields", "2 values had", "pages"] {
         assert!(said.contains(part), "{said}");
     }
+    let one = DataLeftOut {
+        comments: 1,
+        field_changes: 1,
+        styled: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        one.sentences(),
+        [
+            "It holds a comment, which wasn't imported: only form values are.",
+            "It would change how a field looks or works; only its value was taken.",
+            "One value had text styling, which wasn't kept.",
+        ]
+    );
 }
 
 #[test]
@@ -542,11 +556,27 @@ fn a_second_value_for_a_name_is_left_out_and_said() {
 }
 
 #[test]
-fn formats_go_by_their_file_name_endings() {
+fn formats_go_by_their_file_name_endings_and_what_files_hold() {
     assert_eq!(DataFormat::from_extension("FDF"), Some(DataFormat::Fdf));
     assert_eq!(DataFormat::from_extension("xfdf"), Some(DataFormat::Xfdf));
     assert_eq!(DataFormat::from_extension("xml"), None);
     assert_eq!(DataFormat::Xfdf.extension(), "xfdf");
+    // By what they hold, as reading tells them apart.
+    assert_eq!(DataFormat::of(b"\n%FDF-1.2\n"), Some(DataFormat::Fdf));
+    let xml = b" \n<?xml version=\"1.0\"?><xfdf/>";
+    assert_eq!(DataFormat::of(xml), Some(DataFormat::Xfdf));
+    assert_eq!(
+        DataFormat::of(b"\xEF\xBB\xBF<xfdf/>"),
+        Some(DataFormat::Xfdf)
+    );
+    for other in [
+        &b"%PDF-1.7\n"[..],
+        b"{\"name\": \"Ada\"}",
+        b"name,value\n",
+        b"",
+    ] {
+        assert_eq!(DataFormat::of(other), None, "{other:?}");
+    }
 }
 
 // ---------------------------------------------------------------- a form's data
