@@ -36,7 +36,6 @@ use rayon::prelude::*;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
-use std::sync::OnceLock;
 
 /// How closely a line's print must match the face it is written in: the share of ink the two
 /// have in common (the Dice coefficient), over its words, weighted by their ink.
@@ -1012,14 +1011,15 @@ struct Page {
 
 /// A page as recognition draws it, in pixels: grey, black and white ([`binarise`]: 0 black)
 /// and in colour, at `scale` pixels a point. How much its lines slope (the tangent:
-/// [`slope`]), once known, and the middle of its recognised words, across, where recognition
-/// wrote them as printed. Its lines' print is found in it a line a thread ([`Sheet::find`]).
+/// [`slope`]), measured before its lines are looked for when one is in Chinese, Japanese or
+/// Korean, else 0, and the middle of its recognised words, across, where recognition wrote them
+/// as printed. Its lines' print is found in it a line a thread ([`Sheet::find_lines`]).
 struct Sheet {
     grey: GrayImage,
     ink: GrayImage,
     rgba: Vec<u8>,
     scale: f32,
-    slope: OnceLock<f32>,
+    slope: f32,
     middle: f32,
 }
 
@@ -1499,7 +1499,7 @@ fn convert_page(
             grey,
             rgba,
             scale,
-            slope: OnceLock::new(),
+            slope: 0.0,
             middle: (x0 + x1) / 2.0 * scale,
         },
         faces: FACES.to_vec(),
@@ -1510,13 +1510,7 @@ fn convert_page(
     };
     let mut left = Vec::new();
     let mut prints = Vec::new();
-    let todo: Vec<usize> = (0..plan.lines.len())
-        .filter(|&li| plan.lines[li].asked && plan.lines[li].why.is_none())
-        .collect();
-    let finds: Vec<_> = (todo.par_iter())
-        .map(|&li| (li, page.sheet.find(plan, li)))
-        .collect();
-    for (li, find) in finds {
+    for (li, find) in page.sheet.find_lines(plan) {
         match find {
             Ok(f) => prints.push(f),
             Err(why) => left.push((li, why)),
@@ -2003,6 +1997,25 @@ pub(crate) fn median(mut v: Vec<f32>) -> f32 {
 }
 
 impl Sheet {
+    /// The print of each line of `plan` asked and not refused found ([`Sheet::find`]), or why it
+    /// can't be written, by its place in [`Plan::lines`]: a line a thread. The page's slope is
+    /// measured first when one of them is in Chinese, Japanese or Korean: measured as the first
+    /// needed it, on rayon's threads, which the measure runs on too, a thread waiting in it could
+    /// take up the look for another such line, which waited for the measure that thread was
+    /// making, and every thread stopped (#410).
+    fn find_lines(&mut self, plan: &Plan) -> Vec<(usize, std::result::Result<Found, String>)> {
+        let todo: Vec<usize> = (0..plan.lines.len())
+            .filter(|&li| plan.lines[li].asked && plan.lines[li].why.is_none())
+            .collect();
+        if todo.iter().any(|&li| plan.lines[li].cjk) {
+            self.slope = slope(&self.grey).tan();
+        }
+        let sheet = &*self;
+        (todo.par_iter())
+            .map(|&li| (li, sheet.find(plan, li)))
+            .collect()
+    }
+
     /// The print of line `li` found ([`Sheet::find_at`]), or why it can't be written. A line of
     /// Chinese, Japanese or Korean on a page whose lines slope is looked for sloping too, and
     /// found where more of its print is: recognition writes a line level where its middle
@@ -2018,7 +2031,7 @@ impl Sheet {
         if !line.cjk {
             return level.map(|f| cut(f, 0.0));
         }
-        let t = *(self.slope).get_or_init(|| slope(&self.grey).tan());
+        let t = self.slope;
         if (t * self.grey.width() as f32).abs() < 1.0 {
             return level.map(|f| cut(f, 0.0));
         }
@@ -3112,7 +3125,7 @@ mod tests {
                 ink: GrayImage::from_fn(w, h, |x, y| Luma([if bar(x, y) { 0 } else { 255 }])),
                 rgba: vec![0; (w * h * 4) as usize],
                 scale: 1.0,
-                slope: OnceLock::new(),
+                slope: 0.0,
                 middle: 0.0,
             }
         };
@@ -3144,7 +3157,7 @@ mod tests {
             ink: GrayImage::new(w, h),
             rgba: vec![0; (w * h * 4) as usize],
             scale: 1.0,
-            slope: OnceLock::new(),
+            slope: 0.0,
             middle: 0.0,
         };
         let rows = |y: u32| (15..45).contains(&y);
@@ -3293,5 +3306,80 @@ mod tests {
         // One character, or too narrow to cut: as it is.
         assert_eq!(cuts("年", &px), units(&[("年", 0, 40)]));
         assert_eq!(cuts("东京", &block(0, 1, &[])), units(&[("东京", 0, 1)]));
+    }
+
+    /// [`Sheet::find_lines`] ends: four pages of lettered rows, a line in Chinese, Japanese or
+    /// Korean every four, each looked at 25 times over at once on eight threads of their own
+    /// (#410: a page's slope was measured on rayon's threads as the first such line needed it,
+    /// and one of them, waiting in the measure, took up the look for another such line, which
+    /// waited for the measure that thread was making: every thread stopped, as the tests' runs
+    /// on Windows did now and then. This test stopped so in each of ten runs, within 30 of its
+    /// 100 looks).
+    #[test]
+    fn lines_are_found_while_the_slope_is_measured() {
+        let (w, h) = (850, 700);
+        // Letters 22 by 30 pixels every 40 across, in rows every 60 down; a line a row, of five
+        // words of three letters.
+        let letters = |x: u32, y: u32| Luma([if x % 40 < 22 && y % 60 < 30 { 0 } else { 255 }]);
+        let line = |i: usize| {
+            let y = 60.0 * i as f32;
+            let words = (0..5).map(|k| {
+                let x = 160.0 * k as f32;
+                ("东京".to_string(), [x, y, x + 102.0, y + 30.0])
+            });
+            Line {
+                text: "东京".into(),
+                key: (i.to_string(), (0, 0)),
+                words: words.collect(),
+                cjk: i.is_multiple_of(4),
+                why: None,
+                uncertain: 0,
+                asked: true,
+            }
+        };
+        let pic = Pic {
+            name: b"Im0".to_vec(),
+            id: (2, 0),
+            ctm: [w as f32, 0.0, 0.0, h as f32, 0.0, 0.0],
+        };
+        let plan = std::sync::Arc::new(Plan {
+            p: 0,
+            id: (1, 0),
+            to_shown: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            lines: (0..11).map(line).collect(),
+            drawn: vec![Drawn {
+                bbox: [0.0, 0.0, w as f32, h as f32],
+                pic: Ok(pic),
+            }],
+            spaces: Dictionary::new(),
+            cjk: String::new(),
+            text: String::new(),
+            tilting: Tilting::Level,
+        });
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build();
+        let pool = std::sync::Arc::new(pool.expect("eight threads"));
+        let (done, ended) = std::sync::mpsc::channel();
+        for _ in 0..4 {
+            let (pool, plan, done) = (pool.clone(), plan.clone(), done.clone());
+            std::thread::spawn(move || {
+                for _ in 0..25 {
+                    let mut sheet = Sheet {
+                        grey: GrayImage::from_fn(w, h, letters),
+                        ink: GrayImage::from_fn(w, h, letters),
+                        rgba: vec![255; (w * h * 4) as usize],
+                        scale: 1.0,
+                        slope: 0.0,
+                        middle: w as f32 / 2.0,
+                    };
+                    let found = pool.install(|| sheet.find_lines(&plan));
+                    done.send(found.len()).expect("the test waits");
+                }
+            });
+        }
+        drop(done);
+        for _ in 0..4 * 25 {
+            let found = ended.recv_timeout(std::time::Duration::from_secs(60));
+            assert_eq!(found, Ok(11), "every thread stopped");
+        }
     }
 }
