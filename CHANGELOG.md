@@ -71,6 +71,9 @@
 - Making a scan's text editable no longer stops for good, now and then, on a page with lines of Chinese, Japanese
   or Korean: the threads looking for the lines' print waited for each other while the page's slope was measured,
   the app's job or the command never ending (#410).
+- The first read of the installed fonts no longer risks stopping for good when it starts while text is set on
+  several threads at once, as when a scan's pages are made editable from the command line in the standard fonts
+  and a character falls back to an installed font (#411).
 
 ## [0.15.0] - 2026-12-06
 

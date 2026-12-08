@@ -1176,11 +1176,14 @@ Installed fonts for writing text are listed by `crates/limarepdf-core/src/typefa
 `InstalledFonts::system()`'s `fontdb` database whose fonts allow embedding, each with
 up to four faces (`FaceFile`: file, index, variation settings, PostScript name), read once (the first of
 `typefaces()`, `every_typeface()` or `family_named`; the app starts it on another thread at launch,
-`font_list::warm`). Font lists offer only families with the Latin letters (`typefaces()`); the others (emoji
-fonts, fonts for one script) are `listed: false`, found by `every_typeface` and `family_named` for the
-pipeline's fallback only. The list only grows, so `Family::Installed(n)`,
-its number, stays valid; `FontChoice` stays `Copy`. `embed::Face::of` reads an installed face from its file
-the first time and keeps it, and the same embedding applies: always embedded (no WinAnsi path), static CFF fonts
+`font_list::warm`). The read holds a `Once` that text set on rayon's threads waits for when it falls back to an
+installed font, so `scan` looks at the faces on threads of its own, not rayon's: a rayon thread waiting in the scan
+could take up such text, which would wait for the read that thread is making (#411). Font lists offer only
+families with the Latin letters (`typefaces()`); the others (emoji fonts, fonts for one script) are
+`listed: false`, found by `every_typeface` and `family_named` for the pipeline's fallback only.
+The list only grows, so `Family::Installed(n)`, its number, stays valid; `FontChoice` stays `Copy`.
+`embed::Face::of` reads an installed face from its file the first time and keeps it, and the same embedding
+applies: always embedded (no WinAnsi path), static CFF fonts
 as CIDFontType0 with `/FontFile3 /OpenType`, variable fonts set at their weight by `subsetter`'s `variable-fonts`
 feature (TrueType out, CFF2 included). `FontChoice::of_font` finds the family a PDF font is from by its
 PostScript name, for edited lines; the standard fonts' own names never match an installed font. A family's

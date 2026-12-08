@@ -16,7 +16,6 @@ use crate::fonts::{Family, FontChoice};
 use crate::glyph_ink::Edges;
 use crate::installed_fonts::InstalledFonts;
 use fontdb::{Database, Source, Style};
-use rayon::prelude::*;
 use skrifa::prelude::{FontRef, GlyphId, LocationRef, MetadataProvider, Size};
 use skrifa::raw::TableProvider;
 use skrifa::string::StringId;
@@ -24,6 +23,7 @@ use skrifa::Tag;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Once, RwLock};
 
 /// A family of installed fonts LimarePDF can embed, or of those it ships.
@@ -440,41 +440,58 @@ fn forbidden(fs_type: u16) -> bool {
 }
 
 /// The families in `db` LimarePDF can embed, by name, each face in the file `source` gives
-/// (skipped where it gives none).
+/// (skipped where it gives none). The faces are looked at on threads of their own, not rayon's:
+/// the first read of the installed fonts scans them under a lock ([`read_system`]) that text set
+/// on rayon's threads waits for when it falls back to an installed font, and a rayon thread
+/// waiting in the scan could take up the setting of more such text, which would wait for the
+/// read that thread is making (#411).
 fn scan(
     db: &Database,
     source: impl Fn(&fontdb::FaceInfo) -> Option<FontSource> + Sync,
 ) -> Vec<Typeface> {
     let faces: Vec<_> = db.faces().collect();
-    let found: Vec<Found> = faces
-        .par_iter()
-        .filter_map(|f| {
-            let family = f.families.first()?.0.clone();
-            if family.starts_with('.') || AS_STANDARD.contains(&family.as_str()) {
-                return None;
-            }
-            let base = Found {
-                family: family.clone(),
-                source: source(f)?,
-                index: f.index,
-                ps: f.post_script_name.clone(),
-                italic: f.style != Style::Normal,
-                weights: (f.weight.0 as f32, f.weight.0 as f32),
-                off_width: (f.stretch.to_number() as i32 - 5).unsigned_abs() as u16,
-                mono: f.monospaced,
-                variable: false,
-                has_weight_axis: false,
-                ital_axis: false,
-                slant: None,
-                instances: Vec::new(),
-                ps_prefix: family.chars().filter(|c| !c.is_whitespace()).collect(),
-                latin: true,
-                serif: None,
-            };
-            db.with_face_data(f.id, |data, index| read(data, index, base))
-                .flatten()
-        })
-        .collect();
+    let look = |f: &fontdb::FaceInfo| {
+        let family = f.families.first()?.0.clone();
+        if family.starts_with('.') || AS_STANDARD.contains(&family.as_str()) {
+            return None;
+        }
+        let base = Found {
+            family: family.clone(),
+            source: source(f)?,
+            index: f.index,
+            ps: f.post_script_name.clone(),
+            italic: f.style != Style::Normal,
+            weights: (f.weight.0 as f32, f.weight.0 as f32),
+            off_width: (f.stretch.to_number() as i32 - 5).unsigned_abs() as u16,
+            mono: f.monospaced,
+            variable: false,
+            has_weight_axis: false,
+            ital_axis: false,
+            slant: None,
+            instances: Vec::new(),
+            ps_prefix: family.chars().filter(|c| !c.is_whitespace()).collect(),
+            latin: true,
+            serif: None,
+        };
+        db.with_face_data(f.id, |data, index| read(data, index, base))
+            .flatten()
+    };
+    // Each thread takes the next face no other has: font files differ in size a hundredfold.
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let found: Vec<Found> = std::thread::scope(|s| {
+        let readers: Vec<_> = (0..threads.min(faces.len()))
+            .map(|_| {
+                s.spawn(|| {
+                    let taken = || faces.get(next.fetch_add(1, Ordering::Relaxed));
+                    (std::iter::from_fn(taken).filter_map(|&f| look(f))).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        (readers.into_iter())
+            .flat_map(|r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
     let mut by_family: BTreeMap<String, Vec<Found>> = BTreeMap::new();
     for f in found {
         by_family.entry(f.family.clone()).or_default().push(f);
@@ -852,5 +869,33 @@ mod tests {
         }
         // Old fonts that set several bits get the least restrictive.
         assert!(!forbidden(0x0006));
+    }
+
+    /// [`scan`] looks at the faces on threads of its own, not rayon's, asked on rayon's threads
+    /// as text set on a page's thread asks (#411: the first read of the installed fonts scans
+    /// them under a lock, [`read_system`], that such text waits for when it falls back to an
+    /// installed font; a rayon thread waiting in the scan could take up the setting of more such
+    /// text, which would wait for the read that thread is making, and every thread stop).
+    #[test]
+    fn faces_are_looked_at_off_rayons_threads() {
+        let mut db = Database::new();
+        for f in [
+            "tests/data/fonts/SourceSerif4-Regular.otf",
+            "tests/data/fonts/Cantarell-VF.otf",
+            "assets/fonts/Caveat.ttf",
+        ] {
+            db.load_font_file(fixture(f)).expect("a test font");
+        }
+        let on_rayons = AtomicUsize::new(0);
+        let source = |f: &fontdb::FaceInfo| {
+            if rayon::current_thread_index().is_some() {
+                on_rayons.fetch_add(1, Ordering::Relaxed);
+            }
+            file_of(f)
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build();
+        let found = pool.expect("four threads").install(|| scan(&db, source));
+        assert_eq!(found.len(), 3, "the families");
+        assert_eq!(on_rayons.into_inner(), 0, "faces on rayon's threads");
     }
 }
