@@ -50,6 +50,15 @@
   `limarepdf-cli form export` writes the file, and `form fill --values` takes FDF and XFDF besides JSON. `form
   fill` now lists every value that doesn't fit, not only the first, and writes nothing; `--partial` fills in the
   others ([Command-line reference](docs/cli.md#forms)) (#233).
+- Merging keeps form fields fillable: Append PDFs…, Insert PDF pages… and pasted pages bring the fields of the
+  files added with their answers, looks, calculations and scripts, without asking, and they stay fillable beside
+  the document's own. A field named as one of the document's is renamed (`Name-2`), with the scripts of its own file
+  that name it, and a message lists the fields renamed. A signed signature field added is drawn onto its page, as a
+  signature covers only its own file. Before, the fields were drawn onto their pages and could no longer be filled
+  in. A form made for Adobe Reader alone (XFA) adds nothing, and fields added to one are still drawn, after asking
+  ([When the files added have form fields](docs/organising-pages.md#when-the-files-added-have-form-fields)).
+  `limarepdf-cli merge` keeps every input's fields the same way, where it refused a later input with fields
+  without `--flatten-forms`, which still draws them ([Command-line reference](docs/cli.md#pages)) (#235).
 
 ### Fixed
 

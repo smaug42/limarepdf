@@ -1453,12 +1453,31 @@ open at the section's end. A drawing without resources of its own takes its font
 (restored by `Q`, set again at the same depth, or the drawing's end, with only operators known not to paint
 between: `unused_settings`, `paints`) goes too, so the pattern or soft mask it names isn't counted as used.
 
-Appending pages (`Pdf::append`) doesn't merge forms. Before adding a file with form fields, Append PDFs
-(`App::append_read`, BUG-19) refuses if `Pdf::undrawable_fields` (the whole-form form of `unprintable_fields`) names
-any, else asks (`Dialog::ConfirmAppendForms`, holding the read documents in `AppendForms`), then flattens each
-such document with `flatten_form` before `App::add_pages` adds them in one step. `limarepdf-cli merge` does the same
-for its second and later inputs with `--flatten-forms`, and refuses them without it; the first input's form is
-the result's.
+Appending pages (`Pdf::append`, `insert_pages`) joins the added files' forms to the document's, in `form_merge.rs`
+(#235), and gives a `FormJoined` for each file: the top-level fields renamed and the signatures drawn. Each file is
+readied before its objects are renumbered (`ready_to_join`): one made for Adobe Reader alone is refused
+(`XFA_PAGES`), as are fields joining a document that is (`XFA_TAKES_NO_FIELDS`); a signed signature is drawn onto
+its page (`draw_signatures`, through `flatten_widgets` with the pages named, so the rest of the form stays), and
+widgets without a drawing are drawn (`refresh_appearances`), those it can't draw left to the reader
+(`/NeedAppearances`). After renumbering, `take_form` renames a top-level field whose name the document or an
+earlier file holds (`name_apart`: `free_name`, as named destinations are, one new name per old name within a file;
+a nameless root's named kids count as top-level) and makes the file's own scripts and actions follow
+(`follow_names`: JavaScript naming the field quoted, or in simplified field notation between `BVCALC` and
+`EVCALC`, and the `/Fields` of ResetForm, SubmitForm and SigFieldLock, the `/T` of Hide), then takes the form's
+`/DR`, `/DA`, `/Q`, `/CO`, signature flag and document scripts (`tree_names(JavaScript)`). Once the objects are in,
+`join_form` puts its fonts under free names (`put_form_fonts`, shared with `form_copy.rs`, the `/DA`s following),
+writes the form's default look and alignment onto its roots where they differ from the document's, appends roots
+and calculation order, sets `SigFlags` and `NeedAppearances` as needed, adds the scripts (renamed `-2` on a clash,
+`add_to_tree`) and drops a hybrid's XFA part (`form_changed`). All of it runs inside the `atomically` of
+`insert_pages`, so one file refused adds nothing of any.
+
+Into an XFA-only document, Append PDFs (`App::append_read`, BUG-19) refuses a file with form fields if
+`Pdf::undrawable_fields` (the whole-form form of `unprintable_fields`) names any, else asks
+(`Dialog::ConfirmAppendForms`, holding the read documents in `AppendForms`), then flattens each such document with
+`flatten_form` before `App::add_pages` adds them in one step; elsewhere `add_pages` adds them at once and shows
+what `FormJoined` reports (`joined_said`). `limarepdf-cli merge` refuses a later XFA-only input, and the fields of
+a later input after an XFA-only first one unless `--flatten-forms` is given, which flattens every later input's
+form as before.
 
 The added files' bookmarks and named destinations come with their pages (ENH-18, `merge.rs`).
 `Pdf::insert_pages` starts with `carrying(at)`: where the bookmarks go among the document's top-level ones (after
