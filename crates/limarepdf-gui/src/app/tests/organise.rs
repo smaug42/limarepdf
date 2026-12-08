@@ -495,7 +495,8 @@ fn the_cards_checkboxes_show_when_not_ticked() {
             ..Default::default()
         };
         let mut f = eframe::Frame::_new_kittest();
-        let out = ctx.run_ui(raw, |ui| eframe::App::ui(&mut app, ui, &mut f));
+        let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(&mut app, ui, &mut f));
+        out.textures_delta.clear();
         let edge = |name: &str| {
             let (at, _) = node(&tree, name).expect("the checkbox");
             let boxes = out.shapes.iter().filter_map(|s| match &s.shape {

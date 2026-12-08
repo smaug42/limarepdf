@@ -11296,7 +11296,10 @@ mod tests {
             ..Default::default()
         };
         let mut frame = eframe::Frame::_new_kittest();
-        let out = ctx.run_ui(raw, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+        let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+        // Glyphs this pass adds to the font atlas aren't uploaded anywhere: with debug
+        // assertions, dropping them unapplied panics (it did under load).
+        out.textures_delta.clear();
         let o = out.platform_output;
         let why = o.request_discard_reasons;
         assert!(why.is_empty(), "{} passes: {why:?}", o.num_completed_passes);
@@ -21764,8 +21767,8 @@ mod tests {
         }
         // Nothing closes later either.
         for _ in 0..3 {
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| app.dialogs(ui.ctx()));
-            drop(out);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.dialogs(ui.ctx()));
+            out.textures_delta.clear();
         }
         assert_eq!(ids(&app), [failing, repaired, stale]);
         std::fs::remove_dir_all(&dir).unwrap();
