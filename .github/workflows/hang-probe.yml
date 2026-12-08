@@ -1,0 +1,71 @@
+name: hang-probe
+# #410: core's `all` tests run again and again on Windows, as the ci workflow's test job runs
+# them; a run that hangs has every thread's stack printed and a full dump uploaded with the
+# program and its symbols. Only on the ocr-hang-probe branch, which is never merged.
+on:
+  push:
+    branches: [ocr-hang-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  # Named as the ci workflow's test job, so rust-cache restores main's build of it.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 220
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - name: Build
+        run: cargo test -p limarepdf-core --profile ci-test --locked --test all --no-run
+      - name: Runs
+        shell: pwsh
+        run: |
+          $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+          Write-Host "cdb there: $(Test-Path $cdb)"
+          New-Item -ItemType Directory -Force probe | Out-Null
+          for ($i = 1; $i -le 25; $i++) {
+            $start = Get-Date
+            $p = Start-Process cargo -NoNewWindow -PassThru `
+              -ArgumentList "test", "-p", "limarepdf-core", "--profile", "ci-test", "--locked", "--test", "all" `
+              -RedirectStandardOutput "probe\out-$i.txt" -RedirectStandardError "probe\err-$i.txt"
+            $null = $p.Handle
+            if ($p.WaitForExit(900000)) {
+              $r = Select-String -Path "probe\out-$i.txt" -Pattern "^test result" | Select-Object -Last 1
+              $s = [int]((Get-Date) - $start).TotalSeconds
+              Write-Host "run $i exit $($p.ExitCode) in $s s: $($r.Line)"
+              continue
+            }
+            Write-Host "::error::run $i hung"
+            Select-String -Path "probe\out-$i.txt" -Pattern "running for over" | ForEach-Object { Write-Host $_.Line }
+            $tests = Get-Process | Where-Object { $_.Path -like "*\all-*.exe" }
+            foreach ($t in $tests) {
+              Write-Host "== $($t.Path) ($($t.Id))"
+              Copy-Item $t.Path probe
+              Copy-Item ($t.Path -replace '\.exe$', '.pdb') probe -ErrorAction SilentlyContinue
+              if (Test-Path $cdb) {
+                & $cdb -pv -p $t.Id -y "srv*C:\symcache*https://msdl.microsoft.com/download/symbols" `
+                  -c ".reload; ~*kn 120; q"
+              }
+              rundll32.exe C:\Windows\System32\comsvcs.dll, MiniDump $t.Id "$PWD\probe\all-$($t.Id).dmp" full
+              Start-Sleep -Seconds 30
+            }
+            Stop-Process -Id $tests.Id -Force
+            exit 1
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: hang-${{ matrix.shard }}
+          path: probe
+          retention-days: 7
