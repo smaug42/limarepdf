@@ -105,7 +105,7 @@ Click in a form field first.", then what it does.
 | Insert | Text and Image; Header and footer, Watermark; Link ([add or change a link](reading-and-finding.md#add-a-link)); Blank document ([a new document](#a-new-document)), From images (a new PDF from pictures) |
 | Review | Note, Comments ▾ (your name for comments), Previous, Next (comment); Highlight ▾ (underline comment, strike-out comment, squiggly underline and the colours), Text box, Draw ▾ (the pen, rectangle, ellipse, line or arrow), Stamp; Spelling ▾ (the [spelling](spelling.md) language, Check spelling as you type, Add a dictionary…); Flatten… |
 | Pages | Rotate ▾, Extract, Delete ▾ (remove blank pages); Insert pages ▾ (a blank page, images, other PDFs' pages, or other PDFs at the end), Move ▾ (earlier, later, to the start or the end), Split, Organise ([every page at once](organising-pages.md#see-every-page-at-once)); Crop, Page labels; Recognise text ▾ (the [area tool](scanning-and-ocr.md#reading-an-area)), Optimise |
-| Forms and sign | Fill fields ▾ (next and previous field, highlight fields, clear, reset or flatten the form), Fill and sign ▾ (saved signatures and initials, Create signature…, the date, your name, text, marks); Digital signature ▾ (sign, certify, the signatures in this document, digital IDs, trusted certificates); Create fields ▾ (the tools for a text field, checkbox, radio button, drop-down list, list box and signature field: [Making forms](making-forms.md)), Form fields (the side panel's view of the form's fields in the order Tab takes: [The order of the fields](making-forms.md#the-order-of-the-fields)) |
+| Forms and sign | Fill fields ▾ (next and previous field, highlight fields, clear, reset or flatten the form, import or export its values as form data: [Import and export form data](forms.md#import-and-export-form-data)), Fill and sign ▾ (saved signatures and initials, Create signature…, the date, your name, text, marks); Digital signature ▾ (sign, certify, the signatures in this document, digital IDs, trusted certificates); Create fields ▾ (the tools for a text field, checkbox, radio button, drop-down list, list box and signature field: [Making forms](making-forms.md)), Form fields (the side panel's view of the form's fields in the order Tab takes: [The order of the fields](making-forms.md#the-order-of-the-fields)) |
 | Protect | Mark redaction ▾ (the area tool, the selected words, all search results), Apply redactions…; Passwords, Remove hidden data |
 | View | Fit width, Facing pages ▾ (the page layouts), Zoom ▾; Pages panel ▾ (show or hide it, and its views), Properties ▾ (the inspector, and where the selection's buttons go); Theme ▾, Accent colour ▾, Page colours ▾, Show ▾ (recognised text, field highlights, page labels, planned features, the Minimal interface, compact commands) |
 
@@ -190,7 +190,8 @@ since a drawing takes several strokes.
 
 Open PDFs with the Open button, Ctrl+O, or by dropping them on the window. Image files (PNG, JPEG, TIFF) open as a
 new document with one page per image; the start screen's Make a PDF from images… does the same (see
-[Scans and OCR](scanning-and-ocr.md)). From a terminal, `limarepdf file.pdf --page 3` opens a file at page 3.
+[Scans and OCR](scanning-and-ocr.md)). A form data file (FDF, XFDF) dropped on the window fills in the form in
+front, as Import form data… does (see [Import and export form data](forms.md#import-and-export-form-data)). From a terminal, `limarepdf file.pdf --page 3` opens a file at page 3.
 Files opened with LimarePDF from the file manager (Open with, or a double-click when it is the default app; on
 macOS also dropping them on the Dock icon) open in tabs of their own, whether LimarePDF is starting or already
 running.

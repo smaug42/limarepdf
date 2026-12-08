@@ -267,6 +267,9 @@ pub enum Act {
     /// Empty the form field with the keyboard.
     ClearField,
     ResetForm,
+    /// Fill the form in from a form data file (FDF, XFDF), or save its values as one (#233).
+    ImportFormData,
+    ExportFormData,
     FlattenForm,
     Theme(ThemePreference),
     /// How pages are coloured on screen (display only).
@@ -382,6 +385,8 @@ impl Act {
             | Act::DigitalPlaced
             | Act::FlattenAnnots
             | Act::ResetForm
+            | Act::ImportFormData
+            | Act::ExportFormData
             | Act::FlattenForm
             | Act::RotR
             | Act::RotL
@@ -2358,6 +2363,22 @@ pub static ACTIONS: &[Action] = &[
         ..BASE
     },
     Action {
+        act: Act::ImportFormData,
+        label: "Import form data…",
+        enabled: |c| c.form && !c.busy,
+        hint: "Fill the form in from a form data file (FDF or XFDF) saved by LimarePDF or \
+               another PDF app. Only its values are taken. Can be undone.",
+        ..BASE
+    },
+    Action {
+        act: Act::ExportFormData,
+        label: "Export form data…",
+        enabled: |c| c.form && !c.busy,
+        hint: "Save the form's values as a form data file (FDF or XFDF), to fill in another \
+               copy of the form here or in another PDF app.",
+        ..BASE
+    },
+    Action {
         act: Act::FlattenForm,
         label: "Flatten form…",
         enabled: |c| c.form && !c.busy,
@@ -2836,6 +2857,11 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     if !c.doc {
         return "Open a document first.";
+    }
+    // An XFA-only form's fields are out of reach: said as that, not as no fields (#233).
+    if matches!(a.act, Act::ImportFormData | Act::ExportFormData) && c.xfa_only {
+        return "This form was made for Adobe Reader (an XFA form): only Adobe software can \
+                fill it in or export its values.";
     }
     // Where the hyphen commands act.
     if matches!(a.act, Act::JoinHyphen | Act::KeepHyphen) {

@@ -261,6 +261,8 @@ static FORMS: &[Entry] = &[
     Cmd(Act::ToggleFields),
     Cmd(Act::ClearField),
     Cmd(Act::ResetForm),
+    Cmd(Act::ImportFormData),
+    Cmd(Act::ExportFormData),
     Cmd(Act::FlattenForm),
     Sep,
     Cmd(Act::Tool(Tool::Sign)),

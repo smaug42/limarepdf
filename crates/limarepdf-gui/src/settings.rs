@@ -353,6 +353,8 @@ pub struct Settings {
     pub reduce_quality: limarepdf_core::PictureQuality,
     /// Copy fields to other pages last made separate fields, not the same field (#402).
     pub copy_fields_separate: bool,
+    /// The format Export form data last wrote (#233): FDF until XFDF is chosen.
+    pub form_data_format: limarepdf_core::DataFormat,
     /// The language chosen in the Recognise text tool, which the area tool reads too (#228).
     pub ocr_language: limarepdf_core::OcrLanguage,
     /// The fonts Make text editable writes in, chosen in the Recognise text tool (#349).
@@ -561,6 +563,7 @@ impl Settings {
             print_binding: Binding::Left,
             reduce_quality: limarepdf_core::PictureQuality::Print,
             copy_fields_separate: false,
+            form_data_format: limarepdf_core::DataFormat::Fdf,
             ocr_language: limarepdf_core::OcrLanguage::Latin,
             ocr_fonts: limarepdf_core::EditableFonts::Any,
             accent: Accent::Desktop,
@@ -695,6 +698,11 @@ impl Settings {
                 "print_borders" => s.print_per_sheet.borders = value == "true",
                 "print_booklet" => s.print_booklet = value == "true",
                 "copy_fields_separate" => s.copy_fields_separate = value == "true",
+                "form_data_format" => {
+                    use limarepdf_core::DataFormat;
+                    s.form_data_format =
+                        DataFormat::from_extension(value).unwrap_or(DataFormat::Fdf);
+                }
                 "reduce_quality" => {
                     use limarepdf_core::PictureQuality as Q;
                     s.reduce_quality = match value {
@@ -978,6 +986,7 @@ impl Settings {
         };
         text += &format!("reduce_quality = {quality}\n");
         text += &format!("copy_fields_separate = {}\n", self.copy_fields_separate);
+        text += &format!("form_data_format = {}\n", self.form_data_format.extension());
         text += &format!("ocr_language = {}\n", self.ocr_language.key());
         let fonts = match self.ocr_fonts {
             limarepdf_core::EditableFonts::Any => "any",
@@ -1413,6 +1422,18 @@ mod tests {
         s.save();
         let mut s = Settings::from_file(Some(f.clone()));
         assert!(!s.copy_fields_separate);
+        // Export form data's format (#233): FDF until XFDF is chosen, and anything else read.
+        use limarepdf_core::DataFormat;
+        assert_eq!(s.form_data_format, DataFormat::Fdf);
+        s.form_data_format = DataFormat::Xfdf;
+        s.save();
+        assert_eq!(
+            Settings::from_file(Some(f.clone())).form_data_format,
+            DataFormat::Xfdf
+        );
+        std::fs::write(&f, "form_data_format = csv\n").unwrap();
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.form_data_format, DataFormat::Fdf);
         // The Recognise text tool's language (#228); anything else read is Latin letters.
         use limarepdf_core::OcrLanguage;
         assert_eq!(s.ocr_language, OcrLanguage::Latin);

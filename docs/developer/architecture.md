@@ -152,7 +152,14 @@ owner of filling several fields: each value is converted for its field and check
 one `commit_values`. When a value doesn't fit, nothing is filled (`FillRefused`, naming each) unless `partial` is
 asked, which fills the rest and names it in the `FillReport`; `FillReport::problems` cleans each sentence for
 showing and cuts a long one in its middle (`display_ends`), so a long name doesn't hide what is said of it. The CLI
-tells a values file's kind by what it holds (`DataFormat::of`, else JSON).
+tells a values file's kind by what it holds (`DataFormat::of`, else JSON). In the app, `Act::ImportFormData` and
+`Act::ExportFormData` (greyed without fields, and in an XFA-only form with their own reason in `why_not`) run
+`App::choose_form_data` and `App::import_form_data`, which fills every value that fits (`partial`) in one
+`Tab::edit`, so one undo step; when none fits, the edit fails on purpose, so it is put back and leaves no step.
+A `Dialog::Message` then names each problem (twelve at most, then how many more) and says the `DataLeftOut`
+sentences. `App::export_form_data` writes the format the chosen name ends in, else `Settings::form_data_format`,
+the format last written. `.fdf` and `.xfdf` files dropped on the window go to `App::drop_form_data`, which imports
+one, or says `why_not` when the command can't run.
 
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
 is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the

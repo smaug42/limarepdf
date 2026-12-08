@@ -52,6 +52,23 @@ fn is_image(p: &Path) -> bool {
         .is_some_and(|e| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// A form data file (FDF, XFDF) by its name's ending (#233).
+fn is_form_data(p: &Path) -> bool {
+    (p.extension().and_then(|e| e.to_str()))
+        .and_then(limarepdf_core::DataFormat::from_extension)
+        .is_some()
+}
+
+/// The titles of Import and Export form data's messages (#233).
+const FORM_DATA_IN: &str = "Import form data";
+const FORM_DATA_OUT: &str = "Export form data";
+
+/// A file's name alone, as a message shows it.
+fn file_said(p: &Path) -> String {
+    let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
+    limarepdf_core::display_line(&name, 120)
+}
+
 /// Insert image files as pages at `at`, in the order given, naming the file that fails.
 fn insert_images(
     p: &mut Pdf,
@@ -3421,6 +3438,235 @@ impl App {
         }
     }
 
+    /// Choose a form data file and fill the active tab's form in from it (#233).
+    fn choose_form_data(&mut self, ctx: &egui::Context) {
+        let t = &self.tabs[self.active];
+        let mut d = rfd::FileDialog::new().add_filter("Form data (FDF, XFDF)", &["fdf", "xfdf"]);
+        if let Some(dir) = Self::start_folder(Some(t), self.settings.folder.as_deref()) {
+            d = d.set_directory(dir);
+        }
+        if let Some(path) = Self::pick_file(d) {
+            self.import_form_data(ctx, &path);
+        }
+    }
+
+    /// Form data files dropped on the window fill the active tab's form in, as Import form
+    /// data… does (#233): one file at a time, and said why not when the command can't run.
+    fn drop_form_data(&mut self, ctx: &egui::Context, files: &[PathBuf]) {
+        let import = actions::get(Act::ImportFormData);
+        let c = self.state(ctx);
+        let [file] = files else {
+            self.dialog = Dialog::Message(
+                FORM_DATA_IN.into(),
+                "Drop one form data file at a time: a form is filled in from one file.".into(),
+            );
+            return;
+        };
+        if !(import.enabled)(&c) {
+            self.dialog = Dialog::Message(
+                FORM_DATA_IN.into(),
+                format!(
+                    "\u{201c}{}\u{201d} holds form data, which fills in a form. {}",
+                    file_said(file),
+                    actions::why_not(&c, import)
+                ),
+            );
+            return;
+        }
+        // What is being typed goes in first, as for any command that uses the document.
+        if self.tabs[self.active].keep_typing(ctx) {
+            self.import_form_data(ctx, file);
+        }
+    }
+
+    /// Fill the active tab's form in from the form data file at `path` (#233): every value
+    /// that fits, as one undo step. A message then names each value not filled in and why,
+    /// and what the file held besides values. Nothing changes when no value fits.
+    fn import_form_data(&mut self, ctx: &egui::Context, path: &Path) {
+        use std::io::Read;
+        let name = file_said(path);
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(path)
+            .and_then(|f| {
+                // One byte past the most read, so a larger file is refused as one.
+                let most = limarepdf_core::MAX_DATA_BYTES as u64 + 1;
+                f.take(most).read_to_end(&mut bytes)
+            })
+            .map_err(anyhow::Error::from)
+            .and_then(|_| limarepdf_core::read_form_data(&bytes));
+        let data = match read {
+            Ok((_, data)) => data,
+            Err(e) => {
+                self.dialog = Dialog::Message(
+                    FORM_DATA_IN.into(),
+                    format!(
+                        "\u{201c}{name}\u{201d} couldn't be imported: {}\n\nNothing was changed.",
+                        limarepdf_core::display_line(&format!("{e:#}"), 400)
+                    ),
+                );
+                return;
+            }
+        };
+        let t = &mut self.tabs[self.active];
+        t.ed.form.clear_focus();
+        let mut done = None;
+        let changed = t.edit(ctx, |p| {
+            let report = p.import_form_data(&data, true)?;
+            let none = report.filled == 0;
+            done = Some(report);
+            // Nothing filled in is nothing changed: put back, with no undo step.
+            if none {
+                anyhow::bail!("nothing was filled in");
+            }
+            Ok(())
+        });
+        let failed = t.error.take();
+        let report = match (changed, done) {
+            (true, Some(r)) => r,
+            (false, Some(r)) if r.filled == 0 => r,
+            _ => {
+                if let Some(e) = failed {
+                    self.dialog = Dialog::Message(
+                        FORM_DATA_IN.into(),
+                        format!(
+                            "\u{201c}{name}\u{201d} couldn't be imported: {e}\n\nNothing was \
+                             changed."
+                        ),
+                    );
+                }
+                return;
+            }
+        };
+        let problems = report.problems();
+        let left_out = data.left_out.sentences();
+        let filled = plural(report.filled, "1 field", "{n} fields");
+        if problems.is_empty() && left_out.is_empty() && report.filled > 0 {
+            t.notice = Some(format!("Filled in {filled} from \u{201c}{name}\u{201d}"));
+            return;
+        }
+        let mut text = match report.filled {
+            0 if problems.is_empty() && data.values.is_empty() => {
+                format!("\u{201c}{name}\u{201d} holds no form values. Nothing was changed.")
+            }
+            0 if problems.is_empty() => format!(
+                "The form already holds the values in \u{201c}{name}\u{201d}. Nothing was \
+                 changed."
+            ),
+            0 => format!("Nothing was filled in from \u{201c}{name}\u{201d}."),
+            _ => format!("Filled in {filled} from \u{201c}{name}\u{201d}."),
+        };
+        if !problems.is_empty() {
+            const SHOWN: usize = 12;
+            text += &plural(
+                problems.len(),
+                " 1 value wasn't filled in:",
+                " {n} values weren't filled in:",
+            );
+            for p in problems.iter().take(SHOWN) {
+                text += &format!("\n• {p}");
+            }
+            if problems.len() > SHOWN {
+                text += &format!("\n• and {} more", problems.len() - SHOWN);
+            }
+        }
+        for said in left_out {
+            text += &format!("\n\n{said}");
+        }
+        if report.filled > 0 {
+            text += "\n\nUndo takes the whole import back.";
+        }
+        self.dialog = Dialog::Message(FORM_DATA_IN.into(), text);
+    }
+
+    /// Save the active tab's form values as a form data file (#233): in the format last
+    /// written, FDF the first time, unless the name chosen ends in the other's extension.
+    fn export_form_data(&mut self) {
+        use limarepdf_core::DataFormat;
+        let t = &self.tabs[self.active];
+        // Named by its file's name alone, as other apps look for it beside the data.
+        let file = (t.path.as_ref())
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        let data = match t.pdf.form_data(file.as_deref()) {
+            Ok(data) => data,
+            Err(e) => {
+                self.dialog = Dialog::Message(FORM_DATA_OUT.into(), format!("{e:#}"));
+                return;
+            }
+        };
+        let last = self.settings.form_data_format;
+        let other = match last {
+            DataFormat::Fdf => DataFormat::Xfdf,
+            DataFormat::Xfdf => DataFormat::Fdf,
+        };
+        let mut d = rfd::FileDialog::new()
+            .add_filter(format!("{} form data", last.name()), &[last.extension()])
+            .add_filter(format!("{} form data", other.name()), &[other.extension()])
+            .set_file_name(format!("{}.{}", t.stem("form"), last.extension()));
+        if let Some(dir) = Self::start_folder(Some(t), self.settings.folder.as_deref()) {
+            d = d.set_directory(dir);
+        }
+        let Some(chosen) = Self::save_as(d) else {
+            return;
+        };
+        let path = match Self::with_extension(chosen, last.extension()) {
+            Ok(path) => path,
+            Err(why) => {
+                self.dialog = Dialog::Message("Already there".into(), why);
+                return;
+            }
+        };
+        if let Some((title, why)) = self.conflict(&path, self.tabs[self.active].id, false) {
+            self.dialog = Dialog::Message(title.into(), why);
+            return;
+        }
+        let format = (path.extension().and_then(|e| e.to_str()))
+            .and_then(DataFormat::from_extension)
+            .unwrap_or(last);
+        let written = limarepdf_core::write_form_data(&data, format).and_then(|w| {
+            limarepdf_core::write_file(&path, &w.bytes)?;
+            Ok(w)
+        });
+        let w = match written {
+            Ok(w) => w,
+            Err(e) if not_confirmed(&e) => {
+                self.dialog = Dialog::Message("Saved, not confirmed".into(), NOT_CONFIRMED.into());
+                return;
+            }
+            Err(e) => {
+                self.dialog =
+                    Dialog::Message("Export failed".into(), format!("{}: {e:#}", path.display()));
+                return;
+            }
+        };
+        self.settings.form_data_format = format;
+        self.settings.save();
+        let values = plural(
+            data.values.len() - w.left_out.len(),
+            "1 field value",
+            "{n} field values",
+        );
+        self.status = format!("Exported {values} to {}", path.display());
+        if !w.left_out.is_empty() {
+            let mut text = format!(
+                "Exported {values} to \u{201c}{}\u{201d}. {}",
+                file_said(&path),
+                plural(
+                    w.left_out.len(),
+                    "1 field was left out:",
+                    "{n} fields were left out:"
+                )
+            );
+            for (name, why) in &w.left_out {
+                text += &format!(
+                    "\n• \u{201c}{}\u{201d}: {why}",
+                    limarepdf_core::display_line(name, 80)
+                );
+            }
+            self.dialog = Dialog::Message(FORM_DATA_OUT.into(), text);
+        }
+    }
+
     /// Save the selected text as cropped pages, as plain text in a PDF, or as a text file.
     fn save_selection(&mut self, layout: dlg::Layout) {
         let t = &self.tabs[self.active];
@@ -4265,6 +4511,8 @@ impl App {
                     t.notice = Some("Reset the form".into());
                 }
             }
+            Act::ImportFormData if has => self.choose_form_data(ctx),
+            Act::ExportFormData if has => self.export_form_data(),
             Act::FlattenForm => self.dialog = Dialog::ConfirmFlatten(self.asked()),
             Act::FlattenAnnots => {
                 if self.tabs[self.active].pdf.annotations().is_empty() {
@@ -8852,6 +9100,7 @@ impl eframe::App for App {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+        let (data, dropped): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| is_form_data(p));
         let (mut images, pdfs): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| is_image(p));
         for p in pdfs {
             self.spawn_open(&ctx, p, None, None);
@@ -8859,6 +9108,9 @@ impl eframe::App for App {
         if !images.is_empty() {
             images.sort();
             self.new_from_images(&ctx, &images);
+        }
+        if !data.is_empty() {
+            self.drop_form_data(&ctx, &data);
         }
         self.open_incoming(&ctx);
 
@@ -9909,6 +10161,7 @@ mod tests {
     mod bookmarks;
     mod clipboard_pictures;
     mod destinations;
+    mod form_data;
     mod form_layout;
     mod form_making;
     mod form_props;

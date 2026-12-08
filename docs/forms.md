@@ -58,6 +58,8 @@ too:
 - **Reset form**, which puts every field back to its default. If one can't be (its default has characters
   LimarePDF can't write, say), none is, and a message says why. A form whose fields are nested more than 32
   levels deep can't be followed to its end, so resetting it stops with a message and nothing is changed.
+- **Import form data…** and **Export form data…**, which fill the form in from a form data file or save its values
+  as one: see [Import and export form data](#import-and-export-form-data).
 - **Flatten form…** (also in ☰ > Forms and sign and the command search), which makes the fields part of the
   pages as they look now, so nobody can change the values, here or in other readers. It asks first, and Undo
   brings the fields back until you close the document. Every field is drawn, also in a form with more than the
@@ -67,9 +69,38 @@ too:
   megabytes, as no real form's do); resetting it and removing its values stop too.
 
 The app shows and lists the first 10,000 fields of a form. In a form with more, the rest can't be clicked or
-counted here, but everything else deals with every field: Reset form, flattening, printing, exporting pages as
-images, removing form values, signing, redaction's report, and `limarepdf-cli form fill`, which sets any field by
-name.
+counted here, but everything else deals with every field: Reset form, importing and exporting form data,
+flattening, printing, exporting pages as images, removing form values, signing, redaction's report, and
+`limarepdf-cli form fill`, which sets any field by name.
+
+## Import and export form data
+
+A form data file holds a form's values without the document: to fill in another copy of the form, to keep the
+answers apart from it, or to pass them to another PDF app. LimarePDF reads and writes the two kinds Acrobat and
+other apps use, FDF and XFDF (the same values written as XML).
+
+- **Export form data…** (in **Forms and sign > Fill fields ▾**, the inspector's Form section, ☰ > Forms and sign
+  and the command search) saves the value of every field that has one, empty ones too, so that importing the file
+  puts the form back as it is now. Push buttons and signature fields hold no value, and a password field's is
+  never written. Checkboxes and radio buttons are saved by the names of their "on" states, as other apps read
+  them. The file is FDF unless its name ends in `.xfdf`; the next time, the format you last saved in is offered
+  first. It names the document by its file name, without its folder, as other apps expect.
+- **Import form data…** fills the form in from an FDF or XFDF file, saved by LimarePDF or another app; you can also
+  drop a `.fdf` or `.xfdf` file on the window. Each value goes to the field of the same full name, and checkboxes
+  and radio buttons take the names of their states or their export values. The values that fit are filled in,
+  and a message names each one that didn't and why: no field has its name, it isn't one of the field's choices,
+  it is too long, the field is read-only (and keeps its own value), or it is a signature field, which a data file
+  never signs. The whole import is one step, which Undo takes back; when nothing fits, nothing changes.
+
+Only values are taken from a data file. Its scripts and actions don't run and aren't added to the form, and its
+comments, pages, and changes to how fields look or work (their flags, options or drawings) are left out; the
+message says what was. An encrypted FDF file can't be read, and an XFDF file with a document type declaration
+(DTD) is refused, as such a file can be made to grow without end while it is read. LimarePDF reads data files of up
+to 64 MB, with values for up to 10,000 fields, named up to 32 levels deep.
+
+Both commands are greyed while the document has no form fields, and for forms made only for Adobe Reader (XFA
+forms), whose fields only Adobe software reaches. From the command line, `limarepdf-cli form export` and
+`limarepdf-cli form fill --values` do the same (see [Forms](cli.md#forms)).
 
 ## Signature fields
 
@@ -84,8 +115,7 @@ name.
 - Forms made only for Adobe Reader (XFA forms) can't be shown or filled in. A notice says so, and LimarePDF shows
   the placeholder page the file contains, often "Please wait...". Forms with both kinds of field are filled in
   through their ordinary fields.
-- Form data files (FDF, XFDF) can't be imported or exported, and form JavaScript doesn't run, so fields that
-  calculate or check values don't.
+- Form JavaScript doesn't run, so fields that calculate or check values don't.
 - Forms can't be combined: inserting or appending a file with form fields (Insert PDF pages… or Append PDFs…)
   draws its fields onto its pages with their answers, after asking, and they can't be filled in afterwards (see
   [Add pages, and merge documents](organising-pages.md#add-pages-and-merge-documents)).
@@ -115,8 +145,8 @@ asks whether to print without them, since they would come out empty on paper.
 
 ## From the command line
 
-`limarepdf-cli form` lists a form's fields, fills them in (one by one, or from a JSON file), resets them and
-flattens them: see [Forms](cli.md#forms).
+`limarepdf-cli form` lists a form's fields, fills them in (one by one, from a JSON file or from form data), exports
+their values as form data, resets them and flattens them: see [Forms](cli.md#forms).
 
 ---
 
