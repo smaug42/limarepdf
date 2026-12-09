@@ -24,7 +24,8 @@ with Acrobat are still to be tested.
   shapes, which snap to each other and the page as they are dragged; add text, shapes
   and images. Changes in the inspector apply as you make them.
 - **Fill in forms:** text fields, checkboxes, radio buttons and lists, in the app or from JSON on the command line;
-  flatten them so the fields can no longer be filled in. Make them in the app: add fields of each kind, then name,
+  flatten them so the fields can no longer be filled in. In the app, buttons that don't need scripts work (reset,
+  show and hide, pages, web addresses, print, save as, import), and a send button explains how to send the form. Make them in the app: add fields of each kind, then name,
   move, resize, lock and delete them.
 - **Fill and sign:** put a drawn, typed or picture signature, initials, the date, your name and ticks on any
   document, then fix them into the pages. Not a digital signature.
@@ -199,7 +200,8 @@ this list once it works. The feature table below has the details.
 **Forms, signatures and printing**
 
 - Forms made only for Adobe Reader (XFA) can't be shown or filled, nor their values imported or exported; form
-  JavaScript isn't supported. Form data is exchanged as FDF and XFDF files; XML data in other shapes (an XFA
+  JavaScript isn't supported, so buttons that run scripts, or work only through an XFA part's, don't work. A send
+  button doesn't send the form: it says where to, and offers to save it and copy the address or start an email. Form data is exchanged as FDF and XFDF files; XML data in other shapes (an XFA
   form's XDP, for one) isn't read.
 - Digital signatures carry your computer's time, not a timestamp from a timestamp server; encrypted documents
   can't be signed; digital IDs on smart cards and USB tokens can't be used.

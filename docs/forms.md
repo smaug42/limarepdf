@@ -108,10 +108,35 @@ forms), whose fields only Adobe software reaches. From the command line, `limare
 - Clicking a digitally signed one shows its signature's details (see [Digital signatures](signatures.md)).
 - To sign a field with a digital ID, see [Signing](signatures.md#signing).
 
+## Buttons
+
+A form's buttons do what they were made to do when you click one, or press Space or Enter on one reached with Tab.
+Hovering over a button says what it does, and so does the inspector while the button has the keyboard.
+
+- **Reset** puts back the defaults of every field, or of the fields the button names, as Reset form does.
+- **Show** and **hide** buttons show or hide fields and comments, as a form does to show a part only when it is
+  needed. What they show and hide is saved with the document.
+- **Page** buttons go to a page: the next, the one before, the first, the last or a page they name.
+- **Web addresses** ask first, as links do (see [Links](reading-and-finding.md#links)).
+- **Print** and **Save As** buttons open those commands' dialogs.
+- **Import** buttons fill the form in from a form data file. LimarePDF doesn't open a file a document names by
+  itself: it asks first, naming the file, and then you choose the file to import, as with Import form data….
+- **Send** buttons (submit buttons) would send the form over the internet, which LimarePDF doesn't do. A click
+  says where the form would go and what would be sent (the whole PDF, its values as form data, or its values as a
+  web page sends them), and offers to save the form and to copy the address. For an email address, **Save and
+  email** saves the form, then opens your email app with a message to that address, and the folder the form is
+  saved in, for you to attach it.
+
+Reset, show and hide change the form as one step, which Undo takes back. A button that does several things does
+them in order, but only the first that opens a dialog or asks; then a message names what it didn't do. Buttons that
+run scripts don't work, as LimarePDF doesn't run form JavaScript, and neither do buttons of forms made for Adobe
+Reader that work only through the form's XFA scripts. Hovering over one says so. Tab passes by them, and by
+buttons that do nothing.
+
 ## What can't be filled in
 
-- Read-only fields can't be changed, and buttons don't work (they run scripts, which LimarePDF doesn't). Hovering
-  over one says why.
+- Read-only fields can't be changed, and buttons that only run scripts don't work (see [Buttons](#buttons)).
+  Hovering over one says why.
 - Forms made only for Adobe Reader (XFA forms) can't be shown or filled in. A notice says so, and LimarePDF shows
   the placeholder page the file contains, often "Please wait...". Forms with both kinds of field are filled in
   through their ordinary fields.
