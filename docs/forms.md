@@ -133,6 +133,8 @@ run scripts don't work, as LimarePDF doesn't run form JavaScript, and neither do
 Reader that work only through the form's XFA scripts. Hovering over one says so. Tab passes by them, and by
 buttons that do nothing.
 
+To make a button or change what one does, see [Making forms](making-forms.md#buttons).
+
 ## What can't be filled in
 
 - Read-only fields can't be changed, and buttons that only run scripts don't work (see [Buttons](#buttons)).

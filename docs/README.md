@@ -22,8 +22,8 @@ every part of it.
 - [Checking spelling](spelling.md): words spelt wrongly marked as you type, Review > Spelling, languages and
   dictionaries.
 - [Filling in forms](forms.md): fill in, reset and flatten forms.
-- [Making forms](making-forms.md): add text fields, checkboxes, radio buttons, lists and signature fields, then
-  name, move and delete them.
+- [Making forms](making-forms.md): add text fields, checkboxes, radio buttons, lists, buttons and signature
+  fields, then name, move and delete them.
 - [Fill and sign](fill-and-sign.md): put your signature, initials and the date on any document.
 - [Headers, footers, watermarks and stamps](headers-footers-watermarks.md): page numbers, Bates numbers, DRAFT
   across every page, and stamps such as APPROVED.

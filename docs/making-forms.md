@@ -8,20 +8,20 @@ to a form you already have.
 ## Add a field
 
 1. Choose a kind of field in **Forms and sign > Create fields ▾** (also in ☰ > Forms and sign > Create fields and
-   the command search): **Text field**, **Checkbox**, **Radio button**, **Drop-down list**, **List box** or
-   **Signature field**.
+   the command search): **Text field**, **Checkbox**, **Radio button**, **Drop-down list**, **List box**,
+   **Button** or **Signature field**.
 2. Drag a box on the page where the field goes. Or click, for a field of the usual size with its top left corner
    where you clicked: a line of text for a text field or drop-down list, a small square for a checkbox or radio
-   button, three lines for a list box, and room for a signature.
+   button, three lines for a list box, an inch by a third of an inch for a button, and room for a signature.
 3. Type the field's name (see below), then put the next field down. The tool stays on until you press Esc or
    choose another tool.
 
-<img src="images/making-forms.png" width="848" alt="The site visit request being made: Forms and sign's Create fields menu open, listing Text field, Checkbox, Radio button, Drop-down list, List box and Signature field, with Signature field the tool in use, and Form fields beside it; every field on the page outlined, and a new signature field below Notes selected with its handles; the inspector headed Form field, with Name signature, an empty Description, Required, Read only and Locked unticked, Shown On screen and paper, then its look: Font Helvetica, Size 11 pt, a black Text colour and Border unticked">
+<img src="images/making-forms.png" width="848" alt="The site visit request being made: Forms and sign's Create fields menu open, listing Text field, Checkbox, Radio button, Drop-down list, List box, Button and Signature field, with Signature field the tool in use, and Form fields beside it; every field on the page outlined, and a new signature field below Notes selected with its handles; the inspector headed Form field, with Name signature, an empty Description, Required, Read only and Locked unticked, Shown On screen and paper, then its look: Font Helvetica, Size 11 pt, a black Text colour and Border unticked">
 
 New fields are named as Acrobat names them, with the first number no field has: Text1, Checkbox1, Group1 (radio
-buttons), Dropdown1, List1 and Signature1. Text fields, lists and signature fields have no border or background,
-a checkbox has a thin black square and a radio button a thin black circle; text is set in Helvetica, its size
-fitting the field.
+buttons), Dropdown1, List1, Button1 and Signature1. Text fields, lists and signature fields have no border or
+background, a checkbox has a thin black square, a radio button a thin black circle and a button a thin black
+border on light grey, labelled Button; text is set in Helvetica, its size fitting the field.
 
 While a field tool or the arrow (Edit > Select) is on, every field is outlined, dashed when the document keeps it
 off screen, so you can see the form you are making. The outlines are on screen only: they aren't printed or
@@ -42,15 +42,16 @@ properties there:
 - The default, which Reset form puts back: a text field's **Default value**, a checkbox's **Ticked by default**, a
   radio button's **Chosen by default**, or a list's **Default** option.
 - **Look**: the font (Helvetica, Times or Courier) or, for a checkbox or radio button, its mark (check, circle,
-  cross, diamond, square or star); the size, or **Auto** to fit the field; the text or mark colour; a **Border**,
-  its colour, width and style (solid, dashed, bevelled, inset or underline); a **Background** colour; and the
-  alignment of text.
+  cross, diamond, square or star); the size, or **Auto** to fit the field; the text, mark or label colour; a
+  **Border**, its colour, width and style (solid, dashed, bevelled, inset or underline); a **Background** colour;
+  and the alignment of text (a button's label is always centred).
 - What its kind has of its own: a text field's **Several lines**, **Password**, **Character limit** and
   **Character boxes** (one character in each of as many boxes as the limit, for one line that isn't a password); a
   checkbox's **Value when ticked**; a radio button's **Choice**, the value its group takes when it is chosen; a
   drop-down list's or list box's **Options**, each a text shown and a value saved (while they are the same, the
   value follows the text as you type), added with **Add option** and moved or deleted with the buttons beside its
-  value, then **Typing allowed** (a drop-down list) or **Several choices** (a list box).
+  value, then **Typing allowed** (a drop-down list) or **Several choices** (a list box); and a button's **Label**
+  and **Actions** ([Buttons](#buttons)).
 
 Under them are the field's kind and page, and Delete.
 
@@ -75,6 +76,31 @@ go of the selected button, then put down the first button of a new group; Esc ag
 
 Naming a group's only button names the group. A button given another group's name joins that group, and a button
 of several given a new name starts a group of its own.
+
+## Buttons
+
+A button does something when it is clicked, in LimarePDF and in other PDF apps: reset the form, go to a page,
+print and so on. Besides its name and look, the inspector shows the button's **Label**, the text on it, and its
+**Actions**, what a click does, in order. **Add action ▾** adds one:
+
+- **Reset the form**: the whole form, only the fields ticked, or all but the fields ticked.
+- **Go to a page**: the page chosen (the next one at first).
+- **Open a web address**: a web or email address, written in full when you leave the box, as a link's is
+  (`example.org` becomes `https://example.org`).
+- **Print** and **Save as a new file**: they open those dialogs.
+- **Show or hide fields**: hide or show the fields ticked, as a form does to show a part only when it is needed.
+- **Fill in from a data file**: the name of a form data file (FDF or XFDF) beside the PDF, or nothing, for the
+  file to be asked for when the button is pressed.
+
+The buttons under each action move it up or down or delete it. A click with the arrow or a field tool selects the
+button; to press it, fill in the form (see [Buttons](forms.md#buttons)). Its font, size, label colour, border and
+background are set in its look, and it looks darker while it is pressed.
+
+<img src="images/making-forms-button.png" width="670" alt="The site visit request with a new button below Notes, selected with its handles: Start over in black on light grey, in a thin black border; the inspector headed Form field, scrolled to the end of the button's look (Border style Solid, Background ticked, light grey), then Label Start over and its Actions: 1. Resets the form, with The whole form chosen, and 2. Goes to page 2, with Page 2, each with buttons to move it up or down and to delete it, then Add action, the button's kind and page, and Delete">
+
+The actions are written as every PDF app reads them. A button from another app keeps what it does: an action
+LimarePDF doesn't make, such as a script or sending the form, is listed as it is and can be moved or deleted. A
+button showing a picture keeps its picture, look and label, and its actions can still be changed.
 
 ## Move, resize and delete
 
@@ -215,7 +241,7 @@ order is its own: by rows or columns when it asks for them, else the order its f
 
 ## What can't be made yet
 
-- Push buttons can't be made, and a push button's look can't be changed.
+- A button can't be given a picture, and a button's picture can't be taken away.
 - Text is set in Helvetica, Times or Courier: other fonts can't be chosen.
 - Fields can't be added to forms made for Adobe Reader (XFA forms): the Create fields tools are greyed, and
   hovering over one says why.

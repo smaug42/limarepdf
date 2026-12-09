@@ -306,9 +306,20 @@ take() {
     # "signature" (Enter), then Create fields open again over the outlined fields.
     making-forms)
       shot "$OUT/raw/making-forms.png" "$OUT/fix/form.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 c:1105,216 \
-        p:0.8 c:1110,558 p:0.8 w:960,800,2 p:1 c:713,962 p:1 t:signature p:0.5 k:Return p:0.8 c:1105,216 \
+        p:0.8 c:1110,614 p:0.8 w:960,800,2 p:1 c:713,962 p:1 t:signature p:0.5 k:Return p:0.8 c:1105,216 \
         p:0.8 h:1000,40 p:0.6
       crop making-forms 1696x940+304+160 ;;
+    # The site visit request with a blank page after it; the form notice closed, Forms and sign > Create
+    # fields > Button, the page scrolled two notches, a click below Notes for a button of the usual size, named
+    # "start over" (Enter); the inspector scrolled down, its Label typed over with "Start over" (Enter), then
+    # Add action > Reset the form and Add action > Go to a page (the next page), the inspector scrolled to its
+    # foot each time; the page's right side and the inspector.
+    making-forms-button)
+      shot "$OUT/raw/making-forms-button.png" "$OUT/fix/form-pages.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 \
+        c:1105,216 p:0.8 c:1110,558 p:0.8 w:960,800,2 p:1 c:1100,962 p:1 "t:start over" p:0.5 k:Return p:0.8 \
+        w:1790,900,10 p:1 c:1795,851 p:0.5 k:ctrl+a "t:Start over" k:Return p:0.8 c:1740,1047 p:0.8 \
+        c:1730,652 p:0.8 w:1790,900,10 p:1 c:1740,1047 p:0.8 c:1730,708 p:0.8 w:1790,900,10 p:1 h:1000,40 p:0.6
+      crop making-forms-button 1340x974+660+282 ;;
     # The site visit request with a blank page after it; the form notice closed, Forms and sign > Form fields,
     # date clicked in the view (which scrolls the page a little), then date right-clicked on the page and Copy
     # fields to other pages…; the window as it opens, with what it chooses the first time.
@@ -380,7 +391,7 @@ take() {
   esac
 }
 
-ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms
+ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
   making-forms-copy-pages making-forms-order making-forms-properties making-forms-several minimal organise
   picture-text recognised-text redaction signatures-panel window-tour"
 for name in ${@:-$ALL}; do
