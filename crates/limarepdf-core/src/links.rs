@@ -261,6 +261,25 @@ impl Pdf {
         else {
             return LinkTarget::Unfollowed(Unfollowed::Nowhere);
         };
+        self.action_target(action, pages, here, count)
+    }
+
+    /// Where an action goes, as a link's or a button's (#401): a page of this document (of
+    /// `count`, the action's own on page `here`, zero-based), an address, or what LimarePDF
+    /// doesn't follow.
+    pub(crate) fn action_target(
+        &self,
+        action: &Dictionary,
+        pages: &HashMap<ObjectId, usize>,
+        here: usize,
+        count: usize,
+    ) -> LinkTarget {
+        let page = |p: Option<usize>| {
+            p.map_or(
+                LinkTarget::Unfollowed(Unfollowed::Nowhere),
+                LinkTarget::Page,
+            )
+        };
         let Some(kind) = action.get(b"S").ok().and_then(|o| o.as_name().ok()) else {
             return LinkTarget::Unfollowed(Unfollowed::Nowhere);
         };
@@ -317,7 +336,7 @@ impl Pdf {
 
     /// The file an action names (`/F`, a string or a file specification; for `Launch` also
     /// Windows' `/Win /F`).
-    fn file_named(&self, action: &Dictionary) -> Option<String> {
+    pub(crate) fn file_named(&self, action: &Dictionary) -> Option<String> {
         let spec = |o: &Object| -> Option<String> {
             let (_, o) = self.doc.dereference(o).ok()?;
             match o {

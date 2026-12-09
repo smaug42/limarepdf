@@ -27,6 +27,7 @@ mod embed;
 mod excerpt;
 mod fonts;
 mod form_ap;
+mod form_buttons;
 mod form_copy;
 mod form_data;
 mod form_flatten;
@@ -136,6 +137,7 @@ pub use embed::{
 };
 pub use fonts::{winansi_byte, Family, FontChoice};
 pub use form_ap::BoxSetting;
+pub use form_buttons::{ButtonAction, ResetFields, Sending, Sent, ShowHide, MAX_BUTTON_ACTIONS};
 pub use form_copy::{CopiedFields, SIGNATURE_COPIES};
 pub use form_data::{
     read_form_data, write_form_data, DataFormat, DataLeftOut, DataValue, FormData, WrittenData,
