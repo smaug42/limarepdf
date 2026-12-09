@@ -243,7 +243,7 @@ static PAGES: &[Entry] = &[
 ];
 
 /// Forms and sign > Create fields (#231), as the band's menu lists them.
-static CREATE_FIELDS: [Entry; 6] = {
+static CREATE_FIELDS: [Entry; 7] = {
     let t = actions::FIELD_TOOLS;
     [
         Cmd(t[0]),
@@ -252,6 +252,7 @@ static CREATE_FIELDS: [Entry; 6] = {
         Cmd(t[3]),
         Cmd(t[4]),
         Cmd(t[5]),
+        Cmd(t[6]),
     ]
 };
 

@@ -7,8 +7,8 @@
 use super::align::{click_item, listed};
 use super::*;
 use limarepdf_core::{
-    Align, BorderStyle, ButtonMark, FieldFont, FieldProperties, FieldValue, KindProperties,
-    NewField, Shown,
+    Align, BorderStyle, ButtonAction, ButtonMark, ButtonStep, FieldFont, FieldProperties,
+    FieldValue, KindProperties, NewField, ResetFields, ShowHide, Shown,
 };
 
 type Id = (u32, u16);
@@ -258,6 +258,7 @@ fn the_inspector_keeps_its_width_for_each_kind_of_field() {
         NewField::Radio,
         NewField::Dropdown,
         NewField::List,
+        NewField::Button,
         NewField::Signature,
     ];
     for (k, kind) in kinds.into_iter().enumerate() {
@@ -274,6 +275,29 @@ fn the_inspector_keeps_its_width_for_each_kind_of_field() {
                     ("Newfoundland".into(), "Newfoundland and Labrador".into()),
                     ("Ontario".into(), "Ontario".into()),
                 ];
+            }
+            // Each kind of action, with what it takes: fields ticked, a page, a long
+            // address, a file.
+            KindProperties::Button { label, actions, .. } => {
+                *label = "Clear the whole form and start again".into();
+                let long = "https://example.org/forms/newfoundland-and-labrador/help";
+                let names = vec!["Text1".to_string(), "Dropdown1".to_string()];
+                let hide = ShowHide {
+                    hide: true,
+                    fields: names.clone(),
+                    annots: Vec::new(),
+                };
+                *actions = [
+                    ButtonAction::Reset(ResetFields::AllBut(names)),
+                    ButtonAction::ShowHide(hide),
+                    ButtonAction::Page(0),
+                    ButtonAction::Uri(long.into()),
+                    ButtonAction::Print,
+                    ButtonAction::Import("answers-from-last-year.xfdf".into()),
+                ]
+                .into_iter()
+                .map(ButtonStep::new)
+                .collect();
             }
             _ => {}
         }

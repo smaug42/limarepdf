@@ -1,7 +1,8 @@
 //! #231's stage 2: making form fields in the app. Forms and sign > Create fields ▾ and its
-//! six tools, each new field selected with its name ready to type over; with the arrow a
-//! field is selected, moved and resized (snapping to objects and fields), nudged, deleted,
-//! locked and unlocked; each change one undo step; filling as before.
+//! seven tools (a push button's since #401's stage 2), each new field selected with its name
+//! ready to type over; with the arrow a field is selected, moved and resized (snapping to
+//! objects and fields), nudged, deleted, locked and unlocked; each change one undo step;
+//! filling as before.
 
 use super::align::{click_item, drag_with, listed};
 use super::*;
@@ -10,12 +11,13 @@ use limarepdf_core::{FieldKind, FieldValue, NewField};
 const NONE: egui::Modifiers = egui::Modifiers::NONE;
 
 /// Each kind of field, its name in the menus, and the size (points) a click puts down.
-const KINDS: [(NewField, &str, (f32, f32)); 6] = [
+const KINDS: [(NewField, &str, (f32, f32)); 7] = [
     (NewField::Text, "Text field", (144.0, 22.0)),
     (NewField::Checkbox, "Checkbox", (14.0, 14.0)),
     (NewField::Radio, "Radio button", (14.0, 14.0)),
     (NewField::Dropdown, "Drop-down list", (144.0, 22.0)),
     (NewField::List, "List box", (144.0, 66.0)),
+    (NewField::Button, "Button", (72.0, 24.0)),
     (NewField::Signature, "Signature field", (180.0, 44.0)),
 ];
 
@@ -31,6 +33,7 @@ fn is_kind(k: &FieldKind, n: NewField) -> bool {
         NewField::Radio => *k == FieldKind::Radio,
         NewField::Dropdown => matches!(k, FieldKind::Choice { combo: true, .. }),
         NewField::List => matches!(k, FieldKind::Choice { combo: false, .. }),
+        NewField::Button => *k == FieldKind::Button,
         NewField::Signature => *k == FieldKind::Signature,
     }
 }
@@ -107,7 +110,7 @@ pub(super) fn text_field(app: &mut App, ctx: &egui::Context, rect: [f32; 4]) -> 
 }
 
 /// Forms and sign > Authoring has Create fields ▾ in place of the Planned button: its menu
-/// the six kinds, each a tool, also in ☰ > Forms and sign > Create fields and the command
+/// the seven kinds, each a tool, also in ☰ > Forms and sign > Create fields and the command
 /// search.
 #[test]
 fn create_fields_is_in_forms_and_sign_the_menu_and_the_search() {
@@ -163,6 +166,7 @@ fn each_field_tool_makes_its_kind_by_a_drag_or_a_click() {
         "Group1",
         "Dropdown1",
         "List1",
+        "Button1",
         "Signature1",
     ];
     let second = [
@@ -171,10 +175,11 @@ fn each_field_tool_makes_its_kind_by_a_drag_or_a_click() {
         "Group1",
         "Dropdown2",
         "List2",
+        "Button2",
         "Signature2",
     ];
     for (i, (kind, what, (w, h))) in KINDS.into_iter().enumerate() {
-        let (x, y) = (60.0 + 280.0 * (i % 2) as f32, 40.0 + 110.0 * (i / 2) as f32);
+        let (x, y) = (60.0 + 280.0 * (i % 2) as f32, 40.0 + 130.0 * (i / 2) as f32);
         run(&mut app, &ctx, tool(kind));
         drag_page(&mut app, &ctx, (x, y), (x + 120.0, y + 30.0), false);
         let (id, b) = widget(&app, first[i]);

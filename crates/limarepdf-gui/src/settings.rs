@@ -377,12 +377,13 @@ pub struct Settings {
 }
 
 /// Each kind of new form field, as its remembered look's line names it.
-const FIELD_KINDS: [(NewField, &str); 6] = [
+const FIELD_KINDS: [(NewField, &str); 7] = [
     (NewField::Text, "text"),
     (NewField::Checkbox, "checkbox"),
     (NewField::Radio, "radio"),
     (NewField::Dropdown, "dropdown"),
     (NewField::List, "list"),
+    (NewField::Button, "button"),
     (NewField::Signature, "signature"),
 ];
 const BORDER_STYLES: [(BorderStyle, &str); 5] = [

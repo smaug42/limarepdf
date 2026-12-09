@@ -1,10 +1,12 @@
 //! Push buttons (#401): pressed with a click or the keyboard, each kind of action done as
 //! the app does it, a reset or a show or hide one undo step, and what a press leaves undone
-//! said.
+//! said; made with Create fields ▾ > Button, labelled and given actions in the inspector.
 
 use super::form_making::{run, steps};
 use super::*;
-use limarepdf_core::FieldValue;
+use limarepdf_core::{
+    ButtonAction, FieldKind, FieldValue, KindProperties, NewField, ResetFields, ShowHide,
+};
 use lopdf::{dictionary, Dictionary, Object};
 
 const NONE: egui::Modifiers = egui::Modifiers::NONE;
@@ -293,5 +295,126 @@ fn a_press_says_what_it_left_undone() {
     assert_eq!(
         toast(&app).as_deref(),
         Some("Reset the form. Not done: running a script")
+    );
+}
+
+/// The label and actions of the button widget `id` in the tab in front.
+fn button_props(app: &App, id: (u32, u16)) -> (String, Vec<ButtonAction>) {
+    match app.tabs[0].pdf.field_properties(id).unwrap().kind {
+        KindProperties::Button { label, actions, .. } => {
+            (label, actions.iter().map(|s| s.does().clone()).collect())
+        }
+        k => panic!("not a button: {k:?}"),
+    }
+}
+
+/// Click Add action ▾ in the inspector, then its item `item`.
+fn add_action(app: &mut App, ty: &Typist, item: &str) {
+    let tree = ty.pause(app);
+    ty.click(app, middle(&tree, "Add action"));
+    let tree = ty.pause(app);
+    ty.click(app, middle(&tree, item));
+    ty.pause(app);
+}
+
+/// #401's stage 2: a button put down with its tool is labelled "Button"; its label typed
+/// over in the inspector and an action added with Add action ▾ are an undo step each; a web
+/// address added waits to be typed, then is kept in full; actions moved and deleted with
+/// their buttons, an undo step each. Pressed, the button does what it was given.
+#[test]
+fn a_button_made_in_the_app_is_labelled_given_actions_and_pressed() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = opened_form(&ctx);
+    run(&mut app, &ctx, Act::Tool(Tool::Field(NewField::Button)));
+    click_page(&mut app, &ctx, (72.0, 300.0), false);
+    let f = app.tabs[0].pdf.form_field("Button1").expect("no Button1");
+    assert_eq!(f.kind, FieldKind::Button);
+    let id = f.widgets[0].id;
+    assert_eq!(button_props(&app, id), ("Button".into(), Vec::new()));
+
+    let tree = ty.pause(&mut app);
+    ty.click(&mut app, middle(&tree, "Label"));
+    ty.key(&mut app, Key::A, egui::Modifiers::COMMAND);
+    ty.text(&mut app, "Start over");
+    let before = steps(&app);
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    assert_eq!(button_props(&app, id).0, "Start over");
+    assert_eq!(steps(&app), before + 1, "the label: one undo step");
+
+    add_action(&mut app, &ty, "Reset the form");
+    let reset = ButtonAction::Reset(ResetFields::All);
+    let only_reset = std::slice::from_ref(&reset);
+    assert_eq!(button_props(&app, id).1, only_reset);
+    assert_eq!(steps(&app), before + 2, "the action: one undo step");
+
+    // A web address waits until it is typed.
+    add_action(&mut app, &ty, "Open a web address");
+    assert_eq!(button_props(&app, id).1, only_reset, "kept empty");
+    let tree = ty.pause(&mut app);
+    ty.click(&mut app, middle(&tree, "Action 2 address"));
+    ty.text(&mut app, "example.org/help");
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    let web = ButtonAction::Uri("https://example.org/help".into());
+    assert_eq!(button_props(&app, id).1, [reset.clone(), web.clone()]);
+    assert_eq!(steps(&app), before + 3, "the address: one undo step");
+    run(&mut app, &ctx, Act::Undo);
+    assert_eq!(button_props(&app, id).1.len(), 1, "not undone");
+    run(&mut app, &ctx, Act::Redo);
+
+    // Moved and deleted with the buttons under each action, an undo step each.
+    let click = |app: &mut App, name: &str| {
+        let tree = ty.pause(app);
+        ty.click(app, middle(&tree, name));
+        ty.pause(app);
+    };
+    click(&mut app, "Move action 2 up");
+    assert_eq!(button_props(&app, id).1, [web.clone(), reset.clone()]);
+    click(&mut app, "Move action 1 down");
+    assert_eq!(button_props(&app, id).1, [reset.clone(), web.clone()]);
+    add_action(&mut app, &ty, "Print");
+    click(&mut app, "Delete action 3");
+    assert_eq!(button_props(&app, id).1, [reset.clone(), web.clone()]);
+    assert_eq!(steps(&app), before + 7, "each one undo step");
+
+    // Show or hide fields lists the form's fields four rows high, also at the foot of a long
+    // inspector, where it had egui's least, two rows: the fourth, Hide note, is ticked
+    // without scrolling the list. The inspector is scrolled to its foot first, the pointer at
+    // its right, beside the list.
+    add_action(&mut app, &ty, "Show or hide fields");
+    let tree = ty.pause(&mut app);
+    let (address, _) = node(&tree, "Action 2 address").expect("no address");
+    let right = egui::pos2(address.max.x - 4.0, address.center().y);
+    ty.frame(&mut app, vec![egui::Event::PointerMoved(right)]);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: NONE,
+    };
+    ty.frame(&mut app, vec![wheel]);
+    click(&mut app, "Hide note");
+    let hide = ButtonAction::ShowHide(ShowHide {
+        hide: true,
+        fields: vec!["Hide note".into()],
+        annots: Vec::new(),
+    });
+    assert_eq!(button_props(&app, id).1, [reset, web, hide]);
+
+    // Pressed with the Read tool: the form is reset, Hide note hidden, and the web address
+    // asked about.
+    run(&mut app, &ctx, Act::Tool(Tool::Read));
+    ty.click_field(&mut app, "Name", 0);
+    ty.key(&mut app, Key::End, NONE);
+    ty.text(&mut app, " Bob");
+    ty.click_field(&mut app, "Button1", 0);
+    assert_eq!(text_of(&app, "Name"), "Ann");
+    assert!(!shown(&app.tabs[0].pdf, "Hide note"));
+    assert!(
+        matches!(&app.dialog, Dialog::OpenLink(u) if u == "https://example.org/help"),
+        "the address isn't asked about"
     );
 }

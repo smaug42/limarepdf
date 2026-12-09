@@ -754,12 +754,13 @@ fn field_moves(c: &Ctx) -> bool {
     c.field_sel && c.field_changes && !c.busy
 }
 /// The form field tools (#231), in the order Create fields lists them, as Acrobat's.
-pub const FIELD_TOOLS: [Act; 6] = [
+pub const FIELD_TOOLS: [Act; 7] = [
     Act::Tool(Tool::Field(NewField::Text)),
     Act::Tool(Tool::Field(NewField::Checkbox)),
     Act::Tool(Tool::Field(NewField::Radio)),
     Act::Tool(Tool::Field(NewField::Dropdown)),
     Act::Tool(Tool::Field(NewField::List)),
+    Act::Tool(Tool::Field(NewField::Button)),
     Act::Tool(Tool::Field(NewField::Signature)),
 ];
 
@@ -2431,6 +2432,15 @@ pub static ACTIONS: &[Action] = &[
         enabled: fields_made,
         hint: "Drag a box on the page for a list to choose from, or click for one of the \
                usual size.",
+        ..BASE
+    },
+    Action {
+        act: Act::Tool(Tool::Field(NewField::Button)),
+        label: "Button",
+        icon: icon::CURSOR_CLICK,
+        enabled: fields_made,
+        hint: "Drag a box on the page for a button that does something when clicked, such \
+               as reset the form or go to a page, or click for one of the usual size.",
         ..BASE
     },
     Action {

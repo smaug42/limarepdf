@@ -54,6 +54,7 @@ pub const COPY_SIMPLE: &str = "\u{E1CC}";
 pub const CORNERS_OUT: &str = "\u{E1D0}";
 pub const CROP: &str = "\u{E1D4}";
 pub const CURSOR: &str = "\u{E1DC}";
+pub const CURSOR_CLICK: &str = "\u{E7C8}";
 pub const CURSOR_TEXT: &str = "\u{E7D8}";
 pub const DOTS_THREE: &str = "\u{E1FE}";
 pub const DROP_HALF: &str = "\u{E566}";
