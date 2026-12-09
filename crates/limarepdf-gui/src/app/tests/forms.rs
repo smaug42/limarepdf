@@ -458,6 +458,80 @@ fn set_on(p: &mut Pdf, name: &str, entries: Dictionary) {
     }
 }
 
+/// #232: a field's standard checks are done as it is typed in, in the window. A letter typed
+/// in a number field is taken back, a note under the field saying why; a number is kept, as
+/// typed. A date its field can't read isn't kept, by leaving the field or by Save, which
+/// doesn't go ahead: the field keeps the keyboard and the note says why, and Esc puts back
+/// what the field held.
+#[test]
+fn typing_its_checks_refuse_is_said_under_the_field_and_not_saved() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let dir = test_dir("refused-typing");
+    let path = dir.join("form.pdf");
+    let js = |s: &str| dictionary! { "S" => "JavaScript", "JS" => Object::string_literal(s) };
+    let mut pdf = mixed_form();
+    let number = dictionary! {
+        "F" => js("AFNumber_Format(2, 0, 0, 0, \"\", true);"),
+        "K" => js("AFNumber_Keystroke(2, 0, 0, 0, \"\", true);"),
+    };
+    set_on(&mut pdf, "Phone", dictionary! { "AA" => number });
+    let date = dictionary! { "K" => js("AFDate_KeystrokeEx(\"yyyy/mm/dd\");") };
+    set_on(&mut pdf, "Town", dictionary! { "AA" => date });
+    let own = dictionary! { "K" => js("app.beep(0);"), "C" => js("event.value = 2;") };
+    set_on(&mut pdf, "Email", dictionary! { "AA" => own });
+    pdf.save(&path).unwrap();
+    open_and_wait(&mut app, &ctx, &path, 1);
+
+    // The inspector says how the field shows its value and what it takes, and which of its
+    // scripts don't run.
+    ty.click_field(&mut app, "Email", 0);
+    let tree = ty.pause(&mut app);
+    let own = "Its own scripts to check what is typed and work out its value don't run here.";
+    assert!(shown(&tree, own).is_some(), "no note of its scripts");
+    ty.key(&mut app, Key::Escape, NONE);
+    ty.pause(&mut app);
+    ty.click_field(&mut app, "Phone", 0);
+    ty.pause(&mut app);
+    let facts = inspector::field_facts(&app.tabs[0]).unwrap();
+    let rows = [
+        ("Shown as", "1,234.50".to_string()),
+        ("Takes", "A number, such as 1234.56".to_string()),
+    ];
+    assert_eq!(facts[4..], rows);
+    ty.text(&mut app, "12");
+    ty.text(&mut app, "a");
+    let tree = ty.pause(&mut app);
+    let number = "This field takes a number, such as 1234.56.";
+    assert!(shown(&tree, number).is_some(), "no note");
+    ty.text(&mut app, "34.5");
+    let tree = ty.pause(&mut app);
+    assert!(shown(&tree, number).is_none(), "the note stayed");
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    assert_eq!(saved_field(&app.tabs[0], "Phone"), "1234.5");
+
+    let before = std::fs::read(&path).unwrap();
+    ty.click_field(&mut app, "Town", 0);
+    ty.text(&mut app, "soon");
+    ty.key(&mut app, Key::S, CTRL);
+    saved(&mut app, &ty);
+    assert!(std::fs::read(&path).unwrap() == before, "saved");
+    still_typing(&mut app, &ty, "Town", "soon");
+    let tree = ty.pause(&mut app);
+    let date = "This field takes a date written as yyyy/mm/dd, such as ";
+    assert!(shown(&tree, date).is_some(), "no note");
+    ty.key(&mut app, Key::Tab, NONE);
+    still_typing(&mut app, &ty, "Town", "soon");
+
+    ty.key(&mut app, Key::Escape, NONE);
+    ty.pause(&mut app);
+    assert_eq!(app.tabs[0].ed.form.typing_in(), None);
+    assert_eq!(saved_field(&app.tabs[0], "Town"), "");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The screen bounds of the text starting with `text` that `tree` shows, if it does: the
 /// whole text's, not one of its lines' (a text run, as egui gives each line of a label).
 fn shown(tree: &egui::accesskit::TreeUpdate, text: &str) -> Option<egui::Rect> {

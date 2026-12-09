@@ -1279,11 +1279,13 @@ enum FormCmd {
         #[command(flatten)]
         io: Io,
         /// Set one field: NAME=VALUE. Checkboxes take on or off; a multi-select list takes
-        /// its choices separated by |
+        /// its choices separated by |. A field that checks what is typed, such as a number or
+        /// a date, checks the value the same way
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
         /// A file of values: a JSON object, as `limarepdf-cli form list --json` prints them,
-        /// or form data from another PDF app (FDF or XFDF), told apart by what it holds
+        /// or form data from another PDF app (FDF or XFDF), told apart by what it holds. Its
+        /// values are taken as they are, as data is imported, without the typing checks
         #[arg(long, value_name = "FILE")]
         values: Option<PathBuf>,
         /// Fill in the values that fit and list the others, instead of writing nothing
@@ -1587,7 +1589,8 @@ fn form_fill(
                 let convert = |f: &Field, v: &serde_json::Value| {
                     value_from_json(f, v).map_err(|e| format!("{e:#}"))
                 };
-                pdf.fill_fields_with(&map, convert, partial)
+                // Data, as the other files are: taken without the fields' typing checks.
+                pdf.import_fields_with(&map, convert, partial)
             }
             Values::Data(mut data) => {
                 let file = display_line(&path.display().to_string(), 300);

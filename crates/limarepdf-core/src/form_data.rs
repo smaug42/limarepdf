@@ -316,7 +316,9 @@ impl Pdf {
     /// its full name, as [`Pdf::fill_fields`] fills them: all as one change, and nothing when
     /// one can't be filled in, unless `partial`, when the others are. Checkboxes and radio
     /// buttons take their states' names or their export values; values the file couldn't read
-    /// are reported with the rest. Nothing but values is taken from the data.
+    /// are reported with the rest. Nothing but values is taken from the data. As Acrobat
+    /// imports data, a text field's checks of what is typed ([`crate::FieldScripts`]) don't
+    /// refuse a value: it is drawn as its format shows it, or as it is.
     pub fn import_form_data(&mut self, data: &FormData, partial: bool) -> Result<FillReport> {
         let mut report = FillReport::default();
         for (name, why) in &data.unreadable {
@@ -326,7 +328,7 @@ impl Pdf {
             };
             report.not_filled.push((name.clone(), said));
         }
-        self.fill_many(&data.values, field_value, report, partial)
+        self.fill_many(&data.values, field_value, report, partial, false)
     }
 }
 

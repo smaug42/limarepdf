@@ -835,6 +835,11 @@ impl Tab {
                     break;
                 }
             }
+            // Typing a field's checks refuse wasn't kept: its note says why (#232).
+            if piece == Typed::Field && self.ed.form.refused() {
+                self.error = earlier;
+                return false;
+            }
         }
         self.error = earlier;
         true

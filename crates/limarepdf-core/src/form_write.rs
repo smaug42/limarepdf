@@ -162,12 +162,15 @@ impl Pdf {
     /// an option (a choice's shown text is accepted too). Read-only fields, push buttons
     /// and signature fields can't be set, and text LimarePDF can't write (right-to-left or
     /// shaped scripts, emoji of several characters, characters no installed font has) is
-    /// refused rather than saved wrongly. A read-only field given the value it holds, exactly
-    /// as [`Pdf::form_fields`] reads it, is left as it is, so values read from a form can be
-    /// given back.
+    /// refused rather than saved wrongly. A text field's value is checked as typing it is
+    /// when its scripts are Acrobat's standard checks ([`Field::scripts`],
+    /// [`crate::FieldScripts::entered`]): a number field refuses text, and a decimal comma is
+    /// kept as a point. A read-only field given the value it holds, exactly as
+    /// [`Pdf::form_fields`] reads it, is left as it is, so values read from a form can be given
+    /// back.
     pub fn set_field(&mut self, name: &str, value: FieldValue) -> Result<()> {
         let (field, node) = self.named_node(name)?;
-        if let Some(staged) = self.fill_staged(&field, &node, value)? {
+        if let Some(staged) = self.fill_staged(&field, &node, value, true)? {
             self.commit_values(vec![staged])?;
             self.form_changed();
         }
@@ -196,14 +199,33 @@ impl Pdf {
         convert: impl Fn(&Field, &V) -> std::result::Result<FieldValue, String>,
         partial: bool,
     ) -> Result<FillReport> {
-        self.fill_many(values, convert, FillReport::default(), partial)
+        self.fill_many(values, convert, FillReport::default(), partial, true)
+    }
+
+    /// [`Pdf::fill_fields_with`] for values taken from a file, as [`Pdf::import_form_data`]
+    /// takes them: a text field's checks of what is typed don't refuse them, so the values
+    /// a form holds can always be given back to it.
+    pub fn import_fields_with<V>(
+        &mut self,
+        values: &[(String, V)],
+        convert: impl Fn(&Field, &V) -> std::result::Result<FieldValue, String>,
+        partial: bool,
+    ) -> Result<FillReport> {
+        self.fill_many(values, convert, FillReport::default(), partial, false)
     }
 
     /// What filling `field` with `value` writes, as filling it in by hand does: `None` for a
     /// read-only field given the value it holds, which stays as it is; refused for a read-only
     /// field given another, a value that doesn't suit the field ([`check_value`]), or one that
-    /// can't be written.
-    fn fill_staged(&self, field: &Field, node: &Node, value: FieldValue) -> Result<Option<Staged>> {
+    /// can't be written. When `typed`, a text field's value is checked as its scripts check
+    /// what is typed first; data imported isn't, as Acrobat imports it.
+    fn fill_staged(
+        &self,
+        field: &Field,
+        node: &Node,
+        value: FieldValue,
+        typed: bool,
+    ) -> Result<Option<Staged>> {
         if field.read_only {
             // Compared before the value is checked: one read may be text LimarePDF can't write.
             if value != FieldValue::None && value == field.value {
@@ -211,18 +233,27 @@ impl Pdf {
             }
             bail!("the field \"{}\" is read-only", field.name);
         }
+        let value = match (typed, value) {
+            (true, FieldValue::Text(t)) => match field.scripts.entered(&t) {
+                Ok(kept) => FieldValue::Text(kept),
+                Err(why) => bail!("\"{}\" {why}", field.name),
+            },
+            (_, value) => value,
+        };
         let value = check_value(field, value)?;
         self.stage_value(field, node, &value).map(Some)
     }
 
     /// [`Pdf::fill_fields`] for values of another kind (`V`), each made a field's value by
-    /// `convert`, or refused saying why; `report` holds what was refused before.
+    /// `convert`, or refused saying why; `report` holds what was refused before. `typed` as
+    /// [`Pdf::fill_staged`] takes it.
     pub(crate) fn fill_many<V>(
         &mut self,
         values: &[(String, V)],
         convert: impl Fn(&Field, &V) -> std::result::Result<FieldValue, String>,
         mut report: FillReport,
         partial: bool,
+        typed: bool,
     ) -> Result<FillReport> {
         if self.xfa_only() {
             bail!(XFA_FILL);
@@ -251,7 +282,7 @@ impl Pdf {
             let (field, node) = &all[i];
             let staged_one = convert(field, v)
                 .map_err(|why| anyhow!(why))
-                .and_then(|value| self.fill_staged(field, node, value));
+                .and_then(|value| self.fill_staged(field, node, value, typed));
             match staged_one {
                 Ok(Some(s)) => staged.push(s),
                 Ok(None) => report.kept += 1,
@@ -727,7 +758,8 @@ impl Pdf {
         self.put_widget(d)
     }
 
-    /// The drawing of a text field's or a choice's widget showing `value`, or of a push
+    /// The drawing of a text field's or a choice's widget showing `value` (a text field's as
+    /// its format shows it, [`crate::FieldScripts::shown`]), or of a push
     /// button's showing its label, centred (as Acrobat draws it), as it is and pressed: on
     /// its background darker, or grey when it has none. To write.
     pub(crate) fn stage_widget(
@@ -755,11 +787,17 @@ impl Pdf {
             .filter(|(_, o)| chosen.contains(&o.0))
             .map(|(i, _)| i)
             .collect();
+        // A negative number its format shows in red.
+        let mut red = false;
         let text = match (&field.kind, value) {
             (FieldKind::Text { password: true, .. }, FieldValue::Text(t)) => {
                 "*".repeat(t.chars().count())
             }
-            (FieldKind::Text { .. }, FieldValue::Text(t)) => t.clone(),
+            (FieldKind::Text { .. }, FieldValue::Text(t)) => {
+                let shown = field.scripts.shown(t);
+                red = shown.red;
+                shown.text
+            }
             (FieldKind::Choice { combo: true, .. }, _) => {
                 chosen.first().map(|c| shown_text(c)).unwrap_or_default()
             }
@@ -803,7 +841,10 @@ impl Pdf {
         let (mut look, matrix) = self.widget_look(widget)?;
         look.font = picked.name.clone();
         look.size = size;
-        look.color = color;
+        look.color = match red {
+            true => Some(Operation::new("rg", vec![1.into(), 0.into(), 0.into()])),
+            false => color,
+        };
         look.q = match push {
             true => 1,
             false => self.widget_q(widget, node.q),

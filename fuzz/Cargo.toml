@@ -56,6 +56,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "form_scripts"
+path = "fuzz_targets/form_scripts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "merge"
 path = "fuzz_targets/merge.rs"
 test = false

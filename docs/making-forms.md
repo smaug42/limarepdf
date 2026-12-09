@@ -53,7 +53,9 @@ properties there:
   value, then **Typing allowed** (a drop-down list) or **Several choices** (a list box); and a button's **Label**
   and **Actions** ([Buttons](#buttons)).
 
-Under them are the field's kind and page, and Delete.
+Under them are the field's kind and page, and Delete. A text field's format and checks (a number, a date, a range,
+as Acrobat's Format and Validate settings make them) are kept as the form has them and done while it is filled in
+([Numbers, dates and checked fields](forms.md#numbers-dates-and-checked-fields)); LimarePDF doesn't set them yet.
 
 <img src="images/making-forms-properties.png" width="205" alt="The inspector headed Form field for the site visit request's station drop-down list, scrolled to Shown On screen and paper and Default None, then its look (Font Helvetica, Size 11 pt with Auto unticked, a black Text colour, Border and Background unticked, Alignment Left) and its first options, Station 1 and Station 2 (above the weir): each its text, then its value beside buttons to move it up or down and to delete it">
 

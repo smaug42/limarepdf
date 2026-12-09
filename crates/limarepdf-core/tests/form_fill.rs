@@ -1117,3 +1117,246 @@ fn draws_missing_appearances() {
         .set("NeedAppearances", true);
     assert_eq!(p.refresh_appearances(), 1);
 }
+
+// Formats and checks (#232): Acrobat's standard scripts, read and done natively.
+
+/// A text field `name` on the first page at `y`, with `aa`'s scripts as its triggers' actions
+/// (`F`, `K`, `V`, `C`), and `extra` set in it.
+fn scripted(name: &str, y: f32, aa: &[(&str, &str)], extra: Dictionary) -> Dictionary {
+    let mut actions = Dictionary::new();
+    for (trigger, js) in aa {
+        actions.set(
+            *trigger,
+            dictionary! { "S" => "JavaScript", "JS" => text(js) },
+        );
+    }
+    let d = dictionary! {
+        "FT" => "Tx", "T" => text(name), "Rect" => rect(10.0, y, 180.0, 20.0), "AA" => actions,
+    };
+    merge(d, extra)
+}
+
+/// An amount in dollars, shown with two decimals, negative in red.
+const AMOUNT: [(&str, &str); 2] = [
+    ("F", "AFNumber_Format(2, 0, 1, 0, \"\\u0024 \", true);"),
+    ("K", "AFNumber_Keystroke(2, 0, 1, 0, \"\\u0024 \", true);"),
+];
+
+const WHEN: [(&str, &str); 2] = [
+    ("F", r#"AFDate_FormatEx("yyyy/mm/dd");"#),
+    ("K", r#"AFDate_KeystrokeEx("yyyy/mm/dd");"#),
+];
+
+/// A form with an amount, a date, a score from 0 to 100, a code in capitals, an amount
+/// written with a decimal comma, and a field whose scripts are its own: their ids.
+fn formatted_form(p: &mut Pdf) -> Vec<ObjectId> {
+    let score = [
+        ("K", "AFNumber_Keystroke(0, 1, 0, 0, \"\", true);"),
+        ("V", "AFRange_Validate(true, 0, true, 100);"),
+    ];
+    let code = [("K", "event.change = event.change.toUpperCase();")];
+    let euro = [
+        ("F", "AFNumber_Format(2, 2, 0, 0, \" \\u20AC\", false);"),
+        ("K", "AFNumber_Keystroke(2, 2, 0, 0, \" \\u20AC\", false);"),
+    ];
+    let own = [
+        ("K", "if (!event.willCommit) app.alert('No');"),
+        ("C", "event.value = 1;"),
+    ];
+    let none = Dictionary::new;
+    form(
+        p,
+        vec![
+            scripted("amount", 10.0, &AMOUNT, none()),
+            scripted("when", 40.0, &WHEN, none()),
+            scripted("score", 70.0, &score, none()),
+            scripted("code", 100.0, &code, none()),
+            scripted("euro", 130.0, &euro, none()),
+            scripted("own", 160.0, &own, none()),
+        ],
+    )
+}
+
+#[test]
+fn formatted_fields_keep_the_value_plain_and_draw_it_formatted() {
+    let mut p = page();
+    let ids = formatted_form(&mut p);
+    let t = |s: &str| FieldValue::Text(s.into());
+    p.set_field("amount", t("1234.5")).unwrap();
+    assert_eq!(value(&p, "amount"), t("1234.5"));
+    let ap = appearance(&p, ids[0]);
+    assert!(
+        ap.contains("($ 1,234.50) Tj") && !ap.contains("1 0 0 rg"),
+        "{ap}"
+    );
+
+    // A negative amount: in red, without its minus.
+    p.set_field("amount", t("-5")).unwrap();
+    assert_eq!(value(&p, "amount"), t("-5"));
+    let ap = appearance(&p, ids[0]);
+    assert!(
+        ap.contains("($ 5.00) Tj") && ap.contains("1 0 0 rg"),
+        "{ap}"
+    );
+
+    p.set_field("when", t("2026-12-9")).unwrap();
+    assert_eq!(value(&p, "when"), t("2026-12-9"));
+    assert!(appearance(&p, ids[1]).contains("(2026/12/09) Tj"));
+
+    // A decimal comma is kept as a point, and shown as the field shows it.
+    p.set_field("euro", t("1234,5")).unwrap();
+    assert_eq!(value(&p, "euro"), t("1234.5"));
+    // (The euro sign is written in the font's encoding.)
+    assert!(appearance(&p, ids[4]).contains("(1.234,50 "));
+
+    p.set_field("code", t("ab-1")).unwrap();
+    assert_eq!(value(&p, "code"), t("AB-1"));
+
+    // Empty is taken, and shown empty.
+    p.set_field("amount", t("")).unwrap();
+    assert!(!appearance(&p, ids[0]).contains("$"));
+    common::seeds::pdf(&p);
+
+    let mut back = reopened(&mut p);
+    assert_eq!(value(&back, "when"), t("2026-12-9"));
+    assert_eq!(value(&back, "euro"), t("1234.5"));
+    // A drawing made where there is none is formatted too.
+    let w = ids[1];
+    back.doc.get_dictionary_mut(w).unwrap().remove(b"AP");
+    // With the two never filled in.
+    assert_eq!(back.refresh_appearances(), 3);
+    assert!(appearance(&back, w).contains("(2026/12/09) Tj"));
+}
+
+#[test]
+fn values_the_checks_refuse_are_not_filled() {
+    let mut p = page();
+    formatted_form(&mut p);
+    let t = |s: &str| FieldValue::Text(s.into());
+    let before = p.doc.objects.clone();
+    let err = |r: limarepdf_core::Result<()>| r.unwrap_err().to_string();
+    assert_eq!(
+        err(p.set_field("amount", t("12a"))),
+        "\"amount\" takes a number, such as 1234.56"
+    );
+    assert_eq!(
+        err(p.set_field("euro", t("1.2.3"))),
+        "\"euro\" takes a number, such as 1234,56"
+    );
+    let e = err(p.set_field("when", t("someday")));
+    assert!(
+        e.starts_with("\"when\" takes a date written as yyyy/mm/dd, such as "),
+        "{e}"
+    );
+    assert_eq!(
+        err(p.set_field("score", t("150"))),
+        "\"score\" takes a number from 0 to 100"
+    );
+    assert!(p.doc.objects == before);
+
+    // Filling several names each refusal, and fills none.
+    let values = [
+        ("amount".to_string(), t("lots")),
+        ("score".to_string(), t("50")),
+        ("when".to_string(), t("2026-02-30")),
+    ];
+    assert!(p.fill_fields(&values, false).is_err());
+    assert!(p.doc.objects == before);
+    let report = p.fill_fields(&values, true).unwrap();
+    assert_eq!(report.filled, 1);
+    let names: Vec<&str> = report.not_filled.iter().map(|n| n.0.as_str()).collect();
+    assert_eq!(names, ["amount", "when"]);
+    assert_eq!(
+        report.not_filled[0].1,
+        "\"amount\" takes a number, such as 1234.56"
+    );
+    assert_eq!(value(&p, "score"), t("50"));
+
+    // A script of the form's own doesn't run, so it refuses nothing.
+    p.set_field("own", t("anything")).unwrap();
+}
+
+#[test]
+fn imported_values_and_defaults_are_taken_as_they_are() {
+    use limarepdf_core::{DataValue, FormData};
+    let mut p = page();
+    let dv = dictionary! { "DV" => text("none yet"), "V" => text("3") };
+    let ids = form(&mut p, vec![scripted("amount", 10.0, &AMOUNT, dv)]);
+    // As Acrobat imports data: without its checks, drawn as it is when its format can't
+    // read it.
+    let data = FormData {
+        values: vec![("amount".into(), DataValue::Text("about 10".into()))],
+        ..Default::default()
+    };
+    let report = p.import_form_data(&data, false).unwrap();
+    assert_eq!(report.filled, 1);
+    assert_eq!(value(&p, "amount"), FieldValue::Text("about 10".into()));
+    assert!(appearance(&p, ids[0]).contains("(about 10) Tj"));
+    // A reset puts back the default, which no check refuses.
+    p.reset_form().unwrap();
+    assert_eq!(value(&p, "amount"), FieldValue::Text("none yet".into()));
+}
+
+#[test]
+fn the_scripts_read_are_named() {
+    use limarepdf_core::{Format, Keystroke, NumberFormat, Trigger, Validate};
+    let mut p = page();
+    formatted_form(&mut p);
+    let fields = p.form_fields();
+    let scripts = |name: &str| {
+        fields
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .scripts
+            .clone()
+    };
+    let amount = NumberFormat {
+        decimals: 2,
+        sep: 0,
+        neg: 1,
+        currency: "$ ".into(),
+        before: true,
+    };
+    assert_eq!(scripts("amount").format, Some(Format::Number(amount)));
+    assert_eq!(
+        scripts("amount").keystroke,
+        Some(Keystroke::Number { comma: false })
+    );
+    assert_eq!(
+        scripts("score").validate,
+        Some(Validate::Range {
+            min: Some(0.0),
+            max: Some(100.0)
+        })
+    );
+    assert_eq!(
+        scripts("code").keystroke,
+        Some(Keystroke::Upper { whole: false })
+    );
+    let own = scripts("own");
+    assert_eq!((own.format, own.keystroke), (None, None));
+    assert_eq!(own.unread, [Trigger::Keystroke, Trigger::Calculate]);
+}
+
+#[test]
+#[ignore = "needs Poppler and qpdf"]
+fn cross_check_formatted_values_with_poppler_and_qpdf() {
+    use common::saved::tools;
+    let mut p = page();
+    formatted_form(&mut p);
+    let t = |s: &str| FieldValue::Text(s.into());
+    p.set_field("amount", t("1234.5")).unwrap();
+    p.set_field("when", t("2026-12-9")).unwrap();
+    let bytes = Saved::of(&mut p).bytes;
+    let shown = tools::pdftotext(&bytes);
+    assert!(
+        shown.contains("$ 1,234.50") && shown.contains("2026/12/09"),
+        "{shown}"
+    );
+    assert!(!shown.contains("1234.5\n"), "{shown}");
+    let fields = tools::qpdf_fields(&bytes);
+    let value = |name: &str| fields.iter().find(|f| f.0 == name).unwrap().2.clone();
+    assert_eq!(value("amount"), "1234.5");
+    assert_eq!(value("when"), "2026-12-9");
+}

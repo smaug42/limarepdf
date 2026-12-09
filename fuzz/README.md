@@ -13,6 +13,7 @@ development.
 | `draw` | The same, drawn as the app draws a page, on a 200-point page so the picture stays small |
 | `readers` | Any bytes opened as a PDF, then its annotations, form fields, buttons' actions (the first four pressed on a copy, and their label and actions changed and written back on another), bookmarks and first pages' text read |
 | `form_data` | Any bytes read as a form data file (FDF or XFDF); what reads is written in both formats and read again, the FDF with the same values |
+| `form_scripts` | Any text read as a text field's format, keystroke and validate scripts (#232), split at zero bytes, then values shown, typed and kept with them; what a value kept becomes is taken again as it is |
 | `merge` | Any bytes opened as a PDF, its pages added to a form with a field of each kind (Acrobat's names, `Text1`…), and that form's pages added to it; each document made has its fields read and is saved |
 | `images` | Any bytes imported as a picture page (PNG, JPEG, TIFF) |
 | `verify` | Any bytes opened as a PDF and its signatures checked as the app checks them, then against a trust list of the test certificates |
@@ -21,10 +22,10 @@ development.
 | `pkcs12` | Any bytes read as a digital ID file (PKCS#12), with the test IDs' passwords; the first byte picks one |
 | `ipp` | Any bytes read as the printing service's answer (IPP), and its paper sizes and margins as printing reads them |
 
-`pkcs12` and `ipp` reach core's readers through `fuzz_seam` (core's `lib.rs`), built only with `--cfg fuzzing`, as
-`cargo fuzz` builds; never in the app. Under it a digital ID's key derivation stops at 10,000 iterations (the test
-IDs take 6,144 at most), so each run stays short; the integrity check is never skipped, so the fuzzer reaches what
-lies past it through the test IDs as they are.
+`pkcs12`, `ipp` and `form_scripts` reach core's readers through `fuzz_seam` (core's `lib.rs`), built only with
+`--cfg fuzzing`, as `cargo fuzz` builds; never in the app. Under it a digital ID's key derivation stops at 10,000
+iterations (the test IDs take 6,144 at most), so each run stays short; the integrity check is never skipped, so the
+fuzzer reaches what lies past it through the test IDs as they are.
 
 ## Running
 

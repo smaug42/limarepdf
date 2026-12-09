@@ -63,8 +63,8 @@ the status it would have had otherwise.
 
 | Command | What it does |
 | --- | --- |
-| `limarepdf-cli form fill in.pdf -o out.pdf --set name=Ann --set agree=on` | Fill in fields. Checkboxes take `on` or `off`; a multi-select list takes its choices separated by `\|` |
-| `limarepdf-cli form fill in.pdf -o out.pdf --values values.json` | Fill in fields from a JSON object in the form `limarepdf-cli form list --json` prints, so you can list, edit and fill. A read-only field given the value it holds, as listed, is left as it is, and the report says how many were. A choice can be given by its export value or by the text shown for it. `--set` can be added: it is applied after the file, and takes the place of the file's value for its field |
+| `limarepdf-cli form fill in.pdf -o out.pdf --set name=Ann --set agree=on` | Fill in fields. Checkboxes take `on` or `off`; a multi-select list takes its choices separated by `\|`. A field with Acrobat's standard format and checks takes what typing it in the app takes ([Numbers, dates and checked fields](forms.md#numbers-dates-and-checked-fields)): `--set amount=12 dollars` in a number field is refused, saying `"amount" takes a number, such as 1234.56`, and `--set amount=1234,5` in one with a decimal comma is kept as `1234.5` and drawn `1.234,50` |
+| `limarepdf-cli form fill in.pdf -o out.pdf --values values.json` | Fill in fields from a JSON object in the form `limarepdf-cli form list --json` prints, so you can list, edit and fill. A read-only field given the value it holds, as listed, is left as it is, and the report says how many were. A choice can be given by its export value or by the text shown for it. Values from a file are taken as they are, as data is imported, without the fields' checks, so what `form list` printed always fills back in. `--set` can be added: it is applied after the file, and takes the place of the file's value for its field |
 | `limarepdf-cli form export in.pdf -o data.fdf` | Export the form's values as form data, which Acrobat and other PDF apps import: every field holding a value, empty ones too, but push buttons, signatures and password fields. The output's ending gives the format, `.fdf` (FDF) or `.xfdf` (XFDF, the same values as XML); `--format fdf` or `--format xfdf` gives it for another name. The file names the PDF by its name alone, without its folder |
 | `limarepdf-cli form fill in.pdf -o out.pdf --values data.fdf` | Fill in fields from form data, FDF or XFDF, from LimarePDF or another PDF app; `--values` tells it from JSON by what the file holds. Only values are taken: scripts, actions, comments and changes to how fields look or work are left out, and a note says what was. Checkboxes and radio buttons take their states' names or their export values. An encrypted FDF file is refused |
 | `limarepdf-cli form fill in.pdf -o out.pdf --values data.xfdf --partial` | Fill in the values that fit, and list the others in a warning |
@@ -73,17 +73,18 @@ the status it would have had otherwise.
 | `limarepdf-cli form fill in.pdf -o out.pdf --values values.json --flatten` | Fill in, then flatten |
 
 Filling checks every value first: an unknown field name, a read-only field given a value other than its own, text
-too long for the field, a line break in a single-line field, an option the field doesn't have, or a value for a
-signature field stops it before anything is written, and every one of them is listed. With `--partial` the
-values that fit are filled in and the others listed in a warning. LimarePDF draws
-each filled field itself, so the values show in every reader. Field text can be Latin, Greek, Cyrillic, Chinese,
+too long for the field, a line break in a single-line field, an option the field doesn't have, a value for a
+signature field, or a `--set` value the field's standard checks refuse stops it before anything is written, and
+every one of them is listed. With `--partial` the values that fit are filled in and the others listed in a
+warning. LimarePDF draws each filled field itself, in its format, so the values show in every reader; the file
+keeps the plain value, as Acrobat does. Field text can be Latin, Greek, Cyrillic, Chinese,
 Japanese, Korean or single emoji; Hebrew, Arabic and other right-to-left or shaped scripts, emoji made of several
 characters and characters no installed font has are refused rather than written wrongly. When the field's own
 font can't show the text, LimarePDF uses the closest standard font (Helvetica, Times or Courier), for characters
 those lack its Liberation face, and for Chinese, Japanese, Korean and emoji an installed font that has them, each
 embedded in the file; the field keeps naming its own font, which other apps use when they draw it themselves. Password fields are drawn as `*` and their value is
-not kept in the file, as the PDF standard asks. Forms that need JavaScript to calculate or check values are filled,
-but their scripts don't run.
+not kept in the file, as the PDF standard asks. Acrobat's standard formats and checks are done without running
+them; forms that need other JavaScript, to calculate a total, say, are filled, but those scripts don't run.
 
 Flattening keeps each field's look exactly, including checkboxes and borders; hidden fields are removed without
 being drawn. Once no fields are left the form itself is removed, so readers no longer offer to fill it in.

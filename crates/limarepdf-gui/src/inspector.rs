@@ -32,7 +32,7 @@ use limarepdf_core::render::{ImageFormat, MAX_DPI, MIN_DPI};
 use limarepdf_core::{
     parse_page_range, Bates, Cipher, EditableFonts, Encryption, FieldKind, HeaderFooter, Info,
     LabelRange, LabelStyle, OcrLanguage, OpenLayout, OpenPanel, Restrictions, ScanMode,
-    ScanOptions, ViewPrefs, Watermark,
+    ScanOptions, Trigger, ViewPrefs, Watermark,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -1152,8 +1152,9 @@ pub fn section_name(title: &str) -> egui::RichText {
 }
 
 /// The facts of the form field with the keyboard, as the inspector shows them (#230): its
-/// name, kind, page and whether it is required, and its length when it sets one. `None`
-/// when no field has the keyboard.
+/// name, kind, page and whether it is required, its length when it sets one, and how its
+/// format shows a value and what its checks take, when they are Acrobat's standard ones
+/// (#232). `None` when no field has the keyboard.
 pub fn field_facts(t: &Tab) -> Option<Vec<(&'static str, String)>> {
     let form = &t.ed.form;
     let f = form.focused_field()?;
@@ -1171,11 +1172,41 @@ pub fn field_facts(t: &Tab) -> Option<Vec<(&'static str, String)>> {
         let s = if n == 1 { "" } else { "s" };
         rows.push(("Length", format!("Up to {n} character{s}")));
     }
+    if let Some(shows) = f.scripts.shows() {
+        rows.push(("Shown as", shows));
+    }
+    if let Some(takes) = f.scripts.takes() {
+        rows.push(("Takes", takes));
+    }
     Some(rows)
 }
 
+/// What the field's own scripts would do, which don't run in LimarePDF (#232), for the
+/// inspector: `None` when it has none.
+pub fn scripts_not_run(unread: &[Trigger]) -> Option<String> {
+    let does: Vec<&str> = (unread.iter())
+        .map(|t| match t {
+            Trigger::Format => "show its value",
+            Trigger::Keystroke => "check what is typed",
+            Trigger::Validate => "check the value kept",
+            Trigger::Calculate => "work out its value",
+        })
+        .collect();
+    let list = match does.as_slice() {
+        [] => return None,
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    let (s, run) = match does.len() {
+        1 => ("", "doesn't"),
+        _ => ("s", "don't"),
+    };
+    Some(format!("Its own script{s} to {list} {run} run here."))
+}
+
 /// The form field with the keyboard, under its facts: its description, why it can't be
-/// filled in if it can't (a button: what it does), the words its font lacks, and Clear field.
+/// filled in if it can't (a button: what it does), its scripts that don't run, the words its
+/// font lacks, and Clear field.
 fn field_ui(ui: &mut Ui, form: &FormUi, c: &Ctx) -> Option<Act> {
     let f = form.focused_field()?;
     if let Some(tip) = &f.tooltip {
@@ -1183,6 +1214,9 @@ fn field_ui(ui: &mut Ui, form: &FormUi, c: &Ctx) -> Option<Act> {
     }
     if let Some(why) = form.focused_why() {
         note(ui, &why);
+    }
+    if let Some(said) = scripts_not_run(&f.scripts.unread) {
+        note(ui, &said);
     }
     for line in form.focused_does().unwrap_or_default() {
         ui.label(line);
