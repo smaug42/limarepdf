@@ -390,6 +390,8 @@ run (#233, 2026-12-07, nightly 2026-11-11 and cargo-fuzz 0.13.2, the same limits
 The merge target's first run (#235, 2026-12-07, the same nightly, cargo-fuzz and limits, seeded with 76 of the
 repository's PDFs): `merge`, which adds any PDF's pages to a form with a field of each kind and that form's pages
 to it, reading and saving each, found nothing (2,577 inputs; each input is opened, merged and saved twice).
+`readers` with its buttons' actions read and the first four pressed (#401, 2026-12-08, on 2510bfc, the same nightly,
+cargo-fuzz and limits, seeded with core's button tests' documents too) found nothing (2,281 inputs).
 
 The desktop app's startup and responsiveness figures in
 [Performance](performance.md#startup-and-responsiveness) (REL-07) come from the app's
