@@ -561,6 +561,8 @@ pub struct Ctx {
     pub form: bool,
     /// A form field has the keyboard.
     pub field: bool,
+    /// The form field with the keyboard is a push button, which holds no value (#401).
+    pub field_button: bool,
     pub fields_shown: bool,
     /// Spelling is checked as one types.
     pub spelling: bool,
@@ -1910,7 +1912,7 @@ pub static ACTIONS: &[Action] = &[
     Action {
         act: Act::ClearField,
         label: "Clear field",
-        enabled: |c| c.field,
+        enabled: |c| c.field && !c.field_button,
         hint: "Empty the form field being filled in.",
         ..BASE
     },
@@ -2862,6 +2864,10 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     if matches!(a.act, Act::ImportFormData | Act::ExportFormData) && c.xfa_only {
         return "This form was made for Adobe Reader (an XFA form): only Adobe software can \
                 fill it in or export its values.";
+    }
+    // A button with the keyboard has no value to clear (#401).
+    if a.act == Act::ClearField && c.field_button {
+        return "A button holds no value to clear.";
     }
     // Where the hyphen commands act.
     if matches!(a.act, Act::JoinHyphen | Act::KeepHyphen) {

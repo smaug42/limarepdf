@@ -33,7 +33,9 @@ source.
   order, or copy and paste them into another document; rotate, insert, delete and extract them; merge files into one,
   keeping their bookmarks and their form fields fillable, or split one into several.
 - **Fill in forms:** text fields, checkboxes, radio buttons and lists, ready to save, print or send; import and
-  export the values as form data (FDF, XFDF) to fill in another copy, here or in another PDF app.
+  export the values as form data (FDF, XFDF) to fill in another copy, here or in another PDF app. The form's
+  buttons work: reset, show and hide, go to a page, open a web address, print, save as and import, and a send
+  button says how to send the form.
 - **Make forms:** add text fields, checkboxes, radio buttons, lists and signature fields to any document, set
   their names, options, defaults and look, the order Tab goes through them, then move, resize and lock them,
   several at a time; line them up and give them one size; duplicate them, copy them into another document, or

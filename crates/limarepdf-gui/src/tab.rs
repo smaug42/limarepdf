@@ -475,6 +475,9 @@ pub struct Tab {
     pub open_link: Option<String>,
     /// The Insert link or Edit link window to open (ENH-17); the app opens it.
     pub ask_link: Option<LinkAsk>,
+    /// A pressed button's question to ask, importing or sending the form (#401); the app
+    /// asks it.
+    pub ask_button: Option<crate::fields::ButtonAsk>,
     /// A thumbnail drag in progress: the thumbnail it started on.
     thumb_drag: Option<usize>,
     /// Notices about the document shown above the pages, most important first.
@@ -653,6 +656,7 @@ impl Tab {
             info: None,
             open_link: None,
             ask_link: None,
+            ask_button: None,
             thumb_drag: None,
             stale: HashSet::new(),
             outline: bookmarks::Outline::default(),
@@ -1054,6 +1058,77 @@ impl Tab {
         self.edit_inner(ctx, Redraw::Pages(pages), false, false, f)
     }
 
+    /// Like [`Tab::edit`] for a change to the form's fields alone (their values, or which
+    /// are shown): every page is drawn again, but the view stays where it is, as when a
+    /// field is filled in, rather than going back to the top of the page (#401).
+    pub fn edit_form(
+        &mut self,
+        ctx: &egui::Context,
+        f: impl FnOnce(&mut Pdf) -> limarepdf_core::Result<()>,
+    ) -> bool {
+        let pages: Vec<usize> = (0..self.page_count()).collect();
+        self.keep_page_typing(ctx) && self.edit_pages(ctx, &pages, f)
+    }
+
+    /// The push button widget `id` pressed (#401): what it changes in the form (resets,
+    /// showing and hiding fields) made as one undo step, then what the app does, in the
+    /// button's order: the last page it goes to, and the first of what asks (opening an
+    /// address, as a link asks, printing, saving as a new file, importing or sending form
+    /// data), one question at a time. What it doesn't do is said.
+    fn press_button(&mut self, ctx: &egui::Context, id: (u32, u16)) {
+        use limarepdf_core::ButtonAction as B;
+        // Typing kept by the same click may have changed the form just before.
+        self.ed.form.load(&self.pdf);
+        let Some(w) = self.ed.form.widget(id).map(|(_, w)| w.clone()) else {
+            return;
+        };
+        let actions = self.pdf.button_actions(&w);
+        let changes = (actions.iter()).any(|a| matches!(a, B::Reset(_) | B::ShowHide(_)));
+        if changes && !self.edit_form(ctx, |pdf| pdf.button_changes(&actions).map(drop)) {
+            return;
+        }
+        let (mut done, mut not_done) = (Vec::new(), Vec::new());
+        let (mut asked, mut to) = (false, None);
+        for a in &actions {
+            match a {
+                B::Reset(limarepdf_core::ResetFields::All) => done.push("reset the form"),
+                B::Reset(_) => done.push("reset fields"),
+                B::ShowHide(s) if s.hide => done.push("hid fields"),
+                B::ShowHide(_) => done.push("showed fields"),
+                B::Page(n) => to = Some(*n),
+                B::Unfollowed(_) => not_done.push(crate::fields::not_done(a)),
+                _ if asked => not_done.push(crate::fields::not_done(a)),
+                B::Uri(u) => self.open_link = Some(u.clone()),
+                B::Print => self.requested.push(Act::Print),
+                B::SaveAs => self.requested.push(Act::SaveAs),
+                B::Import(f) => self.ask_button = Some(crate::fields::ButtonAsk::Import(f.clone())),
+                B::Send(s) => self.ask_button = Some(crate::fields::ButtonAsk::Send(s.clone())),
+            }
+            let app_does = matches!(a, B::Uri(_) | B::Print | B::SaveAs);
+            asked |= app_does || matches!(a, B::Import(_) | B::Send(_));
+        }
+        if let Some(n) = to {
+            self.go_to(n);
+        }
+        done.dedup();
+        let not_done = (!not_done.is_empty()).then(|| {
+            let items: Vec<&str> = not_done.iter().map(String::as_str).collect();
+            format!("Not done: {}", limarepdf_core::short_list(&items))
+        });
+        // The words done are ASCII.
+        let said = done.join(", ");
+        let said = match said.get(..1) {
+            Some(first) => format!("{}{}", first.to_uppercase(), &said[1..]),
+            None => said,
+        };
+        match (said.is_empty(), not_done) {
+            (false, Some(n)) => self.notice = Some(format!("{said}. {n}")),
+            (false, None) => self.notice = Some(said),
+            (true, Some(n)) => self.info = Some(n),
+            (true, None) => {}
+        }
+    }
+
     /// `scrub`: the change removes content for good; see [`Tab::edit_removing`]. `merge`:
     /// the change joins the last undo step instead of making one.
     fn edit_inner(
@@ -1436,6 +1511,7 @@ impl Tab {
                     let ok = self.edit_pages(ctx, &pages, |pdf| pdf.set_field(&name, v));
                     self.ed.form.kept(&name, ok);
                 }
+                Action::PressButton(id) => self.press_button(ctx, id),
                 Action::SetAnnot(p, id, e) => {
                     self.edit_pages(ctx, &[p], |pdf| {
                         pdf.set_annotation(id, e.color, e.opacity, &e.contents)?;
@@ -3259,7 +3335,9 @@ impl Tab {
         c.hidden_text = self.ed.show_hidden;
         c.uncertain_word = self.ed.uncertain_selected().is_some();
         c.form = !self.ed.form.fields().is_empty();
-        c.field = self.ed.form.focused_field().is_some();
+        let field = self.ed.form.focused_field();
+        c.field = field.is_some();
+        c.field_button = field.is_some_and(|f| f.kind == limarepdf_core::FieldKind::Button);
         c.fields_shown = self.ed.form.highlight;
         let link = self.ed.selected_link().map(|l| &l.target);
         c.link = link.is_some();

@@ -11,7 +11,7 @@ development.
 | `open` | Any bytes opened as a PDF (`Pdf::from_bytes`, repair included), and a document that opens saved again |
 | `content` | A page's content stream, read for its text, editable objects and paragraphs |
 | `draw` | The same, drawn as the app draws a page, on a 200-point page so the picture stays small |
-| `readers` | Any bytes opened as a PDF, then its annotations, form fields, bookmarks and first pages' text read |
+| `readers` | Any bytes opened as a PDF, then its annotations, form fields, buttons' actions (the first four pressed on a copy), bookmarks and first pages' text read |
 | `form_data` | Any bytes read as a form data file (FDF or XFDF); what reads is written in both formats and read again, the FDF with the same values |
 | `merge` | Any bytes opened as a PDF, its pages added to a form with a field of each kind (Acrobat's names, `Text1`…), and that form's pages added to it; each document made has its fields read and is saved |
 | `images` | Any bytes imported as a picture page (PNG, JPEG, TIFF) |

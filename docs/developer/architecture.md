@@ -155,11 +155,33 @@ showing and cuts a long one in its middle (`display_ends`), so a long name doesn
 tells a values file's kind by what it holds (`DataFormat::of`, else JSON). In the app, `Act::ImportFormData` and
 `Act::ExportFormData` (greyed without fields, and in an XFA-only form with their own reason in `why_not`) run
 `App::choose_form_data` and `App::import_form_data`, which fills every value that fits (`partial`) in one
-`Tab::edit`, so one undo step; when none fits, the edit fails on purpose, so it is put back and leaves no step.
+`Tab::edit_form` (a `Tab::edit` that redraws every page but leaves the view where it is), so one undo step; when none fits, the edit fails on purpose, so it is put back and leaves no step.
 A `Dialog::Message` then names each problem (twelve at most, then how many more) and says the `DataLeftOut`
 sentences. `App::export_form_data` writes the format the chosen name ends in, else `Settings::form_data_format`,
 the format last written. `.fdf` and `.xfdf` files dropped on the window go to `App::drop_form_data`, which imports
 one, or says `why_not` when the command can't run.
+
+Push buttons' actions are read in `form_buttons.rs` (#401's stage 1). `Pdf::button_actions` reads a widget's mouse-down
+action (`/AA /D`), then its `/A`, or else its mouse-up (`/AA /U`), each followed through `/Next` (arrays and
+dictionaries, each object once, at most `MAX_BUTTON_ACTIONS` (32) actions taken of 1,024 looked at, `MAX_DEPTH`
+deep), apart from the field walk, whose steps are counted. Each becomes a `ButtonAction`: `ResetForm` a `Reset` of
+`ResetFields` (all, the names given and those below them, or all but them, by `/Flags` bit 1), `Hide` a `ShowHide`
+(field names, and annotations named by their object), `SubmitForm` a `Send` (`Sending`: the address and `Sent`, by
+`/Flags`: PDF, XFDF, HTML, else FDF), `ImportData` an `Import` by its file name, and the rest go through `links.rs`'s
+`action_target`, shared with links: a page, a web address, `Named` Print and SaveAs, or `Unfollowed` (scripts,
+programs, other files). A `JavaScript` action with no script is passed over. `Pdf::button_changes` makes the resets
+(`form_write.rs`'s `reset_fields`, which `reset_form` calls with `ResetFields::All`) and the show/hide (the
+annotation's hidden flag, other flags kept) in one `atomically`. In the app, `FormUi` reads every button's actions as
+it loads (`buttons`) and whether the form has had an XFA part (`xfa`, kept: filling a field removes `/XFA`), which
+`FormUi::why_not` uses to tell a button that does nothing, one that works only through XFA scripts, and one Tab
+reaches; the tooltip and the inspector give `fields::button_line`s. A click, or Space or Enter, gives
+`Action::PressButton`, and `Tab::press_button` reads the actions again: the form changes in one `Tab::edit_form` (one
+undo step, the view kept where it is, as Reset form keeps it), then the last page move, then the first action that asks (`open_link`, `Act::Print`, `Act::SaveAs`, or
+`Tab::ask_button` for `Dialog::ButtonImport` and `Dialog::ButtonSend`), and a notice names the rest (`fields::not_done`).
+Send's Save and email saves through `App::save_to_send`; the email is tied to that save's `Running` (`email`), and
+`App::saved` then opens the `mailto:` link and the saved file's folder (`email_with_folder`, `show_in_folder`).
+`FormUi::hold_tab` keeps egui's own Tab focus from taking Tab while a field has the ring and no egui widget the
+keyboard, so Tab goes on from a checkbox or button as from a text box.
 
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
 is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the

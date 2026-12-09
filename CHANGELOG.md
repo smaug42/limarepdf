@@ -59,9 +59,19 @@
   ([When the files added have form fields](docs/organising-pages.md#when-the-files-added-have-form-fields)).
   `limarepdf-cli merge` keeps every input's fields the same way, where it refused a later input with fields
   without `--flatten-forms`, which still draws them ([Command-line reference](docs/cli.md#pages)) (#235).
+- A form's buttons work: a click, or Space or Enter on one reached with Tab, resets the form or the fields it
+  names, shows or hides fields (saved with the document), goes to a page, opens a web address after asking as a
+  link does, opens Print or Save As, or asks and then fills the form in from a form data file. A send button says
+  where the form would go and what it would send, and offers to save it and copy the address; for an email
+  address, Save and email saves it and opens your email app with the saved form's folder. Hovering over a button
+  says what it does; one that runs a script, or works only through an XFA form's scripts, says it doesn't work.
+  Before, no button did anything ([Buttons](docs/forms.md#buttons)) (#401).
 
 ### Fixed
 
+- Tab and Shift+Tab move on from a checkbox or radio button you clicked in a form; before, the field stayed
+  outlined and the key did nothing.
+- Reset form keeps the view where it is, as filling in a field does; before, it went back to the top of the page.
 - The JSON library is updated (`serde_json` 1.0.157), which fixes two flaws in reading JSON (RUSTSEC-2026-0649,
   RUSTSEC-2026-0650). Both are in a part LimarePDF doesn't build (`RawValue`), so it wasn't affected.
 - Flatten form no longer drops a filled field whose drawing has no size, losing its value without a word. Such a

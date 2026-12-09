@@ -553,6 +553,13 @@ impl Pdf {
             || left_out != Some(LeftOut::Large) && !nodes.iter().any(|(f, _)| !f.widgets.is_empty())
     }
 
+    /// Whether the form has an XFA part, hybrid or XFA-only: where its push buttons may work
+    /// only through XFA scripts (#401). Filling a field in takes it away
+    /// ([`Pdf::set_field`]), as what it says of the values no longer holds.
+    pub fn has_xfa(&self) -> bool {
+        self.acro_form().is_some_and(|f| f.has(b"XFA"))
+    }
+
     /// The catalog's `/AcroForm` dictionary.
     pub(crate) fn acro_form(&self) -> Option<&Dictionary> {
         let form = self.doc.catalog().ok()?.get(b"AcroForm").ok()?;

@@ -473,6 +473,8 @@ pub enum Action {
     PathStyle(usize, Vec<(usize, PathStyle)>),
     /// Set the named form field, drawn on these pages.
     SetField(Vec<usize>, String, FieldValue),
+    /// A push button's widget pressed: do what it does (#401).
+    PressButton((u32, u16)),
     /// Change an annotation on a page: its colour, opacity and comment.
     SetAnnot(usize, (u32, u16), AnnotEdit),
     /// Replace an annotation's comment, or a text box's text.

@@ -1,16 +1,29 @@
 //! Any bytes opened as a PDF, then read as the app's panels read it: comments and other
-//! annotations, form fields, bookmarks, and the first pages' text.
+//! annotations, form fields, what push buttons do and the changes the first ones make
+//! (#401), bookmarks, and the first pages' text.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use limarepdf_core::Pdf;
+use limarepdf_core::{FieldKind, Pdf};
+
+/// The push buttons pressed in each input: their changes are made on a copy each.
+const PRESSED: usize = 4;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(pdf) = Pdf::from_bytes(data, None) else {
         return;
     };
     let _ = pdf.annotations();
-    let _ = pdf.form_fields();
+    let fields = pdf.form_fields();
+    let buttons = (fields.iter())
+        .filter(|f| f.kind == FieldKind::Button)
+        .flat_map(|f| &f.widgets);
+    for (i, w) in buttons.enumerate() {
+        let actions = pdf.button_actions(w);
+        if i < PRESSED {
+            let _ = pdf.clone().button_changes(&actions);
+        }
+    }
     let _ = pdf.outline();
     for i in 0..pdf.page_count().min(3) {
         let _ = pdf.page_text(i);

@@ -19,6 +19,7 @@ mod edit;
 mod excerpt;
 mod export;
 mod font_scan;
+mod form_buttons;
 mod form_copy;
 mod form_data;
 mod form_fill;

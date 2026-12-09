@@ -5,6 +5,7 @@ use crate::edit::numbered;
 use crate::embed::{cant_write, unwritable};
 use crate::fonts::{FontChoice, FontCtx};
 use crate::form_ap::{self, Body, Border, BoxSetting, Look, Metrics, OwnFont};
+use crate::form_buttons::ResetFields;
 use crate::forms::{self, button_export, LeftOut, Node, Reach, MAX_DEPTH};
 use crate::layout::SetIn;
 use crate::{std14, Field, FieldKind, FieldValue, Pdf, Result};
@@ -271,6 +272,12 @@ impl Pdf {
     /// the fields are nested more than [`MAX_DEPTH`] deep or hold more than LimarePDF reads
     /// of a form ([`crate::TooComplex`]).
     pub fn reset_form(&mut self) -> Result<()> {
+        self.reset_fields(&ResetFields::All)
+    }
+
+    /// [`Pdf::reset_form`] for the fields `which` takes, as a button's reset names them
+    /// (#401).
+    pub fn reset_fields(&mut self, which: &ResetFields) -> Result<()> {
         let (all, left_out) = self.field_nodes(Reach::Every);
         match left_out {
             Some(LeftOut::Deep) => bail!(
@@ -283,7 +290,10 @@ impl Pdf {
         }
         let mut staged = Vec::new();
         for (field, node) in all {
-            if field.read_only || matches!(field.kind, FieldKind::Button | FieldKind::Signature) {
+            if field.read_only
+                || matches!(field.kind, FieldKind::Button | FieldKind::Signature)
+                || !which.takes(&field.name)
+            {
                 continue;
             }
             let dv = self.value_of(&field.kind, node.dv.as_ref(), &node.opt, &node.widgets);
