@@ -128,7 +128,7 @@ impl Staged {
     }
 }
 
-/// A text or choice widget's appearance, to write ([`Pdf::stage_widget`]).
+/// A text, choice or push button widget's appearance, to write ([`Pdf::stage_widget`]).
 pub(crate) struct Drawing {
     /// The widget, and its field's object.
     widget: ObjectId,
@@ -136,6 +136,8 @@ pub(crate) struct Drawing {
     look: Look,
     matrix: Option<[f32; 6]>,
     drawn: form_ap::Drawn,
+    /// A push button's look while pressed (its down appearance).
+    down: Option<(Look, form_ap::Drawn)>,
     picked: Picked,
     /// The `/DA` naming the font that replaces the field's own.
     da: Option<Object>,
@@ -725,7 +727,9 @@ impl Pdf {
         self.put_widget(d)
     }
 
-    /// The drawing of a text field's or a choice's widget showing `value`, to write.
+    /// The drawing of a text field's or a choice's widget showing `value`, or of a push
+    /// button's showing its label, centred (as Acrobat draws it), as it is and pressed: on
+    /// its background darker, or grey when it has none. To write.
     pub(crate) fn stage_widget(
         &self,
         field: &Field,
@@ -760,8 +764,10 @@ impl Pdf {
                 chosen.first().map(|c| shown_text(c)).unwrap_or_default()
             }
             (FieldKind::Choice { .. }, _) => items.concat(),
-            _ => bail!("not a text or choice field"),
+            (FieldKind::Button, _) => self.button_label(widget),
+            _ => bail!("not a text or choice field, or a push button"),
         };
+        let push = field.kind == FieldKind::Button;
         let top = self
             .doc
             .get_dictionary(node.id)?
@@ -798,14 +804,24 @@ impl Pdf {
         look.font = picked.name.clone();
         look.size = size;
         look.color = color;
-        look.q = self.widget_q(widget, node.q);
+        look.q = match push {
+            true => 1,
+            false => self.widget_q(widget, node.q),
+        };
         let drawn = form_ap::draw(&look, &body, &picked.metrics);
+        let down = push.then(|| {
+            let mut pressed = look.clone();
+            pressed.bg = Some(pressed_fill(look.bg.as_deref()));
+            let drawn = form_ap::draw(&pressed, &body, &picked.metrics);
+            (pressed, drawn)
+        });
         Ok(Drawing {
             widget,
             node: node.id,
             look,
             matrix,
             drawn,
+            down,
             picked,
             da,
         })
@@ -820,21 +836,27 @@ impl Pdf {
             look,
             matrix,
             drawn,
+            down,
             picked,
             da,
         } = d;
         let name = picked.name;
         let font = picked.font.map(|f| self.font_object(&name, f));
-        let (content, mut fonts) = match &picked.metrics {
-            Metrics::Bytes(_) => (drawn.bytes_content(), Dictionary::new()),
+        let (content, down, mut fonts) = match &picked.metrics {
+            Metrics::Bytes(_) => {
+                let down = down.map(|(l, d)| (l, d.bytes_content()));
+                (drawn.bytes_content(), down, Dictionary::new())
+            }
             Metrics::Set(setter) => {
                 let lines: Vec<&str> = drawn.lines.iter().map(|(s, ..)| s.as_str()).collect();
                 let reuse: Vec<(FontChoice, ObjectId)> =
                     font.iter().map(|&(id, _)| (picked.choice, id)).collect();
                 let pen = self.pen_reusing(setter, &lines, &reuse)?;
                 let names = pen.names(&String::from_utf8_lossy(&name));
-                let content = drawn.content(|i, _| pen.ops(i, drawn.size, 0.0, &names));
-                (content, pen.font_dict(&names))
+                let written =
+                    |d: &form_ap::Drawn| d.content(|i, _| pen.ops(i, d.size, 0.0, &names));
+                let down = down.map(|(l, d)| (l, written(&d)));
+                (written(&drawn), down, pen.font_dict(&names))
             }
         };
         if let Some((id, true)) = font {
@@ -845,10 +867,16 @@ impl Pdf {
             fonts.set(name, id);
         }
         let resources = dictionary! { "Font" => fonts };
-        let ap = self.add_appearance(&look, matrix, resources, content);
-        self.doc
-            .get_dictionary_mut(widget)?
-            .set("AP", dictionary! { "N" => ap });
+        let mut ap = dictionary! {
+            "N" => self.add_appearance(&look, matrix, resources.clone(), content),
+        };
+        if let Some((pressed, content)) = down {
+            ap.set(
+                "D",
+                self.add_appearance(&pressed, matrix, resources, content),
+            );
+        }
+        self.doc.get_dictionary_mut(widget)?.set("AP", ap);
         if let Some(da) = da {
             self.doc.get_dictionary_mut(node)?.set("DA", da.clone());
             let w = self.doc.get_dictionary_mut(widget)?;
@@ -938,6 +966,41 @@ impl Pdf {
             .and_then(|mk| mk.get(b"CA").ok())
             .and_then(|o| self.string_bytes(o))
             .and_then(|b| b.first().copied())
+    }
+
+    /// A push button widget's label (`/MK /CA`): empty when it has none.
+    pub(crate) fn button_label(&self, widget: ObjectId) -> String {
+        (self.doc.get_dictionary(widget).ok())
+            .and_then(|d| d.get(b"MK").ok())
+            .and_then(|o| self.dict_of(o))
+            .and_then(|mk| mk.get(b"CA").ok())
+            .and_then(|o| self.text_value(o))
+            .unwrap_or_default()
+    }
+
+    /// Whether a push button widget shows a picture: an icon (`/MK /I`), or a picture or
+    /// another drawing placed in its look (its normal appearance's `/XObject`s). LimarePDF
+    /// keeps such a button's look as it is.
+    pub(crate) fn button_picture(&self, widget: ObjectId) -> bool {
+        let Ok(d) = self.doc.get_dictionary(widget) else {
+            return false;
+        };
+        let mk = d.get(b"MK").ok().and_then(|o| self.dict_of(o));
+        if mk.is_some_and(|mk| mk.has(b"I")) {
+            return true;
+        }
+        let normal = (d.get(b"AP").ok())
+            .and_then(|o| self.dict_of(o))
+            .and_then(|ap| ap.get(b"N").ok())
+            .and_then(|o| self.doc.dereference(o).ok());
+        let Some((_, Object::Stream(s))) = normal else {
+            return false;
+        };
+        (s.dict.get(b"Resources").ok())
+            .and_then(|o| self.dict_of(o))
+            .and_then(|r| r.get(b"XObject").ok())
+            .and_then(|o| self.dict_of(o))
+            .is_some_and(|x| !x.is_empty())
     }
 
     /// Write a checkbox widget's drawings ([`Pdf::stage_check`]); its state is left as it is.
@@ -1329,6 +1392,19 @@ fn is_standard(dict: &Dictionary, base: &str) -> bool {
 /// Text, choice and list fields are drawn by LimarePDF; buttons have drawings of their own.
 fn is_text_like(kind: &FieldKind) -> bool {
     matches!(kind, FieldKind::Text { .. } | FieldKind::Choice { .. })
+}
+
+/// How much darker a push button's background is while pressed.
+const PRESSED: f32 = 0.25;
+
+/// A push button's background while it is pressed: its own (grey, RGB or CMYK) darker, or a
+/// mid grey when it has none.
+fn pressed_fill(bg: Option<&[f32]>) -> Vec<f32> {
+    match bg {
+        Some(&[c, m, y, k]) => vec![c, m, y, k + (1.0 - k) * PRESSED],
+        Some(c) if !c.is_empty() => c.iter().map(|x| x * (1.0 - PRESSED)).collect(),
+        _ => vec![1.0 - PRESSED],
+    }
 }
 
 /// The empty value for a kind of field.
