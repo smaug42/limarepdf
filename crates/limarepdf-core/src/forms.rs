@@ -2,6 +2,7 @@
 
 use crate::budget::{TooComplex, Work};
 use crate::doc::decode_text;
+use crate::form_scripts::FieldScripts;
 use crate::form_write::parse_da;
 use crate::matrix::{self as mx, M};
 use crate::{Align, FontChoice, Pdf};
@@ -98,6 +99,9 @@ pub struct Field {
     pub font: FontChoice,
     /// Where the field is drawn and clicked. Widgets that aren't on any page are left out.
     pub widgets: Vec<Widget>,
+    /// How a text field's value is shown and what it takes, as its scripts say (#232), and
+    /// the scripts LimarePDF doesn't run.
+    pub scripts: FieldScripts,
 }
 
 /// One place a field is shown on a page.
@@ -817,6 +821,7 @@ impl Pdf {
         let tooltip = self.text_charged(d.get(b"TU").ok(), true, &mut w.work)?;
         let shown = tooltip.as_ref().map_or(0, String::len);
         w.work.take(shown as u64)?;
+        let scripts = self.field_scripts(d, &kind, &mut w.work)?;
         Ok(Field {
             name,
             kind,
@@ -828,6 +833,7 @@ impl Pdf {
             text_size: inh.da.map_or(0.0, |da| parse_da(da).1),
             font: self.da_font(inh.da),
             widgets: ws,
+            scripts,
         })
     }
 

@@ -30,6 +30,35 @@ Each kind of field:
 
 Each value you change is one undo step. Hovering over a field shows its description.
 
+## Numbers, dates and checked fields
+
+Many forms show a field's value in a format and check what is typed, with the scripts Acrobat writes for them
+(from a field's Format and Validate settings). LimarePDF reads those standard ones and does what they do, without
+running any script:
+
+- **Numbers** show with the decimals, separators and currency the form gives them: `1234.5` as `$ 1,234.50`, say,
+  and a number below zero with a minus, in brackets or in red. A percentage shows `0.125` as `12.5%`. While you
+  type, the field takes only digits, its decimal mark (a point, or a comma where the form uses one) and a minus;
+  another key is taken back, and a note under the field says what it takes.
+- **Dates and times** show in the form's format, such as `2026/12/09` or `9-Dec-2026`. Type a date as the field
+  shows it or in another usual way (`2026-12-9`, `Dec 9 2026`); it is checked when you leave the field.
+- **ZIP codes, phone numbers, social security numbers** and fields of a pattern (`999-AAA`, say) take only what
+  fits them.
+- **Ranges:** a field that takes a number between two values, such as a day from 1 to 31, checks it when you leave
+  the field.
+- **Capitals:** a field in capitals has what you type in capitals.
+
+While you type, a field shows the value as you type it, and after, as its format shows it. The file keeps the plain
+value (`1234.5`), as Acrobat does, and the field is drawn formatted, so other readers show it the same.
+
+When a value can't be kept (a date the field can't read, a number out of its range), a note under the field says
+why and the field keeps the keyboard, so you can change it; Esc puts back what the field held. Saving, printing
+and other commands wait until then.
+
+The inspector shows how the field shows a value (**Shown as**) and what it takes (**Takes**). Other scripts don't
+run: ones the form's maker wrote, and those that work out a field's value from others, such as a total; the
+inspector names those a field has. Values imported from a form data file aren't checked, as in Acrobat.
+
 ## Highlighted fields
 
 Fields are highlighted from the start: a light tint on every field, stronger under the pointer, and a red outline
@@ -44,9 +73,10 @@ and clicks pass it by, as in other PDF readers. It still prints if the document 
 
 While you fill in a field, the inspector at the right is headed **Form field** and shows that field: its name, its
 kind (a text field, a checkbox, a drop-down list and so on), its page, whether it is required and, when it limits
-what you type, how many characters it takes. Under them are the field's description and **Clear field** (in
-**Forms and sign > Fill fields ▾** too), which empties the field. A cleared list stays empty, also one in a group
-of fields that has a value of its own.
+what you type, how many characters it takes, how its format shows a value and what its checks take (see
+[Numbers, dates and checked fields](#numbers-dates-and-checked-fields)). Under them are the field's description,
+the scripts it has that don't run, and **Clear field** (in **Forms and sign > Fill fields ▾** too), which empties
+the field. A cleared list stays empty, also one in a group of fields that has a value of its own.
 
 <img src="images/form-field.png" width="205" alt="The inspector headed Form field while the Notes field is typed in: Name notes, Kind Text field, several lines, Page 1, Required No, then the field's description, Anything we should know, Clear field, and the folded Form section">
 
@@ -92,7 +122,8 @@ other apps use, FDF and XFDF (the same values written as XML).
   it is too long, the field is read-only (and keeps its own value), or it is a signature field, which a data file
   never signs. The whole import is one step, which Undo takes back; when nothing fits, nothing changes.
 
-Only values are taken from a data file. Its scripts and actions don't run and aren't added to the form, and its
+Only values are taken from a data file, as they are: a field's checks don't refuse them, as in Acrobat, and a
+number field shows them formatted. Its scripts and actions don't run and aren't added to the form, and its
 comments, pages, and changes to how fields look or work (their flags, options or drawings) are left out; the
 message says what was. An encrypted FDF file can't be read, and an XFDF file with a document type declaration
 (DTD) is refused, as such a file can be made to grow without end while it is read. LimarePDF reads data files of up
@@ -142,7 +173,9 @@ To make a button or change what one does, see [Making forms](making-forms.md#but
 - Forms made only for Adobe Reader (XFA forms) can't be shown or filled in. A notice says so, and LimarePDF shows
   the placeholder page the file contains, often "Please wait...". Forms with both kinds of field are filled in
   through their ordinary fields.
-- Form JavaScript doesn't run, so fields that calculate or check values don't.
+- Form JavaScript doesn't run. Acrobat's standard formats and checks are done without it (see
+  [Numbers, dates and checked fields](#numbers-dates-and-checked-fields)), but fields that work out their value
+  from others, such as a total, don't, and neither do checks the form's maker wrote.
 - A form made only for Adobe Reader can't take in other fields: inserting or appending a file with form fields
   into one (Insert PDF pages… or Append PDFs…) draws its fields onto its pages with their answers, after asking,
   and they can't be filled in afterwards. Into any other document, the fields of the files added stay fillable,
@@ -151,14 +184,14 @@ To make a button or change what one does, see [Making forms](making-forms.md#but
 
 ## How values are written
 
-LimarePDF draws the filled fields itself, so the values show the same in other readers. Text can be Latin, Greek,
-Cyrillic, Chinese, Japanese, Korean or single emoji. A value is written in the field's own font where the file
-holds its letters, else in the nearest of Helvetica, Times and Courier; letters those lack go in their Liberation
-face, and Chinese, Japanese, Korean and emoji in an installed font that has them, a word at a time, as in
-[Add text](content-editing.md#add-text). While you type, the field shows the text in those fonts, a field of
-several lines wraps where it will be written, and the inspector names the words in another font. Hebrew, Arabic
-and other right-to-left or shaped scripts, emoji made of several characters and characters no installed font has
-are refused with a message rather than saved wrongly, and stay typed in the field, which gets the keyboard back
+LimarePDF draws the filled fields itself, in their formats, so the values show the same in other readers. Text can
+be Latin, Greek, Cyrillic, Chinese, Japanese, Korean or single emoji. A value is written in the field's own font
+where the file holds its letters, else in the nearest of Helvetica, Times and Courier; letters those lack go in
+their Liberation face, and Chinese, Japanese, Korean and emoji in an installed font that has them, a word at a
+time, as in [Add text](content-editing.md#add-text). While you type, the field shows the text in those fonts, a
+field of several lines wraps where it will be written, and the inspector names the words in another font. Hebrew,
+Arabic and other right-to-left or shaped scripts, emoji made of several characters and characters no installed font
+has are refused with a message rather than saved wrongly, and stay typed in the field, which gets the keyboard back
 once you close the message, so you can change it. Fields that have a value but no drawing of their own, or a
 drawing of no size that shows nothing, are drawn when the file opens. A field set to centre or right-align its text
 shows it aligned that way while you type, as it will be written.

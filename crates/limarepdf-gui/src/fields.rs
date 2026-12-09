@@ -35,6 +35,9 @@ enum Edit {
         back: bool,
         /// How a multi-line field's value is set, read when the box is first drawn.
         set: OnceCell<Option<Box<BoxSetting>>>,
+        /// Why the field's checks refused what was typed (#232), shown under it until the
+        /// next change.
+        note: Option<String>,
     },
     /// A choice's options in a list below the field; `text` is what's typed in an
     /// editable drop-down.
@@ -286,6 +289,7 @@ impl FormUi {
                 fresh: true,
                 back: false,
                 set: OnceCell::new(),
+                note: None,
             },
             (FieldKind::Choice { .. }, v) if open => Edit::Options {
                 text: match v {
@@ -370,11 +374,19 @@ impl FormUi {
 
     /// Keep what was typed in the field being left, when the keyboard moves on before its
     /// text box has noticed, or before saving. Returns the value the field had, for
-    /// [`Self::uncommit`].
+    /// [`Self::uncommit`]. Typing the field's checks refuse isn't kept: its note says why
+    /// ([`Self::refused`]).
     pub fn commit_typing(&mut self, acts: &mut Vec<Action>) -> Option<String> {
         let (fi, _) = self.focused()?;
+        let f = &self.fields.as_ref()?[fi];
         let Some(Focus {
-            edit: Edit::Text { text, original, .. },
+            edit:
+                Edit::Text {
+                    text,
+                    original,
+                    note,
+                    ..
+                },
             ..
         }) = &mut self.focus
         else {
@@ -383,10 +395,30 @@ impl FormUi {
         if text == original {
             return None;
         }
+        if let Err(why) = f.scripts.entered(text) {
+            *note = Some(not_kept(&why));
+            // Brought into view, should the page be scrolled away from it.
+            self.scroll = true;
+            return None;
+        }
+        *note = None;
         let was = std::mem::replace(original, text.clone());
-        let v = FieldValue::Text(text.clone());
-        acts.push(set(&self.fields.as_ref().unwrap()[fi], v));
+        acts.push(set(f, FieldValue::Text(text.clone())));
         Some(was)
+    }
+
+    /// Whether what is typed in the field with the keyboard is refused by its checks (#232),
+    /// so it can't be kept: it stays in the box, with a note under the field saying why.
+    pub fn refused(&self) -> bool {
+        let (Some((fi, _)), Some(focus)) = (self.focused(), &self.focus) else {
+            return false;
+        };
+        match &focus.edit {
+            Edit::Text { text, original, .. } => {
+                text != original && self.fields()[fi].scripts.entered(text).is_err()
+            }
+            _ => false,
+        }
     }
 
     /// The field's typing is still to keep: what [`Self::commit_typing`] queued wasn't
@@ -417,14 +449,19 @@ impl FormUi {
                 fresh: false,
                 back: true,
                 set: OnceCell::new(),
+                note: None,
             },
         });
     }
 
-    /// What a click on (or Space over) a field does.
+    /// What a click on (or Space over) a field does. Typing the field being left can't keep
+    /// keeps the keyboard there.
     fn activate(&mut self, fi: usize, wi: usize, acts: &mut Vec<Action>) {
         if self.focused() != Some((fi, wi)) {
             self.commit_typing(acts);
+            if self.refused() {
+                return;
+            }
         }
         let f = &self.fields()[fi];
         match (&f.kind, &f.value) {
@@ -644,6 +681,7 @@ impl FormUi {
                     fresh,
                     back,
                     set: setting,
+                    note,
                 },
             ..
         }) = &mut self.focus
@@ -651,6 +689,10 @@ impl FormUi {
             return;
         };
         let id = self.scope.with(("field-text", &field.name, *widget));
+        // What was there before this frame's typing, and where the cursor was, to go back to
+        // when the field's checks refuse it.
+        let before = text.clone();
+        let state_before = egui::TextEdit::load_state(ui.ctx(), id);
         let setting = (setting.get_or_init(|| {
             let w = field.widgets.get(*widget)?;
             multiline.then(|| pdf.field_setting(&field.name, w.id).map(Box::new))?
@@ -737,12 +779,36 @@ impl FormUi {
         let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
         let at = egui::UiBuilder::new().max_rect(rect).layout(layout);
         let shown = ui.scope_builder(at, |ui| te.show(ui)).inner;
+        // Each change checked as the field's keystroke script checks it (#232): one it
+        // refuses is taken back, the note saying why.
+        let mut taken_back = false;
+        if *text != before {
+            match field.scripts.typing(&before, text) {
+                Ok(t) => {
+                    *text = t;
+                    *note = None;
+                }
+                Err(why) => {
+                    *text = before;
+                    if let Some(s) = state_before {
+                        s.store(ui.ctx(), id);
+                    }
+                    *note = Some(refusal(&why));
+                    taken_back = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         crate::page_text::snap_to_clusters(ui.ctx(), id, text, held);
-        if !password {
+        // (The box drew the typing taken back: marked next frame.)
+        if !password && !taken_back {
             crate::spell::marks(ui, id, &shown, text);
         }
         let out = shown.response.response;
         crate::spell::menu_on(&out, id);
+        if let Some(note) = note.as_deref() {
+            show_note(ui, id, rect, note);
+        }
         *ui.visuals_mut() = theme;
         if *fresh {
             out.request_focus();
@@ -766,8 +832,19 @@ impl FormUi {
             *back = true;
             return;
         }
-        // Esc, like Enter or a click away, keeps what was typed.
+        // Esc, like Enter or a click away, keeps what was typed; typing the field's checks
+        // refuse stays in the box, which keeps the keyboard, the note saying why, and Esc
+        // puts back what the field held (#232).
         if text != original {
+            if let Err(why) = field.scripts.entered(text) {
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.focus = None;
+                    return;
+                }
+                *note = Some(not_kept(&why));
+                out.request_focus();
+                return;
+            }
             self.left = Some(Left {
                 name: field.name.clone(),
                 widget: *widget,
@@ -874,6 +951,32 @@ fn set(f: &Field, v: FieldValue) -> Action {
     pages.sort_unstable();
     pages.dedup();
     Action::SetField(pages, f.name.clone(), v)
+}
+
+/// The note under a field whose keystroke check refused what was typed: `why` as
+/// [`limarepdf_core::FieldScripts::typing`] says it.
+fn refusal(why: &str) -> String {
+    format!("This field {why}.")
+}
+
+/// The note under a field whose checks refused to keep what was typed.
+fn not_kept(why: &str) -> String {
+    format!("This field {why}. Esc puts back what it held.")
+}
+
+/// `note` under the field at `rect`, the text box `id`'s, over the page.
+fn show_note(ui: &egui::Ui, id: egui::Id, rect: Rect, note: &str) {
+    egui::Area::new(id.with("note"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 2.0))
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(rect.width().max(260.0));
+                let text = egui::RichText::new(note).color(ui.visuals().error_fg_color);
+                ui.add(egui::Label::new(text).wrap());
+            });
+        });
 }
 
 /// The field's description, or its name, for hovering.
@@ -1460,6 +1563,122 @@ mod tests {
             [Action::SetField(_, name, FieldValue::Text(t))] if name == "a" && t == "Walrus"
         ));
         assert!(!ui.typing());
+    }
+
+    /// A text field with Acrobat's standard script `js` as its trigger `trigger` (#232).
+    fn scripted(name: &str, trigger: &str, js: &str, value: &str) -> (usize, i64, Dictionary) {
+        let action = dictionary! { "S" => "JavaScript", "JS" => text(js) };
+        let d = dictionary! {
+            "FT" => "Tx", "T" => text(name), "V" => text(value),
+            "AA" => dictionary! { trigger => action },
+        };
+        (0, 250, d)
+    }
+
+    fn note(ui: &FormUi) -> Option<&str> {
+        match &ui.focus.as_ref()?.edit {
+            Edit::Text { note, .. } => note.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn says(tree: &egui::accesskit::TreeUpdate, text: &str) -> bool {
+        let has = |n: &egui::accesskit::Node| n.label() == Some(text) || n.value() == Some(text);
+        tree.nodes.iter().any(|(_, n)| has(n))
+    }
+
+    /// #232: a number field takes digits, its decimal mark and a minus. A change it refuses
+    /// is taken back, a note under the field saying why until the next change.
+    #[test]
+    fn a_number_field_takes_back_what_isnt_part_of_a_number() {
+        let js = "AFNumber_Keystroke(2, 0, 0, 0, \"\", true);";
+        let p = form(vec![scripted("n", "K", js, "")]);
+        let mut ui = loaded(&p);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut acts = Vec::new();
+        let typed = |s: &str| vec![egui::Event::Text(s.into())];
+        ui.activate(0, 0, &mut acts);
+        shown(&mut ui, &ctx, 0, vec![], &mut acts);
+        shown(&mut ui, &ctx, 0, typed("-12"), &mut acts);
+        shown(&mut ui, &ctx, 0, typed("a"), &mut acts);
+        let said = "This field takes a number, such as 1234.56.";
+        assert_eq!((ui.typed_text(), note(&ui)), (Some("-12"), Some(said)));
+        // (A new area is measured, unseen, in its first frame.)
+        let tree = shown(&mut ui, &ctx, 0, vec![], &mut acts);
+        assert!(says(&tree, said), "the note is shown");
+        let tree = shown(&mut ui, &ctx, 0, typed(".5"), &mut acts);
+        assert_eq!((ui.typed_text(), note(&ui)), (Some("-12.5"), None));
+        assert!(!says(&tree, said));
+        shown(&mut ui, &ctx, 0, vec![key(Key::Enter)], &mut acts);
+        assert!(matches!(
+            acts.as_slice(),
+            [Action::SetField(_, name, FieldValue::Text(t))] if name == "n" && t == "-12.5"
+        ));
+    }
+
+    /// #232: a field in capitals has what is typed in capitals.
+    #[test]
+    fn a_field_in_capitals_is_typed_in_capitals() {
+        let js = "event.change = event.change.toUpperCase();";
+        let p = form(vec![scripted("c", "K", js, "")]);
+        let mut ui = loaded(&p);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut acts = Vec::new();
+        ui.activate(0, 0, &mut acts);
+        shown(&mut ui, &ctx, 0, vec![], &mut acts);
+        let typed = |s: &str| vec![egui::Event::Text(s.into())];
+        shown(&mut ui, &ctx, 0, typed("ab"), &mut acts);
+        shown(&mut ui, &ctx, 0, typed("c"), &mut acts);
+        assert_eq!(ui.typed_text(), Some("ABC"));
+    }
+
+    /// #232: a date its field can't read isn't kept. Leaving the field, by Enter, Tab or a
+    /// click on another, the note says why and the field keeps the keyboard; Esc puts back
+    /// what it held.
+    #[test]
+    fn a_value_the_checks_refuse_keeps_the_keyboard_until_esc() {
+        let js = "AFDate_KeystrokeEx(\"yyyy/mm/dd\");";
+        let mut fields = vec![scripted("d", "K", js, "")];
+        fields.push((0, 200, dictionary! { "FT" => "Tx", "T" => text("b") }));
+        let p = form(fields);
+        let mut ui = loaded(&p);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut acts = Vec::new();
+        ui.activate(0, 0, &mut acts);
+        shown(&mut ui, &ctx, 0, vec![], &mut acts);
+        // Anything is typed in a date field; it is checked as it is kept.
+        let soon = vec![egui::Event::Text("soon".into())];
+        shown(&mut ui, &ctx, 0, soon, &mut acts);
+        assert_eq!((ui.typed_text(), note(&ui)), (Some("soon"), None));
+        for leave in [key(Key::Enter), key(Key::Tab)] {
+            shown(&mut ui, &ctx, 0, vec![leave], &mut acts);
+            shown(&mut ui, &ctx, 0, vec![], &mut acts);
+            let tree = shown(&mut ui, &ctx, 0, vec![], &mut acts);
+            assert_eq!(focused_name(&ui), Some("d"));
+            assert!(acts.is_empty() && ui.refused());
+            let said = note(&ui).expect("a note");
+            assert!(
+                said.starts_with("This field takes a date written as yyyy/mm/dd, such as ")
+                    && said.ends_with(". Esc puts back what it held."),
+                "{said}"
+            );
+            assert!(says(&tree, said), "the note is shown");
+            let keyboard = ctx.memory(|m| m.focused()).is_some();
+            assert!(keyboard, "the box has the keyboard");
+        }
+        ui.activate(1, 0, &mut acts);
+        assert_eq!(focused_name(&ui), Some("d"));
+        assert!(acts.is_empty());
+        let mut kept = Vec::new();
+        assert_eq!(ui.commit_typing(&mut kept), None);
+        assert!(kept.is_empty());
+
+        shown(&mut ui, &ctx, 0, vec![key(Key::Escape)], &mut acts);
+        assert!(ui.focus.is_none() && acts.is_empty());
+        assert!(!ui.refused() && !ui.typing());
     }
 
     /// A multi-select list has no Done: each click applies, the list stays open, and a

@@ -161,6 +161,28 @@ sentences. `App::export_form_data` writes the format the chosen name ends in, el
 the format last written. `.fdf` and `.xfdf` files dropped on the window go to `App::drop_form_data`, which imports
 one, or says `why_not` when the command can't run.
 
+Text fields' formats and checks are read in `form_scripts.rs` (#232's stage 1), and nothing is run.
+`Pdf::field_scripts` reads a field's `/AA` F, K, V and C: a JavaScript action's script of at most 4,096 bytes
+(`MAX_SCRIPT`, each byte charged to the field walk's `Work`), one statement of Acrobat's standard calls with literal
+arguments (`AFNumber_*`, `AFPercent_*`, `AFDate_*`, `AFTime_*`, `AFSpecial_*`, `AFRange_Validate`) or the one-line
+scripts putting text in capitals, read by its own lexer (`tokens`, with JavaScript's string escapes and comments)
+and `statement`. Anything else is a `Trigger` in `FieldScripts::unread`; `Field::scripts` holds the result.
+`FieldScripts::shown` formats a plain value: numbers as `util.printf` writes them, rounded as JavaScript's `toFixed`
+and `String` round (`to_fixed`, `js_number`), dates as `util.printd` (`print_date`), read back by `parse_date` (the
+format exactly, then ISO, then Acrobat's guess). `typing` checks a change as the keystroke script does while typing,
+and `entered` a whole value as it does when the value is committed, then the validate script; it keeps the value
+plain (a decimal comma as a point, capitals) and takes what it kept again as it is, so the app's check and core's
+agree. `form_write.rs`'s `fill_staged` calls `entered` for `set_field`, `fill_fields` and `fill_fields_with`
+(`typed`), not for `import_form_data` or `import_fields_with` (the CLI's JSON `--values`), as Acrobat imports data;
+`stage_widget` draws `shown`'s text, in red for a number below zero whose format says so. Resets and
+`appearances_to_draw` don't check. Where LimarePDF differs from pdf.js's `aform.js` (text that isn't a number shown
+as it is, a date that doesn't exist refused) the module's doc says. In the app, `fields.rs`'s text box checks each
+frame's change with `typing` (a refused one taken back, with the cursor, from the `TextEdit` state saved before),
+and the value with `entered` when the box is left or `commit_typing` runs. A refusal is the box's `note`, drawn
+under the field (`show_note`); the box keeps the keyboard, Esc puts back the field's value, and `FormUi::refused`
+makes `Tab::keep_pieces` return false, so the command waits. The inspector's `field_facts` adds Shown as
+(`FieldScripts::shows`) and Takes (`takes`), and `scripts_not_run` names the `unread` scripts.
+
 Push buttons' actions are read in `form_buttons.rs` (#401's stage 1). `Pdf::button_actions` reads a widget's mouse-down
 action (`/AA /D`), then its `/A`, or else its mouse-up (`/AA /U`), each followed through `/Next` (arrays and
 dictionaries, each object once, at most `MAX_BUTTON_ACTIONS` (32) actions taken of 1,024 looked at, `MAX_DEPTH`

@@ -435,6 +435,14 @@ group = "G6"
 needs = ["pdftoppm"]
 
 [[test]]
+name = "form_fill::cross_check_formatted_values_with_poppler_and_qpdf"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_fill.rs"
+group = "G6"
+needs = ["pdftotext", "qpdf"]
+
+[[test]]
 name = "form_flatten::cross_check_appended_answers_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

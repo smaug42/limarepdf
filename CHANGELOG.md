@@ -73,6 +73,17 @@
   They are written as other PDF apps read them. A button from another app keeps the actions LimarePDF doesn't
   make, such as scripts, listed to move or delete, and one showing a picture keeps its look. Before, buttons
   couldn't be made and their look couldn't be changed ([Buttons](docs/making-forms.md#buttons)) (#401).
+- Form fields show their values in the form's formats and check what you type, as Acrobat's standard scripts
+  have them, without running the scripts: amounts with their decimals, separators and currency (`1234.5` as
+  `$ 1,234.50`, below zero in brackets or red as the form says), percentages, dates and times in the form's
+  format, ZIP codes, phone and social security numbers, patterns, number ranges and capitals. A number field takes
+  only digits, its decimal mark and a minus; a date, a pattern or a range is checked when you leave the field.
+  A value that isn't taken is said in a note under the field, which keeps the keyboard until you change it, or
+  press Esc to put back what it held. The file keeps the plain value, drawn formatted, so other readers show it
+  the same; the inspector shows how a field shows a value and what it takes, and names its scripts that don't
+  run. `limarepdf-cli form fill --set` refuses what the app refuses, saying why. Before, the scripts didn't run
+  and the fields took and showed anything
+  ([Numbers, dates and checked fields](docs/forms.md#numbers-dates-and-checked-fields)) (#232).
 
 ### Fixed
 

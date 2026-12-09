@@ -2,7 +2,8 @@
 //! any other (PB-174). It was refused as not there. The values `form list --json` prints are
 //! taken back with a read-only field among them (PB-207). `form export` writes form data (FDF
 //! or XFDF), which `form fill --values` takes back; values that don't fit are each listed,
-//! and filled around with `--partial` (#233).
+//! and filled around with `--partial` (#233). A field's standard format and checks are done
+//! for `--set` (#232).
 
 use limarepdf_core::{FieldValue, Pdf};
 use std::path::{Path, PathBuf};
@@ -257,6 +258,59 @@ fn fill_takes_back_the_values_listed() {
         );
         assert!(!dir.join("changed.pdf").exists(), "{args:?}");
     }
+}
+
+/// A field's format and checks, Acrobat's standard ones, are done (#232): a value --set is
+/// checked as typing it is and drawn formatted, kept plain; a values file is data, taken as
+/// it is.
+#[test]
+fn set_values_are_checked_and_drawn_formatted() {
+    let dir = folder("formatted");
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] \
+         /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (amount) /F 4 /Rect [25 100 170 120] \
+         /P 3 0 R /AA << \
+         /F << /S /JavaScript /JS (AFNumber_Format(2, 0, 0, 0, \"$\", true);) >> \
+         /K << /S /JavaScript /JS (AFNumber_Keystroke(2, 0, 0, 0, \"$\", true);) >> >> >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    write_pdf(&dir, &objects);
+    let fill = |args: &[&str]| said(&run(&dir, &[&["form", "fill", "in.pdf"], args].concat()));
+
+    let (code, out, err) = fill(&["--set", "amount=12 dollars", "-o", "no.pdf"]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(
+        err.contains("- \"amount\" takes a number, such as 1234.56\nNothing was written."),
+        "{err}"
+    );
+    assert!(!dir.join("no.pdf").exists());
+
+    let (code, _, err) = fill(&["--set", "amount=1234.5", "-o", "out.pdf"]);
+    assert_eq!(code, Some(0), "{err}");
+    let pdf = Pdf::open(dir.join("out.pdf"), None).unwrap();
+    let value = pdf.form_field("amount").unwrap().value;
+    assert_eq!(value, FieldValue::Text("1234.5".into()));
+    let drawn = pdf.doc.objects.values().filter_map(|o| o.as_stream().ok());
+    let drawn: Vec<String> = drawn
+        .map(|s| s.decompressed_content().unwrap_or(s.content.clone()))
+        .map(|c| String::from_utf8_lossy(&c).into_owned())
+        .collect();
+    assert!(
+        drawn.iter().any(|c| c.contains("($1,234.50) Tj")),
+        "{drawn:?}"
+    );
+
+    std::fs::write(dir.join("values.json"), r#"{"amount": "about 12"}"#).unwrap();
+    let (code, _, err) = fill(&["--values", "values.json", "-o", "data.pdf"]);
+    assert_eq!(code, Some(0), "{err}");
+    let pdf = Pdf::open(dir.join("data.pdf"), None).unwrap();
+    let value = pdf.form_field("amount").unwrap().value;
+    assert_eq!(value, FieldValue::Text("about 12".into()));
 }
 
 /// `res`'s exit code, standard output and standard error.

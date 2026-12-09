@@ -33,6 +33,7 @@ mod form_data;
 mod form_flatten;
 mod form_make;
 mod form_merge;
+mod form_scripts;
 mod form_write;
 mod forms;
 mod glyph_ink;
@@ -150,6 +151,9 @@ pub use form_make::{
     Shown, TabOrder,
 };
 pub use form_merge::FormJoined;
+pub use form_scripts::{
+    FieldScripts, Format, Formatted, Keystroke, NumberFormat, Special, Trigger, Validate,
+};
 pub use form_write::{FillRefused, FillReport};
 pub use forms::{Field, FieldKind, FieldValue, Widget};
 pub use history::{Before, Restore};
@@ -223,8 +227,9 @@ pub use viewprefs::{OpenLayout, OpenPanel, ViewPrefs};
 
 pub type Result<T> = anyhow::Result<T>;
 
-/// The readers fuzz/'s targets reach that aren't public: digital ID files and the printing
-/// service's answers. Built only with `--cfg fuzzing`, as `cargo fuzz` builds; never in the app.
+/// The readers fuzz/'s targets reach that aren't public: digital ID files, the printing
+/// service's answers and form fields' scripts. Built only with `--cfg fuzzing`, as `cargo fuzz`
+/// builds; never in the app.
 #[cfg(fuzzing)]
 pub mod fuzz_seam {
     /// Reads a digital ID file as LimarePDF does: its certificates without the password, as
@@ -238,6 +243,25 @@ pub mod fuzz_seam {
     pub fn printer_answer(data: &[u8]) {
         if let Ok(answer) = crate::ipp::read_answer(data) {
             let _ = crate::paper::from_ipp(&answer.printer);
+        }
+    }
+
+    /// Reads a text field's format, keystroke and validate scripts as LimarePDF reads them
+    /// (#232), then each of `values` shown, typed after the one before and kept, as the app
+    /// and core do. What is kept is taken again as it is, as the app's check and core's
+    /// agree on it.
+    pub fn field_scripts(format: &str, keystroke: &str, validate: &str, values: &[&str]) {
+        let s = crate::form_scripts::scripts_of(format, keystroke, validate);
+        let _ = (s.shows(), s.takes());
+        let mut before = "";
+        for v in values {
+            let _ = s.shown(v);
+            let _ = s.typing(before, v);
+            if let Ok(kept) = s.entered(v) {
+                assert_eq!(s.entered(&kept), Ok(kept.clone()), "{s:?}: {v:?}");
+                let _ = s.shown(&kept);
+            }
+            before = v;
         }
     }
 }
