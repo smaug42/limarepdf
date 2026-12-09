@@ -392,7 +392,10 @@ The merge target's first run (#235, 2026-12-07, the same nightly, cargo-fuzz and
 repository's PDFs): `merge`, which adds any PDF's pages to a form with a field of each kind and that form's pages
 to it, reading and saving each, found nothing (2,577 inputs; each input is opened, merged and saved twice).
 `readers` with its buttons' actions read and the first four pressed (#401, 2026-12-08, on 2510bfc, the same nightly,
-cargo-fuzz and limits, seeded with core's button tests' documents too) found nothing (2,281 inputs).
+cargo-fuzz and limits, seeded with core's button tests' documents too) found nothing (2,281 inputs). With the
+first four buttons' label and actions also changed and written back (#401's stage 2, 2026-12-09, on 97c1ad0, the
+same nightly, cargo-fuzz and limits, seeded with `form_button_make`'s document too, which `seed.sh` hadn't run
+before) it found nothing (2,358 inputs; 2,286 in a run before that seed).
 
 The desktop app's startup and responsiveness figures in
 [Performance](performance.md#startup-and-responsiveness) (REL-07) come from the app's
