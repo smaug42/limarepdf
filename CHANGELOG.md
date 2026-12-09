@@ -66,6 +66,13 @@
   address, Save and email saves it and opens your email app with the saved form's folder. Hovering over a button
   says what it does; one that runs a script, or works only through an XFA form's scripts, says it doesn't work.
   Before, no button did anything ([Buttons](docs/forms.md#buttons)) (#401).
+- Make buttons: **Create fields ▾** has **Button**, for a button drawn with its label on light grey in a thin
+  black border, darker while pressed. The inspector sets its **Label**, its look, and its **Actions**, in order:
+  **Add action ▾** adds resetting the form (or some of its fields), going to a page, opening a web address,
+  Print, Save As, showing or hiding fields, and filling in from a data file, and each can be moved or deleted.
+  They are written as other PDF apps read them. A button from another app keeps the actions LimarePDF doesn't
+  make, such as scripts, listed to move or delete, and one showing a picture keeps its look. Before, buttons
+  couldn't be made and their look couldn't be changed ([Buttons](docs/making-forms.md#buttons)) (#401).
 
 ### Fixed
 

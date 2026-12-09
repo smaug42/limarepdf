@@ -7,10 +7,11 @@ use crate::annots::{HIDDEN, LOCKED, NO_VIEW, PRINT};
 use crate::doc::{decode_text, encode_text};
 use crate::edit::numbered;
 use crate::form_ap::{self, nums, Body, Metrics};
+use crate::form_buttons::ButtonStep;
 use crate::form_write::{check_value, encode_da, parse_da};
 use crate::forms::{
     button_export, Node, COMB, COMBO, EDIT, MULTILINE, MULTI_SELECT, NO_TOGGLE_TO_OFF, PASSWORD,
-    RADIO, READ_ONLY, REQUIRED,
+    PUSH_BUTTON, RADIO, READ_ONLY, REQUIRED,
 };
 use crate::matrix as mx;
 use crate::{Align, Field, FieldKind, FieldValue, Pdf, Result};
@@ -55,6 +56,8 @@ pub enum NewField {
     Dropdown,
     /// A list box.
     List,
+    /// A push button (#401).
+    Button,
     Signature,
 }
 
@@ -68,10 +71,15 @@ impl NewField {
             NewField::Radio => "Group",
             NewField::Dropdown => "Dropdown",
             NewField::List => "List",
+            NewField::Button => "Button",
             NewField::Signature => "Signature",
         }
     }
 }
+
+/// A new push button's label, and its background: a light grey.
+const BUTTON_LABEL: &str = "Button";
+const BUTTON_FILL: f32 = 0.85;
 
 /// Where a field's widget is shown: Acrobat's Visible, Visible but doesn't print, Hidden but
 /// printable and Hidden.
@@ -258,13 +266,21 @@ pub enum KindProperties {
         multi: bool,
     },
     Signature,
-    /// A push button: LimarePDF doesn't draw them, so its look stays as it is.
-    Button,
+    /// A push button (#401): its label, drawn on it (`/MK /CA`), and what a click on it does,
+    /// in order. One showing a picture keeps its look and label as they are.
+    Button {
+        label: String,
+        actions: Vec<ButtonStep>,
+        /// Whether it shows a picture: an icon (`/MK /I`), or one in its drawing. Read
+        /// only.
+        picture: bool,
+    },
 }
 
 /// A field's properties, as the widget [`Pdf::field_properties`] is given shows them: its
 /// name, description, settings, default value and kind's own are the field's; where it is
-/// shown, its look, and a button's mark and value are the widget's.
+/// shown, its look, a checkbox's or radio button's mark and value, and a push button's label
+/// and actions are the widget's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldProperties {
     /// Its full name, parents' names before it, joined by periods. A radio button's is its
@@ -293,7 +309,7 @@ pub enum TabOrder {
 }
 
 /// A text string: plain when it is ASCII, UTF-16 otherwise.
-fn text(s: &str) -> Object {
+pub(crate) fn text(s: &str) -> Object {
     Object::String(encode_text(s), StringFormat::Literal)
 }
 
@@ -341,8 +357,21 @@ fn check_properties(old: &FieldProperties, new: &FieldProperties) -> Result<()> 
         check_name(&new.name)?;
     }
     let (o, n) = (&old.look, &new.look);
-    if matches!(new.kind, KindProperties::Button) && o != n {
-        bail!("LimarePDF doesn't draw push buttons, so their look can't be changed");
+    if let (
+        KindProperties::Button { label, picture, .. },
+        KindProperties::Button {
+            label: was,
+            picture: had,
+            ..
+        },
+    ) = (&new.kind, &old.kind)
+    {
+        if picture != had {
+            bail!("a button's picture can't be added or taken away");
+        }
+        if *had && (o != n || label != was) {
+            bail!("a button showing a picture keeps its look and label as they are");
+        }
     }
     if n.size != o.size && !(n.size == 0.0 || (1.0..=MAX_SIZE).contains(&n.size)) {
         bail!("a field's text size is from 1 to {MAX_SIZE} points, or Auto");
@@ -422,13 +451,15 @@ fn check_properties(old: &FieldProperties, new: &FieldProperties) -> Result<()> 
 impl Pdf {
     /// Make a field of `kind` on page `page_index` (zero-based) in the box `rect`
     /// (displayed-page points, y down), named as Acrobat names them: "Text1", "Checkbox1",
-    /// "Group1", "Dropdown1", "List1", "Signature1", with the first number no field has. The
-    /// form is made when there is none. A radio button joins the radio group named `group`,
-    /// with the first choice ("Choice1", "Choice2"…) its buttons don't have; without one it
-    /// starts a group of its own. Text, lists and signature fields have no border or
-    /// background, a checkbox a thin black square and a radio button a thin black circle;
-    /// text is set in Helvetica, its size fitting the field. On a turned page the field is
-    /// upright. Refused, with nothing changed, in an XFA-only form. Returns the new widget.
+    /// "Group1", "Dropdown1", "List1", "Button1", "Signature1", with the first number no
+    /// field has. The form is made when there is none. A radio button joins the radio group
+    /// named `group`, with the first choice ("Choice1", "Choice2"…) its buttons don't have;
+    /// without one it starts a group of its own. Text, lists and signature fields have no
+    /// border or background, a checkbox a thin black square and a radio button a thin black
+    /// circle; a push button is labelled "Button" on light grey in a thin black border, darker
+    /// while pressed, and does nothing until given actions. Text is set in Helvetica, its
+    /// size fitting the field. On a turned page the field is upright. Refused, with nothing
+    /// changed, in an XFA-only form. Returns the new widget.
     pub fn add_form_field(
         &mut self,
         page_index: usize,
@@ -469,6 +500,14 @@ impl Pdf {
                 mk.set("CA", Object::string_literal(vec![mark.code()]));
                 w.set("BS", dictionary! { "W" => 1, "S" => "S" });
                 w.set("AS", "Off");
+            }
+            if kind == NewField::Button {
+                mk.set("BC", nums(&[0.0]));
+                mk.set("BG", nums(&[BUTTON_FILL]));
+                mk.set("CA", text(BUTTON_LABEL));
+                w.set("BS", dictionary! { "W" => 1, "S" => "S" });
+                // Shown pressed while it is (its down appearance).
+                w.set("H", "P");
             }
             w.set("MK", mk);
             let zapf = || text("/ZaDb 0 Tf 0 g");
@@ -521,6 +560,11 @@ impl Pdf {
                         w.set("Ff", COMBO);
                     }
                     w.set("Opt", Vec::<Object>::new());
+                    w.set("DA", helv(p)?);
+                }
+                NewField::Button => {
+                    w.set("FT", "Btn");
+                    w.set("Ff", PUSH_BUTTON);
                     w.set("DA", helv(p)?);
                 }
                 NewField::Signature => w.set("FT", "Sig"),
@@ -631,9 +675,11 @@ impl Pdf {
     /// below it, is refused; a period in it puts the field below the one named before it,
     /// made for it when there is none (as other editors read the name). A radio button given
     /// another group's name joins it, with a choice of its own; given a new name, it starts
-    /// a group of its own, or renames its group when it was its only button. Refused, with
-    /// nothing changed, when anything can't be set, for a signed signature field, in an
-    /// XFA-only form, and for a locked field unless only `locked` changes.
+    /// a group of its own, or renames its group when it was its only button. A push button's
+    /// actions are written as [`ButtonStep`] says; one showing a picture keeps its look and
+    /// label. Refused, with nothing changed, when anything can't be set, for a signed
+    /// signature field, in an XFA-only form, and for a locked field unless only `locked`
+    /// changes.
     pub fn set_field_properties(
         &mut self,
         widget: (u32, u16),
@@ -815,11 +861,13 @@ impl Pdf {
 
     /// Draw the widget `w` of `field` (`node`) as it is: a text field or a choice showing its
     /// value, a checkbox or radio button on when the field's value is its state, an empty
-    /// signature field its background and border. A radio button without a state of its
-    /// own, and push buttons, are left as they are.
+    /// signature field its background and border, a push button its label, as it is and
+    /// pressed. A radio button without a state of its own, and a push button showing a
+    /// picture, are left as they are.
     pub(crate) fn draw_as_it_is(&mut self, field: &Field, node: &Node, w: ObjectId) -> Result<()> {
         match field.kind {
-            FieldKind::Text { .. } | FieldKind::Choice { .. } => {
+            FieldKind::Button if self.button_picture(w) => Ok(()),
+            FieldKind::Text { .. } | FieldKind::Choice { .. } | FieldKind::Button => {
                 let d = self.stage_widget(field, node, w, &field.value)?;
                 self.put_widget(d)
             }
@@ -848,7 +896,6 @@ impl Pdf {
                     .set("AP", dictionary! { "N" => ap });
                 Ok(())
             }
-            FieldKind::Button => Ok(()),
         }
     }
 
@@ -902,7 +949,11 @@ impl Pdf {
                 multi,
             },
             FieldKind::Signature => KindProperties::Signature,
-            FieldKind::Button => KindProperties::Button,
+            FieldKind::Button => KindProperties::Button {
+                label: self.button_label(widget),
+                actions: self.click_steps(widget),
+                picture: self.button_picture(widget),
+            },
         };
         Ok(FieldProperties {
             name: field.name.clone(),
@@ -971,7 +1022,9 @@ impl Pdf {
         let refill = new.kind != old.kind
             && !matches!(
                 new.kind,
-                KindProperties::Checkbox { .. } | KindProperties::Radio { .. }
+                KindProperties::Checkbox { .. }
+                    | KindProperties::Radio { .. }
+                    | KindProperties::Button { .. }
             );
         let mut redraw = new.look != old.look;
         match (&new.kind, &old.kind) {
@@ -1044,6 +1097,27 @@ impl Pdf {
                     }
                     self.rename_state(widget, node, v)?;
                     redraw = true;
+                }
+            }
+            (
+                KindProperties::Button { label, actions, .. },
+                KindProperties::Button {
+                    label: was,
+                    actions: did,
+                    ..
+                },
+            ) => {
+                if label != was {
+                    let mut mk = self.widget_mk(widget);
+                    match label.is_empty() {
+                        true => _ = mk.remove(b"CA"),
+                        false => mk.set("CA", text(label)),
+                    }
+                    self.doc.get_dictionary_mut(widget)?.set("MK", mk);
+                    redraw = true;
+                }
+                if actions != did {
+                    self.put_click_steps(widget, actions)?;
                 }
             }
             _ => {}

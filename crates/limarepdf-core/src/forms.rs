@@ -33,7 +33,7 @@ pub(crate) const PASSWORD: i64 = 1 << 13;
 /// A radio group with one button always chosen: clicking the chosen one leaves it on.
 pub(crate) const NO_TOGGLE_TO_OFF: i64 = 1 << 14;
 pub(crate) const RADIO: i64 = 1 << 15;
-const PUSH_BUTTON: i64 = 1 << 16;
+pub(crate) const PUSH_BUTTON: i64 = 1 << 16;
 pub(crate) const COMBO: i64 = 1 << 17;
 pub(crate) const EDIT: i64 = 1 << 18;
 pub(crate) const MULTI_SELECT: i64 = 1 << 21;

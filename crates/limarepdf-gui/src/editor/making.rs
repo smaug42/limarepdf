@@ -11,24 +11,26 @@ use super::{
     Editor, Mode, Selection, Snapping, Tool,
 };
 use crate::dialogs;
-use crate::fields;
+use crate::fields::{self, FormUi};
 use crate::icon;
 use crate::inspector::{facts, note};
 use crate::spin::Spin;
 use crate::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use limarepdf_core::{
-    Align, BorderStyle, ButtonMark, FieldFont, FieldKind, FieldProperties, FieldValue,
-    KindProperties, NewField, Pdf, Shown,
+    Align, BorderStyle, ButtonAction, ButtonMark, ButtonStep, FieldFont, FieldKind,
+    FieldProperties, FieldValue, KindProperties, NewField, Pdf, ResetFields, ShowHide, Shown,
 };
 
 /// The size (points across and down) of the field a click puts down, as Acrobat's: a line
-/// of text, a box to tick, a list showing three options, a signature's room.
+/// of text, a box to tick, a list showing three options, a button's label, a signature's
+/// room.
 pub fn usual_size(kind: NewField) -> (f32, f32) {
     match kind {
         NewField::Text | NewField::Dropdown => (144.0, 22.0),
         NewField::Checkbox | NewField::Radio => (14.0, 14.0),
         NewField::List => (144.0, 66.0),
+        NewField::Button => (72.0, 24.0),
         NewField::Signature => (180.0, 44.0),
     }
 }
@@ -67,9 +69,9 @@ pub(super) struct FieldInsp {
 
 /// What several form fields selected share (#402, Q2 B), as the inspector shows and changes
 /// them for all at once: each `None` where they differ ("Mixed"). The look is that of those
-/// with one to change (not push buttons); the font of those holding text, the alignment of
-/// text fields and lists, the mark of checkboxes and radio buttons; the border's and the
-/// background's colour that of those having one.
+/// with one to change (not buttons showing a picture); the font of those holding text, the
+/// alignment of text fields and lists, the mark of checkboxes and radio buttons; the
+/// border's and the background's colour that of those having one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shared {
     pub required: Option<bool>,
@@ -95,14 +97,14 @@ fn same<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {
     values.all(|v| v == first).then_some(first)
 }
 
-/// Which parts of the look fields of kind `k` have to change: any (not a push button), a
-/// font, an alignment, a mark.
+/// Which parts of the look fields of kind `k` have to change: any (not a button showing a
+/// picture), a font, an alignment, a mark. A button's label is always centred.
 fn look_parts(k: &KindProperties) -> (bool, bool, bool, bool) {
     use KindProperties as K;
     match k {
-        K::Button => (false, false, false, false),
+        K::Button { picture: true, .. } => (false, false, false, false),
         K::Checkbox { .. } | K::Radio { .. } => (true, false, false, true),
-        K::Signature => (true, true, false, false),
+        K::Signature | K::Button { .. } => (true, true, false, false),
         K::Text { .. } | K::Dropdown { .. } | K::List { .. } => (true, true, true, false),
     }
 }
@@ -239,8 +241,8 @@ pub struct NewLook {
     pub mark: Option<ButtonMark>,
 }
 
-/// The kind of new field a field of properties `kind` is; `None` for a push button, which
-/// isn't made.
+/// The kind of new field a field of properties `kind` is; `None` for a button showing a
+/// picture, whose look isn't one a new button is given.
 pub fn new_kind(kind: &KindProperties) -> Option<NewField> {
     match kind {
         KindProperties::Text { .. } => Some(NewField::Text),
@@ -249,7 +251,8 @@ pub fn new_kind(kind: &KindProperties) -> Option<NewField> {
         KindProperties::Dropdown { .. } => Some(NewField::Dropdown),
         KindProperties::List { .. } => Some(NewField::List),
         KindProperties::Signature => Some(NewField::Signature),
-        KindProperties::Button => None,
+        KindProperties::Button { picture: true, .. } => None,
+        KindProperties::Button { .. } => Some(NewField::Button),
     }
 }
 
@@ -592,7 +595,7 @@ impl Editor {
     }
 
     /// The selected field's kind and look, for Use this look for new fields; `None` for a
-    /// push button, which isn't made, and for several fields.
+    /// button showing a picture and for several fields.
     pub fn field_look(&self) -> Option<(NewField, NewLook)> {
         let props = self.lone_field()?.props.as_ref()?;
         Some((new_kind(&props.kind)?, look_of(props)))
@@ -1063,6 +1066,11 @@ impl Editor {
             return;
         };
         let p = &mut insp.props;
+        let doc = ButtonCtx {
+            form: &self.form,
+            pages: self.page_count,
+            page: key.0,
+        };
         // Locked, it can still be unlocked; signed, nothing changes.
         let unlocks = editable || read.locked;
         let (mut left, mut esc) = (false, false);
@@ -1118,8 +1126,11 @@ impl Editor {
             left |= default_ui(ui, p);
             ui.separator();
             look_ui(ui, p);
-            left |= own_ui(ui, p);
+            left |= own_ui(ui, p, &doc);
         });
+        // A web address added to a button's actions is kept once it is typed (on leaving
+        // its box), not before: an empty one would be refused.
+        let typing = address_wanted(p);
         ui.separator();
         facts(ui, "field-made", &rows);
         if copied {
@@ -1137,7 +1148,7 @@ impl Editor {
         if let Some(why) = &fixed {
             note(ui, why);
         }
-        if settled(ui.ctx()) || left {
+        if (settled(ui.ctx()) && !typing) || left {
             let change = self.take_props_change();
             self.actions.extend(change);
         }
@@ -1334,23 +1345,25 @@ fn default_ui(ui: &mut egui::Ui, p: &mut FieldProperties) -> bool {
                 p.default = FieldValue::Choice(c);
             }
         }
-        KindProperties::Signature | KindProperties::Button => {}
+        KindProperties::Signature | KindProperties::Button { .. } => {}
     }
     left
 }
 
 /// A field's look: a checkbox's or radio button's mark, or the font text is set in; the
-/// size, or Auto to fit; the text's colour; the border, its colour, width and style; the
-/// background; the alignment of text. A push button's stays as it was made.
+/// size, or Auto to fit; the text's colour (a button's label's); the border, its colour,
+/// width and style; the background; the alignment of text. A button showing a picture keeps
+/// its look.
 fn look_ui(ui: &mut egui::Ui, p: &mut FieldProperties) {
     ui.label(egui::RichText::new("Look").strong());
     let buttons = matches!(
         p.kind,
         KindProperties::Checkbox { .. } | KindProperties::Radio { .. }
     );
+    let push = matches!(p.kind, KindProperties::Button { .. });
     match &mut p.kind {
-        KindProperties::Button => {
-            ui.weak("A push button keeps the look it was made with.");
+        KindProperties::Button { picture: true, .. } => {
+            ui.weak("A button showing a picture keeps its look and label.");
             return;
         }
         KindProperties::Checkbox { mark, .. } | KindProperties::Radio { mark, .. } => {
@@ -1397,7 +1410,11 @@ fn look_ui(ui: &mut egui::Ui, p: &mut FieldProperties) {
         }
     });
     ui.horizontal(|ui| {
-        let name = ["Text colour", "Mark colour"][usize::from(buttons)];
+        let name = match (buttons, push) {
+            (true, _) => "Mark colour",
+            (_, true) => "Label colour",
+            _ => "Text colour",
+        };
         ui.label(name);
         color_button(ui, &mut l.text_color, name);
     });
@@ -1468,7 +1485,7 @@ fn shared_look_ui(ui: &mut egui::Ui, s: &mut Shared, parts: (bool, bool, bool, b
     ui.label(egui::RichText::new("Look").strong());
     let (look, font, align, marked) = parts;
     if !look {
-        ui.weak("Push buttons keep the look they were made with.");
+        ui.weak("Buttons showing a picture keep their look.");
         return;
     }
     if marked {
@@ -1579,9 +1596,10 @@ fn shared_look_ui(ui: &mut egui::Ui, s: &mut Shared, parts: (bool, bool, bool, b
 
 /// What a field's kind has of its own: a text field's lines, password, character limit and
 /// character boxes; a checkbox's value when ticked; a radio button's choice; a list's
-/// options and whether one may type or choose several. A chosen default follows a value
-/// changed or deleted. Returns whether a box let go of the keyboard.
-fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties) -> bool {
+/// options and whether one may type or choose several; a button's label and actions. A
+/// chosen default follows a value changed or deleted. Returns whether a box let go of the
+/// keyboard.
+fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &ButtonCtx) -> bool {
     let mut left = false;
     match &mut p.kind {
         KindProperties::Text {
@@ -1648,9 +1666,251 @@ fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties) -> bool {
             ui.checkbox(multi, "Several choices")
                 .on_hover_text("More than one option can be chosen");
         }
-        KindProperties::Signature | KindProperties::Button => {}
+        KindProperties::Button {
+            label,
+            actions,
+            picture,
+        } => {
+            ui.separator();
+            ui.add_enabled_ui(!*picture, |ui| left |= text_row(ui, "Label", label));
+            ui.separator();
+            left |= actions_ui(ui, actions, doc);
+        }
+        KindProperties::Signature => {}
     }
     left
+}
+
+/// What a button's actions in the inspector need of the document (#401): its fields, its
+/// page count and the page the button is on.
+struct ButtonCtx<'a> {
+    form: &'a FormUi,
+    pages: usize,
+    page: usize,
+}
+
+impl ButtonCtx<'_> {
+    /// The name of the field the widget `id` shows, if it is one.
+    fn field_of(&self, id: (u32, u16)) -> Option<String> {
+        self.form.widget(id).map(|(f, _)| f.name.clone())
+    }
+
+    /// The form's fields' names, in its order.
+    fn names(&self) -> Vec<String> {
+        self.form.fields().iter().map(|f| f.name.clone()).collect()
+    }
+
+    /// The actions Add action offers, each by its name, as it starts: in Acrobat's order.
+    fn new_actions(&self) -> [(&'static str, ButtonAction); 7] {
+        // The page after the button's, or its own when it is the last.
+        let next = (self.page + 1).min(self.pages.saturating_sub(1));
+        let hide = ShowHide {
+            hide: true,
+            fields: Vec::new(),
+            annots: Vec::new(),
+        };
+        [
+            ("Reset the form", ButtonAction::Reset(ResetFields::All)),
+            ("Go to a page", ButtonAction::Page(next)),
+            ("Open a web address", ButtonAction::Uri(String::new())),
+            ("Print", ButtonAction::Print),
+            ("Save as a new file", ButtonAction::SaveAs),
+            ("Show or hide fields", ButtonAction::ShowHide(hide)),
+            (
+                "Fill in from a data file",
+                ButtonAction::Import(String::new()),
+            ),
+        ]
+    }
+}
+
+/// Whether a button's actions hold a web address still to be typed: its change waits until
+/// it is.
+fn address_wanted(p: &FieldProperties) -> bool {
+    let KindProperties::Button { actions, .. } = &p.kind else {
+        return false;
+    };
+    let empty = |s: &ButtonStep| matches!(s.does(), ButtonAction::Uri(u) if u.trim().is_empty());
+    actions.iter().any(empty)
+}
+
+/// A button's actions, in the order a click does them (#401): each numbered and said as the
+/// button's tooltip says it, what it takes below it (the fields, the page, the address, the
+/// file) when LimarePDF makes it, then up, down and Delete; Add action ▾ after them. One
+/// LimarePDF doesn't make (a script, a send) is kept as it is, moved or deleted. Returns
+/// whether a box let go of the keyboard this frame.
+fn actions_ui(ui: &mut egui::Ui, steps: &mut Vec<ButtonStep>, doc: &ButtonCtx) -> bool {
+    ui.label(egui::RichText::new("Actions").strong());
+    if steps.is_empty() {
+        ui.weak("None yet: a click does nothing.");
+    }
+    let mut left = false;
+    let (mut up, mut down, mut delete) = (None, None, None);
+    let n = steps.len();
+    for (i, step) in steps.iter_mut().enumerate() {
+        let k = i + 1;
+        if i > 0 {
+            ui.add_space(6.0);
+        }
+        let line = fields::button_line(step.does(), |id| doc.field_of(id));
+        ui.label(format!("{k}. {line}"));
+        // Print and Save As have nothing to set: no indent, whose line would show alone.
+        let set = |a: &&mut ButtonAction| !matches!(a, ButtonAction::Print | ButtonAction::SaveAs);
+        if let Some(a) = step.does_mut().filter(set) {
+            ui.indent(("button-action", i), |ui| left |= action_ui(ui, a, doc, k));
+        }
+        ui.horizontal(|ui| {
+            let b = |ui: &mut egui::Ui, on, glyph, what: String| {
+                ui.add_enabled_ui(on, |ui| theme::icon_button(ui, glyph, &what).clicked())
+                    .inner
+            };
+            if b(ui, i > 0, icon::ARROW_UP, format!("Move action {k} up")) {
+                up = Some(i);
+            }
+            if b(ui, k < n, icon::ARROW_DOWN, format!("Move action {k} down")) {
+                down = Some(i);
+            }
+            if b(ui, true, icon::TRASH, format!("Delete action {k}")) {
+                delete = Some(i);
+            }
+        });
+    }
+    if let Some(i) = up {
+        steps.swap(i - 1, i);
+    }
+    if let Some(i) = down {
+        steps.swap(i, i + 1);
+    }
+    if let Some(i) = delete {
+        steps.remove(i);
+    }
+    let add = (
+        theme::icon(icon::PLUS),
+        "Add action",
+        theme::icon(icon::CARET_DOWN),
+    );
+    let r = ui.menu_button(add, |ui| {
+        for (name, a) in doc.new_actions() {
+            if ui.button(name).clicked() {
+                steps.push(ButtonStep::new(a));
+                ui.close();
+            }
+        }
+    });
+    dialogs::set_name(&r.response, "Add action");
+    left
+}
+
+/// What action `a` (the `k`th) takes: which fields a reset puts back or which are shown or
+/// hidden, the page gone to, the web address (written in full on leaving its box, as a
+/// link's), the data file's name (asked for when pressed if none). Returns whether a box
+/// let go of the keyboard this frame.
+fn action_ui(ui: &mut egui::Ui, a: &mut ButtonAction, doc: &ButtonCtx, k: usize) -> bool {
+    let mut left = false;
+    match a {
+        ButtonAction::Reset(which) => {
+            let all = [
+                "The whole form",
+                "Only the fields ticked",
+                "All but the fields ticked",
+            ];
+            let (mut how, mut names) = match which {
+                ResetFields::All => (0, Vec::new()),
+                ResetFields::Only(n) => (1, n.clone()),
+                ResetFields::AllBut(n) => (2, n.clone()),
+            };
+            let name = format!("Action {k} resets");
+            pick(ui, &name, &mut how, &[0, 1, 2], |&i| all[i].into());
+            if how != 0 {
+                fields_ticked(ui, &mut names, doc, k);
+            }
+            *which = match how {
+                1 => ResetFields::Only(names),
+                2 => ResetFields::AllBut(names),
+                _ => ResetFields::All,
+            };
+        }
+        ButtonAction::ShowHide(s) => {
+            let name = format!("Action {k} shows or hides");
+            let label = |&hide: &bool| if hide { "Hide" } else { "Show" }.to_string();
+            pick(ui, &name, &mut s.hide, &[true, false], label);
+            fields_ticked(ui, &mut s.fields, doc, k);
+        }
+        ButtonAction::Page(n) => {
+            ui.horizontal(|ui| {
+                ui.label("Page");
+                let mut shown = *n + 1;
+                let pages = doc.pages.max(1);
+                let w = ui.available_width().min(96.0);
+                let name = format!("Action {k} page");
+                let spin = Spin::new(&mut shown, 1..=pages).name(&name).width(w);
+                if ui.add(spin).changed() {
+                    *n = shown - 1;
+                }
+            });
+        }
+        ButtonAction::Uri(u) => {
+            let r = ui.add(
+                egui::TextEdit::singleline(u)
+                    .hint_text("Web or email address")
+                    .desired_width(f32::INFINITY),
+            );
+            dialogs::set_name(&r, &format!("Action {k} address"));
+            if r.lost_focus() {
+                if let Ok(full) = limarepdf_core::web_link(u) {
+                    *u = full;
+                }
+                left = true;
+            }
+        }
+        ButtonAction::Import(file) => {
+            let r = ui.add(
+                egui::TextEdit::singleline(file)
+                    .hint_text("Data file, or asked when pressed")
+                    .desired_width(f32::INFINITY),
+            );
+            dialogs::set_name(&r, &format!("Action {k} data file"));
+            r.clone()
+                .on_hover_text("The form data file's name (FDF or XFDF), beside this PDF");
+            left = r.lost_focus();
+        }
+        ButtonAction::Print | ButtonAction::SaveAs => {}
+        ButtonAction::Send(_) | ButtonAction::Unfollowed(_) => {}
+    }
+    left
+}
+
+/// The form's fields, each with a tick for whether it is among `names`, in a list that
+/// scrolls when long; a name `names` holds that isn't a field's is listed too. The names
+/// ticked are kept in the list's order.
+fn fields_ticked(ui: &mut egui::Ui, names: &mut Vec<String>, doc: &ButtonCtx, k: usize) {
+    let mut all = doc.names();
+    for n in names.iter() {
+        if !all.contains(n) {
+            all.push(n.clone());
+        }
+    }
+    if all.is_empty() {
+        ui.weak("The form has no fields yet.");
+        return;
+    }
+    let mut ticked: Vec<bool> = all.iter().map(|n| names.contains(n)).collect();
+    let mut changed = false;
+    // Four rows and more: inside the inspector's own scrolling, egui gives a list only the
+    // room left in its view, at least `min_scrolled_height`, two rows by default.
+    egui::ScrollArea::vertical()
+        .id_salt(("button-action-fields", k))
+        .min_scrolled_height(120.0)
+        .max_height(120.0)
+        .show(ui, |ui| {
+            for (name, on) in all.iter().zip(ticked.iter_mut()) {
+                changed |= ui.checkbox(on, name).changed();
+            }
+        });
+    if changed {
+        let kept = all.iter().zip(&ticked).filter(|(_, &on)| on);
+        *names = kept.map(|(n, _)| n.clone()).collect();
+    }
 }
 
 /// A list's default after its options went from `was` to `now`: a value typed over follows,
@@ -1704,7 +1964,8 @@ mod tests {
 
     /// What several fields share is "Mixed" (`None`) where they differ, each part of the look
     /// among those having it (a checkbox's font isn't counted); given back, each field takes
-    /// what its kind has, a push button only its flags. Nothing changed, nothing is set.
+    /// what its kind has: a button its font but no alignment, one showing a picture only its
+    /// flags. Nothing changed, nothing is set.
     #[test]
     fn shared_properties_are_read_and_given_by_kind() {
         let text = field(KindProperties::Text {
@@ -1718,8 +1979,15 @@ mod tests {
             export: "Yes".into(),
         });
         (check.look.font, check.required) = (FieldFont::Other("ZapfDingbats".into()), true);
-        let button = field(KindProperties::Button);
-        let s = Shared::of(&[&text, &check, &button]);
+        let button = |picture| {
+            field(KindProperties::Button {
+                label: "Go".into(),
+                actions: Vec::new(),
+                picture,
+            })
+        };
+        let (pictured, plain) = (button(true), button(false));
+        let s = Shared::of(&[&text, &check, &pictured]);
         assert_eq!((s.required, s.read_only), (None, Some(false)));
         assert_eq!(s.font, Some(FieldFont::Helvetica));
         assert_eq!((s.mark, s.border), (Some(ButtonMark::Cross), Some(false)));
@@ -1732,8 +2000,9 @@ mod tests {
             border: Some(true),
             ..Default::default()
         };
-        let (mut t, mut c, mut b) = (text.clone(), check.clone(), button.clone());
-        for p in [&mut t, &mut c, &mut b] {
+        let (mut t, mut c) = (text.clone(), check.clone());
+        let (mut b, mut pb) = (plain.clone(), pictured.clone());
+        for p in [&mut t, &mut c, &mut b, &mut pb] {
             change.apply(p);
             assert!(p.required);
         }
@@ -1747,7 +2016,12 @@ mod tests {
             export: "Yes".into(),
         };
         assert_eq!(c.kind, star);
-        assert_eq!(b.look, button.look);
+        assert_eq!(
+            (b.look.font, b.look.align),
+            (FieldFont::Courier, Align::Left)
+        );
+        assert_eq!(b.look.border_color, Some([0.0; 3]));
+        assert_eq!(pb.look, pictured.look);
         assert_eq!(change.changed_from(&change), Shared::default());
     }
 }

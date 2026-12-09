@@ -512,24 +512,7 @@ impl Pdf {
     /// is, as bookmarks go), `/A` with a URI action for an address.
     fn target_entry(&self, to: &LinkTarget) -> Result<(&'static str, Object)> {
         match to {
-            LinkTarget::Page(n) => {
-                let Some(&page) = self.page_ids().get(*n) else {
-                    bail!(
-                        "page {} does not exist (document has {})",
-                        n + 1,
-                        self.page_count()
-                    );
-                };
-                let top = self.page_box(page)[3];
-                let dest = vec![
-                    page.into(),
-                    "XYZ".into(),
-                    Object::Null,
-                    top.into(),
-                    Object::Null,
-                ];
-                Ok(("Dest", dest.into()))
-            }
+            LinkTarget::Page(n) => Ok(("Dest", self.page_top(*n)?)),
             LinkTarget::Uri(u) => {
                 let uri = checked(u)?;
                 let action = dictionary! {
@@ -540,6 +523,27 @@ impl Pdf {
             }
             LinkTarget::Unfollowed(_) => bail!(ONLY_WEB_AND_EMAIL),
         }
+    }
+
+    /// Where a link or a button going to page `n` (zero-based) goes: its top, the zoom left
+    /// as it is, as bookmarks go.
+    pub(crate) fn page_top(&self, n: usize) -> Result<Object> {
+        let Some(&page) = self.page_ids().get(n) else {
+            bail!(
+                "page {} does not exist (document has {})",
+                n + 1,
+                self.page_count()
+            );
+        };
+        let top = self.page_box(page)[3];
+        let dest = vec![
+            page.into(),
+            "XYZ".into(),
+            Object::Null,
+            top.into(),
+            Object::Null,
+        ];
+        Ok(dest.into())
     }
 
     /// Give an underlined link its drawing, LimarePDF's underline in its colour; take the

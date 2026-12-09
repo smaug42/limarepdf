@@ -1,6 +1,7 @@
 //! What a form's push buttons do (#401): the actions a click runs, read without running
 //! anything, and the changes to the form some of them make (putting fields back to their
-//! defaults, showing or hiding fields), made.
+//! defaults, showing or hiding fields), made; a button's actions written, as its properties
+//! give them ([`ButtonStep`]).
 //!
 //! A click runs the button's mouse-down actions (`/AA /D`), then its own action (`/A`), or,
 //! when it has none, its mouse-up actions (`/AA /U`), as Acrobat does; each followed by the
@@ -9,11 +10,12 @@
 
 use crate::annots::HIDDEN;
 use crate::doc::decode_text;
+use crate::form_make::text;
 use crate::forms::{self, LeftOut, Reach, MAX_DEPTH, MAX_FIELDS};
-use crate::links::{LinkTarget, Unfollowed};
+use crate::links::{web_link, LinkTarget, Unfollowed};
 use crate::{Pdf, Widget};
-use anyhow::Result;
-use lopdf::{Dictionary, Object, ObjectId};
+use anyhow::{bail, Result};
+use lopdf::{dictionary, Dictionary, Object, ObjectId, StringFormat};
 use std::collections::{HashMap, HashSet};
 
 /// The most actions a click runs: chains past it are cut there.
@@ -49,6 +51,48 @@ pub enum ButtonAction {
     /// What LimarePDF doesn't do: a script, another file, a program, another action or a
     /// place the document doesn't have.
     Unfollowed(Unfollowed),
+}
+
+impl ButtonAction {
+    /// Whether LimarePDF makes actions of this kind for a button: resets, showing or hiding
+    /// fields, going to a page, opening an address, printing, saving as a new file and
+    /// importing form data. Not sending (#413), nor what it doesn't do: those a button has
+    /// are kept as the file has them.
+    pub fn made(&self) -> bool {
+        !matches!(self, ButtonAction::Send(_) | ButtonAction::Unfollowed(_))
+    }
+}
+
+/// One of a push button's click actions as its properties hold it (#401's stage 2): what it
+/// does, and for one read from the file, the action as the file has it, written back as it
+/// was while what it does is unchanged. Actions LimarePDF doesn't make ([`ButtonAction::made`])
+/// can be moved or taken away, never changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ButtonStep {
+    does: ButtonAction,
+    /// What it did when read, and the action as the file has it, without its `/Next`.
+    read: Option<Box<(ButtonAction, Dictionary)>>,
+}
+
+impl ButtonStep {
+    /// A new action, written as a standard one: of a kind LimarePDF makes
+    /// ([`ButtonAction::made`]), else refused when written.
+    pub fn new(does: ButtonAction) -> Self {
+        Self { does, read: None }
+    }
+
+    /// What it does.
+    pub fn does(&self) -> &ButtonAction {
+        &self.does
+    }
+
+    /// What it does, to change: `None` for an action LimarePDF doesn't make, kept as it is.
+    pub fn does_mut(&mut self) -> Option<&mut ButtonAction> {
+        match self.does.made() {
+            true => Some(&mut self.does),
+            false => None,
+        }
+    }
 }
 
 /// Which fields a reset puts back to their defaults.
@@ -135,7 +179,8 @@ struct Reading {
     seen: HashSet<ObjectId>,
     /// The actions and lists looked at.
     looked: usize,
-    out: Vec<ButtonAction>,
+    /// Each action read that does something, with the action as the file has it.
+    out: Vec<(ButtonAction, Dictionary)>,
     /// The actions read, done or not.
     taken: usize,
 }
@@ -147,7 +192,32 @@ impl Pdf {
     /// isn't read again, and a click takes at most [`MAX_BUTTON_ACTIONS`]. Scripts that hold
     /// nothing are left out, as are actions of no kind.
     pub fn button_actions(&self, w: &Widget) -> Vec<ButtonAction> {
-        let Ok(d) = self.doc.get_dictionary(w.id) else {
+        self.click(w.id, w.page)
+            .into_iter()
+            .map(|(a, _)| a)
+            .collect()
+    }
+
+    /// The push button widget `widget`'s click actions as its properties hold them
+    /// ([`ButtonStep`]), as [`Pdf::button_actions`] reads them.
+    pub(crate) fn click_steps(&self, widget: ObjectId) -> Vec<ButtonStep> {
+        let page = self.annot_page(widget).ok();
+        let here = page.and_then(|p| self.page_index().get(&p).copied());
+        let read = self.click(widget, here.unwrap_or(0)).into_iter();
+        read.map(|(does, mut action)| {
+            action.remove(b"Next");
+            ButtonStep {
+                does: does.clone(),
+                read: Some(Box::new((does, action))),
+            }
+        })
+        .collect()
+    }
+
+    /// [`Pdf::button_actions`] of the widget `id` on page `here` (zero-based), each with the
+    /// action as the file has it.
+    fn click(&self, id: ObjectId, here: usize) -> Vec<(ButtonAction, Dictionary)> {
+        let Ok(d) = self.doc.get_dictionary(id) else {
             return Vec::new();
         };
         let aa = d.get(b"AA").ok().and_then(|o| self.dict_of(o));
@@ -155,7 +225,7 @@ impl Pdf {
         let own = d.get(b"A").ok().filter(|o| self.dict_of(o).is_some());
         let mut r = Reading {
             pages: self.page_index(),
-            here: w.page,
+            here,
             count: self.page_count(),
             seen: HashSet::new(),
             looked: 0,
@@ -190,7 +260,7 @@ impl Pdf {
             Object::Dictionary(action) => {
                 r.taken += 1;
                 if let Some(a) = self.button_action(action, r) {
-                    r.out.push(a);
+                    r.out.push((a, action.clone()));
                 }
                 if let Ok(next) = action.get(b"Next") {
                     self.chain(next, r, depth + 1);
@@ -422,5 +492,90 @@ impl Pdf {
             self.form_changed();
         }
         Ok(())
+    }
+
+    /// Give the push button widget `widget` the click actions `steps`, in their order: its
+    /// own action (`/A`) the first, each chaining the next (`/Next`); each read from the file
+    /// and unchanged as the file had it, the others as standard actions ([`Pdf::action_of`]).
+    /// Its mouse-down actions (`/AA /D`) are among them and go, as do its mouse-up ones
+    /// (`/AA /U`) when a click ran them (it had no `/A`); its other actions (on entering it,
+    /// say) stay. With none, a click does nothing. Refused, with nothing changed, when one
+    /// can't be written.
+    pub(crate) fn put_click_steps(&mut self, widget: ObjectId, steps: &[ButtonStep]) -> Result<()> {
+        let actions = (steps.iter())
+            .map(|s| self.action_of(s))
+            .collect::<Result<Vec<_>>>()?;
+        let d = self.doc.get_dictionary(widget)?;
+        let had_own = d.get(b"A").ok().is_some_and(|o| self.dict_of(o).is_some());
+        let mut aa = d.get(b"AA").ok().and_then(|o| self.dict_of(o)).cloned();
+        if let Some(aa) = aa.as_mut() {
+            aa.remove(b"D");
+            if !had_own {
+                aa.remove(b"U");
+            }
+        }
+        // Each an object of its own, chained from the last.
+        let mut first = None;
+        for mut a in actions.into_iter().rev() {
+            if let Some(next) = first {
+                a.set("Next", next);
+            }
+            first = Some(self.doc.add_object(a));
+        }
+        let w = self.doc.get_dictionary_mut(widget)?;
+        match first {
+            Some(a) => w.set("A", a),
+            None => _ = w.remove(b"A"),
+        }
+        match aa {
+            Some(aa) if aa.is_empty() => _ = w.remove(b"AA"),
+            Some(aa) => w.set("AA", aa),
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// The action `s` writes, without `/Next`: as the file had it when read and unchanged,
+    /// else a standard one. A reset or a show or hide names fields by their full names, as
+    /// Acrobat writes them; a page is gone to at its top, as links go; a web address is
+    /// written in full, as a link's is. Refused for an address that isn't a web page's or an
+    /// email address, a page the document doesn't have, and an action LimarePDF doesn't
+    /// make.
+    fn action_of(&self, s: &ButtonStep) -> Result<Dictionary> {
+        if let Some((_, action)) = s.read.as_deref().filter(|r| r.0 == s.does) {
+            return Ok(action.clone());
+        }
+        let texts = |names: &[String]| names.iter().map(|n| text(n)).collect::<Vec<_>>();
+        let list = |names: &[String]| Object::Array(texts(names));
+        let named = |n: &str| dictionary! { "S" => "Named", "N" => n };
+        Ok(match &s.does {
+            ButtonAction::Reset(ResetFields::All) => dictionary! { "S" => "ResetForm" },
+            ButtonAction::Reset(ResetFields::Only(names)) => {
+                dictionary! { "S" => "ResetForm", "Fields" => list(names) }
+            }
+            ButtonAction::Reset(ResetFields::AllBut(names)) => {
+                dictionary! { "S" => "ResetForm", "Fields" => list(names), "Flags" => 1 }
+            }
+            ButtonAction::ShowHide(sh) => {
+                let mut t = texts(&sh.fields);
+                t.extend(sh.annots.iter().map(|&id| Object::from(id)));
+                let mut d = dictionary! { "S" => "Hide", "T" => t };
+                if !sh.hide {
+                    d.set("H", false);
+                }
+                d
+            }
+            ButtonAction::Page(n) => dictionary! { "S" => "GoTo", "D" => self.page_top(*n)? },
+            ButtonAction::Uri(u) => {
+                let uri = Object::String(web_link(u)?.into_bytes(), StringFormat::Literal);
+                dictionary! { "S" => "URI", "URI" => uri }
+            }
+            ButtonAction::Print => named("Print"),
+            ButtonAction::SaveAs => named("SaveAs"),
+            ButtonAction::Import(file) => dictionary! { "S" => "ImportData", "F" => text(file) },
+            ButtonAction::Send(_) | ButtonAction::Unfollowed(_) => {
+                bail!("LimarePDF doesn't make that action: a button keeps only one it has")
+            }
+        })
     }
 }

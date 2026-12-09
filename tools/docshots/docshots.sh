@@ -4,8 +4,8 @@
 #   tools/docshots/docshots.sh OUT [NAME...]          the pictures NAME (default: all) into OUT/NAME.png
 #   tools/docshots/docshots.sh OUT try FILE STEP...   one run, to find click points: OUT/try.png
 #
-# Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb
-# (xvfb-run), xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
+# Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb,
+# xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
 # Liberation Serif and Liberation Sans fonts. The made-up report and form (mkreport.py), the field notes
 # scanned for the Recognised text and Editable text pictures, and the report page with a gauge log pictured
 # in it for the Picture text one, go into OUT/fix.
@@ -159,16 +159,37 @@ pictured() {
 shot() {
   local picture=$1 file=$2
   shift 2
-  local cfg steps status=0
+  local cfg steps display xvfb name status=0
   cfg=$(mktemp -d "$OUT/cfg-XXXX")
   cp -r "${SETTINGS:-$OUT/cfg}/." "$cfg/"
   steps=$(mktemp "$OUT/steps-XXXX")
   printf '%s\n' "$@" > "$steps"
+  # PICTURE is a path (OUT/raw/NAME.png), so NAME is its file's name.
+  name=$(basename "$picture" .png)
+  # A display of its own: Xvfb takes the first free number itself and gives it (-displayfd) once it
+  # listens; its output goes to OUT/xvfb-NAME.log. -noreset: an X server resets when its last client
+  # leaves, and while the app started, each xdotool looking for its window was the last; an app
+  # connecting during a reset found no display ("the app showed no window": 6 starts of 120 with the
+  # polling, none of 120 with -noreset; docs/developer/testing.md).
+  display=$(mktemp "$OUT/display-XXXX")
+  Xvfb -displayfd 3 -noreset -screen 0 "${SCREEN}x24" -nolisten tcp 3>"$display" >"$OUT/xvfb-$name.log" 2>&1 &
+  xvfb=$!
+  for _ in $(seq 100); do
+    [ -s "$display" ] && break
+    kill -0 $xvfb 2>/dev/null || break
+    sleep 0.1
+  done
+  if [ ! -s "$display" ]; then
+    echo "docshots.sh: the virtual display didn't start; its output ($OUT/xvfb-$name.log):" >&2
+    tail -n 20 "$OUT/xvfb-$name.log" >&2
+    kill $xvfb 2>/dev/null || true
+    rm -rf "$cfg" "$steps" "$display"
+    return 1
+  fi
   # The desktop's bus at a socket that isn't there: the app can't read the desktop's accent or settings.
-  # The app's output goes to OUT/app-NAME.log, kept to tell why when it shows no window (#395). PICTURE
-  # is a path (OUT/raw/NAME.png), so NAME is its file's name.
-  B=$B FILE=$file CFG=$cfg STEPS=$steps PICTURE=$picture W=$W H=$H NOBUS="unix:path=$cfg/no-such-bus" \
-    LOG="$OUT/app-$(basename "$picture" .png).log" HERE=$HERE xvfb-run -a -s "-screen 0 ${SCREEN}x24" bash -c '
+  # The app's output goes to OUT/app-NAME.log, kept to tell why when it shows no window (#395).
+  DISPLAY=":$(head -n 1 "$display")" B=$B FILE=$file CFG=$cfg STEPS=$steps PICTURE=$picture W=$W H=$H \
+    NOBUS="unix:path=$cfg/no-such-bus" LOG="$OUT/app-$name.log" HERE=$HERE bash -c '
     set -u
     env -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS=$NOBUS WINIT_X11_SCALE_FACTOR=2 \
       XDG_CONFIG_HOME=$CFG XDG_STATE_HOME=$CFG/state "$B" "$FILE" >"$LOG" 2>&1 &
@@ -197,7 +218,10 @@ shot() {
     grab "$PICTURE"
     kill $app
   ' || status=$?
-  rm -rf "$cfg" "$steps"
+  # Gone before the next picture's display starts.
+  kill $xvfb 2>/dev/null || true
+  wait $xvfb 2>/dev/null || true
+  rm -rf "$cfg" "$steps" "$display"
   return $status
 }
 
@@ -282,9 +306,20 @@ take() {
     # "signature" (Enter), then Create fields open again over the outlined fields.
     making-forms)
       shot "$OUT/raw/making-forms.png" "$OUT/fix/form.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 c:1105,216 \
-        p:0.8 c:1110,558 p:0.8 w:960,800,2 p:1 c:713,962 p:1 t:signature p:0.5 k:Return p:0.8 c:1105,216 \
+        p:0.8 c:1110,614 p:0.8 w:960,800,2 p:1 c:713,962 p:1 t:signature p:0.5 k:Return p:0.8 c:1105,216 \
         p:0.8 h:1000,40 p:0.6
       crop making-forms 1696x940+304+160 ;;
+    # The site visit request with a blank page after it; the form notice closed, Forms and sign > Create
+    # fields > Button, the page scrolled two notches, a click below Notes for a button of the usual size, named
+    # "start over" (Enter); the inspector scrolled down, its Label typed over with "Start over" (Enter), then
+    # Add action > Reset the form and Add action > Go to a page (the next page), the inspector scrolled to its
+    # foot each time; the page's right side and the inspector.
+    making-forms-button)
+      shot "$OUT/raw/making-forms-button.png" "$OUT/fix/form-pages.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 \
+        c:1105,216 p:0.8 c:1110,558 p:0.8 w:960,800,2 p:1 c:1100,962 p:1 "t:start over" p:0.5 k:Return p:0.8 \
+        w:1790,900,10 p:1 c:1795,851 p:0.5 k:ctrl+a "t:Start over" k:Return p:0.8 c:1740,1047 p:0.8 \
+        c:1730,652 p:0.8 w:1790,900,10 p:1 c:1740,1047 p:0.8 c:1730,708 p:0.8 w:1790,900,10 p:1 h:1000,40 p:0.6
+      crop making-forms-button 1340x974+660+282 ;;
     # The site visit request with a blank page after it; the form notice closed, Forms and sign > Form fields,
     # date clicked in the view (which scrolls the page a little), then date right-clicked on the page and Copy
     # fields to other pages…; the window as it opens, with what it chooses the first time.
@@ -356,7 +391,7 @@ take() {
   esac
 }
 
-ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms
+ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
   making-forms-copy-pages making-forms-order making-forms-properties making-forms-several minimal organise
   picture-text recognised-text redaction signatures-panel window-tour"
 for name in ${@:-$ALL}; do

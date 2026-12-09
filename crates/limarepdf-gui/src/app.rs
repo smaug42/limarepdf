@@ -8584,6 +8584,7 @@ fn kinds_of(kind: limarepdf_core::NewField) -> &'static str {
         K::Radio => "radio buttons",
         K::Dropdown => "drop-down lists",
         K::List => "list boxes",
+        K::Button => "buttons",
         K::Signature => "signature fields",
     }
 }

@@ -137,7 +137,9 @@ pub use embed::{
 };
 pub use fonts::{winansi_byte, Family, FontChoice};
 pub use form_ap::BoxSetting;
-pub use form_buttons::{ButtonAction, ResetFields, Sending, Sent, ShowHide, MAX_BUTTON_ACTIONS};
+pub use form_buttons::{
+    ButtonAction, ButtonStep, ResetFields, Sending, Sent, ShowHide, MAX_BUTTON_ACTIONS,
+};
 pub use form_copy::{CopiedFields, SIGNATURE_COPIES};
 pub use form_data::{
     read_form_data, write_form_data, DataFormat, DataLeftOut, DataValue, FormData, WrittenData,

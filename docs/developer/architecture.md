@@ -183,6 +183,21 @@ Send's Save and email saves through `App::save_to_send`; the email is tied to th
 `FormUi::hold_tab` keeps egui's own Tab focus from taking Tab while a field has the ring and no egui widget the
 keyboard, so Tab goes on from a checkbox or button as from a text box.
 
+Buttons are made as `NewField::Button` (#401's stage 2): `/FT /Btn` with the push-button flag, `/MK` with a black
+border (`/BC`), light grey (`/BG`, `BUTTON_FILL`) and the label (`/CA`), a solid `/BS` of 1, and `/H /P`, so readers
+show the down appearance while it is pressed. `form_write.rs`'s `stage_widget` draws the label (`button_label`,
+centred) for `/AP /N` and again on a darker background (`pressed_fill`) for `/AP /D`. A button showing a picture
+(`button_picture`: `/MK /I`, or a picture in its normal drawing) is never drawn again, and `check_properties`
+refuses a change to its look or label. `KindProperties::Button` holds the label, the actions as `ButtonStep`s
+(`Pdf::click_steps`: what a click runs, each with the dictionary it was read from, less `/Next`) and whether it
+has a picture. `put_click_steps` writes them: an action read and unchanged is its own dictionary again, so scripts
+and sends stay as they were, and a changed or new one is a standard action (`action_of`: `ResetForm` with `/Fields`
+and `/Flags`, `Hide` with names and annotations, `GoTo` to the page's top as links write it (`links.rs`'s
+`page_top`), `URI`, `Named` Print and SaveAs, `ImportData`), chained through `/Next` as new objects from `/A`; the
+mouse-down actions (`/AA /D`) go, and so does a mouse-up action that stood for the click. In the app, the
+inspector's part is `making.rs`'s `actions_ui` and `action_ui` (`ButtonCtx`: the form's fields, its page count and
+the button's page); a web address being typed is kept only when its box is left (`address_wanted`).
+
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
 is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the
 widgets selected on one page with a field tool or the arrow (#402), in the order selected, the last framed with

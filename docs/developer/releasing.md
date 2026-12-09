@@ -45,9 +45,10 @@ How a release is made, for maintainers.
    - check that the user guide's screenshots (`docs/images/`) still show the app as it is, and retake any that
      don't: a 1000×660 window in the light theme under a virtual X server, made-up documents and digital IDs only,
      cut down to the part the page is about. `tools/docshots/docshots.sh` takes `comments`, `editable-text`,
-     `fill-and-sign`, `form-field`, `forms`, `inspector`, `limarepdf`, `making-forms`, `minimal`, `organise`,
-     `picture-text`, `recognised-text`, `redaction`, `signatures-panel` and `window-tour` (its numbers drawn on)
-     this way (its header says how). `icon` is `icon.ico`'s 256-pixel image; the other five (`create-signature`,
+     `fill-and-sign`, `form-field`, `forms`, `inspector`, `limarepdf`, `making-forms`, `making-forms-button`,
+     `making-forms-copy-pages`, `making-forms-order`, `making-forms-properties`, `making-forms-several`,
+     `minimal`, `organise`, `picture-text`, `recognised-text`, `redaction`, `signatures-panel` and `window-tour`
+     (its numbers drawn on) this way (its header says how). `icon` is `icon.ico`'s 256-pixel image; the other five (`create-signature`,
      `insert-link`, `print`, `print-more`, `reduce-file-size`) are compared with the app by eye.
 2. Open a pull request. CI builds, tests and packages every platform; check the archives in the run's artifacts.
    Merge when it is green.

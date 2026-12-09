@@ -499,6 +499,14 @@ group = "G6"
 needs = ["pdftoppm"]
 
 [[test]]
+name = "form_button_make::cross_check_made_buttons_with_qpdf_and_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_button_make.rs"
+group = "G6"
+needs = ["qpdf", "pdftoppm"]
+
+[[test]]
 name = "form_merge::cross_check_merged_forms_with_qpdf_and_poppler"
 crate = "limarepdf-core"
 target = "--test all"
