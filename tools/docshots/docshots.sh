@@ -4,8 +4,8 @@
 #   tools/docshots/docshots.sh OUT [NAME...]          the pictures NAME (default: all) into OUT/NAME.png
 #   tools/docshots/docshots.sh OUT try FILE STEP...   one run, to find click points: OUT/try.png
 #
-# Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb
-# (xvfb-run), xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
+# Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb,
+# xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
 # Liberation Serif and Liberation Sans fonts. The made-up report and form (mkreport.py), the field notes
 # scanned for the Recognised text and Editable text pictures, and the report page with a gauge log pictured
 # in it for the Picture text one, go into OUT/fix.
@@ -159,16 +159,37 @@ pictured() {
 shot() {
   local picture=$1 file=$2
   shift 2
-  local cfg steps status=0
+  local cfg steps display xvfb name status=0
   cfg=$(mktemp -d "$OUT/cfg-XXXX")
   cp -r "${SETTINGS:-$OUT/cfg}/." "$cfg/"
   steps=$(mktemp "$OUT/steps-XXXX")
   printf '%s\n' "$@" > "$steps"
+  # PICTURE is a path (OUT/raw/NAME.png), so NAME is its file's name.
+  name=$(basename "$picture" .png)
+  # A display of its own: Xvfb takes the first free number itself and gives it (-displayfd) once it
+  # listens; its output goes to OUT/xvfb-NAME.log. -noreset: an X server resets when its last client
+  # leaves, and while the app started, each xdotool looking for its window was the last; an app
+  # connecting during a reset found no display ("the app showed no window": 6 starts of 120 with the
+  # polling, none of 120 with -noreset; docs/developer/testing.md).
+  display=$(mktemp "$OUT/display-XXXX")
+  Xvfb -displayfd 3 -noreset -screen 0 "${SCREEN}x24" -nolisten tcp 3>"$display" >"$OUT/xvfb-$name.log" 2>&1 &
+  xvfb=$!
+  for _ in $(seq 100); do
+    [ -s "$display" ] && break
+    kill -0 $xvfb 2>/dev/null || break
+    sleep 0.1
+  done
+  if [ ! -s "$display" ]; then
+    echo "docshots.sh: the virtual display didn't start; its output ($OUT/xvfb-$name.log):" >&2
+    tail -n 20 "$OUT/xvfb-$name.log" >&2
+    kill $xvfb 2>/dev/null || true
+    rm -rf "$cfg" "$steps" "$display"
+    return 1
+  fi
   # The desktop's bus at a socket that isn't there: the app can't read the desktop's accent or settings.
-  # The app's output goes to OUT/app-NAME.log, kept to tell why when it shows no window (#395). PICTURE
-  # is a path (OUT/raw/NAME.png), so NAME is its file's name.
-  B=$B FILE=$file CFG=$cfg STEPS=$steps PICTURE=$picture W=$W H=$H NOBUS="unix:path=$cfg/no-such-bus" \
-    LOG="$OUT/app-$(basename "$picture" .png).log" HERE=$HERE xvfb-run -a -s "-screen 0 ${SCREEN}x24" bash -c '
+  # The app's output goes to OUT/app-NAME.log, kept to tell why when it shows no window (#395).
+  DISPLAY=":$(head -n 1 "$display")" B=$B FILE=$file CFG=$cfg STEPS=$steps PICTURE=$picture W=$W H=$H \
+    NOBUS="unix:path=$cfg/no-such-bus" LOG="$OUT/app-$name.log" HERE=$HERE bash -c '
     set -u
     env -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS=$NOBUS WINIT_X11_SCALE_FACTOR=2 \
       XDG_CONFIG_HOME=$CFG XDG_STATE_HOME=$CFG/state "$B" "$FILE" >"$LOG" 2>&1 &
@@ -197,7 +218,10 @@ shot() {
     grab "$PICTURE"
     kill $app
   ' || status=$?
-  rm -rf "$cfg" "$steps"
+  # Gone before the next picture's display starts.
+  kill $xvfb 2>/dev/null || true
+  wait $xvfb 2>/dev/null || true
+  rm -rf "$cfg" "$steps" "$display"
   return $status
 }
 

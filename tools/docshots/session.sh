@@ -121,7 +121,9 @@ case "$cmd" in
     while [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ]; do n=$((n + 1)); done
     DISPLAY=:$n
     xauth -q -f "$DIR/xauth" add "$DISPLAY" . "$(mcookie)"
-    setsid Xvfb "$DISPLAY" -screen 0 ${SCREEN}x24 -nolisten tcp -auth "$DIR/xauth" >"$DIR/xvfb.log" 2>&1 &
+    # -noreset: the server doesn't reset as its last client leaves, so the app never connects during
+    # a reset (docshots.sh has the detail).
+    setsid Xvfb "$DISPLAY" -noreset -screen 0 ${SCREEN}x24 -nolisten tcp -auth "$DIR/xauth" >"$DIR/xvfb.log" 2>&1 &
     XVFB=$!
     for _ in $(seq 100); do [ -e "/tmp/.X11-unix/X$n" ] && break; sleep 0.1; done
     [ -e "/tmp/.X11-unix/X$n" ] || die "the virtual display didn't start (DIR/xvfb.log)"
