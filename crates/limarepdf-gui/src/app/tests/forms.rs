@@ -418,6 +418,31 @@ fn a_field_reached_with_tab_from_a_text_box_takes_its_keys() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// #401: Tab and Shift+Tab go on from a field with a ring (a checkbox ticked), as from a text
+/// field: egui, with none of its own widgets focused, took the key for its first or last one
+/// first, and the ring stayed put.
+#[test]
+fn tab_goes_on_from_a_field_with_a_ring() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = super::ocr_correct::opened(&ctx, mixed_form(), false);
+    let at = |app: &App| {
+        let f = app.tabs[0].ed.form.focused_field();
+        f.map(|f| f.name.clone())
+    };
+    ty.click_field(&mut app, "Terms", 0);
+    assert_eq!(at(&app).as_deref(), Some("Terms"));
+    assert!(app.tabs[0].ed.form.ringed(), "no ring on Terms");
+    ty.key(&mut app, Key::Tab, NONE);
+    ty.pause(&mut app);
+    assert_eq!(at(&app).as_deref(), Some("Member"), "Tab");
+    ty.key(&mut app, Key::Tab, egui::Modifiers::SHIFT);
+    ty.pause(&mut app);
+    assert_eq!(at(&app).as_deref(), Some("Terms"), "Shift+Tab");
+    let focused = ctx.memory(|m| m.focused());
+    assert_eq!(focused, None, "a widget took the keyboard");
+}
+
 /// Sets `entries` on the field called `name` in `p`.
 fn set_on(p: &mut Pdf, name: &str, entries: Dictionary) {
     let id = (p.doc.objects.iter())

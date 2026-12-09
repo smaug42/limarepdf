@@ -6,6 +6,7 @@ use crate::banners::Kind as BannerKind;
 use crate::dialogs::{self as dlg, Ask, Btn, Choice, Outcome, Shell};
 use crate::digital::{self, IdsWindow, SignOut, SignWindow};
 use crate::editor::{self, Action as EdAction, Parked, Prepared, ScanClick, Tool};
+use crate::fields::{self, ButtonAsk};
 use crate::icon;
 use crate::incoming::Incoming;
 use crate::inspector::{self, Apply, Section};
@@ -719,6 +720,68 @@ fn link_dialog(url: String) -> Dialog {
     }
 }
 
+/// What a button that fills the form in from a form data file asks (#401): `named`, the
+/// file it names, is never opened by itself.
+fn button_import_text(named: &str) -> String {
+    let named = match limarepdf_core::display_line(named, 80) {
+        n if n.is_empty() => String::new(),
+        n => format!(", \u{201c}{n}\u{201d}"),
+    };
+    format!(
+        "This button fills in the form from a form data file{named}. LimarePDF doesn't open \
+         files a document names by itself: choose the file to fill the form in from."
+    )
+}
+
+/// A send button's email (#401): the email app opened with a message to `url` (`mailto:`),
+/// and the folder of `file`, the form as saved, shown for attaching it.
+fn email_with_folder(ctx: &egui::Context, url: &str, file: &Path) {
+    #[cfg(test)]
+    tests::EMAILED.with(|e| e.borrow_mut().push((url.to_string(), file.to_path_buf())));
+    ctx.open_url(egui::OpenUrl::new_tab(url));
+    show_in_folder(file);
+}
+
+/// The folder holding `file` shown in the system's file manager, the file selected where
+/// the system can: Windows' Explorer and the macOS Finder select it, Linux's file managers
+/// open the folder (`xdg-open`). Nothing is said when it can't be shown: the button's
+/// question named the address to attach it for. Tests show nothing.
+fn show_in_folder(file: &Path) {
+    #[cfg(test)]
+    let _ = file;
+    #[cfg(not(test))]
+    {
+        use std::process::Command;
+        #[cfg(target_os = "windows")]
+        let cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut c = Command::new("explorer");
+            c.raw_arg(format!("/select,\"{}\"", file.display()));
+            c
+        };
+        #[cfg(target_os = "macos")]
+        let cmd = {
+            let mut c = Command::new("open");
+            c.arg("-R").arg(file);
+            c
+        };
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let cmd = {
+            let mut c = Command::new("xdg-open");
+            c.arg(file.parent().unwrap_or(Path::new(".")));
+            c
+        };
+        let mut cmd = cmd;
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        // Waited for on a thread of its own, so it leaves nothing behind.
+        if let Ok(mut child) = cmd.spawn() {
+            std::thread::spawn(move || child.wait());
+        }
+    }
+}
+
 /// Summary of a scan optimisation for the user, and whether any page changed.
 fn scan_summary(report: &[(usize, ScanResult)]) -> (bool, String) {
     let (mut n, mut before, mut after) = (0, 0, 0);
@@ -929,6 +992,10 @@ enum Dialog {
     SaveSelection(Asked, dlg::Layout),
     /// Open this web or email address from a link?
     OpenLink(String),
+    /// A button fills the form in from a form data file it names (#401): choose the file?
+    ButtonImport(Asked, String),
+    /// A button would send the form (#401): save it to send it yourself, or copy the address?
+    ButtonSend(Asked, Box<limarepdf_core::Sending>),
     /// Insert link, or Edit link (ENH-17): where the link goes and how it looks.
     Link(Asked, Box<dlg::LinkAsk>),
     /// The name for comments, being edited.
@@ -977,6 +1044,8 @@ impl Dialog {
             | Dialog::Link(a, _)
             | Dialog::ConfirmSignRecovered(a)
             | Dialog::ConfirmStale(a, _)
+            | Dialog::ButtonImport(a, _)
+            | Dialog::ButtonSend(a, _)
             | Dialog::ConfirmReload(a) => Some(a),
             Dialog::ConfirmSaveDisallowed(s) => Some(&s.asked),
             Dialog::ConfirmPrintFields(q) => Some(&q.asked),
@@ -1006,6 +1075,8 @@ impl Dialog {
             | Dialog::Link(a, _)
             | Dialog::ConfirmSignRecovered(a)
             | Dialog::ConfirmStale(a, _)
+            | Dialog::ButtonImport(a, _)
+            | Dialog::ButtonSend(a, _)
             | Dialog::ConfirmReload(a) => Some(a),
             Dialog::ConfirmSaveDisallowed(s) => Some(&mut s.asked),
             Dialog::ConfirmPrintFields(q) => Some(&mut q.asked),
@@ -3438,12 +3509,34 @@ impl App {
         }
     }
 
-    /// Choose a form data file and fill the active tab's form in from it (#233).
-    fn choose_form_data(&mut self, ctx: &egui::Context) {
+    /// A send button's Save (#401): the active tab saved as Save saves it; with `email` (a
+    /// `mailto:` address), the email app opened once it is saved, its folder shown, or at once
+    /// when it already is.
+    fn save_to_send(&mut self, ctx: &egui::Context, email: Option<String>) {
+        let t = &self.tabs[self.active];
+        if let (Some(url), Some(path), false) = (&email, &t.path, t.unsaved()) {
+            email_with_folder(ctx, url, &path.clone());
+            return;
+        }
+        let since = self.saves_made;
+        self.save(ctx, false);
+        if let Some(url) = email {
+            self.email_once_saved(since, url);
+        }
+    }
+
+    /// Choose a form data file and fill the active tab's form in from it (#233), starting at
+    /// the file a button names, `named`, if it names one (#401).
+    fn choose_form_data(&mut self, ctx: &egui::Context, named: Option<&str>) {
         let t = &self.tabs[self.active];
         let mut d = rfd::FileDialog::new().add_filter("Form data (FDF, XFDF)", &["fdf", "xfdf"]);
         if let Some(dir) = Self::start_folder(Some(t), self.settings.folder.as_deref()) {
             d = d.set_directory(dir);
+        }
+        // The file a button names (#401), by its name alone: the chooser starts there.
+        let named = named.and_then(|n| Path::new(n.trim()).file_name()?.to_str());
+        if let Some(name) = named.filter(|n| !n.is_empty()) {
+            d = d.set_file_name(name);
         }
         if let Some(path) = Self::pick_file(d) {
             self.import_form_data(ctx, &path);
@@ -3510,7 +3603,7 @@ impl App {
         let t = &mut self.tabs[self.active];
         t.ed.form.clear_focus();
         let mut done = None;
-        let changed = t.edit(ctx, |p| {
+        let changed = t.edit_form(ctx, |p| {
             let report = p.import_form_data(&data, true)?;
             let none = report.filled == 0;
             done = Some(report);
@@ -4507,11 +4600,11 @@ impl App {
             Act::ResetForm => {
                 let t = &mut self.tabs[self.active];
                 t.ed.form.clear_focus();
-                if t.edit(ctx, |p| p.reset_form()) {
+                if t.edit_form(ctx, |p| p.reset_form()) {
                     t.notice = Some("Reset the form".into());
                 }
             }
-            Act::ImportFormData if has => self.choose_form_data(ctx),
+            Act::ImportFormData if has => self.choose_form_data(ctx, None),
             Act::ExportFormData if has => self.export_form_data(),
             Act::FlattenForm => self.dialog = Dialog::ConfirmFlatten(self.asked()),
             Act::FlattenAnnots => {
@@ -6566,6 +6659,69 @@ impl App {
                 Outcome::Cancel => done = true,
                 Outcome::Open => {}
             },
+            Dialog::ButtonImport(asked, named) => {
+                let text = button_import_text(named);
+                let yes = Btn::primary("Choose file…");
+                match dlg::confirm(ctx, Ask::new("Import form data", &text, yes).file(file)) {
+                    Outcome::Apply => {
+                        if self.still(asked) {
+                            self.choose_form_data(ctx, Some(named.as_str()));
+                        }
+                        done = true;
+                    }
+                    Outcome::Cancel => done = true,
+                    Outcome::Open => {}
+                }
+            }
+            Dialog::ButtonSend(asked, sending) => {
+                let email = limarepdf_core::email_link(&sending.to).ok();
+                let web = limarepdf_core::web_link(&sending.to)
+                    .ok()
+                    .filter(|_| email.is_none());
+                let to = fields::sent_to(sending);
+                let what = fields::sent_said(sending.what);
+                let text = match (&email, &web) {
+                    (Some(_), _) => format!(
+                        "This button sends {what} to {to} by email, which LimarePDF doesn't do. \
+                         Save and email saves the form, then opens your email app with a message \
+                         to {to}, and the folder the form is saved in, for you to attach it."
+                    ),
+                    (None, Some(_)) => format!(
+                        "This button sends {what} to {to}, which LimarePDF doesn't do. Save the \
+                         form, then send it as the people who made it ask: by email, on their \
+                         website or by mail."
+                    ),
+                    (None, None) => format!(
+                        "This button sends {what} to {to}, which LimarePDF doesn't do. Save the \
+                         form, then send it as the people who made it ask."
+                    ),
+                };
+                let save = if email.is_some() {
+                    "Save and email"
+                } else {
+                    "Save"
+                };
+                let copy = Btn::plain("Copy address").enabled(!sending.to.trim().is_empty());
+                let shell = Shell::new("Send the form yourself").file(file);
+                match dlg::choose(ctx, shell, &text, Btn::primary(save), copy, true) {
+                    Choice::First => {
+                        if self.still(asked) {
+                            self.save_to_send(ctx, email);
+                        }
+                        done = true;
+                    }
+                    Choice::Second => {
+                        let address = sending.email().unwrap_or(sending.to.trim());
+                        ctx.copy_text(address.to_string());
+                        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == asked.tab) {
+                            t.info = Some(format!("Copied {}", fields::sent_to(sending)));
+                        }
+                        done = true;
+                    }
+                    Choice::Cancel => done = true,
+                    Choice::Open => {}
+                }
+            }
             Dialog::ConfirmClose(asked, quitting) => {
                 let quitting = *quitting;
                 // A document with no file yet (new, or recovered) is saved as one.
@@ -9130,6 +9286,10 @@ impl eframe::App for App {
         // On Wayland, frames go to the screen without waiting for it, which may never take
         // them (BUG-42).
         crate::present::set(frame);
+        // Tab with a form field's ring on is the form's, before any widget takes it (#401).
+        if let Some(t) = self.tabs.get(self.active) {
+            t.ed.form.hold_tab(&ctx);
+        }
         self.poll_loads(&ctx);
         self.remove_now(&ctx);
         // Interface text the interface's own fonts can't draw (Chinese, Japanese, Korean,
@@ -9990,6 +10150,15 @@ impl eframe::App for App {
             if let Some(ask) = t.ask_link.take() {
                 self.dialog = Dialog::Link(Asked::of(t), Box::new(ask));
             }
+            match t.ask_button.take() {
+                Some(ButtonAsk::Import(file)) => {
+                    self.dialog = Dialog::ButtonImport(Asked::of(t), file);
+                }
+                Some(ButtonAsk::Send(s)) => {
+                    self.dialog = Dialog::ButtonSend(Asked::of(t), Box::new(s));
+                }
+                None => {}
+            }
         }
 
         // The band's Font group's changes, kept once finished, whether or not the inspector
@@ -10230,6 +10399,7 @@ mod tests {
     mod bookmarks;
     mod clipboard_pictures;
     mod destinations;
+    mod form_buttons;
     mod form_data;
     mod form_layout;
     mod form_making;
@@ -10282,6 +10452,10 @@ mod tests {
         /// The file the open chooser gives next, once (see [`App::pick_file`]).
         pub(super) static PICK_FILE: std::cell::Cell<Option<PathBuf>> =
             const { std::cell::Cell::new(None) };
+        /// The emails a send button's Save and email wrote, with the files whose folders
+        /// were shown (see [`email_with_folder`]).
+        pub(super) static EMAILED: std::cell::RefCell<Vec<(String, PathBuf)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
 
     #[test]

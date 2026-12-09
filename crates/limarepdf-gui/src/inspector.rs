@@ -1175,14 +1175,17 @@ pub fn field_facts(t: &Tab) -> Option<Vec<(&'static str, String)>> {
 }
 
 /// The form field with the keyboard, under its facts: its description, why it can't be
-/// filled in if it can't, the words its font lacks, and Clear field.
+/// filled in if it can't (a button: what it does), the words its font lacks, and Clear field.
 fn field_ui(ui: &mut Ui, form: &FormUi, c: &Ctx) -> Option<Act> {
     let f = form.focused_field()?;
     if let Some(tip) = &f.tooltip {
         ui.label(tip);
     }
-    if let Some(why) = fields::why_not(f) {
-        note(ui, why);
+    if let Some(why) = form.focused_why() {
+        note(ui, &why);
+    }
+    for line in form.focused_does().unwrap_or_default() {
+        ui.label(line);
     }
     // Words of the value the field's font lacks, which go to an installed font (the text
     // design's question 4: allowed, and said).

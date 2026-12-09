@@ -38,6 +38,9 @@ pub(super) struct Running {
     check: Option<Option<String>>,
     /// Save (false) or Save as (true) chosen again while it ran, done once it ends.
     again: Option<bool>,
+    /// The email (`mailto:`) to write once it is saved, with the file's folder shown: a send
+    /// button's Save and email (#401).
+    email: Option<String>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -124,6 +127,7 @@ impl App {
             appended,
             check,
             again: None,
+            email: None,
             thread: Some(thread),
         });
         // The busy sign says it; an older message would read as this save's.
@@ -143,6 +147,18 @@ impl App {
             n => format!("Saving {n} documents…"),
         };
         Some((newest.n, text))
+    }
+
+    /// Write the email `url` (`mailto:`) once the active tab's save started after save number
+    /// `since` is written, its folder shown, as a send button's Save and email does (#401).
+    /// When no such save runs (the save was cancelled, or a question came first), nothing.
+    pub(super) fn email_once_saved(&mut self, since: u64, url: String) {
+        let Some(t) = self.tabs.get(self.active) else {
+            return;
+        };
+        if let Some(r) = (self.saves.iter_mut()).find(|r| r.tab == t.id && r.n > since) {
+            r.email = Some(url);
+        }
     }
 
     /// Save (or Save as, `as_new`) chosen for the active tab while its save runs: done
@@ -234,6 +250,7 @@ impl App {
             Some(Err(e)) => (Err(e.to_string()), None),
             None => (Err(String::new()), None),
         };
+        let email = run.email.take().map(|url| (url, s.path.clone()));
         t.wrote(s.path, version);
         // The Signatures tab describes the file, so check the saved one (a saved recovered
         // copy's too, which was never checked).
@@ -264,6 +281,9 @@ impl App {
         }
         if let Some(as_new) = run.again {
             self.after_saves.push(AfterSave::Save(id, as_new));
+        }
+        if let Some((url, path)) = email {
+            super::email_with_folder(ctx, &url, &path);
         }
         if !confirmed {
             self.show(Dialog::Message(

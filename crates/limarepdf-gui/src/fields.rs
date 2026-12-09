@@ -1,10 +1,13 @@
 //! Filling in form fields on the page: tints, the text box over a field being typed in,
-//! the list of a choice's options, and moving between fields with Tab, in each page's tab
-//! order as other readers go (#231).
+//! the list of a choice's options, moving between fields with Tab, in each page's tab
+//! order as other readers go (#231), and pressing push buttons (#401).
 
 use crate::editor::{Action, TextAlign};
 use eframe::egui::{self, Color32, CursorIcon, Key, Rect, Stroke, StrokeKind};
-use limarepdf_core::{BoxSetting, Field, FieldKind, FieldValue, Pdf, Widget};
+use limarepdf_core::{
+    display_line, quoted_list, BoxSetting, ButtonAction, Field, FieldKind, FieldValue, Pdf,
+    ResetFields, Sending, Sent, Unfollowed, Widget,
+};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 
@@ -69,6 +72,11 @@ pub struct FormUi {
     /// The form is XFA-only, so fields can't be made in it (#231): read with the fields,
     /// as finding out walks the form.
     xfa_only: bool,
+    /// What each push button's widget does when pressed, read with the fields (#401).
+    buttons: HashMap<(u32, u16), Vec<ButtonAction>>,
+    /// The form had an XFA part, where buttons may work only through its scripts: kept once
+    /// seen, as filling a field in takes the part away.
+    xfa: bool,
 }
 
 impl Default for FormUi {
@@ -83,6 +91,8 @@ impl Default for FormUi {
             scroll: false,
             scope: egui::Id::unique("form"),
             xfa_only: false,
+            buttons: HashMap::new(),
+            xfa: false,
         }
     }
 }
@@ -93,6 +103,7 @@ impl FormUi {
         self.fields = None;
         self.order.clear();
         self.pages.clear();
+        self.buttons.clear();
     }
 
     /// Each page with fields, and its widgets in its tab order (#231).
@@ -141,7 +152,13 @@ impl FormUi {
             return;
         }
         self.xfa_only = pdf.xfa_only();
+        self.xfa |= pdf.has_xfa();
         let fields = pdf.form_fields();
+        self.buttons = (fields.iter())
+            .filter(|f| f.kind == FieldKind::Button)
+            .flat_map(|f| &f.widgets)
+            .map(|w| (w.id, pdf.button_actions(w)))
+            .collect();
         // Each widget by its page, top to bottom, for those the page's tab order leaves out
         // (not in its list of annotations).
         let mut by_page: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
@@ -231,14 +248,14 @@ impl FormUi {
         }
     }
 
-    /// Move the keyboard to the next (or previous) field that can be filled in, starting
-    /// with the first when none has it.
+    /// Move the keyboard to the next (or previous) field that can be filled in or pressed,
+    /// starting with the first when none has it.
     pub fn step(&mut self, forward: bool) {
         let fillable: Vec<(usize, usize)> = self
             .order
             .iter()
             .copied()
-            .filter(|&(fi, _)| why_not(&self.fields()[fi]).is_none())
+            .filter(|&(fi, wi)| self.why_not(fi, wi).is_none())
             .collect();
         if fillable.is_empty() {
             return;
@@ -296,6 +313,19 @@ impl FormUi {
             _ => return None,
         };
         Some(set(f, v))
+    }
+
+    /// Tab and Shift+Tab pressed while a field has a ring are the form's, for [`Self::keys`]
+    /// to move on with, not egui's: with no widget of its own focused, egui gives the keyboard
+    /// to the first or last widget drawn, before the form sees the key, so the ring stayed put
+    /// (#401). Called at the start of the frame, before any widget is drawn; nothing while a
+    /// dialog is open, whose widgets Tab goes through.
+    pub fn hold_tab(&self, ctx: &egui::Context) {
+        let tab = ctx.input(|i| i.key_pressed(Key::Tab));
+        let free = ctx.memory(|m| m.focused().is_none());
+        if tab && free && self.ringed() && !crate::dialogs::any_open(ctx) {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
     }
 
     /// Keys for a field with a ring, or Tab to the first field; outside any text box.
@@ -408,8 +438,60 @@ impl FormUi {
                 }
                 self.focus_on(fi, wi, false);
             }
+            (FieldKind::Button, _) => {
+                acts.push(Action::PressButton(f.widgets[wi].id));
+                self.focus_on(fi, wi, false);
+            }
             _ => self.focus_on(fi, wi, true),
         }
+    }
+
+    /// Why widget `wi` of field `fi` can't be filled in or pressed, if it can't: a button
+    /// that does nothing LimarePDF does says what it would do, or that it does nothing.
+    fn why_not(&self, fi: usize, wi: usize) -> Option<String> {
+        let f = &self.fields()[fi];
+        if f.kind != FieldKind::Button || f.read_only {
+            return why_not(f).map(str::to_string);
+        }
+        let actions = self.actions(f.widgets[wi].id);
+        if actions.iter().any(pressed) {
+            return None;
+        }
+        Some(match actions {
+            [] if self.xfa => "A button that works only through the form's XFA scripts, which \
+                               only Adobe software runs"
+                .into(),
+            [] => "A button that does nothing".into(),
+            _ => self.button_lines(actions).join("\n"),
+        })
+    }
+
+    /// Why the field with the keyboard can't be filled in or pressed, if it can't, for the
+    /// inspector.
+    pub fn focused_why(&self) -> Option<String> {
+        let (fi, wi) = self.focused()?;
+        self.why_not(fi, wi)
+    }
+
+    /// What the button with the keyboard does, a line for each action, when it does
+    /// something LimarePDF does: for the inspector.
+    pub fn focused_does(&self) -> Option<Vec<String>> {
+        let (fi, wi) = self.focused()?;
+        let f = &self.fields()[fi];
+        let pressable = f.kind == FieldKind::Button && self.why_not(fi, wi).is_none();
+        pressable.then(|| self.button_lines(self.actions(f.widgets[wi].id)))
+    }
+
+    /// What the push button widget `id` does, as last read.
+    fn actions(&self, id: (u32, u16)) -> &[ButtonAction] {
+        self.buttons.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// What a button's actions do, a line for each, the fields and annotations they show or
+    /// hide named.
+    fn button_lines(&self, actions: &[ButtonAction]) -> Vec<String> {
+        let name = |id| self.widget(id).map(|(f, _)| f.name.clone());
+        actions.iter().map(|a| button_line(a, name)).collect()
     }
 
     /// Tints, focus, text box and options for one page; `k` is the screen size of a point.
@@ -454,7 +536,7 @@ impl FormUi {
             let hovered = active && over.is_some_and(|o| (o.0, o.1) == (fi, wi));
             // A light tint while fields are highlighted (on by default), stronger under the
             // pointer.
-            if hovered && why_not(f).is_none() {
+            if hovered && self.why_not(fi, wi).is_none() {
                 painter.rect_filled(rect, 0.0, accent.gamma_multiply(0.25));
             } else if self.highlight {
                 painter.rect_filled(rect, 0.0, accent.gamma_multiply(0.15));
@@ -491,15 +573,21 @@ impl FormUi {
             .then(|| f.widgets[wi].bbox)
             .filter(|b| pdf.empty_signature_boxes(page).contains(b));
         let signed = f.kind == FieldKind::Signature && sign_box.is_none();
-        let tip = match why_not(f) {
+        let why = self.why_not(fi, wi);
+        let tip = match &why {
             _ if signed => format!(
                 "{}\nA digital signature: click to see who signed and whether it is valid",
                 label(f)
             ),
             Some(why) => format!("{}\n{why}", label(f)),
+            // A button says what pressing it does.
+            None if f.kind == FieldKind::Button => {
+                let does = self.button_lines(self.actions(f.widgets[wi].id));
+                format!("{}\n{}", label(f), does.join("\n"))
+            }
             None => label(f),
         };
-        if why_not(f).is_none() {
+        if why.is_none() {
             let icon = match f.kind {
                 FieldKind::Text { .. } => CursorIcon::Text,
                 _ => CursorIcon::PointingHand,
@@ -515,7 +603,7 @@ impl FormUi {
                 acts.push(Action::SignHere(page, b));
             } else if signed {
                 acts.push(Action::SignatureDetails(f.name.clone()));
-            } else if why_not(f).is_none() {
+            } else if why.is_none() {
                 self.activate(fi, wi, acts);
             }
         }
@@ -821,16 +909,148 @@ pub fn kind_name(kind: &FieldKind) -> &'static str {
     }
 }
 
-/// Why a field can't be filled in, if it can't.
-pub fn why_not(f: &Field) -> Option<&'static str> {
+/// Why a field can't be filled in, if it can't, by its kind; whether a button can be pressed
+/// is up to its actions ([`FormUi::why_not`]).
+fn why_not(f: &Field) -> Option<&'static str> {
     match f.kind {
         _ if f.read_only => Some("Read-only"),
-        FieldKind::Button => Some("A button: it runs a script, which LimarePDF doesn't do"),
         FieldKind::Signature => Some(
             "A signature field: click to put your signature in it (a picture of it, not a \
              digital signature)",
         ),
         _ => None,
+    }
+}
+
+/// Whether pressing a button does action `a`: anything but what LimarePDF doesn't do.
+fn pressed(a: &ButtonAction) -> bool {
+    !matches!(a, ButtonAction::Unfollowed(_))
+}
+
+/// A pressed button's question for the app to ask (#401).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ButtonAsk {
+    /// Fill the form in from a form data file, named as the button names it.
+    Import(String),
+    /// Send the form somewhere.
+    Send(Sending),
+}
+
+/// An action a press left undone, for the message saying so: what LimarePDF doesn't do, or a
+/// second question, asked one at a time.
+pub fn not_done(a: &ButtonAction) -> String {
+    match a {
+        ButtonAction::Unfollowed(u) => match u {
+            Unfollowed::Script => "running a script".into(),
+            Unfollowed::File(_) => "opening another file".into(),
+            Unfollowed::Program(_) => "running a program".into(),
+            Unfollowed::Address(a) => format!("opening {}", display_line(a, 80)),
+            Unfollowed::Action(n) => format!("\"{}\"", display_line(n, 40)),
+            Unfollowed::Nowhere => "going to a place the document doesn't have".into(),
+        },
+        ButtonAction::Uri(u) => format!("opening {}", display_line(u, 80)),
+        ButtonAction::Print => "printing".into(),
+        ButtonAction::SaveAs => "saving as a new file".into(),
+        ButtonAction::Import(_) => "importing form data".into(),
+        ButtonAction::Send(_) => "sending the form".into(),
+        // Always done.
+        ButtonAction::Reset(_) | ButtonAction::ShowHide(_) | ButtonAction::Page(_) => String::new(),
+    }
+}
+
+/// What a button's action does, for its tooltip and the inspector (#401); `widget` names the
+/// field an annotation it shows or hides is a widget of, if it is one.
+pub fn button_line(a: &ButtonAction, widget: impl Fn((u32, u16)) -> Option<String>) -> String {
+    match a {
+        ButtonAction::Reset(ResetFields::All) => "Resets the form".into(),
+        ButtonAction::Reset(ResetFields::Only(names)) => format!("Resets {}", quoted_list(names)),
+        ButtonAction::Reset(ResetFields::AllBut(names)) => {
+            format!("Resets the form but {}", quoted_list(names))
+        }
+        ButtonAction::ShowHide(s) => {
+            let mut names = s.fields.clone();
+            let mut others = 0;
+            for &id in &s.annots {
+                match widget(id) {
+                    Some(n) if !names.contains(&n) => names.push(n),
+                    Some(_) => {}
+                    None => others += 1,
+                }
+            }
+            let mut what = match names.len() {
+                0 => String::new(),
+                1 => format!("the field {}", quoted_list(&names)),
+                _ => format!("the fields {}", quoted_list(&names)),
+            };
+            if others > 0 {
+                let more = match others {
+                    1 => "an annotation".to_string(),
+                    n => format!("{n} annotations"),
+                };
+                what = match what.is_empty() {
+                    true => more,
+                    false => format!("{what} and {more}"),
+                };
+            }
+            match (s.hide, what.is_empty()) {
+                (_, true) => "Shows or hides nothing".into(),
+                (true, false) => format!("Hides {what}"),
+                (false, false) => format!("Shows {what}"),
+            }
+        }
+        ButtonAction::Page(n) => format!("Goes to page {}", n + 1),
+        ButtonAction::Uri(u) => format!("Opens {}", display_line(u, 300)),
+        ButtonAction::Print => "Prints the document".into(),
+        ButtonAction::SaveAs => "Saves the document as a new file".into(),
+        ButtonAction::Import(f) if f.trim().is_empty() => {
+            "Fills in the form from a form data file".into()
+        }
+        ButtonAction::Import(f) => format!(
+            "Fills in the form from a form data file, \"{}\"",
+            display_line(f, 80)
+        ),
+        ButtonAction::Send(s) => format!(
+            "Sends {} to {}. LimarePDF doesn't send forms: a click says how to send it",
+            sent_said(s.what),
+            sent_to(s)
+        ),
+        ButtonAction::Unfollowed(u) => {
+            let named = |what: &str, name: &str| match display_line(name, 80) {
+                n if n.is_empty() => format!("{what}, which LimarePDF doesn't do"),
+                n => format!("{what} ({n}), which LimarePDF doesn't do"),
+            };
+            match u {
+                Unfollowed::Script => "Runs a script, which LimarePDF doesn't do".into(),
+                Unfollowed::File(f) => named("Opens another file", f),
+                Unfollowed::Program(p) => named("Runs a program or opens a file", p),
+                Unfollowed::Address(a) => format!(
+                    "Opens {}, which LimarePDF doesn't do: it opens web and email addresses only",
+                    display_line(a, 300)
+                ),
+                Unfollowed::Action(a) => named("Does something else", a),
+                Unfollowed::Nowhere => "Goes to a place this document doesn't have".into(),
+            }
+        }
+    }
+}
+
+/// What a send button sends, in words.
+pub fn sent_said(what: Sent) -> &'static str {
+    match what {
+        Sent::Pdf => "the whole form, as a PDF file",
+        Sent::Fdf => "the form's answers, as an FDF form data file",
+        Sent::Xfdf => "the form's answers, as an XFDF form data file",
+        Sent::Html => "the form's answers, as a web page's form sends them",
+    }
+}
+
+/// Where a send button sends the form, in words: the email address, or the address as the
+/// file gives it.
+pub fn sent_to(s: &Sending) -> String {
+    match s.email() {
+        Some(a) => display_line(a, 120),
+        None if s.to.trim().is_empty() => "nowhere it names".into(),
+        None => display_line(&s.to, 300),
     }
 }
 
@@ -951,11 +1171,78 @@ mod tests {
             seen.push(focused_name(&ui).unwrap().to_string());
         }
         // Page 1 in its order, then page 2, then round again; read-only fields and buttons
-        // are skipped.
+        // that do nothing are skipped.
         assert_eq!(seen, ["low", "high", "p2", "low"]);
         ui.step(false);
         assert_eq!(focused_name(&ui), Some("p2"));
         assert_eq!(ui.scroll_page(), Some(1));
+    }
+
+    /// #401: Tab, a click and Space reach a button that does something, and press it; one
+    /// that does nothing LimarePDF does is passed by, saying why: its script, that it does
+    /// nothing, or, in a form with an XFA part, that its XFA scripts would.
+    #[test]
+    fn buttons_that_do_something_are_reached_and_pressed() {
+        let button = |name: &str, action: Option<Dictionary>| {
+            let mut d = dictionary! { "FT" => "Btn", "Ff" => 1 << 16, "T" => text(name) };
+            if let Some(a) = action {
+                d.set("A", a);
+            }
+            d
+        };
+        let script = dictionary! { "S" => "JavaScript", "JS" => text("app.alert(1);") };
+        let print = dictionary! { "S" => "Named", "N" => "Print" };
+        let mut p = form(vec![
+            (0, 250, tx("name", 0)),
+            (0, 200, button("print", Some(print))),
+            (0, 150, button("script", Some(script))),
+            (0, 100, button("dead", None)),
+        ]);
+        let mut ui = loaded(&p);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            ui.step(true);
+            seen.push(focused_name(&ui).unwrap().to_string());
+        }
+        assert_eq!(seen, ["name", "print", "name"]);
+        assert_eq!(ui.why_not(1, 0), None);
+        let script_why = "Runs a script, which LimarePDF doesn't do";
+        assert_eq!(ui.why_not(2, 0).as_deref(), Some(script_why));
+        let dead_why = "A button that does nothing";
+        assert_eq!(ui.why_not(3, 0).as_deref(), Some(dead_why));
+
+        // The button with the keyboard says what it does, and Space presses it.
+        ui.step(true);
+        assert_eq!(focused_name(&ui), Some("print"));
+        let does = vec!["Prints the document".to_string()];
+        assert_eq!(ui.focused_does(), Some(does));
+        assert_eq!(ui.focused_why(), None);
+        let print = ui.fields()[1].widgets[0].id;
+        let ctx = egui::Context::default();
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events: vec![key(Key::Space)],
+                ..Default::default()
+            },
+            |eui| ui.keys(eui.ctx(), &mut acts),
+        );
+        out.textures_delta.clear();
+        assert!(matches!(acts.as_slice(), [Action::PressButton(id)] if *id == print));
+        acts.clear();
+        ui.activate(1, 0, &mut acts);
+        assert!(matches!(acts.as_slice(), [Action::PressButton(id)] if *id == print));
+
+        // A form with an XFA part: its buttons with no action of their own work through it.
+        let catalog = p.doc.catalog().unwrap();
+        let form_id = catalog.get(b"AcroForm").unwrap().as_reference().unwrap();
+        let xfa = lopdf::Stream::new(dictionary! {}, b"<xdp/>".to_vec());
+        let xfa = p.doc.add_object(xfa);
+        p.doc.get_dictionary_mut(form_id).unwrap().set("XFA", xfa);
+        let ui = loaded(&p);
+        let xfa_why = "A button that works only through the form's XFA scripts, which only \
+                       Adobe software runs";
+        assert_eq!(ui.why_not(3, 0).as_deref(), Some(xfa_why));
     }
 
     /// #231: Tab follows each page's tab order, as other readers do: the page's own list of
