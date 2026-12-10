@@ -5,8 +5,8 @@
 use crate::editor::{Action, TextAlign};
 use eframe::egui::{self, Color32, CursorIcon, Key, Rect, Stroke, StrokeKind};
 use limarepdf_core::{
-    display_line, quoted_list, BoxSetting, ButtonAction, Field, FieldKind, FieldValue, Pdf,
-    ResetFields, Sending, Sent, Unfollowed, Widget,
+    display_line, quoted_list, BoxSetting, ButtonAction, Field, FieldKind, FieldValue, NotDone,
+    Pdf, ResetFields, Sending, Sent, Unfollowed, Widget,
 };
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
@@ -80,6 +80,11 @@ pub struct FormUi {
     /// The form had an XFA part, where buttons may work only through its scripts: kept once
     /// seen, as filling a field in takes the part away.
     xfa: bool,
+    /// The fields the form works out from others (#232), by name, read with the fields: why
+    /// LimarePDF doesn't work one out, if it doesn't.
+    calc: HashMap<String, Option<NotDone>>,
+    /// The pages they are drawn on, drawn again after any field's change.
+    calc_pages: Vec<usize>,
 }
 
 impl Default for FormUi {
@@ -96,6 +101,8 @@ impl Default for FormUi {
             xfa_only: false,
             buttons: HashMap::new(),
             xfa: false,
+            calc: HashMap::new(),
+            calc_pages: Vec::new(),
         }
     }
 }
@@ -107,6 +114,8 @@ impl FormUi {
         self.order.clear();
         self.pages.clear();
         self.buttons.clear();
+        self.calc.clear();
+        self.calc_pages.clear();
     }
 
     /// Each page with fields, and its widgets in its tab order (#231).
@@ -162,6 +171,15 @@ impl FormUi {
             .flat_map(|f| &f.widgets)
             .map(|w| (w.id, pdf.button_actions(w)))
             .collect();
+        self.calc = (pdf.calculations().into_iter())
+            .map(|c| (c.name, c.not_done))
+            .collect();
+        let calculated = fields.iter().filter(|f| self.calc.contains_key(&f.name));
+        let widgets = calculated.flat_map(|f| &f.widgets);
+        let mut calc_pages: Vec<usize> = widgets.map(|w| w.page).collect();
+        calc_pages.sort_unstable();
+        calc_pages.dedup();
+        self.calc_pages = calc_pages;
         // Each widget by its page, top to bottom, for those the page's tab order leaves out
         // (not in its list of annotations).
         let mut by_page: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
@@ -316,7 +334,7 @@ impl FormUi {
             FieldKind::Radio | FieldKind::Choice { .. } => FieldValue::Choice(Vec::new()),
             _ => return None,
         };
-        Some(set(f, v))
+        Some(set(f, v, &self.calc_pages))
     }
 
     /// Tab and Shift+Tab pressed while a field has a ring are the form's, for [`Self::keys`]
@@ -403,7 +421,7 @@ impl FormUi {
         }
         *note = None;
         let was = std::mem::replace(original, text.clone());
-        acts.push(set(f, FieldValue::Text(text.clone())));
+        acts.push(set(f, FieldValue::Text(text.clone()), &self.calc_pages));
         Some(was)
     }
 
@@ -466,12 +484,12 @@ impl FormUi {
         let f = &self.fields()[fi];
         match (&f.kind, &f.value) {
             (FieldKind::Check, FieldValue::Check(on)) => {
-                acts.push(set(f, FieldValue::Check(!on)));
+                acts.push(set(f, FieldValue::Check(!on), &self.calc_pages));
                 self.focus_on(fi, wi, false);
             }
             (FieldKind::Radio, _) => {
                 if let Some(e) = f.widgets[wi].export.clone() {
-                    acts.push(set(f, FieldValue::Choice(vec![e])));
+                    acts.push(set(f, FieldValue::Choice(vec![e]), &self.calc_pages));
                 }
                 self.focus_on(fi, wi, false);
             }
@@ -487,6 +505,9 @@ impl FormUi {
     /// that does nothing LimarePDF does says what it would do, or that it does nothing.
     fn why_not(&self, fi: usize, wi: usize) -> Option<String> {
         let f = &self.fields()[fi];
+        if self.worked_out(f) {
+            return Some("Worked out from other fields".into());
+        }
         if f.kind != FieldKind::Button || f.read_only {
             return why_not(f).map(str::to_string);
         }
@@ -501,6 +522,20 @@ impl FormUi {
             [] => "A button that does nothing".into(),
             _ => self.button_lines(actions).join("\n"),
         })
+    }
+
+    /// Whether LimarePDF works `f` out from other fields, as the form asks, so that what is
+    /// typed in it would be replaced (#232): not when its calculation starts from what is
+    /// typed, as one that rounds it does.
+    fn worked_out(&self, f: &Field) -> bool {
+        let done = matches!(self.calc.get(&f.name), Some(None));
+        done && (f.scripts.calculate.as_ref()).is_some_and(|c| !c.reads_own(&f.name))
+    }
+
+    /// Whether the form works the field named `name` out from others (#232), as last read:
+    /// `Some(None)` when LimarePDF does, `Some(Some(why))` when it doesn't.
+    pub fn calculated(&self, name: &str) -> Option<Option<&NotDone>> {
+        self.calc.get(name).map(Option::as_ref)
     }
 
     /// Why the field with the keyboard can't be filled in or pressed, if it can't, for the
@@ -581,6 +616,15 @@ impl FormUi {
             if self.highlight && f.required {
                 painter.rect_stroke(rect, 0.0, Stroke::new(1.0, REQUIRED), StrokeKind::Outside);
             }
+            // A field the form works out that LimarePDF doesn't: a dashed outline, always.
+            if let Some(Some(_)) = self.calculated(&f.name) {
+                let warn = Stroke::new(1.5, ui.visuals().warn_fg_color);
+                let r = rect.expand(1.5);
+                let [lt, rt] = [r.left_top(), r.right_top()];
+                let [rb, lb] = [r.right_bottom(), r.left_bottom()];
+                let ring = [lt, rt, rb, lb, lt];
+                painter.extend(egui::Shape::dashed_line(&ring, warn, 4.0, 3.0));
+            }
             if focused == Some((fi, wi)) {
                 if self.scroll {
                     ui.scroll_to_rect(rect.expand(24.0), Some(egui::Align::Center));
@@ -623,6 +667,10 @@ impl FormUi {
                 format!("{}\n{}", label(f), does.join("\n"))
             }
             None => label(f),
+        };
+        let tip = match self.calculated(&f.name) {
+            Some(Some(not_done)) => format!("{tip}\n{}", not_worked_out(not_done)),
+            _ => tip,
         };
         if why.is_none() {
             let icon = match f.kind {
@@ -851,7 +899,8 @@ impl FormUi {
                 text: text.clone(),
                 original: std::mem::replace(original, text.clone()),
             });
-            acts.push(set(&field, FieldValue::Text(text.clone())));
+            let value = FieldValue::Text(text.clone());
+            acts.push(set(&field, value, &self.calc_pages));
         }
         if tab {
             self.step(!shift);
@@ -933,7 +982,7 @@ impl FormUi {
         }
         if let Some(c) = pick {
             if c != chosen {
-                acts.push(set(&f, FieldValue::Choice(c)));
+                acts.push(set(&f, FieldValue::Choice(c), &self.calc_pages));
             }
             close |= !multi;
         }
@@ -945,12 +994,22 @@ impl FormUi {
     }
 }
 
-/// The change that sets a field, on the pages it is drawn on.
-fn set(f: &Field, v: FieldValue) -> Action {
+/// The change that sets a field, on the pages it is drawn on and `worked`, those of the fields
+/// the form works out, which may change with it (#232).
+fn set(f: &Field, v: FieldValue, worked: &[usize]) -> Action {
     let mut pages: Vec<usize> = f.widgets.iter().map(|w| w.page).collect();
+    pages.extend(worked);
     pages.sort_unstable();
     pages.dedup();
     Action::SetField(pages, f.name.clone(), v)
+}
+
+/// What a field the form works out says when LimarePDF doesn't work it out (#232).
+pub fn not_worked_out(why: &NotDone) -> String {
+    format!(
+        "LimarePDF can't work this field out from the others, as the form asks: {}.",
+        why.said()
+    )
 }
 
 /// The note under a field whose keystroke check refused what was typed: `why` as
@@ -1203,6 +1262,52 @@ mod tests {
 
     fn focused_name(ui: &FormUi) -> Option<&str> {
         ui.focused_field().map(|f| f.name.as_str())
+    }
+
+    /// #232: a field's change draws again the pages of the fields the form works out, which
+    /// change with it; one LimarePDF works out from others can't be typed in, and one it can't
+    /// work out can, saying why.
+    #[test]
+    fn fields_worked_out_are_drawn_again_and_said() {
+        let calc = |js: &str| {
+            let js = dictionary! { "S" => "JavaScript", "JS" => text(js) };
+            dictionary! { "C" => js }
+        };
+        let sum = "AFSimple_Calculate(\"SUM\", new Array(\"Line\"));";
+        let unread = "event.value = util.printf(\"%d\", 1);";
+        let tx = |name: &str| dictionary! { "FT" => "Tx", "T" => text(name) };
+        let worked = |name: &str, js: &str| {
+            let mut d = tx(name);
+            d.set("AA", calc(js));
+            d
+        };
+        let mut p = form(vec![
+            (0, 200, tx("Line")),
+            (1, 200, worked("Total", sum)),
+            (1, 150, worked("Age", unread)),
+        ]);
+        let id = |p: &Pdf, name: &str| {
+            let named = |d: &Dictionary| d.get(b"T").ok() == Some(&text(name));
+            let found = (p.doc.objects.iter()).find(|(_, o)| o.as_dict().is_ok_and(named));
+            Object::from(*found.unwrap().0)
+        };
+        let co = vec![id(&p, "Total"), id(&p, "Age")];
+        let af = p.doc.catalog().unwrap().get(b"AcroForm").unwrap();
+        let af = af.as_reference().unwrap();
+        p.doc.get_dictionary_mut(af).unwrap().set("CO", co);
+        let mut ui = loaded(&p);
+        ui.focus_field("Line", 0);
+        let Some(Action::SetField(pages, ..)) = ui.clear_value() else {
+            panic!("no change");
+        };
+        assert_eq!(pages, [0, 1]);
+        let at = |name: &str| ui.fields().iter().position(|f| f.name == name).unwrap();
+        let worked = Some("Worked out from other fields".to_string());
+        assert_eq!(ui.why_not(at("Total"), 0), worked);
+        assert_eq!(ui.why_not(at("Age"), 0), None);
+        assert_eq!(ui.calculated("Total"), Some(None));
+        assert_eq!(ui.calculated("Age"), Some(Some(&NotDone::Script)));
+        assert_eq!(ui.calculated("Line"), None);
     }
 
     /// #230: each kind of field, as its flags make it, in the inspector's words.

@@ -36,18 +36,23 @@ for c in \
     cp "corpus/content/$n" "corpus/draw/$n"
 done
 
-# A text field's format, keystroke and validate scripts, Acrobat's standard ones, then values,
+# A text field's format, keystroke, validate and calculate scripts, Acrobat's standard ones and
+# calculations like the survey's, then values (for a calculation, other fields: `name=text`),
 # each part ended by a zero byte (\0000: octal, so the digits after it are kept).
 s=0
 for c in \
-    'AFNumber_Format(2, 0, 1, 0, "$ ", true);\0000AFNumber_Keystroke(2, 0, 1, 0, "$ ", true);\0000AFRange_Validate(true, 0, true, 1000);\00001234.5\0000-12\0000abc\00001,5' \
-    'AFNumber_Format(2, 2, 3, 0, " EUR", false);\0000AFNumber_Keystroke(2, 2, 3, 0, " EUR", false);\0000\00001234,56\0000-0,5' \
-    'AFPercent_Format(1, 0);\0000AFPercent_Keystroke(1, 0);\0000\00000.125\00001e3' \
-    'AFDate_FormatEx("dd-mmm-yyyy");\0000AFDate_KeystrokeEx("dd-mmm-yyyy");\0000\00002026-12-9\00009 Dec 2026\0000Feb 30' \
-    'AFTime_Format(1);\0000AFTime_Keystroke(1);\0000\00002:30 pm\000014:30' \
-    'AFSpecial_Format(2);\0000AFSpecial_Keystroke(2);\0000\0000(555) 123-4567\00005551234567' \
-    '\0000AFSpecial_KeystrokeEx("999-AAA");\0000\0000123-ABC\000012' \
-    'event.value = event.value.toUpperCase();\0000event.change = event.change.toUpperCase();\0000\0000abc\0000straße'; do
+    'AFNumber_Format(2, 0, 1, 0, "$ ", true);\0000AFNumber_Keystroke(2, 0, 1, 0, "$ ", true);\0000AFRange_Validate(true, 0, true, 1000);\0000\00001234.5\0000-12\0000abc\00001,5' \
+    'AFNumber_Format(2, 2, 3, 0, " EUR", false);\0000AFNumber_Keystroke(2, 2, 3, 0, " EUR", false);\0000\0000\00001234,56\0000-0,5' \
+    'AFPercent_Format(1, 0);\0000AFPercent_Keystroke(1, 0);\0000\0000\00000.125\00001e3' \
+    'AFDate_FormatEx("dd-mmm-yyyy");\0000AFDate_KeystrokeEx("dd-mmm-yyyy");\0000\0000\00002026-12-9\00009 Dec 2026\0000Feb 30' \
+    'AFTime_Format(1);\0000AFTime_Keystroke(1);\0000\0000\00002:30 pm\000014:30' \
+    'AFSpecial_Format(2);\0000AFSpecial_Keystroke(2);\0000\0000\0000(555) 123-4567\00005551234567' \
+    '\0000AFSpecial_KeystrokeEx("999-AAA");\0000\0000\0000123-ABC\000012' \
+    'event.value = event.value.toUpperCase();\0000event.change = event.change.toUpperCase();\0000\0000\0000abc\0000straße' \
+    'AFNumber_Format(2, 0, 0, 0, "", true);\0000\0000\0000AFSimple_Calculate("SUM", new Array("A", "B"));\0000A=1\0000B=2,5' \
+    '\0000\0000\0000AFSimple_Calculate("PRD", "A, B");\0000A=0x1A\0000B.c=1e3\0000B.d=-0' \
+    '\0000\0000\0000/** BVCALC A-B*0.04 EVCALC **/event.value=AFMakeNumber(getField("A").value)-AFMakeNumber(getField("B").value)*0.04\0000A=100\0000B=abc' \
+    '\0000\0000\0000var a = this.getField("A");\nif (a.value == "") { event.value = ""; }\nelse { event.value = Math.round(a.value * 100) / 100; }\0000A=12.345\0000T=1'; do
     s=$((s + 1))
     printf '%b' "$c" > "corpus/form_scripts/$s"
 done
@@ -161,7 +166,7 @@ corpus=$PWD/corpus
 if ! (cd .. && LIMAREPDF_FUZZ_SEEDS="$corpus" cargo test -q --locked -p limarepdf-core \
     --test all -- signatures:: signature_trust:: signature_changes:: signing:: too_complex:: \
     redact:: sanitise:: compact:: form_fill:: form_data:: form_buttons:: form_button_make:: \
-    many_annotations:: blank:: \
+    form_calc:: many_annotations:: blank:: \
     import:: pictures:: render_region::)
 then
     warning="the regression tests that build seeds failed, so some of their seeds may be missing"

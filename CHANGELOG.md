@@ -84,6 +84,15 @@
   run. `limarepdf-cli form fill --set` refuses what the app refuses, saying why. Before, the scripts didn't run
   and the fields took and showed anything
   ([Numbers, dates and checked fields](docs/forms.md#numbers-dates-and-checked-fields)) (#232).
+- Forms work out their totals and other calculated fields as you fill them in, as Acrobat's standard scripts and
+  short scripts of the form's own have them, without running the scripts: sums, products, averages, the smallest
+  and the largest of fields, simple formulas, and short scripts of arithmetic, `if`, rounding and `Math`. Fields
+  are worked out after those they read, in the form's order; typing, filling, importing and resetting each work
+  them out in the same undo step. A field LimarePDF can't work out is outlined in dashes and said in its tooltip
+  and the inspector; a read-only one is emptied when a value changes, rather than show a total out of date, and a
+  typeable one keeps what was typed. `limarepdf-cli form fill` works them out too, warning when it replaces a
+  value given for one, and a change to a field a signature locks is refused. Before, totals stayed as they were
+  ([Totals and fields worked out](docs/forms.md#totals-and-fields-worked-out)) (#232).
 
 ### Fixed
 

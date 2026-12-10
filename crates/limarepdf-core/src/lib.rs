@@ -28,6 +28,7 @@ mod excerpt;
 mod fonts;
 mod form_ap;
 mod form_buttons;
+mod form_calc;
 mod form_copy;
 mod form_data;
 mod form_flatten;
@@ -141,6 +142,7 @@ pub use form_ap::BoxSetting;
 pub use form_buttons::{
     ButtonAction, ButtonStep, ResetFields, Sending, Sent, ShowHide, MAX_BUTTON_ACTIONS,
 };
+pub use form_calc::{CalcKind, Calculated, Calculation, NotDone};
 pub use form_copy::{CopiedFields, SIGNATURE_COPIES};
 pub use form_data::{
     read_form_data, write_form_data, DataFormat, DataLeftOut, DataValue, FormData, WrittenData,
@@ -246,12 +248,22 @@ pub mod fuzz_seam {
         }
     }
 
-    /// Reads a text field's format, keystroke and validate scripts as LimarePDF reads them
-    /// (#232), then each of `values` shown, typed after the one before and kept, as the app
-    /// and core do. What is kept is taken again as it is, as the app's check and core's
-    /// agree on it.
-    pub fn field_scripts(format: &str, keystroke: &str, validate: &str, values: &[&str]) {
-        let s = crate::form_scripts::scripts_of(format, keystroke, validate);
+    /// Reads a text field's format, keystroke, validate and calculate scripts as LimarePDF
+    /// reads them (#232), then each of `values` shown, typed after the one before and kept,
+    /// as the app and core do. What is kept is taken again as it is, as the app's check and
+    /// core's agree on it. Then the calculation is worked out as field `T`'s, the form's
+    /// fields named and filled by `values` (`name=text`).
+    pub fn field_scripts(
+        format: &str,
+        keystroke: &str,
+        validate: &str,
+        calculate: &str,
+        values: &[&str],
+    ) {
+        let s = crate::form_scripts::scripts_of(format, keystroke, validate, calculate);
+        if let Some(c) = &s.calculate {
+            crate::form_calc::fuzz_run(c, values);
+        }
         let _ = (s.shows(), s.takes());
         let mut before = "";
         for v in values {

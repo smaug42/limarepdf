@@ -13,13 +13,14 @@
 
 use crate::budget::{TooComplex, Work};
 use crate::doc::decode_text;
+use crate::form_calc::{read_calculation, Calculation};
 use crate::{FieldKind, Pdf};
 use chrono::{Datelike, NaiveDate};
 use lopdf::{Dictionary, Object};
 
 /// The longest script read for a standard call: Acrobat's are under 100 bytes. A longer one is
 /// a script of its own, not read.
-const MAX_SCRIPT: usize = 4096;
+pub(crate) const MAX_SCRIPT: usize = 4096;
 
 /// The most decimals a number is shown with, as JavaScript's `toFixed` allows.
 const MAX_DECIMALS: u32 = 100;
@@ -71,8 +72,8 @@ const DAYS: [&str; 7] = [
 ];
 
 /// What a field's scripts do, as far as LimarePDF reads them: its format, its check of what is
-/// typed and its check of a value kept, each when it is one of Acrobat's standard ones, and the
-/// scripts it doesn't read.
+/// typed and its check of a value kept, each when it is one of Acrobat's standard ones, how its
+/// value is worked out from others, and the scripts it doesn't read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldScripts {
     /// How its value is shown (`/AA /F`).
@@ -81,6 +82,9 @@ pub struct FieldScripts {
     pub keystroke: Option<Keystroke>,
     /// What a value kept must be (`/AA /V`).
     pub validate: Option<Validate>,
+    /// How its value is worked out (`/AA /C`), when it is a text field: it is, when the form
+    /// lists it in its calculation order ([`Pdf::calculations`]).
+    pub calculate: Option<Calculation>,
     /// Its scripts LimarePDF doesn't read, by what they would do, each once: they don't run.
     pub unread: Vec<Trigger>,
 }
@@ -384,22 +388,48 @@ enum Stmt {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Token {
+pub(crate) enum Token {
     Name(String),
     Num(f64),
     Str(String),
     Punct(char),
+    /// An operator of more than one character ([`OPS`]).
+    Op(&'static str),
 }
 
+/// JavaScript's operators of more than one character, the longest first, as it reads them:
+/// each one token, so that `a++b` or `x += 1` isn't read as something else.
+const OPS: [&str; 33] = [
+    ">>>=", "===", "!==", "**=", "<<=", ">>=", ">>>", "...", "&&=", "||=", "??=", "==", "!=", "<=",
+    ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "=>",
+    "**", "<<", ">>",
+];
+
 /// A script's tokens, or `None` for one holding what a standard call never does (a regular
-/// expression, an operator, a string that doesn't end).
+/// expression, a string that doesn't end).
 fn tokens(src: &str) -> Option<Vec<Token>> {
+    Some(tokens_lines(src)?.into_iter().map(|t| t.0).collect())
+}
+
+/// Whether `c` is space as JavaScript reads a script and trims text: its white space and line
+/// ends (not U+0085, which Rust counts as space).
+pub(crate) fn js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
+/// A script's tokens, each with whether a line ends before it (in a comment too), as
+/// JavaScript reads them where a statement ends without a semicolon; `None` for a script
+/// LimarePDF doesn't read (a character no script it reads has, a string or comment that
+/// doesn't end, a number in another base).
+pub(crate) fn tokens_lines(src: &str) -> Option<Vec<(Token, bool)>> {
     let s: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
+    let mut line = false;
     let at = |i: usize| s.get(i).copied();
     while let Some(c) = at(i) {
-        if c.is_whitespace() || c == '\u{feff}' {
+        if js_space(c) {
+            line |= is_line_end(c);
             i += 1;
         } else if c == '/' && at(i + 1) == Some('/') {
             while at(i).is_some_and(|c| !is_line_end(c)) {
@@ -410,63 +440,90 @@ fn tokens(src: &str) -> Option<Vec<Token>> {
             loop {
                 match (at(i), at(i + 1)) {
                     (Some('*'), Some('/')) => break,
-                    (Some(_), _) => i += 1,
+                    (Some(c), _) => {
+                        line |= is_line_end(c);
+                        i += 1;
+                    }
                     (None, _) => return None,
                 }
             }
             i += 2;
-        } else if c.is_alphabetic() || c == '_' || c == '$' {
-            let start = i;
-            while at(i).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$') {
-                i += 1;
-            }
-            out.push(Token::Name(s[start..i].iter().collect()));
-        } else if c.is_ascii_digit() || c == '.' && at(i + 1).is_some_and(|c| c.is_ascii_digit()) {
-            let start = i;
-            let digits = |i: &mut usize| {
-                while at(*i).is_some_and(|c| c.is_ascii_digit()) {
-                    *i += 1;
-                }
-            };
-            digits(&mut i);
-            if at(i) == Some('.') {
-                i += 1;
-                digits(&mut i);
-            }
-            if matches!(at(i), Some('e' | 'E')) {
-                i += 1;
-                if matches!(at(i), Some('+' | '-')) {
-                    i += 1;
-                }
-                let exp = i;
-                digits(&mut i);
-                if i == exp {
-                    return None;
-                }
-            }
-            let text: String = s[start..i].iter().collect();
-            // A leading zero before more digits is an old octal number: not read.
-            let b = text.as_bytes();
-            if b.len() > 1 && b[0] == b'0' && b[1].is_ascii_digit() {
-                return None;
-            }
-            // `0x10`, `5px`: a number runs straight into a name.
-            if at(i).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$') {
-                return None;
-            }
-            out.push(Token::Num(text.parse().ok()?));
-        } else if c == '"' || c == '\'' {
-            let (text, end) = string_literal(&s, i + 1, c)?;
-            out.push(Token::Str(text));
-            i = end;
-        } else if "(),;.=+-".contains(c) {
-            out.push(Token::Punct(c));
-            i += 1;
         } else {
-            return None;
+            let start = out.len();
+            i = token(&s, i, &mut out)?;
+            if let Some(t) = out.get_mut(start) {
+                t.1 = std::mem::take(&mut line);
+            }
         }
     }
     Some(out)
+}
+
+/// The token starting at `i` of `s`, pushed to `out` (with no line end before it yet), and
+/// where it ends; `None` for one LimarePDF doesn't read.
+fn token(s: &[char], mut i: usize, out: &mut Vec<(Token, bool)>) -> Option<usize> {
+    let at = |i: usize| s.get(i).copied();
+    let c = at(i)?;
+    let mut push = |t: Token| out.push((t, false));
+    if c.is_alphabetic() || c == '_' || c == '$' {
+        let start = i;
+        while at(i).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+            i += 1;
+        }
+        push(Token::Name(s[start..i].iter().collect()));
+    } else if c.is_ascii_digit() || c == '.' && at(i + 1).is_some_and(|c| c.is_ascii_digit()) {
+        let start = i;
+        let digits = |i: &mut usize| {
+            while at(*i).is_some_and(|c| c.is_ascii_digit()) {
+                *i += 1;
+            }
+        };
+        digits(&mut i);
+        if at(i) == Some('.') {
+            i += 1;
+            digits(&mut i);
+        }
+        if matches!(at(i), Some('e' | 'E')) {
+            i += 1;
+            if matches!(at(i), Some('+' | '-')) {
+                i += 1;
+            }
+            let exp = i;
+            digits(&mut i);
+            if i == exp {
+                return None;
+            }
+        }
+        let text: String = s[start..i].iter().collect();
+        // A leading zero before more digits is an old octal number: not read.
+        let b = text.as_bytes();
+        if b.len() > 1 && b[0] == b'0' && b[1].is_ascii_digit() {
+            return None;
+        }
+        // `0x10`, `5px`: a number runs straight into a name.
+        if at(i).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+            return None;
+        }
+        push(Token::Num(text.parse().ok()?));
+    } else if c == '"' || c == '\'' {
+        let (text, end) = string_literal(s, i + 1, c)?;
+        push(Token::Str(text));
+        i = end;
+    } else if let Some(op) = op_at(s, i) {
+        push(Token::Op(op));
+        i += op.len();
+    } else if "(){}[],;.=+-*/%<>!?:&|^~".contains(c) {
+        push(Token::Punct(c));
+        i += 1;
+    } else {
+        return None;
+    }
+    Some(i)
+}
+
+/// The operator of more than one character ([`OPS`]) starting at `i` of `s`, if one does.
+fn op_at(s: &[char], i: usize) -> Option<&'static str> {
+    (OPS.iter().copied()).find(|op| (op.chars().enumerate()).all(|(k, o)| s.get(i + k) == Some(&o)))
 }
 
 fn is_line_end(c: char) -> bool {
@@ -722,10 +779,16 @@ fn read_validate(s: &Stmt) -> Option<Validate> {
     }
 }
 
-/// The [`FieldScripts`] of a text field whose format, keystroke and validate scripts are these,
-/// as [`Pdf::field_scripts`] reads them: for the fuzz targets ([`crate::fuzz_seam`]).
+/// The [`FieldScripts`] of a text field whose format, keystroke, validate and calculate scripts
+/// are these, as [`Pdf::field_scripts`] reads them: for the fuzz targets
+/// ([`crate::fuzz_seam`]).
 #[cfg(fuzzing)]
-pub(crate) fn scripts_of(format: &str, keystroke: &str, validate: &str) -> FieldScripts {
+pub(crate) fn scripts_of(
+    format: &str,
+    keystroke: &str,
+    validate: &str,
+    calculate: &str,
+) -> FieldScripts {
     let read = |js: &str| match js.len() > MAX_SCRIPT {
         true => None,
         false => statement(js).ok().flatten(),
@@ -734,6 +797,7 @@ pub(crate) fn scripts_of(format: &str, keystroke: &str, validate: &str) -> Field
         format: read(format).and_then(|s| read_format(&s)),
         keystroke: read(keystroke).and_then(|s| read_keystroke(&s)),
         validate: read(validate).and_then(|s| read_validate(&s)),
+        calculate: read_calculation(calculate).ok().flatten(),
         unread: Vec::new(),
     }
 }
@@ -751,8 +815,8 @@ enum Script {
 impl Pdf {
     /// What the field `d` (of `kind`) does with its value through its scripts (`/AA`), read as
     /// [`FieldScripts`] reads them, charged to `work` a step for each action and each byte
-    /// read. Only a text field's format, keystroke and validate scripts are read; other
-    /// fields' scripts, and calculations, are named as not read.
+    /// read. Only a text field's scripts are read; other fields' scripts are named as not
+    /// read.
     pub(crate) fn field_scripts(
         &self,
         d: &Dictionary,
@@ -774,7 +838,20 @@ impl Pdf {
                 continue;
             };
             work.take(1)?;
-            let s = match self.script_of(o, work)? {
+            let script = self.script_of(o, work)?;
+            if trigger == Trigger::Calculate {
+                match script {
+                    Script::None => {}
+                    Script::Text(js) => match read_calculation(&js) {
+                        Ok(None) => {}
+                        Ok(Some(c)) if text => out.calculate = Some(c),
+                        _ => out.unread.push(trigger),
+                    },
+                    Script::Other => out.unread.push(trigger),
+                }
+                continue;
+            }
+            let s = match script {
                 Script::None => continue,
                 Script::Other => None,
                 Script::Text(js) => match statement(&js) {
@@ -929,9 +1006,15 @@ fn number_digits(t: &str) -> String {
 }
 
 /// A number as JavaScript writes it (`String(x)`): the fewest digits that read back as it, of
-/// two as close the even one, with an exponent from 10²¹ and below 10⁻⁶.
-fn js_number(x: f64) -> String {
-    if x == 0.0 || !x.is_finite() {
+/// two as close the even one, with an exponent from 10²¹ and below 10⁻⁶; `NaN`, `Infinity`.
+pub(crate) fn js_number(x: f64) -> String {
+    if x.is_nan() {
+        return "NaN".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
+    if x == 0.0 {
         return "0".into();
     }
     // How many digits Rust's shortest form takes, then the number rounded to them from its
@@ -1786,6 +1869,7 @@ mod tests {
             format: (!f.is_empty()).then(|| format(f).expect(f)),
             keystroke: (!k.is_empty()).then(|| keystroke(k).expect(k)),
             validate: (!v.is_empty()).then(|| read_validate(&stmt(v).expect(v)).expect(v)),
+            calculate: None,
             unread: Vec::new(),
         }
     }

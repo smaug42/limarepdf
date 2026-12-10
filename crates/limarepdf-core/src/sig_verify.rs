@@ -1382,6 +1382,34 @@ fn references(pdf: &Pdf, d: &Dictionary) -> (SigKind, Option<FieldLock>) {
     (kind, locks)
 }
 
+impl Pdf {
+    /// The locks of the signed signature fields among `all`, each with the field's name: the
+    /// signature's own (FieldMDP), or its field's (`/Lock`) when the signature repeats none.
+    /// Read from the file as it is, as a change is about to be made (#232).
+    pub(crate) fn signed_locks(&self, all: &[(crate::Field, Node)]) -> Vec<(String, FieldLock)> {
+        let mut out = Vec::new();
+        for (field, node) in all {
+            if field.kind != FieldKind::Signature {
+                continue;
+            }
+            let Ok(d) = self.doc.get_dictionary(node.id) else {
+                continue;
+            };
+            let sig = (d.get(b"V").ok())
+                .and_then(|o| self.doc.dereference(o).ok())
+                .and_then(|(_, o)| o.as_dict().ok());
+            let Some(sig) = sig else {
+                continue;
+            };
+            let own = || d.get(b"Lock").ok().and_then(|l| field_lock(self, l));
+            if let Some(lock) = references(self, sig).1.or_else(own) {
+                out.push((field.name.clone(), lock));
+            }
+        }
+        out
+    }
+}
+
 /// A field lock from a `/Lock` dictionary (or FieldMDP parameters, which have the same
 /// `/Action` and `/Fields`).
 fn field_lock(pdf: &Pdf, o: &Object) -> Option<FieldLock> {

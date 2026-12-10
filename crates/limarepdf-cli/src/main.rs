@@ -1554,6 +1554,15 @@ fn add_report(filled: Result<FillReport>, all: &mut FillReport) -> Result<()> {
     all.kept += report.kept;
     all.not_found.extend(report.not_found);
     all.not_filled.extend(report.not_filled);
+    // Each filling works the form out again: the last to name a field says what it holds.
+    for (name, v) in report.replaced {
+        all.replaced.retain(|r| r.0 != name);
+        all.replaced.push((name, v));
+    }
+    for (name, why) in report.not_worked_out {
+        all.not_worked_out.retain(|r| r.0 != name);
+        all.not_worked_out.push((name, why));
+    }
     Ok(())
 }
 
@@ -1624,6 +1633,27 @@ fn form_fill(
             );
         }
         eprintln!("warning: {count} {were} filled in:{}", list(&problems));
+    }
+    // Values given to fields the form works out, as they are now.
+    let fields = pdf.form_fields();
+    for (name, _) in &report.replaced {
+        let now = match fields.iter().find(|f| f.name == *name).map(|f| &f.value) {
+            Some(FieldValue::Text(t)) => t.as_str(),
+            _ => "",
+        };
+        eprintln!(
+            "warning: the form works out \"{}\" from other fields, so the value given for it \
+             was replaced: it holds \"{}\"",
+            display_line(name, 300),
+            display_line(now, 300)
+        );
+    }
+    for (name, why) in &report.not_worked_out {
+        eprintln!(
+            "note: LimarePDF can't work out \"{}\": {}",
+            display_line(name, 300),
+            why.said()
+        );
     }
     if flatten {
         pdf.flatten_form(None)?;
