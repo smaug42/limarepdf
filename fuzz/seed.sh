@@ -10,9 +10,10 @@ cd "$(dirname "$0")"
 data=../crates/limarepdf-core/tests/data
 signatures="$data/signatures/pyhanko $data/signatures/node-signpdf"
 mkdir -p corpus/open corpus/readers corpus/merge corpus/content corpus/draw corpus/images \
-    corpus/verify corpus/signature corpus/trustfiles corpus/pkcs12 corpus/ipp corpus/form_scripts
+    corpus/verify corpus/signature corpus/trustfiles corpus/pkcs12 corpus/ipp corpus/form_scripts \
+    corpus/form_detect
 
-for target in open readers merge; do
+for target in open readers merge form_detect; do
     # shellcheck disable=SC2086 # $signatures is two folders
     find "$data/paragraphs/madeup" $signatures -name '*.pdf' -size -200k \
         -exec cp {} "corpus/$target/" \;
@@ -168,7 +169,7 @@ corpus=$PWD/corpus
 if ! (cd .. && LIMAREPDF_FUZZ_SEEDS="$corpus" cargo test -q --locked -p limarepdf-core \
     --test all -- signatures:: signature_trust:: signature_changes:: signing:: too_complex:: \
     redact:: sanitise:: compact:: form_fill:: form_data:: form_buttons:: form_button_make:: \
-    form_calc:: form_settings:: many_annotations:: blank:: \
+    form_calc:: form_settings:: form_detect:: many_annotations:: blank:: \
     import:: pictures:: render_region::)
 then
     warning="the regression tests that build seeds failed, so some of their seeds may be missing"

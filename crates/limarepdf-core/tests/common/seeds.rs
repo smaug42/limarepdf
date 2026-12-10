@@ -37,10 +37,12 @@ pub fn seed(target: &str, bytes: &[u8]) {
         .unwrap_or_else(|e| panic!("can't keep a seed in {}: {e}", dir.display()));
 }
 
-/// Keeps a document as a seed for the targets that open one, `open` and `readers`.
+/// Keeps a document as a seed for the targets that open one, `open`, `readers` and
+/// `form_detect`.
 pub fn pdf_bytes(bytes: &[u8]) {
     seed("open", bytes);
     seed("readers", bytes);
+    seed("form_detect", bytes);
 }
 
 /// [`pdf_bytes`] for a document built in the test, written as a copy so the test's own is
