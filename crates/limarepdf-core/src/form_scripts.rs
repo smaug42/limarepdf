@@ -23,7 +23,7 @@ use lopdf::{Dictionary, Object};
 pub(crate) const MAX_SCRIPT: usize = 4096;
 
 /// The most decimals a number is shown with, as JavaScript's `toFixed` allows.
-const MAX_DECIMALS: u32 = 100;
+pub(crate) const MAX_DECIMALS: u32 = 100;
 
 /// Acrobat's numbered date formats (`AFDate_Format(n)`), as pdf.js has them.
 const DATE_FORMATS: [&str; 14] = [

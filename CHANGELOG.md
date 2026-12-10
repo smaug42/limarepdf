@@ -93,6 +93,16 @@
   typeable one keeps what was typed. `limarepdf-cli form fill` works them out too, warning when it replaces a
   value given for one, and a change to a field a signature locks is refused. Before, totals stayed as they were
   ([Totals and fields worked out](docs/forms.md#totals-and-fields-worked-out)) (#232).
+- Give a text field a format, a calculation and a check in the inspector, as Acrobat's Format, Calculate and
+  Validate tabs do: a number with its decimals, separators, currency and how numbers below zero show, a
+  percentage, a date or time in a format chosen or typed, or a ZIP code, phone or social security number, with an
+  example of how a value shows; the sum, product, average, smallest or largest of the fields ticked, or a formula
+  such as `Line1 + Line2 - Line3`; and a number range, either end open. Each is one undo step, a calculation
+  worked out at once; one waits until it can be kept, with a note saying why (no field ticked, a formula
+  LimarePDF can't read, a field the form doesn't have), and a field worked out from itself, or in a loop, is
+  refused. They are written as Acrobat writes them, so other PDF apps show, check and work them out the same, and
+  a field's own script is kept as it is. Before, a field's format and checks could only be kept as the form had
+  them ([Formats, calculations and checks](docs/making-forms.md#formats-calculations-and-checks)) (#232).
 
 ### Fixed
 

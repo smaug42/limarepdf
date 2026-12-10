@@ -1668,8 +1668,12 @@ impl Tab {
                     }
                 }
                 Action::SetFieldProps(p, id, props) => {
+                    // A calculation given works out the fields worked out from the field too,
+                    // wherever they are (#232).
+                    let mut pages = vec![p];
+                    pages.extend(self.ed.form.calc_pages().iter().filter(|&&c| c != p));
                     let set = |pdf: &mut Pdf| pdf.set_field_properties(id, &props);
-                    let set = self.edit_pages(ctx, &[p], set);
+                    let set = self.edit_pages(ctx, &pages, set);
                     // Refused (a name taken, say), said in a message: the inspector shows
                     // the field as it is again.
                     if !set {

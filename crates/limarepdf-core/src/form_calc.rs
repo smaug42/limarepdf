@@ -1501,6 +1501,89 @@ fn in_loops(reads: &[Vec<usize>], left: &[bool], work: &mut Work) -> Result<Vec<
     Ok(out)
 }
 
+/// The calculated fields `order` (by their places in `all`), each with its calculation, or why
+/// there is none LimarePDF reads.
+fn with_calculations(
+    all: &[(Field, Node)],
+    order: Vec<usize>,
+) -> Vec<(usize, Result<&Calculation, NotDone>)> {
+    let calc = |i: usize| all[i].0.scripts.calculate.as_ref().ok_or(NotDone::Script);
+    (order.into_iter()).map(|i| (i, calc(i))).collect()
+}
+
+/// The calculated fields each of `calcs` reads, by their places in `calcs`, each once (`texts`
+/// naming the form's fields).
+fn read_graph(
+    calcs: &[(usize, Result<&Calculation, NotDone>)],
+    texts: &Values,
+    work: &mut Work,
+) -> Result<Vec<Vec<usize>>, TooComplex> {
+    let place: HashMap<usize, usize> = (calcs.iter().enumerate()).map(|(k, c)| (c.0, k)).collect();
+    let mut reads: Vec<Vec<usize>> = vec![Vec::new(); calcs.len()];
+    for (k, (_, c)) in calcs.iter().enumerate() {
+        let Ok(c) = c else {
+            continue;
+        };
+        for name in &c.reads {
+            for i in texts.places(name, work)? {
+                reads[k].extend(place.get(&i).filter(|&&d| d != k));
+            }
+        }
+        reads[k].sort_unstable();
+        reads[k].dedup();
+    }
+    Ok(reads)
+}
+
+/// The order calculated fields are worked out in, `reads` giving those each reads, by their
+/// places: each once all it reads is worked out, the first in the form's order first. When
+/// those left all wait, the fields in loops among them come next, each marked as in a loop
+/// (not worked out), and those reading them after them.
+fn work_order(reads: &[Vec<usize>], work: &mut Work) -> Result<Vec<(usize, bool)>, TooComplex> {
+    let n = reads.len();
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (k, r) in reads.iter().enumerate() {
+        for &d in r {
+            readers[d].push(k);
+        }
+    }
+    let mut waiting: Vec<usize> = reads.iter().map(Vec::len).collect();
+    let mut ready: BTreeSet<usize> = (0..n).filter(|&k| waiting[k] == 0).collect();
+    let (mut done, mut looped) = (vec![false; n], vec![false; n]);
+    let mut out = Vec::with_capacity(n);
+    loop {
+        let Some(k) = ready.pop_first() else {
+            let left: Vec<bool> = done.iter().map(|d| !d).collect();
+            if !left.contains(&true) {
+                break;
+            }
+            let mut l = in_loops(reads, &left, work)?;
+            if !l.contains(&true) {
+                // Never: what is left waits on a loop.
+                l = left;
+            }
+            for k in (0..n).filter(|&k| l[k]) {
+                looped[k] = true;
+                ready.insert(k);
+            }
+            continue;
+        };
+        if done[k] {
+            continue;
+        }
+        done[k] = true;
+        work.take(1 + readers[k].len() as u64)?;
+        for &r in &readers[k] {
+            waiting[r] = waiting[r].saturating_sub(1);
+            if waiting[r] == 0 && !done[r] {
+                ready.insert(r);
+            }
+        }
+        out.push((k, looped[k]));
+    }
+    Ok(out)
+}
+
 impl Pdf {
     /// The fields of `all` the form works out: those its calculation order (`/CO`) lists, by
     /// field or by widget, that have a calculation script, by their place in `all`, each once,
@@ -1563,72 +1646,15 @@ impl Pdf {
         let mut work = Work::new(WORKING_OUT, CALC_STEPS);
         let named = all.iter().zip(values.iter());
         let mut texts = Values::new(named.map(|((f, _), v)| (f.name.clone(), js_text(f, v))));
-        // Each calculated field, with its calculation or why there is none LimarePDF reads.
-        let calc = |i: usize| all[i].0.scripts.calculate.as_ref().ok_or(NotDone::Script);
-        let calcs: Vec<(usize, Result<&Calculation, NotDone>)> =
-            (order.into_iter()).map(|i| (i, calc(i))).collect();
-        let place: HashMap<usize, usize> =
-            (calcs.iter().enumerate()).map(|(k, c)| (c.0, k)).collect();
-        // The calculated fields each reads, and those that read each.
-        let mut reads: Vec<Vec<usize>> = vec![Vec::new(); calcs.len()];
-        for (k, (_, c)) in calcs.iter().enumerate() {
-            let Ok(c) = c else {
-                continue;
-            };
-            for name in &c.reads {
-                for i in texts.places(name, &mut work)? {
-                    reads[k].extend(place.get(&i).filter(|&&d| d != k));
-                }
-            }
-            reads[k].sort_unstable();
-            reads[k].dedup();
-        }
-        let mut readers: Vec<Vec<usize>> = vec![Vec::new(); calcs.len()];
-        for (k, r) in reads.iter().enumerate() {
-            for &d in r {
-                readers[d].push(k);
-            }
-        }
-        // Each once all it reads is worked out, the first in the form's order first. When those
-        // left all wait, the fields in loops among them aren't worked out, and those reading
-        // them are then worked out from what they hold.
-        let n = calcs.len();
-        let mut waiting: Vec<usize> = reads.iter().map(Vec::len).collect();
-        let mut ready: BTreeSet<usize> = (0..n).filter(|&k| waiting[k] == 0).collect();
-        let (mut done, mut looped, mut emptied) = (vec![false; n], vec![false; n], vec![false; n]);
-        let mut out = Vec::with_capacity(n);
-        loop {
-            let Some(k) = ready.pop_first() else {
-                let left: Vec<bool> = done.iter().map(|d| !d).collect();
-                if !left.contains(&true) {
-                    break;
-                }
-                let mut l = in_loops(&reads, &left, &mut work)?;
-                if !l.contains(&true) {
-                    // Never: what is left waits on a loop.
-                    l = left;
-                }
-                for k in (0..n).filter(|&k| l[k]) {
-                    looped[k] = true;
-                    ready.insert(k);
-                }
-                continue;
-            };
-            if done[k] {
-                continue;
-            }
-            done[k] = true;
-            work.take(1 + readers[k].len() as u64)?;
-            for &r in &readers[k] {
-                waiting[r] = waiting[r].saturating_sub(1);
-                if waiting[r] == 0 && !done[r] {
-                    ready.insert(r);
-                }
-            }
+        let calcs = with_calculations(all, order);
+        let reads = read_graph(&calcs, &texts, &mut work)?;
+        let mut emptied = vec![false; calcs.len()];
+        let mut out = Vec::with_capacity(calcs.len());
+        for (k, looped) in work_order(&reads, &mut work)? {
             let (i, c) = &calcs[k];
             let field = &all[*i].0;
             let not_done = match c {
-                _ if looped[k] => Some(NotDone::Loop),
+                _ if looped => Some(NotDone::Loop),
                 Err(n) => Some(n.clone()),
                 Ok(c) => match reads[k].iter().find(|&&d| emptied[d]) {
                     Some(&d) => Some(NotDone::Reads(all[calcs[d].0].0.name.clone())),
@@ -1668,6 +1694,52 @@ impl Pdf {
                 .collect(),
             Err(_) => Vec::new(),
         }
+    }
+
+    /// Refuses the calculation the field named `name` was just given (#232's stage 3), its
+    /// field listed in the form's calculation order: one LimarePDF can't read back, one
+    /// reading a field the form doesn't have or the field itself, and one working the field
+    /// out from itself through others, in a loop. Else the fields the form works out, in the
+    /// order LimarePDF works them out ([`Pdf::work_out`]): the calculation order to write.
+    pub(crate) fn check_calculation(&self, name: &str) -> anyhow::Result<Vec<ObjectId>> {
+        let (all, left_out) = self.field_nodes(Reach::Every);
+        let Some(i) = all.iter().position(|(f, _)| f.name == name) else {
+            anyhow::bail!(
+                "there is no field named \"{}\"",
+                crate::display_line(name, 60)
+            );
+        };
+        let Some(c) = &all[i].0.scripts.calculate else {
+            anyhow::bail!(
+                "LimarePDF can't work out a calculation this long: name fewer fields, or \
+                 shorter ones"
+            );
+        };
+        let mut work = Work::new(WORKING_OUT, CALC_STEPS);
+        let texts = Values::new(all.iter().map(|(f, _)| (f.name.clone(), String::new())));
+        for read in c.reads() {
+            let places = texts.places(read, &mut work)?;
+            if places.is_empty() {
+                let read = crate::display_line(read, 60);
+                anyhow::bail!("there is no field named \"{read}\" in this form");
+            }
+            if places.contains(&i) {
+                anyhow::bail!("a field can't be worked out from itself");
+            }
+        }
+        let calcs = with_calculations(&all, self.calculated_fields(&all, left_out)?);
+        let reads = read_graph(&calcs, &texts, &mut work)?;
+        let order = work_order(&reads, &mut work)?;
+        if order.iter().any(|&(k, looped)| looped && calcs[k].0 == i) {
+            anyhow::bail!(
+                "\"{}\" would be worked out from itself through other fields, in a loop",
+                crate::display_line(name, 60)
+            );
+        }
+        Ok(order
+            .into_iter()
+            .map(|(k, _)| all[calcs[k].0].1.id)
+            .collect())
     }
 }
 

@@ -52,10 +52,10 @@ properties there:
   value follows the text as you type), added with **Add option** and moved or deleted with the buttons beside its
   value, then **Typing allowed** (a drop-down list) or **Several choices** (a list box); and a button's **Label**
   and **Actions** ([Buttons](#buttons)).
+- A text field's **Format**, **Calculate** and **Check** ([Formats, calculations and
+  checks](#formats-calculations-and-checks)).
 
-Under them are the field's kind and page, and Delete. A text field's format and checks (a number, a date, a range,
-as Acrobat's Format and Validate settings make them) are kept as the form has them and done while it is filled in
-([Numbers, dates and checked fields](forms.md#numbers-dates-and-checked-fields)); LimarePDF doesn't set them yet.
+Under them are the field's kind and page, and Delete.
 
 <img src="images/making-forms-properties.png" width="205" alt="The inspector headed Form field for the site visit request's station drop-down list, scrolled to Shown On screen and paper and Default None, then its look (Font Helvetica, Size 11 pt with Auto unticked, a black Text colour, Border and Background unticked, Alignment Left) and its first options, Station 1 and Station 2 (above the weir): each its text, then its value beside buttons to move it up or down and to delete it">
 
@@ -63,6 +63,41 @@ Each change is one undo step, kept as you finish it: what you type when you pres
 command, and a tick, a choice in a list or a colour at once. A change the field can't take, such as a name another
 field has or two options with one value, is refused with a message, and the inspector shows the field as it is
 again. A font the form names other than those three is shown by its name, and kept unless you choose another.
+
+## Formats, calculations and checks
+
+A text field's inspector ends with what Acrobat's Format, Calculate and Validate settings give it, each a list
+with what it takes under it:
+
+- **Format**: **None**; **Number**, with its **Decimals**, its **Separators** (`1,234.56`, `1.234,56` and others),
+  a **Currency** placed before or after the number, with a space or without, and numbers below zero in brackets,
+  in red or both; **Percentage**, with its decimals, separators and the % sign before the number or after it;
+  **Date** or **Time**, in a format chosen (`yyyy-mm-dd`, `d-mmm-yyyy`, `h:MM tt` and others) or typed, such as
+  `dd/mm/yyyy`; or **Special**: a ZIP code, ZIP + 4, a phone number or a social security number. An example says
+  how the field shows a value, such as **Shown as $ 1,234.50**.
+- **Calculate**: **None**; the **Sum**, **Product**, **Average**, **Smallest** or **Largest of fields**, the
+  fields ticked in the list under it; or a **Formula** in Acrobat's simplified field notation: fields by name,
+  numbers, `+ - * /` and brackets, such as `Line1 + Line2 - Line3` or `(Subtotal - Discount) * 0.13`. In a
+  formula, a space, a period or another sign in a field's name is written after a backslash: `Line\ 1`,
+  `Text1\.0`. Choosing Formula after ticking fields starts one adding them up. A long formula runs on to as many
+  lines as it takes.
+- **Check**: **None**, or **A number in a range**: **At least** one number, **At most** another, or both.
+
+Each change is one undo step, kept as you make it, as other properties are. A calculation waits until it can be
+kept: until a field is ticked, or until you leave the formula's box, or press Enter in it, with one LimarePDF can
+read, naming the form's fields. Until then a note under it says why, such as **There is no field named "Total".**
+A range waits until it has an end and its smallest number isn't more than its largest. A field can't be worked out
+from itself, nor from fields worked out from it, in a loop: such a calculation is refused with a message.
+
+A field given a calculation is worked out at once, in the same step, and again whenever a field it reads changes
+([Totals and fields worked out](forms.md#totals-and-fields-worked-out)); the form's order of calculations is set
+so that each field is worked out after those it reads. A format and a check are done as the form is filled in
+([Numbers, dates and checked fields](forms.md#numbers-dates-and-checked-fields)).
+
+They are written as Acrobat writes them, with its standard scripts and a formula in its notation, so Acrobat and
+other PDF apps show, check and work them out the same, and Acrobat's own Format, Calculate and Validate tabs show
+them as chosen. A script of the field's own, which LimarePDF doesn't make, is shown as **Its own script** and kept
+as it is until you choose something else.
 
 ## Use a field's look for new fields
 
@@ -247,6 +282,8 @@ order is its own: by rows or columns when it asks for them, else the order its f
 
 - A button can't be given a picture, and a button's picture can't be taken away.
 - Text is set in Helvetica, Times or Courier: other fonts can't be chosen.
+- A format, a calculation and a check are those Acrobat offers: scripts of your own can't be written, and they are
+  set for one text field at a time, not for several selected.
 - Fields can't be added to forms made for Adobe Reader (XFA forms): the Create fields tools are greyed, and
   hovering over one says why.
 

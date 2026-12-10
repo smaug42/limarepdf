@@ -35,6 +35,7 @@ mod form_flatten;
 mod form_make;
 mod form_merge;
 mod form_scripts;
+mod form_settings;
 mod form_write;
 mod forms;
 mod glyph_ink;
@@ -156,6 +157,10 @@ pub use form_merge::FormJoined;
 pub use form_scripts::{
     FieldScripts, Format, Formatted, Keystroke, NumberFormat, Special, Trigger, Validate,
 };
+pub use form_settings::{
+    formula_fields, is_time, notation_name, CalcSetting, Setting, TextScripts, DATE_CHOICES,
+    TIME_CHOICES,
+};
 pub use form_write::{FillRefused, FillReport};
 pub use forms::{Field, FieldKind, FieldValue, Widget};
 pub use history::{Before, Restore};
@@ -252,7 +257,8 @@ pub mod fuzz_seam {
     /// reads them (#232), then each of `values` shown, typed after the one before and kept,
     /// as the app and core do. What is kept is taken again as it is, as the app's check and
     /// core's agree on it. Then the calculation is worked out as field `T`'s, the form's
-    /// fields named and filled by `values` (`name=text`).
+    /// fields named and filled by `values` (`name=text`). Last, the settings the scripts stand
+    /// for, and `calculate` read as a formula, are written and read back (#232's stage 3).
     pub fn field_scripts(
         format: &str,
         keystroke: &str,
@@ -264,6 +270,7 @@ pub mod fuzz_seam {
         if let Some(c) = &s.calculate {
             crate::form_calc::fuzz_run(c, values);
         }
+        crate::form_settings::fuzz_round_trip(&s, calculate);
         let _ = (s.shows(), s.takes());
         let mut before = "";
         for v in values {

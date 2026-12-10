@@ -8,6 +8,7 @@ use crate::doc::{decode_text, encode_text};
 use crate::edit::numbered;
 use crate::form_ap::{self, nums, Body, Metrics};
 use crate::form_buttons::ButtonStep;
+use crate::form_settings::{check_scripts, Setting, TextScripts};
 use crate::form_write::{check_value, encode_da, parse_da};
 use crate::forms::{
     button_export, Node, COMB, COMBO, EDIT, MULTILINE, MULTI_SELECT, NO_TOGGLE_TO_OFF, PASSWORD,
@@ -243,6 +244,8 @@ pub enum KindProperties {
         max_len: Option<usize>,
         /// Spread over `max_len` equal boxes, one character in each.
         comb: bool,
+        /// Its format, calculation and check (#232).
+        scripts: TextScripts,
     },
     Checkbox {
         mark: ButtonMark,
@@ -409,9 +412,10 @@ fn check_properties(old: &FieldProperties, new: &FieldProperties) -> Result<()> 
                 password,
                 max_len,
                 comb,
+                scripts,
             },
-            was,
-        ) if new.kind != *was => {
+            KindProperties::Text { scripts: had, .. },
+        ) if new.kind != old.kind => {
             if *max_len == Some(0) {
                 bail!("a character limit is at least 1");
             }
@@ -421,6 +425,7 @@ fn check_properties(old: &FieldProperties, new: &FieldProperties) -> Result<()> 
                      multi-line nor a password"
                 );
             }
+            check_scripts(scripts, had)?;
         }
         (
             KindProperties::Checkbox { export: v, .. } | KindProperties::Radio { choice: v, .. },
@@ -927,6 +932,7 @@ impl Pdf {
                 password,
                 max_len,
                 comb,
+                scripts: TextScripts::of(&field.scripts),
             },
             FieldKind::Check => KindProperties::Checkbox {
                 mark: mark(ButtonMark::Check),
@@ -1034,6 +1040,7 @@ impl Pdf {
                     password,
                     max_len,
                     comb,
+                    ..
                 },
                 KindProperties::Text { max_len: was, .. },
             ) => {
@@ -1144,6 +1151,19 @@ impl Pdf {
         if new.name != old.name {
             self.rename(widget, field, node, &new.name)?;
         }
+        // Its format, calculation and check, by its name as it is now: drawn and worked out
+        // below.
+        let mut worked = false;
+        if let (KindProperties::Text { scripts, .. }, KindProperties::Text { scripts: was, .. }) =
+            (&new.kind, &old.kind)
+        {
+            if scripts != was {
+                let (_, node) = self.widget_field(widget)?;
+                self.put_scripts(widget, &node, &new.name, was, scripts)?;
+                worked = scripts.calculate != was.calculate
+                    && matches!(scripts.calculate, Setting::Standard(_));
+            }
+        }
         let (field, node) = self.widget_field(widget)?;
         if new.default != old.default {
             self.put_default(&field, &node, widget, &new.default)?;
@@ -1171,6 +1191,10 @@ impl Pdf {
             self.commit_values(vec![staged])?;
         } else if redraw {
             self.draw_as_it_is(&field, &node, widget)?;
+        }
+        if worked {
+            // Given a calculation, it and the fields worked out from it are worked out now.
+            self.work_out_again(&new.name)?;
         }
         self.form_changed();
         Ok(())

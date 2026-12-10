@@ -52,6 +52,8 @@ for c in \
     'AFNumber_Format(2, 0, 0, 0, "", true);\0000\0000\0000AFSimple_Calculate("SUM", new Array("A", "B"));\0000A=1\0000B=2,5' \
     '\0000\0000\0000AFSimple_Calculate("PRD", "A, B");\0000A=0x1A\0000B.c=1e3\0000B.d=-0' \
     '\0000\0000\0000/** BVCALC A-B*0.04 EVCALC **/event.value=AFMakeNumber(getField("A").value)-AFMakeNumber(getField("B").value)*0.04\0000A=100\0000B=abc' \
+    '\0000\0000\0000(A + Line\\ 1) * -B / 2\0000A=3\0000Line 1=4\0000B=2' \
+    '\0000\0000\0000Text1\\.0 - -B + .5\0000Text1.0=5\0000B=2' \
     '\0000\0000\0000var a = this.getField("A");\nif (a.value == "") { event.value = ""; }\nelse { event.value = Math.round(a.value * 100) / 100; }\0000A=12.345\0000T=1'; do
     s=$((s + 1))
     printf '%b' "$c" > "corpus/form_scripts/$s"
@@ -166,7 +168,7 @@ corpus=$PWD/corpus
 if ! (cd .. && LIMAREPDF_FUZZ_SEEDS="$corpus" cargo test -q --locked -p limarepdf-core \
     --test all -- signatures:: signature_trust:: signature_changes:: signing:: too_complex:: \
     redact:: sanitise:: compact:: form_fill:: form_data:: form_buttons:: form_button_make:: \
-    form_calc:: many_annotations:: blank:: \
+    form_calc:: form_settings:: many_annotations:: blank:: \
     import:: pictures:: render_region::)
 then
     warning="the regression tests that build seeds failed, so some of their seeds may be missing"

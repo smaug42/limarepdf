@@ -2,11 +2,15 @@
 //! annotations, form fields, what push buttons do and the changes the first ones make
 //! (#401), the first ones' properties written back with their label and actions changed
 //! (#401's stage 2), the fields worked out from others and a change to the first one read
-//! (#232's stage 2), bookmarks, and the first pages' text.
+//! (#232's stage 2), the first text field given a format, a sum of another field and a range,
+//! written back (#232's stage 3), bookmarks, and the first pages' text.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use limarepdf_core::{ButtonAction, ButtonStep, FieldKind, FieldValue, KindProperties, Pdf};
+use limarepdf_core::{
+    ButtonAction, ButtonStep, CalcKind, CalcSetting, Field, FieldKind, FieldValue, Format,
+    KindProperties, NumberFormat, Pdf, Setting, Validate,
+};
 
 /// The push buttons pressed in each input: their changes are made on a copy each, as are
 /// their properties' changes.
@@ -42,8 +46,48 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
+    set_scripts(&pdf, &fields);
     let _ = pdf.outline();
     for i in 0..pdf.page_count().min(3) {
         let _ = pdf.page_text(i);
     }
 });
+
+/// The first text field given, on a copy, a number format, the sum of the first other field
+/// holding a value and a range, written back as the inspector writes them.
+fn set_scripts(pdf: &Pdf, fields: &[Field]) {
+    let Some(text) = fields
+        .iter()
+        .find(|f| matches!(f.kind, FieldKind::Text { .. }))
+    else {
+        return;
+    };
+    let Some(w) = text.widgets.first() else {
+        return;
+    };
+    let Ok(mut props) = pdf.field_properties(w.id) else {
+        return;
+    };
+    let valued = |f: &&Field| {
+        !matches!(f.kind, FieldKind::Button | FieldKind::Signature) && f.name != text.name
+    };
+    let KindProperties::Text { scripts, .. } = &mut props.kind else {
+        return;
+    };
+    scripts.format = Setting::Standard(Format::Number(NumberFormat {
+        decimals: 2,
+        sep: 0,
+        neg: 3,
+        currency: "$ ".into(),
+        before: true,
+    }));
+    if let Some(other) = fields.iter().find(valued) {
+        let sum = CalcSetting::Of(CalcKind::Sum, vec![other.name.clone()]);
+        scripts.calculate = Setting::Standard(sum);
+    }
+    scripts.check = Setting::Standard(Validate::Range {
+        min: Some(0.0),
+        max: None,
+    });
+    let _ = pdf.clone().set_field_properties(w.id, &props);
+}

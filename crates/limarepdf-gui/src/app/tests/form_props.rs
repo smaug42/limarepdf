@@ -7,11 +7,12 @@
 use super::align::{click_item, listed};
 use super::*;
 use limarepdf_core::{
-    Align, BorderStyle, ButtonAction, ButtonMark, ButtonStep, FieldFont, FieldProperties,
-    FieldValue, KindProperties, NewField, ResetFields, ShowHide, Shown,
+    Align, BorderStyle, ButtonAction, ButtonMark, ButtonStep, CalcKind, CalcSetting, FieldFont,
+    FieldProperties, FieldValue, Format, KindProperties, NewField, NumberFormat, ResetFields,
+    Setting, ShowHide, Shown, Validate,
 };
 
-type Id = (u32, u16);
+pub(super) type Id = (u32, u16);
 
 /// Run `act`, then let the window carry it out.
 fn run(app: &mut App, ctx: &egui::Context, act: Act) {
@@ -26,7 +27,13 @@ fn steps(app: &App) -> usize {
 
 /// Make a field of `kind` on page `page` of the tab in front, through core: its top left
 /// corner at `(x, y)`, of the tools' usual size for its kind.
-fn field(app: &mut App, ctx: &egui::Context, page: usize, kind: NewField, at: (f32, f32)) -> Id {
+pub(super) fn field(
+    app: &mut App,
+    ctx: &egui::Context,
+    page: usize,
+    kind: NewField,
+    at: (f32, f32),
+) -> Id {
     let (x, y) = at;
     let (w, h) = match kind {
         NewField::Checkbox | NewField::Radio => (14.0, 14.0),
@@ -44,7 +51,7 @@ fn field(app: &mut App, ctx: &egui::Context, page: usize, kind: NewField, at: (f
     id.unwrap()
 }
 
-fn props(app: &App, id: Id) -> FieldProperties {
+pub(super) fn props(app: &App, id: Id) -> FieldProperties {
     app.tabs[app.active].pdf.field_properties(id).unwrap()
 }
 
@@ -168,6 +175,7 @@ fn each_property_set_in_the_inspector_is_one_undo_step() {
                     password: false,
                     max_len: Some(5),
                     comb: true,
+                    scripts: Default::default(),
                 }
             }),
         ),
@@ -243,8 +251,9 @@ fn each_property_set_in_the_inspector_is_one_undo_step() {
 }
 
 /// The inspector keeps its width whatever kind of field is selected, with every row it can
-/// have shown (a size, a border, a background, a character limit, options): no row is wider
-/// than the panel, which would widen it and move the page under the pointer.
+/// have shown (a size, a border, a background, a character limit, options, a text field's
+/// format, calculation and check): no row is wider than the panel, which would widen it and
+/// move the page under the pointer. A long formula is on several lines, seen whole.
 #[test]
 fn the_inspector_keeps_its_width_for_each_kind_of_field() {
     let ctx = egui::Context::default();
@@ -252,6 +261,12 @@ fn the_inspector_keeps_its_width_for_each_kind_of_field() {
     theme::install(&ctx);
     let mut app = app_with(&ctx, 1);
     let start = edge(&mut app, &ctx, "Inspector width");
+    // A field a calculation is worked out from, with a long name with no space to wrap at.
+    let long = "ApplicantPostalCodeNewfoundlandAndLabradorSecondLine";
+    let named = field(&mut app, &ctx, 0, NewField::Text, (300.0, 40.0));
+    let mut p = props(&app, named);
+    p.name = long.into();
+    assert!(app.tabs[0].edit(&ctx, |pdf| pdf.set_field_properties(named, &p)));
     let kinds = [
         NewField::Text,
         NewField::Checkbox,
@@ -260,6 +275,7 @@ fn the_inspector_keeps_its_width_for_each_kind_of_field() {
         NewField::List,
         NewField::Button,
         NewField::Signature,
+        NewField::Text,
     ];
     for (k, kind) in kinds.into_iter().enumerate() {
         let y = 100.0 + 70.0 * k as f32;
@@ -268,8 +284,32 @@ fn the_inspector_keeps_its_width_for_each_kind_of_field() {
         p.look.size = 12.0;
         p.look.border_color = Some([0.0; 3]);
         p.look.fill_color = Some([1.0; 3]);
+        let formula = format!("({long} + 1234567.89) * 3 - {long} / 5");
         match &mut p.kind {
-            KindProperties::Text { max_len, .. } => *max_len = Some(10),
+            // The last text field worked out by a formula naming that field twice.
+            KindProperties::Text { scripts, .. } if k > 0 => {
+                scripts.calculate = Setting::Standard(CalcSetting::Formula(formula));
+            }
+            // A format, a calculation and a check, each with its most rows: a currency
+            // placed, the fields ticked, a range.
+            KindProperties::Text {
+                max_len, scripts, ..
+            } => {
+                *max_len = Some(10);
+                scripts.format = Setting::Standard(Format::Number(NumberFormat {
+                    decimals: 2,
+                    sep: 4,
+                    neg: 3,
+                    currency: "CAD ".into(),
+                    before: true,
+                }));
+                let of = CalcSetting::Of(CalcKind::Sum, vec![long.into()]);
+                scripts.calculate = Setting::Standard(of);
+                scripts.check = Setting::Standard(Validate::Range {
+                    min: Some(-1234567.0),
+                    max: Some(1234567.0),
+                });
+            }
             KindProperties::Dropdown { options, .. } | KindProperties::List { options, .. } => {
                 *options = vec![
                     ("Newfoundland".into(), "Newfoundland and Labrador".into()),
@@ -306,6 +346,12 @@ fn the_inspector_keeps_its_width_for_each_kind_of_field() {
         for _ in 0..3 {
             let wider = start - edge(&mut app, &ctx, "Inspector width");
             assert!(wider.abs() < 1.0, "{kind:?}: widened by {wider}");
+        }
+        // The formula on several lines, seen whole.
+        if kind == NewField::Text && k > 0 {
+            let tree = settled_at(&mut app, &ctx, 1400.0);
+            let (b, _) = node(&tree, "Formula").expect("the formula");
+            assert!(b.height() > 40.0, "on one line: {b:?}");
         }
     }
 }

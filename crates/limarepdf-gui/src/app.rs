@@ -10405,6 +10405,7 @@ mod tests {
     mod form_layout;
     mod form_making;
     mod form_props;
+    mod form_settings;
     mod forms;
     mod hidden;
     mod history;

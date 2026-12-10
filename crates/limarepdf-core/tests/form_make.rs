@@ -407,6 +407,7 @@ fn each_kinds_properties_are_set_and_read_back() {
                 password: false,
                 max_len: Some(8),
                 comb: true,
+                scripts: Default::default(),
             },
         },
         FieldProperties {
@@ -657,6 +658,7 @@ fn what_cant_be_changed_is_refused_with_nothing_changed() {
             password: false,
             max_len: limit,
             comb,
+            scripts: Default::default(),
         }
     };
     let export = |f: &mut FieldProperties, e: &str| {
