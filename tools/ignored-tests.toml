@@ -411,6 +411,14 @@ group = "G6"
 needs = ["openssl"]
 
 [[test]]
+name = "form_calc::cross_check_worked_out_values_with_poppler_and_qpdf"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_calc.rs"
+group = "G6"
+needs = ["pdftotext", "qpdf"]
+
+[[test]]
 name = "form_copy::cross_check_pasted_fields_with_qpdf"
 crate = "limarepdf-core"
 target = "--test all"
