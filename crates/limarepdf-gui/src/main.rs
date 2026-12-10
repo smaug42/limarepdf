@@ -13,6 +13,7 @@ mod digital;
 mod editor;
 mod fields;
 mod font_list;
+mod form_detect;
 mod icon;
 mod incoming;
 mod inspector;

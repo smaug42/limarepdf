@@ -35,6 +35,7 @@ use limarepdf_core::{
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -982,6 +983,8 @@ enum Dialog {
     ReduceSize(Asked, Box<dlg::Reduce>),
     /// Copy fields to other pages: which pages, and how (#402).
     CopyFields(Asked, Box<dlg::CopyFields>),
+    /// Detect fields: on which pages (#234).
+    DetectFields(Asked, Box<dlg::DetectFields>),
     /// Save (`true`: as a new file) with this many redaction marks not yet applied?
     ConfirmSaveMarks(Asked, bool, usize),
     Print(Asked, Box<dlg::Print>),
@@ -1038,6 +1041,7 @@ impl Dialog {
             | Dialog::RemoveHidden(a, _)
             | Dialog::ReduceSize(a, _)
             | Dialog::CopyFields(a, _)
+            | Dialog::DetectFields(a, _)
             | Dialog::ConfirmSaveMarks(a, ..)
             | Dialog::Print(a, _)
             | Dialog::SaveSelection(a, _)
@@ -1069,6 +1073,7 @@ impl Dialog {
             | Dialog::RemoveHidden(a, _)
             | Dialog::ReduceSize(a, _)
             | Dialog::CopyFields(a, _)
+            | Dialog::DetectFields(a, _)
             | Dialog::ConfirmSaveMarks(a, ..)
             | Dialog::Print(a, _)
             | Dialog::SaveSelection(a, _)
@@ -1241,6 +1246,17 @@ const OCR_REMOVE_JOB: &str = "Remove recognised text";
 const PRINT_JOB: &str = "Print";
 /// Title of Reduce file size's background job (ENH-19).
 const REDUCE_JOB: &str = "Reduce file size";
+/// Title of Detect fields' background job (#234): the arrow and the Form fields view after
+/// it, its progress and Cancel in the status bar ([`Detecting`]).
+const DETECT_JOB: &str = "Detect fields";
+
+/// Detect fields' job under way (#234): how many of its pages are done, and its Cancel.
+struct Detecting {
+    job: u64,
+    pages: usize,
+    done: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+}
 
 /// Title of the split background job and its messages.
 const SPLIT_JOB: &str = "Split into files";
@@ -1480,6 +1496,8 @@ pub struct App {
     /// The number of the last background job started, and those running (PB-88).
     jobs_made: u64,
     jobs: Vec<Job>,
+    /// Detect fields' job, while it runs (#234).
+    detecting: Option<Detecting>,
     /// Tests: the next save's thread waits for this before writing.
     #[cfg(test)]
     save_gate: Option<Receiver<()>>,
@@ -1617,6 +1635,7 @@ impl App {
             destinations: Destinations::default(),
             jobs_made: 0,
             jobs: Vec::new(),
+            detecting: None,
             #[cfg(test)]
             save_gate: None,
             #[cfg(test)]
@@ -2618,6 +2637,12 @@ impl App {
                     self.status.clear();
                     self.destinations.release(Owner::Job { id: job });
                     self.job_ended(job);
+                    // Detect fields cancelled: said in the status bar, nothing changed.
+                    let detecting = self.detecting.take_if(|d| d.job == job);
+                    if detecting.is_some_and(|d| d.stop.load(Ordering::Relaxed)) {
+                        self.status = "Detecting fields was cancelled: nothing changed.".into();
+                        continue;
+                    }
                     let click = (title == OCR_EDIT_JOB || title == OCR_AREA_EDIT_JOB)
                         .then(|| self.scan_click.take())
                         .flatten();
@@ -2676,6 +2701,12 @@ impl App {
                     // as the tool stays for the next box, and Make text editable for it next
                     // (#369); so is a page's or an area's made editable, or why it wasn't.
                     let i = self.tabs.iter().position(|t| t.id == tab);
+                    // Fields detected (#234): the arrow and the Form fields view, to check
+                    // them.
+                    if title == DETECT_JOB && changed && i == Some(self.active) {
+                        self.tabs[self.active].ed.set_tool(Tool::Select);
+                        self.show_view(Side::FormFields);
+                    }
                     let edited = title == OCR_EDIT_JOB || title == OCR_AREA_EDIT_JOB;
                     let toast = (changed && title == OCR_AREA_JOB) || edited;
                     if toast && i == Some(self.active) {
@@ -4863,6 +4894,7 @@ impl App {
             }
             Act::Duplicate => self.duplicate_fields(ctx),
             Act::CopyToPages => self.ask_copy_to_pages(),
+            Act::DetectFields => self.ask_detect_fields(),
             Act::CopyObjectText => {
                 let lines = self.tabs[self.active].ed.selected_line_text();
                 if !lines.is_empty() {
@@ -5961,6 +5993,57 @@ impl App {
         self.dialog = Dialog::CopyFields(self.asked(), Box::new(copy));
     }
 
+    /// Detect fields… (#234): asks which pages, all of them at first.
+    fn ask_detect_fields(&mut self) {
+        let t = &self.tabs[self.active];
+        let detect = dlg::DetectFields {
+            page: t.current,
+            total: t.page_count(),
+            which: dlg::DetectOn::All,
+            pages: String::new(),
+            error: None,
+        };
+        self.dialog = Dialog::DetectFields(self.asked(), Box::new(detect));
+    }
+
+    /// Detects fields on `pages` of the tab in front in the background, how many pages are
+    /// done and Cancel in the status bar: the fields found made in one step, or nothing when
+    /// cancelled.
+    fn detect_fields(&mut self, ctx: &egui::Context, pages: Vec<usize>) {
+        let done = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (told, asked, repaint) = (done.clone(), stop.clone(), ctx.clone());
+        let count = pages.len();
+        let before = self.jobs_made;
+        self.spawn_job(ctx, DETECT_JOB, Vec::new(), move |p| {
+            let stopped = || asked.load(Ordering::Relaxed);
+            let progress = |n: usize| {
+                told.store(n, Ordering::Relaxed);
+                repaint.request_repaint();
+            };
+            let found = match p.detect_form_fields(&pages, &stopped, &progress)? {
+                Some(found) if !stopped() => found,
+                _ => return Ok((false, String::new())),
+            };
+            if !found.found.is_empty() {
+                p.add_found_fields(&found.found)?;
+            }
+            Ok((
+                !found.found.is_empty(),
+                crate::form_detect::said(&found, count),
+            ))
+        });
+        if self.jobs_made != before {
+            let job = self.jobs_made;
+            self.detecting = Some(Detecting {
+                job,
+                pages: count,
+                done,
+                stop,
+            });
+        }
+    }
+
     /// Duplicate (#402): a copy of each form field selected in the tab in front 10 points
     /// right of and below it, in one step, the copies selected; what was copied before stays
     /// to paste. What is typed but not yet kept is kept first.
@@ -7050,6 +7133,20 @@ impl App {
                             let t = &mut self.tabs[self.active];
                             t.ed.actions.push(copy);
                             t.apply_actions(ctx);
+                        }
+                        done = true;
+                    }
+                },
+                Outcome::Cancel => done = true,
+                Outcome::Open => {}
+            },
+            Dialog::DetectFields(asked, s) => match dlg::detect_fields(ctx, file, s) {
+                // Pages that can't be used say why, the window open.
+                Outcome::Apply => match s.chosen() {
+                    Err(why) => s.error = Some(why),
+                    Ok(pages) => {
+                        if self.still(asked) {
+                            self.detect_fields(ctx, pages);
                         }
                         done = true;
                     }
@@ -9782,6 +9879,9 @@ impl eframe::App for App {
                 let busy = self.busy_sign();
                 let removing = self.removing.as_ref().map(Removing::sign);
                 let quitting = self.quit_sign();
+                // Detect fields under way (#234): its pages done, and its Cancel.
+                let detecting = (self.detecting.as_ref())
+                    .map(|d| (d.done.load(Ordering::Relaxed), d.pages, d.stop.clone()));
                 let muted = theme::muted(ui.visuals().dark_mode);
                 let small = |text: &str| egui::RichText::new(text).size(12.0).color(muted);
                 let status = |ui: &mut egui::Ui| {
@@ -9808,6 +9908,12 @@ impl eframe::App for App {
                     if let Some(text) = &quitting {
                         ui.add(egui::Spinner::new().size(12.0));
                         said.push(text.clone());
+                    } else if let Some((done, pages, _)) = &detecting {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        said.push(format!(
+                            "Detecting fields: {done} of {}",
+                            pages_said(*pages)
+                        ));
                     } else if !self.status.is_empty() {
                         said.push(self.status.clone());
                     }
@@ -9824,6 +9930,15 @@ impl eframe::App for App {
                         timing::once("removal shown", || n.to_string());
                     }
                     ui.label(small(&said.join(" · ")));
+                    if let Some((_, _, stop)) = &detecting {
+                        let on = !stop.load(Ordering::Relaxed);
+                        let r = ui.add_enabled(on, egui::Button::new(small("Cancel")).small());
+                        let name = "Cancel detecting fields";
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
+                        if r.clicked() {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                    }
                 };
                 let last = &mut self.status_width;
                 let grid_zoom = self.settings.organise_zoom;
@@ -10402,6 +10517,7 @@ mod tests {
     mod destinations;
     mod form_buttons;
     mod form_data;
+    mod form_detect;
     mod form_layout;
     mod form_making;
     mod form_props;

@@ -359,7 +359,7 @@ const FILL_FIELDS: Item = split(
     ],
 );
 // Acrobat's Prepare a form's field tools (#231), each staying on until Esc.
-const CREATE_FIELDS: Item = menu("Create fields", icon::LIST_PLUS, &actions::FIELD_TOOLS);
+const CREATE_FIELDS: Item = menu("Create fields", icon::LIST_PLUS, &actions::CREATE_FIELDS);
 const DIGITAL_SIGNATURE: Item = menu(
     "Digital signature",
     icon::SEAL_CHECK,

@@ -66,6 +66,8 @@ pub enum Act {
     /// Copy fields to other pages… (#402): the selected form fields put on other pages, as
     /// the same field or separate ones, as asked.
     CopyToPages,
+    /// Detect fields… (#234): fields made where the pages asked for draw blanks to fill in.
+    DetectFields,
     SelectAllText,
     /// Select every object on the page in front, with the arrow.
     SelectAllObjects,
@@ -373,6 +375,7 @@ impl Act {
             | Act::Cut
             | Act::Duplicate
             | Act::CopyToPages
+            | Act::DetectFields
             | Act::MoveText
             | Act::ReplaceImage
             | Act::DeleteObject
@@ -763,6 +766,12 @@ pub const FIELD_TOOLS: [Act; 7] = [
     Act::Tool(Tool::Field(NewField::Button)),
     Act::Tool(Tool::Field(NewField::Signature)),
 ];
+
+/// Create fields' menu: the tools, then Detect fields… (#234).
+pub const CREATE_FIELDS: [Act; 8] = {
+    let t = FIELD_TOOLS;
+    [t[0], t[1], t[2], t[3], t[4], t[5], t[6], Act::DetectFields]
+};
 
 /// The form field tools (#231): not in an XFA-only form, whose fields LimarePDF can't make.
 fn fields_made(c: &Ctx) -> bool {
@@ -2450,6 +2459,15 @@ pub static ACTIONS: &[Action] = &[
         enabled: fields_made,
         hint: "Drag a box on the page where someone will sign with a digital ID, or click \
                for one of the usual size.",
+        ..BASE
+    },
+    Action {
+        act: Act::DetectFields,
+        label: "Detect fields…",
+        icon: icon::LIST_MAGNIFYING_GLASS,
+        enabled: fields_made,
+        hint: "Make form fields where the pages draw places to fill in: lines and boxes to \
+               write in, tick boxes and rows of character boxes, each named from its label.",
         ..BASE
     },
     Action {

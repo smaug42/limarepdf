@@ -31,6 +31,7 @@ mod form_buttons;
 mod form_calc;
 mod form_copy;
 mod form_data;
+mod form_detect;
 mod form_flatten;
 mod form_make;
 mod form_merge;
@@ -149,6 +150,7 @@ pub use form_data::{
     read_form_data, write_form_data, DataFormat, DataLeftOut, DataValue, FormData, WrittenData,
     MAX_DATA_BYTES,
 };
+pub use form_detect::{FoundField, FoundFields};
 pub use form_make::{
     BorderStyle, ButtonMark, FieldFont, FieldLook, FieldProperties, KindProperties, NewField,
     Shown, TabOrder,

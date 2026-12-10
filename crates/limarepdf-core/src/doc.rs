@@ -487,6 +487,21 @@ impl Pdf {
         copy.snapshot()
     }
 
+    /// Like [`Pdf::drawing_snapshot`], with every annotation hidden, form fields among them:
+    /// the pages' own drawing alone, where a flat form's blanks are found (#234). The
+    /// document itself is not changed.
+    pub(crate) fn bare_snapshot(&mut self) -> Result<Vec<u8>> {
+        let swaps = crate::unfillable::swaps(&self.doc, &mut self.checked);
+        let ids = self.annots_where(|_| true);
+        if swaps.is_empty() && ids.is_empty() {
+            return self.snapshot();
+        }
+        let mut copy = self.clone();
+        crate::unfillable::put(&mut copy.doc, swaps);
+        copy.mark_hidden(ids);
+        copy.snapshot()
+    }
+
     /// Like [`Pdf::snapshot`], with unused objects removed first, as a save removes them:
     /// for copies written to disk. Redacting and removing hidden information leave what
     /// they took out in objects nothing uses any more, which only pruning drops.
