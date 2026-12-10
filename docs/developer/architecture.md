@@ -133,6 +133,28 @@ widgets of the same state. `separate_form_field` takes one out of its field's ki
 (`standalone`, named by `next_free`), a checkbox on only when it was; a radio button instead gets the group's
 first free choice, off.
 
+A flat form's blanks are found in `form_detect.rs` (#234). `detect_form_fields` only reads: it draws the document
+without its annotations once (`bare_snapshot`), then each page asked in grey at 2 pixels a point (at most 8 million
+pixels, `MOST_PIXELS`), asking `stop` before each page and telling `done` after it; a page that fails goes in
+`FoundFields::skipped` with why. `find` reads the picture as the page is shown, whatever drew it: paper is the
+commonest grey and ink what is 28 darker (`INK`); the page's words (`pieces_of`, words split from their leaders
+and typed boxes) are masked out, but for light words on a dark band, which stay ink. Lines are long thin runs of
+ink, gaps up to `GAP` bridged; `close_ends` closes a table's open ends; a line written on is at most `WRITING_LINE`
+thick, a heavier rule decorating the page. Cells are the closed spaces a flood fill leaves between lines and changes
+of shade (`SHADE_STEP`), too dark ones (`DARKEST_SHADE`) dropped; holes, a second fill over what isn't ink, give
+round and square tick boxes, which must stand alone (`alone`) and not inside a word. Typed boxes (`BOXES`) come
+first, then cells, then holes. Labels are read from the words (`labelled`: a box's top left, else beside on its
+line, else below or above; one beside farther off than `LABEL_GAP`, up to `FAR_LABEL_GAP`, only with nothing drawn
+between, `Sheet::clear`, and reading as a label's start, `starts_a_label`), headings or captions `SPLIT_GAP` apart
+splitting their box or line, and lines stacked with nothing else on their rows join into one field of several
+lines (`Join`). Names are labels cut down (`name_from`: colons, leaders and a leading item number taken off, at most
+`NAME_CHARS`); what holds text, what a field covers and office-use places (`official`) are left out.
+`add_found_fields` makes them in one `atomically` through `add_form_field` and `set_field_properties`, named by
+`form_copy`'s `Taken::next_free`, described by the label, a comb field's `max_len` its boxes, a checkbox without a
+border of its own. In the app (`App::detect_fields`, `dialogs::detect_fields`) it is a `spawn_job` whose result is
+one undoable edit; `Detecting` holds the job's number, pages done and the Cancel flag the status bar shows and sets,
+and `form_detect::said` writes the message.
+
 Form data files are read and written in `form_data.rs` (#233): FDF (ISO 32000 §12.7.8) and XFDF (ISO 19444-1), told
 apart by content (`read_form_data`: `%FDF-` within the first 1,024 bytes, or XML). An FDF file is loaded by lopdf
 with a `%PDF-` header in its place, one without a cross-reference table through `repair::rebuild`; an encrypted one
