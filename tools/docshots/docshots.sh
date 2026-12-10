@@ -6,7 +6,8 @@
 #
 # Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb,
 # xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
-# Liberation Serif and Liberation Sans fonts. The made-up report and form (mkreport.py), the field notes
+# Liberation Serif and Liberation Sans fonts. The made-up report and form (mkreport.py; the form also as
+# printed, without fields, for Detect fields), the field notes
 # scanned for the Recognised text and Editable text pictures, and the report page with a gauge log pictured
 # in it for the Picture text one, go into OUT/fix.
 # Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
@@ -46,6 +47,7 @@ python3 -I "$HERE/mkreport.py" "$OUT/fix/field-report.pdf"
 python3 -I "$HERE/mkreport.py" "$OUT/fix/plain.pdf" --plain
 python3 -I "$HERE/mkreport.py" "$OUT/fix/review.pdf" --review
 python3 -I "$HERE/mkreport.py" "$OUT/fix/form.pdf" --form
+python3 -I "$HERE/mkreport.py" "$OUT/fix/form-flat.pdf" --flat
 # organise.pdf: 12 pages, the plain report, the one with comments, then the plain one twice. form-filled.pdf:
 # the site visit request filled in but for Notes. form-pages.pdf: the site visit request with a blank page after
 # it, for Copy fields to other pages.
@@ -327,6 +329,13 @@ take() {
       shot "$OUT/raw/making-forms-copy-pages.png" "$OUT/fix/form-pages.pdf" p:2.5 c:1503,342 p:1 c:1056,126 \
         p:1 c:1354,216 p:1.2 c:168,736 p:1 r:960,808 p:1 c:1160,470 p:1 h:1000,40 p:0.6
       crop making-forms-copy-pages 984x720+508+300 ;;
+    # The site visit request as printed, without fields; Forms and sign > Create fields > Detect fields…,
+    # Detect (All pages), then OK to the message: the fields made, listed in the Form fields view and numbered
+    # on the page.
+    making-forms-detect)
+      shot "$OUT/raw/making-forms-detect.png" "$OUT/fix/form-flat.pdf" p:2.5 c:1056,126 p:1 c:1105,216 p:1 \
+        c:1080,690 p:1 c:1165,931 p:3 c:1165,812 p:1 h:1000,40 p:0.6
+      crop making-forms-detect 1560x974+0+282 ;;
     # The site visit request; the form notice closed, Forms and sign > Form fields: the fields listed in tab
     # order beside the page, each numbered on it.
     making-forms-order)
@@ -392,7 +401,7 @@ take() {
 }
 
 ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
-  making-forms-copy-pages making-forms-order making-forms-properties making-forms-several minimal organise
+  making-forms-copy-pages making-forms-detect making-forms-order making-forms-properties making-forms-several minimal organise
   picture-text recognised-text redaction signatures-panel window-tour"
 for name in ${@:-$ALL}; do
   take "$name"

@@ -24,6 +24,7 @@ mod form_buttons;
 mod form_calc;
 mod form_copy;
 mod form_data;
+mod form_detect;
 mod form_fill;
 mod form_flatten;
 mod form_make;

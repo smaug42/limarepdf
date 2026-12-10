@@ -125,15 +125,15 @@ impl CopiedFields {
 }
 
 /// The names the document's fields have, and those that hold fields below them: what a
-/// copy's name mustn't be.
+/// copy's name mustn't be, nor a field's found on a page (`form_detect`).
 #[derive(Default)]
-struct Taken {
+pub(crate) struct Taken {
     names: HashSet<String>,
     holders: HashSet<String>,
 }
 
 impl Taken {
-    fn of(p: &Pdf) -> Result<Self> {
+    pub(crate) fn of(p: &Pdf) -> Result<Self> {
         let mut t = Taken::default();
         for (f, _) in p.whole_form()? {
             t.take(&f.name);
@@ -150,7 +150,7 @@ impl Taken {
         Ok(t)
     }
 
-    fn take(&mut self, name: &str) {
+    pub(crate) fn take(&mut self, name: &str) {
         self.names.insert(name.to_string());
         let mut at = 0;
         while let Some(i) = name[at..].find('.') {
@@ -173,7 +173,7 @@ impl Taken {
     /// "Text2", "Phone 1" to "Phone 2"), or 2 and up after a name without one
     /// ("address.city2"). Where a field is named as the fields above it, so nothing below it
     /// can be, its last part alone.
-    fn next_free(&self, name: &str) -> Option<String> {
+    pub(crate) fn next_free(&self, name: &str) -> Option<String> {
         let first = |n: &str| (candidates(n).take(MOST_TRIES)).find(|c| self.free(c));
         first(name).or_else(|| name.rsplit_once('.').and_then(|(_, last)| first(last)))
     }

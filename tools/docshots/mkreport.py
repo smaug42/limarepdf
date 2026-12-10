@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """The made-up "Quarterly Field Report" the user guide's screenshots show (docs/images).
 
-    python3 -I tools/docshots/mkreport.py OUT [--plain | --review | --form | --picture SCAN]
+    python3 -I tools/docshots/mkreport.py OUT [--plain | --review | --form | --flat | --picture SCAN]
 
 Three pages, each a heading, a paragraph or two and a bar chart. By default page 1 carries Pat Example's
 highlight, note, pen tick and text box with an arrow. --plain leaves them out. --review adds Alex Kim's
 and Sam Lee's review: two notes, a highlight and an underline on page 1, a reply to a note and one to the
 highlight, and a note on page 2 (12 comments in all). --form writes the same survey's one-page "Site visit
 request" instead, empty: text fields, a drop-down, three checkboxes and a multi-line Notes field.
+--flat writes that page as printed, its lines and boxes without fields, for Detect fields.
 --picture writes page 1 alone, without comments, a picture of text in its chart's place under a caption:
 SCAN, 1350 x 600 grey samples of a byte each (4.5 x 2 inches at 300 dpi), as ImageMagick's gray: writes.
 
@@ -325,6 +326,8 @@ def build(mode, scan=None):
         box = " /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Resources << /Font << /ZaDb %d 0 R >> >>" % zadb
         looks["{YES}"] = add(stream("0 g BT /ZaDb 11.2 Tf 2.26 3.08 Td (4) Tj ET", box))
         looks["{OFF}"] = add(stream("", box))
+    elif mode == "flat":
+        contents, notes = [form_page()[0]], {}
     else:
         contents = [page_content(i + 1, *page) for i, page in enumerate(PAGES)]
         notes = comments(mode)
@@ -347,6 +350,9 @@ def build(mode, scan=None):
         objs[catalog] = ("<< /Type /Catalog /Pages %d 0 R /AcroForm << /Fields [%s] /DA (/Helv 11 Tf 0 g) "
                          "/DR << /Font << /Helv %d 0 R /ZaDb %d 0 R >> >> >> >>") % (
             pages, " ".join("%d 0 R" % w for w in widgets), helv, zadb)
+        info = add("<< /Title (Site visit request) /Author (Northern Water Survey) /CreationDate (D:20261020090000) >>")
+    elif mode == "flat":
+        objs[catalog] = "<< /Type /Catalog /Pages %d 0 R >>" % pages
         info = add("<< /Title (Site visit request) /Author (Northern Water Survey) /CreationDate (D:20261020090000) >>")
     else:
         objs[catalog] = "<< /Type /Catalog /Pages %d 0 R >>" % pages
@@ -371,7 +377,8 @@ def main(args):
     flags = [a for a in args if a.startswith("--")]
     paths = [a for a in args if not a.startswith("--")]
     picture = flags == ["--picture"]
-    if len(paths) != 1 + picture or len(flags) > 1 or not set(flags) <= {"--plain", "--review", "--form", "--picture"}:
+    if len(paths) != 1 + picture or len(flags) > 1 or not set(flags) <= {"--plain", "--review", "--form", "--flat",
+                                                                         "--picture"}:
         sys.exit(__doc__.strip().splitlines()[2].strip())
     mode = flags[0][2:] if flags else "comments"
     scan = pathlib.Path(paths[1]).read_bytes() if picture else None

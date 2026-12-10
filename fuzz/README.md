@@ -12,6 +12,7 @@ development.
 | `content` | A page's content stream, read for its text, editable objects and paragraphs |
 | `draw` | The same, drawn as the app draws a page, on a 200-point page so the picture stays small |
 | `readers` | Any bytes opened as a PDF, then its annotations, form fields, the fields worked out from others (the first one read changed on a copy, the rest worked out after it), buttons' actions (the first four pressed on a copy, and their label and actions changed and written back on another), the first text field given a format, the sum of another field and a range on a copy, bookmarks and first pages' text read |
+| `form_detect` | Any bytes opened as a PDF, its first page's blanks found (#234), fields made on them and the form read back |
 | `form_data` | Any bytes read as a form data file (FDF or XFDF); what reads is written in both formats and read again, the FDF with the same values |
 | `form_scripts` | Any text read as a text field's format, keystroke, validate and calculate scripts (#232), split at zero bytes, then values shown, typed and kept with them; what a value kept becomes is taken again as it is; the calculation worked out twice, alike, with the values as the form's fields (`name=text`); each standard setting the scripts stand for written as LimarePDF makes it and read back the same, and the calculate part read as a formula in simplified field notation, written and read back the same |
 | `merge` | Any bytes opened as a PDF, its pages added to a form with a field of each kind (Acrobat's names, `Text1`…), and that form's pages added to it; each document made has its fields read and is saved |
@@ -25,7 +26,10 @@ development.
 `pkcs12`, `ipp` and `form_scripts` reach core's readers through `fuzz_seam` (core's `lib.rs`), built only with
 `--cfg fuzzing`, as `cargo fuzz` builds; never in the app. Under it a digital ID's key derivation stops at 10,000
 iterations (the test IDs take 6,144 at most), so each run stays short; the integrity check is never skipped, so the
-fuzzer reaches what lies past it through the test IDs as they are.
+fuzzer reaches what lies past it through the test IDs as they are. Under it too, `form_detect` draws the page in at
+most 200,000 pixels to look for its blanks, not 8 million (`MOST_PIXELS` in `form_detect.rs`), the way a page 40
+times the size is drawn: libFuzzer follows every comparison the pixels go through, so a page drawn as usual takes
+seconds, and this one about a fifth of a second.
 
 ## Running
 

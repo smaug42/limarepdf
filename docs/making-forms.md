@@ -16,7 +16,7 @@ to a form you already have.
 3. Type the field's name (see below), then put the next field down. The tool stays on until you press Esc or
    choose another tool.
 
-<img src="images/making-forms.png" width="848" alt="The site visit request being made: Forms and sign's Create fields menu open, listing Text field, Checkbox, Radio button, Drop-down list, List box, Button and Signature field, with Signature field the tool in use, and Form fields beside it; every field on the page outlined, and a new signature field below Notes selected with its handles; the inspector headed Form field, with Name signature, an empty Description, Required, Read only and Locked unticked, Shown On screen and paper, then its look: Font Helvetica, Size 11 pt, a black Text colour and Border unticked">
+<img src="images/making-forms.png" width="848" alt="The site visit request being made: Forms and sign's Create fields menu open, listing Text field, Checkbox, Radio button, Drop-down list, List box, Button and Signature field, then Detect fields…, with Signature field the tool in use, and Form fields beside it; every field on the page outlined, and a new signature field below Notes selected with its handles; the inspector headed Form field, with Name signature, an empty Description, Required, Read only and Locked unticked, Shown On screen and paper, then its look: Font Helvetica, Size 11 pt, a black Text colour and Border unticked">
 
 New fields are named as Acrobat names them, with the first number no field has: Text1, Checkbox1, Group1 (radio
 buttons), Dropdown1, List1, Button1 and Signature1. Text fields, lists and signature fields have no border or
@@ -26,6 +26,39 @@ border on light grey, labelled Button; text is set in Helvetica, its size fittin
 While a field tool or the arrow (Edit > Select) is on, every field is outlined, dashed when the document keeps it
 off screen, so you can see the form you are making. The outlines are on screen only: they aren't printed or
 saved. Hovering over a field shows its name and kind.
+
+## Detect fields
+
+A form made to be printed has places to fill in but no fields. LimarePDF can find the places and make the fields:
+
+1. Choose **Forms and sign > Create fields ▾ > Detect fields…** (also in ☰ > Forms and sign > Create fields and the
+   command search).
+2. Choose **This page**, **All pages** or a **Page range**, then **Detect**.
+
+It looks at the pages as they are drawn and makes:
+
+- a text field on each line to write on (drawn, or a run of underscores or dots), in each empty box or table cell,
+  under or beside a label in a box, and in light shaded areas. A box taller than about two lines gets a field of
+  several lines, and so do lines one under another with nothing else on their rows;
+- a Character boxes field over a row of small boxes, or ticks along a line, one character in each;
+- a checkbox on each tick box, square or round, drawn or typed (☐);
+- a signature field where the label says Signature.
+
+Each field is named from its label: the words at the top left of its box, else beside it on its line, else under or
+above it. Colons, dots leading to it, periods and an item number in front are taken out, and a long label is cut at
+a word near 40 characters. The whole label is the field's Description. A name already used gets the next number,
+as Duplicate gives (Date, Date2), and a field without a label is named by its kind (Text1, Checkbox1). Places with
+text in them, places a field already covers and places for office use are left alone.
+
+While it runs, the status bar says how many pages are done, with **Cancel**: cancelled, nothing changes. Then the
+arrow is on, the Form fields view lists the fields in tab order, and a message says how many of each kind were
+made. They are made in one step: Undo takes them all away.
+
+<img src="images/making-forms-detect.png" width="780" alt="The site visit request as printed, without fields, after Detect fields: the Form fields view lists Your name, Organisation, Email, Station, Visit date and Visitors (text fields), the three tick boxes as checkboxes named from their labels, and Notes, a text field of several lines; on the page each new field is outlined on its line or box and numbered in tab order">
+
+Check the fields: a place may be missed, or a field made where none is wanted. On 61 real forms with their fields
+taken off, it found 86% of the places their makers had put fields where the page draws a line, a box or shading,
+and 81% of the fields it made were where theirs were.
 
 ## Set a field's properties
 
@@ -286,6 +319,10 @@ order is its own: by rows or columns when it asks for them, else the order its f
   set for one text field at a time, not for several selected.
 - Fields can't be added to forms made for Adobe Reader (XFA forms): the Create fields tools are greyed, and
   hovering over one says why.
+- Detect fields makes text fields, checkboxes and signature fields: drop-down lists, list boxes, radio buttons and
+  buttons are made with their tools. It is made for pages drawn by a computer: on a scan it may miss places or find
+  ones that aren't there, and it doesn't recognise a scan's text first, so recognise the text before detecting
+  (see [Scanning and OCR](scanning-and-ocr.md)) to have the fields named.
 
 ---
 

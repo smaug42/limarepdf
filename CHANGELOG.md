@@ -103,6 +103,14 @@
   refused. They are written as Acrobat writes them, so other PDF apps show, check and work them out the same, and
   a field's own script is kept as it is. Before, a field's format and checks could only be kept as the form had
   them ([Formats, calculations and checks](docs/making-forms.md#formats-calculations-and-checks)) (#232).
+- Detect fields: **Forms and sign > Create fields ▾ > Detect fields…** finds the places a form made to be printed
+  has to fill in, on this page, all pages or a range, and makes fields there: text fields on lines and in boxes,
+  table cells and light shaded areas (several lines where the box or the lines one under another are), a field of
+  character boxes over a row of small boxes, checkboxes on tick boxes, and signature fields where the label says
+  Signature. Each is named from its label, which becomes its description. It runs with its progress and Cancel in
+  the status bar; then the fields are made in one undo step, the arrow is on, the Form fields view lists them and
+  a message counts them. On real forms it found most of the places their makers put fields: check what it made
+  ([Detect fields](docs/making-forms.md#detect-fields)) (#234).
 
 ### Fixed
 

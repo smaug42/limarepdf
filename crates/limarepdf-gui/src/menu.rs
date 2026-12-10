@@ -242,8 +242,9 @@ static PAGES: &[Entry] = &[
     Cmd(Act::Scans),
 ];
 
-/// Forms and sign > Create fields (#231), as the band's menu lists them.
-static CREATE_FIELDS: [Entry; 7] = {
+/// Forms and sign > Create fields (#231), as the band's menu lists them, Detect fields…
+/// (#234) set apart.
+static CREATE_FIELDS: [Entry; 9] = {
     let t = actions::FIELD_TOOLS;
     [
         Cmd(t[0]),
@@ -253,6 +254,8 @@ static CREATE_FIELDS: [Entry; 7] = {
         Cmd(t[4]),
         Cmd(t[5]),
         Cmd(t[6]),
+        Sep,
+        Cmd(Act::DetectFields),
     ]
 };
 

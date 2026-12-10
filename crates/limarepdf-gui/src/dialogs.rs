@@ -1856,6 +1856,82 @@ pub fn copy_fields(ctx: &Context, file: Option<&str>, s: &mut CopyFields) -> Out
     })
 }
 
+// ------------------------------------------------------------------ detect fields
+
+/// Which pages Detect fields looks at (#234).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetectOn {
+    Page,
+    All,
+    Range,
+}
+
+/// Detect fields (#234): on which pages.
+pub struct DetectFields {
+    /// The page in front (zero-based), and how many the document has.
+    pub page: usize,
+    pub total: usize,
+    pub which: DetectOn,
+    /// The pages typed, for [`DetectOn::Range`].
+    pub pages: String,
+    /// Why the pages typed can't be used, until they change.
+    pub error: Option<String>,
+}
+
+impl DetectFields {
+    /// The pages chosen (zero-based); why not, when they can't be read.
+    pub fn chosen(&self) -> Result<Vec<usize>, String> {
+        match self.which {
+            DetectOn::Page => Ok(vec![self.page]),
+            DetectOn::All => Ok((0..self.total).collect()),
+            DetectOn::Range => limarepdf_core::parse_page_range(&self.pages, self.total)
+                .map_err(|e| format!("{e:#}")),
+        }
+    }
+}
+
+/// Detect fields: This page, All pages or a Page range, and what it does.
+pub fn detect_fields(ctx: &Context, file: Option<&str>, s: &mut DetectFields) -> Outcome {
+    let shell = Shell::new("Detect fields").file(file);
+    modal(ctx, shell, Btn::primary("Detect"), true, |ui| {
+        let mut enter = false;
+        let what = "Form fields are made where the pages draw places to fill in: lines and \
+                    boxes to write in, tick boxes and rows of character boxes, each named \
+                    from its label. Check them afterwards: a place may be missed, or a field \
+                    made where none is wanted.";
+        ui.add(egui::Label::new(what).wrap());
+        ui.add_space(8.0);
+        group(ui, "Pages", |ui| {
+            let mut range = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                ui.radio_value(&mut s.which, DetectOn::Page, "This page");
+                ui.radio_value(&mut s.which, DetectOn::All, "All pages");
+                range = Some(ui.radio_value(&mut s.which, DetectOn::Range, "Page range"));
+            });
+            if s.which == DetectOn::Range {
+                // Shown once Page range is chosen, taking the keyboard when chosen.
+                ui.add_space(8.0);
+                let r = field(ui, "Pages to look at", |ui| {
+                    let wide = ui.available_width();
+                    pages_box(ui, &mut s.pages, Some(wide))
+                });
+                if range.is_some_and(|c| c.clicked()) {
+                    r.request_focus();
+                }
+                if r.changed() {
+                    s.error = None;
+                }
+                enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            }
+            if let Some(e) = &s.error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+        });
+        enter
+    })
+}
+
 /// Reduce file size's choices and what they would do (ENH-19's stage 2).
 pub struct Reduce {
     pub quality: limarepdf_core::PictureQuality,

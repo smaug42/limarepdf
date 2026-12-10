@@ -316,6 +316,41 @@ pub(crate) fn text(s: &str) -> Object {
     Object::String(encode_text(s), StringFormat::Literal)
 }
 
+/// Things on a page, each with its box (displayed-page points, y down), in rows or columns,
+/// as `by` says: one joins a row (a column) when its middle is level with the first's in it.
+/// The tab order's rule ([`Pdf::tab_order_by`]), and the order found fields are made in
+/// (`form_detect`).
+pub(crate) fn in_order<T>(placed: Vec<(T, [f32; 4])>, by: TabOrder) -> Vec<T> {
+    // Across a line, then down the lines: x then y for rows, y then x for columns.
+    let mut placed: Vec<(T, [f32; 4])> = (placed.into_iter())
+        .map(|(t, b)| match by {
+            TabOrder::Rows => (t, b),
+            TabOrder::Columns => (t, [b[1], b[0], b[3], b[2]]),
+        })
+        .collect();
+    let along = |a: &(T, [f32; 4]), b: &(T, [f32; 4])| {
+        a.1[0].total_cmp(&b.1[0]).then(a.1[1].total_cmp(&b.1[1]))
+    };
+    placed.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]).then(a.1[0].total_cmp(&b.1[0])));
+    let mut out = Vec::new();
+    let mut line: Vec<(T, [f32; 4])> = Vec::new();
+    let mut band = (0.0, 0.0);
+    for (t, b) in placed {
+        let middle = (b[1] + b[3]) / 2.0;
+        if !line.is_empty() && !(band.0..=band.1).contains(&middle) {
+            line.sort_by(along);
+            out.extend(line.drain(..).map(|(t, _)| t));
+        }
+        if line.is_empty() {
+            band = (b[1], b[3]);
+        }
+        line.push((t, b));
+    }
+    line.sort_by(along);
+    out.extend(line.into_iter().map(|(t, _)| t));
+    out
+}
+
 fn name(s: &str) -> Object {
     Object::Name(s.as_bytes().to_vec())
 }
@@ -1657,39 +1692,11 @@ impl Pdf {
                 .and_then(|d| d.get(b"Rect").ok())
                 .and_then(|o| self.rect(o));
             match rect {
-                // Across a line, then down the lines: x then y for rows, y then x for
-                // columns.
-                Some(r) => {
-                    let b = mx::transform_rect(to_vis, r);
-                    let b = match by {
-                        TabOrder::Rows => b,
-                        TabOrder::Columns => [b[1], b[0], b[3], b[2]],
-                    };
-                    placed.push((id, b));
-                }
+                Some(r) => placed.push((id, mx::transform_rect(to_vis, r))),
                 None => rest.push(id),
             }
         }
-        let along = |a: &(ObjectId, [f32; 4]), b: &(ObjectId, [f32; 4])| {
-            a.1[0].total_cmp(&b.1[0]).then(a.1[1].total_cmp(&b.1[1]))
-        };
-        placed.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]).then(a.1[0].total_cmp(&b.1[0])));
-        let mut out = Vec::new();
-        let mut line: Vec<(ObjectId, [f32; 4])> = Vec::new();
-        let mut band = (0.0, 0.0);
-        for (id, b) in placed {
-            let middle = (b[1] + b[3]) / 2.0;
-            if !line.is_empty() && !(band.0..=band.1).contains(&middle) {
-                line.sort_by(along);
-                out.extend(line.drain(..).map(|(id, _)| id));
-            }
-            if line.is_empty() {
-                band = (b[1], b[3]);
-            }
-            line.push((id, b));
-        }
-        line.sort_by(along);
-        out.extend(line.into_iter().map(|(id, _)| id));
+        let mut out = in_order(placed, by);
         out.extend(rest);
         out
     }
