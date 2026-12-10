@@ -172,7 +172,7 @@ and `String` round (`to_fixed`, `js_number`), dates as `util.printd` (`print_dat
 format exactly, then ISO, then Acrobat's guess). `typing` checks a change as the keystroke script does while typing,
 and `entered` a whole value as it does when the value is committed, then the validate script; it keeps the value
 plain (a decimal comma as a point, capitals) and takes what it kept again as it is, so the app's check and core's
-agree. `form_write.rs`'s `fill_staged` calls `entered` for `set_field`, `fill_fields` and `fill_fields_with`
+agree. `form_write.rs`'s `fill_checked` calls `entered` for `set_field`, `fill_fields` and `fill_fields_with`
 (`typed`), not for `import_form_data` or `import_fields_with` (the CLI's JSON `--values`), as Acrobat imports data;
 `stage_widget` draws `shown`'s text, in red for a number below zero whose format says so. Resets and
 `appearances_to_draw` don't check. Where LimarePDF differs from pdf.js's `aform.js` (text that isn't a number shown
@@ -181,7 +181,35 @@ frame's change with `typing` (a refused one taken back, with the cursor, from th
 and the value with `entered` when the box is left or `commit_typing` runs. A refusal is the box's `note`, drawn
 under the field (`show_note`); the box keeps the keyboard, Esc puts back the field's value, and `FormUi::refused`
 makes `Tab::keep_pieces` return false, so the command waits. The inspector's `field_facts` adds Shown as
-(`FieldScripts::shows`) and Takes (`takes`), and `scripts_not_run` names the `unread` scripts.
+(`FieldScripts::shows`) and Takes (`takes`), and `scripts_not_run` names the `unread` scripts but a calculation.
+
+Calculations are #232's stage 2, in `form_calc.rs`, and nothing is run there either. `read_calculation` reads a
+text field's C script (`FieldScripts::calculate`; any other kind of field's is `unread`) with `form_scripts.rs`'s
+lexer (`tokens_lines`, which marks the tokens after a line end, for JavaScript's semicolons left out) into a
+`Calculation`: statements (`var`, assignment, `if`/`else`, blocks, `event.value =`, a field's own `.value =`,
+`AFSimple_Calculate` with an array or a list in a string) and expressions (literals, variables only once surely
+set, `event.value`, `getField("…")`'s `.value` and `.valueAsString`, `+ - * /`, comparisons, `&& || !`, `?:`,
+`Math.round/floor/ceil/abs/min/max`, `Number`, `parseFloat`, `isNaN`, `AFMakeNumber`), nested at most 64 deep, each
+operator of a run a level; anything else is refused and the script `unread`. `Calculation::run` works one out on
+`Values` (each field's text by its full name; a parent's name takes the fields under it) as JavaScript would:
+`string_to_number`, `parse_float`, `js_round`, `js_min`/`js_max`, loose and strict equality, UTF-16 comparison,
+`+` joining text, every step and every character charged to a `Work` of 2²⁴ steps; `AFSimple_Calculate` sums with
+`exact_sum` (`Math.sumPrecise`, as pdf.js does: a fixed-point sum of 2,304 bits, rounded once) and rounds to six
+decimals. A field's value reads as pdf.js reads it (a number when its text is one, a first comma a point; spaces
+alone stay text), and a calculation starts from its field's own value, as in Acrobat. `Pdf::work_out` takes the
+fields `/CO` lists (by field or widget; `calculated_fields`), orders them by what each reads (Kahn's, ties in `/CO`
+order; when all left wait, `in_loops` finds the loops among them by Tarjan's algorithm, those `NotDone::Loop`, and
+the rest go on), runs each, and empties a read-only field not worked out (`NotDone`), so those reading it are
+`NotDone::Reads`. `form_write.rs`'s `stage_calculations` runs it after `set_field`, `fill_many` (fills and
+imports, where a read-only calculated field given a value is `Fill::Worked`, not refused) and `reset_fields`
+(resets and a button's), staging each field worked out to a new value in the same commit (in place of what it was
+given), refused when `sig_verify.rs`'s `signed_locks` lock a field it changes (to another number: `0.00` worked
+out to `0` is left as signed); `FillReport` gains `replaced` and
+`not_worked_out`, which the CLI says. `Pdf::calculations` is the same pass on the values as they are, for the
+app: `FormUi` keeps it by name (`calc`) and the pages of those fields (`calc_pages`, added to every
+`Action::SetField`'s pages to redraw), `why_not` says "Worked out from other fields" for one LimarePDF works out
+whose calculation doesn't read its own value, `page_ui` outlines one not worked out in dashes, and the inspector's
+`field_facts` adds Worked out (`inspector::worked_out`).
 
 Push buttons' actions are read in `form_buttons.rs` (#401's stage 1). `Pdf::button_actions` reads a widget's mouse-down
 action (`/AA /D`), then its `/A`, or else its mouse-up (`/AA /U`), each followed through `/Next` (arrays and

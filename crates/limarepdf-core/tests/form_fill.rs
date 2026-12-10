@@ -11,13 +11,13 @@ use lopdf::{dictionary, Dictionary, Object, ObjectId, StringFormat};
 
 const H: f32 = 200.0;
 
-fn page() -> Pdf {
+pub(crate) fn page() -> Pdf {
     let mut p = Pdf::new();
     p.insert_blank(0, 300.0, H).unwrap();
     p
 }
 
-fn text(s: &str) -> Object {
+pub(crate) fn text(s: &str) -> Object {
     Object::String(s.as_bytes().to_vec(), StringFormat::Literal)
 }
 
@@ -28,12 +28,12 @@ fn utf16(s: &str) -> Object {
     Object::String(b, StringFormat::Literal)
 }
 
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Object {
+pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> Object {
     vec![x.into(), y.into(), (x + w).into(), (y + h).into()].into()
 }
 
 /// Sets every entry of `extra` in `d`. (lopdf's `extend` makes arrays of repeated keys.)
-fn merge(mut d: Dictionary, extra: Dictionary) -> Dictionary {
+pub(crate) fn merge(mut d: Dictionary, extra: Dictionary) -> Dictionary {
     for (k, v) in extra {
         d.set(k, v);
     }
@@ -42,7 +42,7 @@ fn merge(mut d: Dictionary, extra: Dictionary) -> Dictionary {
 
 /// Adds fields that are their own widgets to the first page and the form, with
 /// Helvetica as `/Helv` in the form's resources.
-fn form(p: &mut Pdf, fields: Vec<Dictionary>) -> Vec<ObjectId> {
+pub(crate) fn form(p: &mut Pdf, fields: Vec<Dictionary>) -> Vec<ObjectId> {
     let ids: Vec<ObjectId> = fields
         .into_iter()
         .map(|f| {
@@ -71,7 +71,7 @@ fn form(p: &mut Pdf, fields: Vec<Dictionary>) -> Vec<ObjectId> {
     ids
 }
 
-fn acro_form(p: &Pdf) -> ObjectId {
+pub(crate) fn acro_form(p: &Pdf) -> ObjectId {
     let form = p.doc.catalog().unwrap().get(b"AcroForm").unwrap();
     form.as_reference().unwrap()
 }
@@ -105,13 +105,13 @@ fn reopened(p: &mut Pdf) -> Pdf {
     Pdf::from_bytes(&p.to_bytes().unwrap(), None).unwrap()
 }
 
-fn value(p: &Pdf, name: &str) -> FieldValue {
+pub(crate) fn value(p: &Pdf, name: &str) -> FieldValue {
     let f = p.form_fields();
     f.iter().find(|f| f.name == name).unwrap().value.clone()
 }
 
 /// The normal appearance stream's content, decompressed.
-fn appearance(p: &Pdf, widget: ObjectId) -> String {
+pub(crate) fn appearance(p: &Pdf, widget: ObjectId) -> String {
     let d = p.doc.get_dictionary(widget).unwrap();
     let ap = d.get(b"AP").unwrap().as_dict().unwrap();
     let n = ap.get(b"N").unwrap().as_reference().unwrap();
@@ -1122,7 +1122,7 @@ fn draws_missing_appearances() {
 
 /// A text field `name` on the first page at `y`, with `aa`'s scripts as its triggers' actions
 /// (`F`, `K`, `V`, `C`), and `extra` set in it.
-fn scripted(name: &str, y: f32, aa: &[(&str, &str)], extra: Dictionary) -> Dictionary {
+pub(crate) fn scripted(name: &str, y: f32, aa: &[(&str, &str)], extra: Dictionary) -> Dictionary {
     let mut actions = Dictionary::new();
     for (trigger, js) in aa {
         actions.set(
@@ -1299,7 +1299,7 @@ fn imported_values_and_defaults_are_taken_as_they_are() {
 
 #[test]
 fn the_scripts_read_are_named() {
-    use limarepdf_core::{Format, Keystroke, NumberFormat, Trigger, Validate};
+    use limarepdf_core::{CalcKind, Format, Keystroke, NumberFormat, Trigger, Validate};
     let mut p = page();
     formatted_form(&mut p);
     let fields = p.form_fields();
@@ -1336,7 +1336,9 @@ fn the_scripts_read_are_named() {
     );
     let own = scripts("own");
     assert_eq!((own.format, own.keystroke), (None, None));
-    assert_eq!(own.unread, [Trigger::Keystroke, Trigger::Calculate]);
+    assert_eq!(own.unread, [Trigger::Keystroke]);
+    let calc = own.calculate.as_ref().map(|c| (c.kind(), c.reads().len()));
+    assert_eq!(calc, Some((CalcKind::Formula, 0)));
 }
 
 #[test]

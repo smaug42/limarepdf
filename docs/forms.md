@@ -55,9 +55,36 @@ When a value can't be kept (a date the field can't read, a number out of its ran
 why and the field keeps the keyboard, so you can change it; Esc puts back what the field held. Saving, printing
 and other commands wait until then.
 
-The inspector shows how the field shows a value (**Shown as**) and what it takes (**Takes**). Other scripts don't
-run: ones the form's maker wrote, and those that work out a field's value from others, such as a total; the
-inspector names those a field has. Values imported from a form data file aren't checked, as in Acrobat.
+The inspector shows how the field shows a value (**Shown as**) and what it takes (**Takes**). Other scripts the
+form's maker wrote don't run, and the inspector names those a field has. Values imported from a form data file
+aren't checked, as in Acrobat.
+
+## Totals and fields worked out
+
+Many forms work out some fields from others: a total, a tax at a rate, an amount rounded to cents. LimarePDF reads
+the ways Acrobat writes them and works them out itself, without running any script:
+
+- the sum, product, average, smallest or largest of fields (Acrobat's **Calculate** tab), a parent's name taking in
+  the fields under it;
+- a formula in Acrobat's simplified field notation, such as `Line1 + Line2 * 0.05`;
+- short scripts of fields' values, numbers, arithmetic, comparisons and rounding, such as
+  `event.value = Math.round(rate.value * volume.value * 100) / 100;`.
+
+They are worked out after every change, in the same step: typing in a field, choosing in a list, importing form
+data, **Reset form** and a button's reset. One **Undo** takes back the change and everything worked out with it.
+Each field is worked out after the fields it reads, so a total of subtotals is right after one change, whatever
+order the form lists them in. Numbers are read and written as JavaScript reads and writes them, a decimal comma
+read as a point (`1,5` is 1.5); a form's sum, product and the like are rounded to six decimals, as in Acrobat.
+
+A field worked out from others can't be typed in: hovering over it says **Worked out from other fields**. One whose
+calculation starts from what you type, such as a field that rounds it, can be, and is worked out as you leave it.
+
+A field whose script does more than this (it works out a date, reads an item of a list, or reads a field the form
+doesn't have), or that works itself out through others in a loop, isn't worked out. It is outlined in dashes,
+and hovering over it says why, as the inspector does. Once you change a value, such a field is emptied if it can't
+be typed in, and so are the fields worked out from it, so that no total shows a value that is out of date; one you
+can type in keeps what you typed. In a digitally signed document, a change that would change a field a signature
+locks is refused, and a message names the field and the signature.
 
 ## Highlighted fields
 
@@ -74,8 +101,11 @@ and clicks pass it by, as in other PDF readers. It still prints if the document 
 While you fill in a field, the inspector at the right is headed **Form field** and shows that field: its name, its
 kind (a text field, a checkbox, a drop-down list and so on), its page, whether it is required and, when it limits
 what you type, how many characters it takes, how its format shows a value and what its checks take (see
-[Numbers, dates and checked fields](#numbers-dates-and-checked-fields)). Under them are the field's description,
-the scripts it has that don't run, and **Clear field** (in **Forms and sign > Fill fields ▾** too), which empties
+[Numbers, dates and checked fields](#numbers-dates-and-checked-fields)), and, for a field the form works out, how
+(**Worked out**: the sum of the fields named, the formula, or the fields its script reads; see
+[Totals and fields worked out](#totals-and-fields-worked-out)). Under them are the field's description, why
+LimarePDF can't work it out when it can't, the scripts it has that don't run, and **Clear field** (in
+**Forms and sign > Fill fields ▾** too), which empties
 the field. A cleared list stays empty, also one in a group of fields that has a value of its own.
 
 <img src="images/form-field.png" width="205" alt="The inspector headed Form field while the Notes field is typed in: Name notes, Kind Text field, several lines, Page 1, Required No, then the field's description, Anything we should know, Clear field, and the folded Form section">
@@ -120,7 +150,8 @@ other apps use, FDF and XFDF (the same values written as XML).
   and radio buttons take the names of their states or their export values. The values that fit are filled in,
   and a message names each one that didn't and why: no field has its name, it isn't one of the field's choices,
   it is too long, the field is read-only (and keeps its own value), or it is a signature field, which a data file
-  never signs. The whole import is one step, which Undo takes back; when nothing fits, nothing changes.
+  never signs. A read-only field the form works out, such as a total, is worked out from the values imported
+  instead. The whole import is one step, which Undo takes back; when nothing fits, nothing changes.
 
 Only values are taken from a data file, as they are: a field's checks don't refuse them, as in Acrobat, and a
 number field shows them formatted. Its scripts and actions don't run and aren't added to the form, and its
@@ -173,9 +204,10 @@ To make a button or change what one does, see [Making forms](making-forms.md#but
 - Forms made only for Adobe Reader (XFA forms) can't be shown or filled in. A notice says so, and LimarePDF shows
   the placeholder page the file contains, often "Please wait...". Forms with both kinds of field are filled in
   through their ordinary fields.
-- Form JavaScript doesn't run. Acrobat's standard formats and checks are done without it (see
-  [Numbers, dates and checked fields](#numbers-dates-and-checked-fields)), but fields that work out their value
-  from others, such as a total, don't, and neither do checks the form's maker wrote.
+- Form JavaScript doesn't run. Acrobat's standard formats and checks, totals and short formulas are done without
+  it (see [Numbers, dates and checked fields](#numbers-dates-and-checked-fields) and
+  [Totals and fields worked out](#totals-and-fields-worked-out)), but checks the form's maker wrote aren't, and a
+  field worked out by a longer script isn't worked out: it is outlined in dashes.
 - A form made only for Adobe Reader can't take in other fields: inserting or appending a file with form fields
   into one (Insert PDF pages… or Append PDFs…) draws its fields onto its pages with their answers, after asking,
   and they can't be filled in afterwards. Into any other document, the fields of the files added stay fillable,

@@ -217,6 +217,20 @@ pub(crate) fn too_large() -> TooComplex {
     }
 }
 
+/// The place in `all`, a walk's fields, of the field named `name`; refused when it has none,
+/// or when it may be among those the walk left out (`left_out`).
+pub(crate) fn named(
+    all: &[(Field, Node)],
+    left_out: Option<LeftOut>,
+    name: &str,
+) -> anyhow::Result<usize> {
+    match all.iter().position(|(f, _)| f.name == name) {
+        Some(i) => Ok(i),
+        None if left_out == Some(LeftOut::Large) => Err(too_large().into()),
+        None => anyhow::bail!("no form field named \"{name}\""),
+    }
+}
+
 /// How much of the field tree a walk takes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Reach {
@@ -295,15 +309,9 @@ impl Pdf {
 
     /// The field named `name` and its node, as [`Pdf::form_field`] finds it.
     pub(crate) fn named_node(&self, name: &str) -> anyhow::Result<(Field, Node)> {
-        let (all, left_out) = self.field_nodes(Reach::Every);
-        let Some(found) = all.into_iter().find(|(f, _)| f.name == name) else {
-            // It may be among those left out.
-            if left_out == Some(LeftOut::Large) {
-                return Err(too_large().into());
-            }
-            anyhow::bail!("no form field named \"{name}\"");
-        };
-        Ok(found)
+        let (mut all, left_out) = self.field_nodes(Reach::Every);
+        let i = named(&all, left_out, name)?;
+        Ok(all.swap_remove(i))
     }
 
     /// How many signature fields hold a signature, those past what a walk of the form reads

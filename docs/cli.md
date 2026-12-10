@@ -84,7 +84,13 @@ font can't show the text, LimarePDF uses the closest standard font (Helvetica, T
 those lack its Liberation face, and for Chinese, Japanese, Korean and emoji an installed font that has them, each
 embedded in the file; the field keeps naming its own font, which other apps use when they draw it themselves. Password fields are drawn as `*` and their value is
 not kept in the file, as the PDF standard asks. Acrobat's standard formats and checks are done without running
-them; forms that need other JavaScript, to calculate a total, say, are filled, but those scripts don't run.
+them, and so are its calculations: once the values are filled in, the fields the form works out from others, such
+as totals, are worked out, as in the app ([Totals and fields worked out](forms.md#totals-and-fields-worked-out)).
+A value given to such a field is replaced with what it works out to, and a warning says so
+(`warning: the form works out "Total" from other fields, so the value given for it was replaced: it holds "14"`);
+a field whose script does more than LimarePDF reads is named in a note, and emptied when it is read-only, so it
+shows no value that is out of date. A change that would change a field a signature locks is refused. Other
+JavaScript doesn't run.
 
 Flattening keeps each field's look exactly, including checkboxes and borders; hidden fields are removed without
 being drawn. Once no fields are left the form itself is removed, so readers no longer offer to fill it in.

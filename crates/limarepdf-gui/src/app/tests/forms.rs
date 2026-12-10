@@ -488,7 +488,7 @@ fn typing_its_checks_refuse_is_said_under_the_field_and_not_saved() {
     // scripts don't run.
     ty.click_field(&mut app, "Email", 0);
     let tree = ty.pause(&mut app);
-    let own = "Its own scripts to check what is typed and work out its value don't run here.";
+    let own = "Its own script to check what is typed doesn't run here.";
     assert!(shown(&tree, own).is_some(), "no note of its scripts");
     ty.key(&mut app, Key::Escape, NONE);
     ty.pause(&mut app);
@@ -659,4 +659,74 @@ fn a_long_value_wraps_in_its_row() {
     let tree = ty.pause(&mut app);
     let again = pitch(&tree);
     assert_eq!(again, (first, rest), "the rows moved after a wrapped value");
+}
+
+/// #232: a total on the second page follows what is typed on the first, as one undo step,
+/// which one undo takes back whole; a field that rounds what is typed in it rounds it, and
+/// the inspector says it is worked out.
+#[test]
+fn a_total_follows_typing_and_one_undo_takes_both_back() {
+    use super::form_making::{run, steps};
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let mut pdf = mixed_form();
+    pdf.insert_blank(1, 612.0, 792.0).unwrap();
+    let second = pdf.page_ids()[1];
+    let js = |s: &str| dictionary! { "S" => "JavaScript", "JS" => Object::string_literal(s) };
+    let sum = "AFSimple_Calculate(\"SUM\", new Array(\"First name\", \"Last name\"));";
+    let total = dictionary! {
+        "FT" => "Tx", "T" => Object::string_literal("Total"), "Ff" => 1,
+        "Rect" => rect(72.0, 40.0, 200.0, 22.0), "AA" => dictionary! { "C" => js(sum) },
+    };
+    let total = widget(&mut pdf, second, total);
+    let page = pdf.doc.get_dictionary_mut(second).unwrap();
+    page.set("Annots", vec![total.into()]);
+    let round = dictionary! { "C" => js("event.value = Math.round(event.value * 100) / 100;") };
+    set_on(&mut pdf, "Street", dictionary! { "AA" => round });
+    let street = (pdf.form_fields().into_iter())
+        .find(|f| f.name == "Street")
+        .map(|f| f.widgets[0].id)
+        .unwrap();
+    let af = pdf.doc.catalog().unwrap().get(b"AcroForm").unwrap().clone();
+    let af = pdf.doc.dereference(&af).unwrap().0;
+    let co: Vec<Object> = vec![total.into(), ObjectId::from(street).into()];
+    let form = match af {
+        Some(id) => pdf.doc.get_dictionary_mut(id).unwrap(),
+        None => {
+            let entry = pdf.doc.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap();
+            entry.as_dict_mut().unwrap()
+        }
+    };
+    let fields = form.get_mut(b"Fields").unwrap().as_array_mut().unwrap();
+    fields.push(total.into());
+    form.set("CO", co);
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+
+    ty.click_field(&mut app, "First name", 0);
+    ty.text(&mut app, "12.5");
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    assert_eq!(saved_field(&app.tabs[0], "Total"), "12.5");
+    let before = steps(&app);
+    ty.click_field(&mut app, "Last name", 0);
+    ty.text(&mut app, "1,5");
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    assert_eq!(steps(&app), before + 1, "one undo step");
+    assert_eq!(saved_field(&app.tabs[0], "Total"), "14");
+    run(&mut app, &ctx, Act::Undo);
+    let t = &app.tabs[0];
+    let both = (saved_field(t, "Last name"), saved_field(t, "Total"));
+    assert_eq!(both, (String::new(), "12.5".into()));
+
+    ty.click_field(&mut app, "Street", 0);
+    ty.pause(&mut app);
+    let facts = inspector::field_facts(&app.tabs[0]).unwrap();
+    let own = ("Worked out", "By a script of its own".to_string());
+    assert_eq!(facts.last(), Some(&own));
+    ty.text(&mut app, "2.345");
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    assert_eq!(saved_field(&app.tabs[0], "Street"), "2.35");
 }

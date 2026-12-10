@@ -30,9 +30,9 @@ use crate::theme;
 use eframe::egui::{self, Ui};
 use limarepdf_core::render::{ImageFormat, MAX_DPI, MIN_DPI};
 use limarepdf_core::{
-    parse_page_range, Bates, Cipher, EditableFonts, Encryption, FieldKind, HeaderFooter, Info,
-    LabelRange, LabelStyle, OcrLanguage, OpenLayout, OpenPanel, Restrictions, ScanMode,
-    ScanOptions, Trigger, ViewPrefs, Watermark,
+    display_line, parse_page_range, quoted_list, Bates, CalcKind, Calculation, Cipher,
+    EditableFonts, Encryption, FieldKind, HeaderFooter, Info, LabelRange, LabelStyle, OcrLanguage,
+    OpenLayout, OpenPanel, Restrictions, ScanMode, ScanOptions, Trigger, ViewPrefs, Watermark,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -1178,18 +1178,43 @@ pub fn field_facts(t: &Tab) -> Option<Vec<(&'static str, String)>> {
     if let Some(takes) = f.scripts.takes() {
         rows.push(("Takes", takes));
     }
+    if let Some(not_done) = form.calculated(&f.name) {
+        let how = (f.scripts.calculate.as_ref())
+            .map_or_else(|| "By a script of its own".to_string(), worked_out);
+        let how = match not_done {
+            Some(_) => format!("{how}, not by LimarePDF"),
+            None => how,
+        };
+        rows.push(("Worked out", how));
+    }
     Some(rows)
 }
 
+/// How a field is worked out from others (#232), for the inspector: the sum (and so on) of
+/// the fields named, the formula in Acrobat's notation, or the fields its script reads.
+pub fn worked_out(c: &Calculation) -> String {
+    let of = quoted_list(c.reads());
+    match (c.kind(), c.notation()) {
+        (CalcKind::Sum, _) => format!("Sum of {of}"),
+        (CalcKind::Product, _) => format!("Product of {of}"),
+        (CalcKind::Average, _) => format!("Average of {of}"),
+        (CalcKind::Smallest, _) => format!("Smallest of {of}"),
+        (CalcKind::Largest, _) => format!("Largest of {of}"),
+        (CalcKind::Formula, Some(n)) => display_line(n, 120),
+        (CalcKind::Formula, None) if c.reads().is_empty() => "By a script of its own".into(),
+        (CalcKind::Formula, None) => format!("By a script, from {of}"),
+    }
+}
+
 /// What the field's own scripts would do, which don't run in LimarePDF (#232), for the
-/// inspector: `None` when it has none.
+/// inspector: `None` when it has none. A calculation is said in the field's facts.
 pub fn scripts_not_run(unread: &[Trigger]) -> Option<String> {
     let does: Vec<&str> = (unread.iter())
-        .map(|t| match t {
-            Trigger::Format => "show its value",
-            Trigger::Keystroke => "check what is typed",
-            Trigger::Validate => "check the value kept",
-            Trigger::Calculate => "work out its value",
+        .filter_map(|t| match t {
+            Trigger::Format => Some("show its value"),
+            Trigger::Keystroke => Some("check what is typed"),
+            Trigger::Validate => Some("check the value kept"),
+            Trigger::Calculate => None,
         })
         .collect();
     let list = match does.as_slice() {
@@ -1214,6 +1239,9 @@ fn field_ui(ui: &mut Ui, form: &FormUi, c: &Ctx) -> Option<Act> {
     }
     if let Some(why) = form.focused_why() {
         note(ui, &why);
+    }
+    if let Some(Some(not_done)) = form.calculated(&f.name) {
+        note(ui, fields::not_worked_out(not_done));
     }
     if let Some(said) = scripts_not_run(&f.scripts.unread) {
         note(ui, &said);

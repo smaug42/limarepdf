@@ -34,8 +34,9 @@ source.
   keeping their bookmarks and their form fields fillable, or split one into several.
 - **Fill in forms:** text fields, checkboxes, radio buttons and lists, ready to save, print or send; import and
   export the values as form data (FDF, XFDF) to fill in another copy, here or in another PDF app. Amounts, dates,
-  phone numbers and other fields show in the form's formats and check what you type, as in Acrobat, without
-  running its scripts. The form's buttons work: reset, show and hide, go to a page, open a web address, print,
+  phone numbers and other fields show in the form's formats and check what you type, and totals and other fields
+  worked out from others follow every change, as in Acrobat, without running its scripts. The form's buttons
+  work: reset, show and hide, go to a page, open a web address, print,
   save as and import, and a send button says how to send the form.
 - **Make forms:** add text fields, checkboxes, radio buttons, lists, buttons and signature fields to any document,
   set their names, options, defaults and look, what a button does when clicked (reset the form, go to a page, open

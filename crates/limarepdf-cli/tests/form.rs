@@ -313,6 +313,60 @@ fn set_values_are_checked_and_drawn_formatted() {
     assert_eq!(value, FieldValue::Text("about 12".into()));
 }
 
+/// The form's calculations are worked out after the values given: one given to a field the
+/// form works out is replaced, which a warning says, and a field LimarePDF can't work out is
+/// noted, and emptied, being read-only (#232).
+#[test]
+fn values_given_to_fields_worked_out_are_replaced_with_a_warning() {
+    let dir = folder("calculated");
+    let widget = |name: &str, y: u32, extra: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /F 4 /Rect [25 {y} 170 {}] \
+             /P 3 0 R {extra} >>",
+            y + 20
+        )
+    };
+    let calc = |js: &str| format!("/Ff 1 /AA << /C << /S /JavaScript /JS ({js}) >> >>");
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R] \
+         /CO [6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 8 0 R >> >> >> >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>"
+            .into(),
+        widget("Line1", 160, ""),
+        widget("Line2", 130, ""),
+        widget(
+            "Total",
+            100,
+            &calc("AFSimple_Calculate(\"SUM\", new Array(\"Line1\", \"Line2\"));"),
+        ),
+        widget(
+            "Age",
+            70,
+            &format!("/V (42) {}", calc("event.value = util.printf(\"%d\", 42);")),
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    write_pdf(&dir, &objects);
+    let mut args = vec!["form", "fill", "in.pdf", "-o", "out.pdf"];
+    for set in ["Line1=2", "Line2=0,5", "Total=999"] {
+        args.extend(["--set", set]);
+    }
+    let res = run(&dir, &args);
+    let (code, _, err) = said(&res);
+    assert_eq!(code, Some(0), "{err}");
+    let replaced = "warning: the form works out \"Total\" from other fields, so the value given \
+                    for it was replaced: it holds \"2.5\"";
+    assert!(err.contains(replaced), "{err}");
+    let noted = "note: LimarePDF can't work out \"Age\": its script does more than LimarePDF reads";
+    assert!(err.contains(noted), "{err}");
+    let pdf = Pdf::open(dir.join("out.pdf"), None).unwrap();
+    let text = |name: &str| pdf.form_field(name).unwrap().value;
+    assert_eq!(text("Total"), FieldValue::Text("2.5".into()));
+    assert_eq!(text("Age"), FieldValue::Text(String::new()));
+}
+
 /// `res`'s exit code, standard output and standard error.
 fn said(res: &Output) -> (Option<i32>, String, String) {
     let out = String::from_utf8_lossy(&res.stdout).into_owned();

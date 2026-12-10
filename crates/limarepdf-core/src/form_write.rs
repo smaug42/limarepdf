@@ -6,9 +6,10 @@ use crate::embed::{cant_write, unwritable};
 use crate::fonts::{FontChoice, FontCtx};
 use crate::form_ap::{self, Body, Border, BoxSetting, Look, Metrics, OwnFont};
 use crate::form_buttons::ResetFields;
+use crate::form_calc::{same_value, NotDone};
 use crate::forms::{self, button_export, LeftOut, Node, Reach, MAX_DEPTH};
 use crate::layout::SetIn;
-use crate::{std14, Field, FieldKind, FieldValue, Pdf, Result};
+use crate::{display_line, std14, Field, FieldKind, FieldValue, Pdf, Result};
 use anyhow::{anyhow, bail};
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
@@ -33,6 +34,12 @@ pub struct FillReport {
     /// The fields not filled in, each with a sentence naming it and saying why: its value
     /// doesn't suit it or can't be written, it is read-only, or it was given twice.
     pub not_filled: Vec<(String, String)>,
+    /// The fields given a value the form works out from other fields (#232), each with the
+    /// value it was given in its place.
+    pub replaced: Vec<(String, String)>,
+    /// The fields the form works out that LimarePDF didn't, each with why: those read-only are
+    /// emptied, the others keep their values.
+    pub not_worked_out: Vec<(String, NotDone)>,
 }
 
 impl FillReport {
@@ -104,6 +111,16 @@ pub(crate) enum FontObj {
     },
 }
 
+/// What filling a field with a value does ([`Pdf::fill_checked`]).
+enum Fill {
+    /// The value, checked, written.
+    Write(FieldValue),
+    /// A read-only field given the value it holds: left as it is.
+    Kept,
+    /// A read-only field the form works out (#232), given a value: worked out instead.
+    Worked(FieldValue),
+}
+
 /// All a field's new value writes, worked out before anything is written
 /// ([`Pdf::stage_value`]), so that a value that can't be written changes nothing.
 pub(crate) struct Staged {
@@ -167,11 +184,27 @@ impl Pdf {
     /// [`crate::FieldScripts::entered`]): a number field refuses text, and a decimal comma is
     /// kept as a point. A read-only field given the value it holds, exactly as
     /// [`Pdf::form_fields`] reads it, is left as it is, so values read from a form can be given
-    /// back.
+    /// back. The fields the form works out from others are worked out after it, in the same
+    /// change ([`Pdf::calculations`]); it is refused when that would alter a field a signature
+    /// locks.
     pub fn set_field(&mut self, name: &str, value: FieldValue) -> Result<()> {
-        let (field, node) = self.named_node(name)?;
-        if let Some(staged) = self.fill_staged(&field, &node, value, true)? {
-            self.commit_values(vec![staged])?;
+        let (all, left_out) = self.field_nodes(Reach::Every);
+        let i = forms::named(&all, left_out, name)?;
+        let (field, node) = &all[i];
+        let value = match self.fill_checked(field, value, true, false)? {
+            Fill::Write(value) => value,
+            Fill::Kept | Fill::Worked(_) => return Ok(()),
+        };
+        let mut staged = vec![(i, self.stage_value(field, node, &value)?)];
+        let mut report = FillReport::default();
+        self.stage_calculations(&all, left_out, &[(i, value)], &mut staged, &mut report)?;
+        self.commit_change(staged)
+    }
+
+    /// Write `staged`, a change to fields' values, as one ([`Pdf::commit_values`]).
+    fn commit_change(&mut self, staged: Vec<(usize, Staged)>) -> Result<()> {
+        if !staged.is_empty() {
+            self.commit_values(staged.into_iter().map(|s| s.1).collect())?;
             self.form_changed();
         }
         Ok(())
@@ -181,7 +214,9 @@ impl Pdf {
     /// [`Pdf::set_field`] fills one. A name given twice is filled with its first value. When a
     /// value can't be filled in (no field has its name, it doesn't suit its field, the field is
     /// read-only, or it can't be written), nothing is filled and [`FillRefused`] lists every
-    /// one; with `partial`, the others are filled and the report lists those that weren't.
+    /// one; with `partial`, the others are filled and the report lists those that weren't. A
+    /// read-only field the form works out isn't refused: it is worked out, and the report
+    /// lists it when what it was given is replaced ([`FillReport::replaced`]).
     pub fn fill_fields(
         &mut self,
         values: &[(String, FieldValue)],
@@ -214,22 +249,25 @@ impl Pdf {
         self.fill_many(values, convert, FillReport::default(), partial, false)
     }
 
-    /// What filling `field` with `value` writes, as filling it in by hand does: `None` for a
-    /// read-only field given the value it holds, which stays as it is; refused for a read-only
-    /// field given another, a value that doesn't suit the field ([`check_value`]), or one that
-    /// can't be written. When `typed`, a text field's value is checked as its scripts check
-    /// what is typed first; data imported isn't, as Acrobat imports it.
-    fn fill_staged(
+    /// What filling `field` with `value` does, as filling it in by hand does: a read-only
+    /// field is worked out instead when the form works it out (`worked`), else left as it is
+    /// when given the value it holds and refused when given another; a value that doesn't suit
+    /// the field ([`check_value`]) is refused. When `typed`, a text field's value is checked as
+    /// its scripts check what is typed first; data imported isn't, as Acrobat imports it.
+    fn fill_checked(
         &self,
         field: &Field,
-        node: &Node,
         value: FieldValue,
         typed: bool,
-    ) -> Result<Option<Staged>> {
+        worked: bool,
+    ) -> Result<Fill> {
         if field.read_only {
+            if worked {
+                return Ok(Fill::Worked(value));
+            }
             // Compared before the value is checked: one read may be text LimarePDF can't write.
             if value != FieldValue::None && value == field.value {
-                return Ok(None);
+                return Ok(Fill::Kept);
             }
             bail!("the field \"{}\" is read-only", field.name);
         }
@@ -240,13 +278,12 @@ impl Pdf {
             },
             (_, value) => value,
         };
-        let value = check_value(field, value)?;
-        self.stage_value(field, node, &value).map(Some)
+        check_value(field, value).map(Fill::Write)
     }
 
     /// [`Pdf::fill_fields`] for values of another kind (`V`), each made a field's value by
     /// `convert`, or refused saying why; `report` holds what was refused before. `typed` as
-    /// [`Pdf::fill_staged`] takes it.
+    /// [`Pdf::fill_checked`] takes it.
     pub(crate) fn fill_many<V>(
         &mut self,
         values: &[(String, V)],
@@ -263,8 +300,10 @@ impl Pdf {
         for (i, (f, _)) in all.iter().enumerate() {
             by_name.entry(f.name.as_str()).or_insert(i);
         }
+        let worked = self.calculated_fields(&all, left_out)?;
+        let worked: std::collections::HashSet<usize> = worked.into_iter().collect();
         let mut seen = std::collections::HashSet::new();
-        let mut staged = Vec::new();
+        let (mut staged, mut given) = (Vec::new(), Vec::new());
         for (name, v) in values {
             if !seen.insert(name.as_str()) {
                 let why = format!("\"{name}\" is given more than once; its first value was used");
@@ -280,11 +319,23 @@ impl Pdf {
                 continue;
             };
             let (field, node) = &all[i];
-            let staged_one = convert(field, v)
-                .map_err(|why| anyhow!(why))
-                .and_then(|value| self.fill_staged(field, node, value, typed));
-            match staged_one {
-                Ok(Some(s)) => staged.push(s),
+            let fill = (convert(field, v).map_err(|why| anyhow!(why)))
+                .and_then(|value| self.fill_checked(field, value, typed, worked.contains(&i)));
+            let fill = fill.and_then(|fill| {
+                Ok(match fill {
+                    Fill::Write(value) => {
+                        let s = self.stage_value(field, node, &value)?;
+                        Some((value, Some(s)))
+                    }
+                    Fill::Worked(value) => Some((value, None)),
+                    Fill::Kept => None,
+                })
+            });
+            match fill {
+                Ok(Some((value, s))) => {
+                    staged.extend(s.map(|s| (i, s)));
+                    given.push((i, value));
+                }
                 Ok(None) => report.kept += 1,
                 Err(e) => report.not_filled.push((name.clone(), format!("{e:#}"))),
             }
@@ -293,15 +344,86 @@ impl Pdf {
             return Err(FillRefused(report).into());
         }
         report.filled = staged.len();
-        if !staged.is_empty() {
-            self.commit_values(staged)?;
-            self.form_changed();
-        }
+        self.stage_calculations(&all, left_out, &given, &mut staged, &mut report)?;
+        self.commit_change(staged)?;
         Ok(report)
     }
 
+    /// The form's calculations (#232) worked out after the fields `given` (by place in
+    /// `all`, a walk of every field) are given their values, those `staged` written, as part
+    /// of the same change: each field worked out to a value it doesn't hold is staged too, in
+    /// place of what it was given, and `report` lists the values given that it replaced and
+    /// the fields LimarePDF didn't work out. Refused when a field a signature locks would
+    /// change. Nothing is worked out when nothing was given.
+    fn stage_calculations(
+        &self,
+        all: &[(Field, Node)],
+        left_out: Option<LeftOut>,
+        given: &[(usize, FieldValue)],
+        staged: &mut Vec<(usize, Staged)>,
+        report: &mut FillReport,
+    ) -> Result<()> {
+        if given.is_empty() {
+            return Ok(());
+        }
+        let mut values: Vec<FieldValue> = all.iter().map(|(f, _)| f.value.clone()).collect();
+        let written: std::collections::HashSet<usize> = staged.iter().map(|s| s.0).collect();
+        for (i, v) in given.iter().filter(|g| written.contains(&g.0)) {
+            values[*i] = v.clone();
+        }
+        let steps = self.work_out(all, left_out, &mut values)?;
+        if steps.is_empty() {
+            return Ok(());
+        }
+        let locks = self.signed_locks(all);
+        for (i, not_done) in steps {
+            let (field, node) = &all[i];
+            let new = &values[i];
+            if let Some((_, asked)) = given.iter().find(|g| g.0 == i) {
+                match same_value(asked, new) {
+                    true if !written.contains(&i) => report.kept += 1,
+                    true => {}
+                    false => {
+                        let text = match new {
+                            FieldValue::Text(t) => t.clone(),
+                            _ => String::new(),
+                        };
+                        report.replaced.push((field.name.clone(), text));
+                    }
+                }
+            }
+            if let Some(why) = not_done {
+                report.not_worked_out.push((field.name.clone(), why));
+            }
+            staged.retain(|s| s.0 != i);
+            if *new == field.value {
+                continue;
+            }
+            if let Some((signature, _)) = locks.iter().find(|l| l.1.locks(&field.name)) {
+                // The same number written another way (`0.00`, `0`) is left as signed.
+                if same_value(&field.value, new) {
+                    continue;
+                }
+                bail!(
+                    "The form works out \"{}\" from other fields, and this would change it, \
+                     but the signature \"{}\" locks it. Nothing was changed.",
+                    display_line(&field.name, 100),
+                    display_line(signature, 100)
+                );
+            }
+            // A value that can't be written, such as text no font has, leaves the field empty.
+            let s = match self.stage_value(field, node, new) {
+                Ok(s) => s,
+                Err(_) => self.stage_value(field, node, &empty(&field.kind))?,
+            };
+            staged.push((i, s));
+        }
+        Ok(())
+    }
+
     /// Put every field back to its default value (`/DV`), or empty when it has none.
-    /// Read-only fields are left as they are. When a field can't be reset, none is, nor when
+    /// Read-only fields are left as they are; the fields the form works out from others are
+    /// then worked out, in the same change. When a field can't be reset, none is, nor when
     /// the fields are nested more than [`MAX_DEPTH`] deep or hold more than LimarePDF reads
     /// of a form ([`crate::TooComplex`]).
     pub fn reset_form(&mut self) -> Result<()> {
@@ -321,8 +443,8 @@ impl Pdf {
             Some(LeftOut::Large) => return Err(forms::too_large().into()),
             None => {}
         }
-        let mut staged = Vec::new();
-        for (field, node) in all {
+        let (mut staged, mut given) = (Vec::new(), Vec::new());
+        for (i, (field, node)) in all.iter().enumerate() {
             if field.read_only
                 || matches!(field.kind, FieldKind::Button | FieldKind::Signature)
                 || !which.takes(&field.name)
@@ -330,12 +452,13 @@ impl Pdf {
                 continue;
             }
             let dv = self.value_of(&field.kind, node.dv.as_ref(), &node.opt, &node.widgets);
-            let value = check_value(&field, dv).unwrap_or_else(|_| empty(&field.kind));
-            staged.push(self.stage_value(&field, &node, &value)?);
+            let value = check_value(field, dv).unwrap_or_else(|_| empty(&field.kind));
+            staged.push((i, self.stage_value(field, node, &value)?));
+            given.push((i, value));
         }
-        self.commit_values(staged)?;
-        self.form_changed();
-        Ok(())
+        let mut report = FillReport::default();
+        self.stage_calculations(&all, left_out, &given, &mut staged, &mut report)?;
+        self.commit_change(staged)
     }
 
     /// Clear every form field's value for good, as removing hidden information does: current,
