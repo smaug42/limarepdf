@@ -2401,13 +2401,13 @@ fn action_ui(ui: &mut egui::Ui, a: &mut ButtonAction, doc: &FormCtx, k: usize) -
 }
 
 /// The fields `all`, each with a tick for whether it is among `names`, in a list that
-/// scrolls when long (`salt` telling it from others); a name `names` holds that isn't one of
+/// scrolls when long (`key` telling it from others); a name `names` holds that isn't one of
 /// them is listed too. The names ticked are kept in the list's order.
 fn fields_ticked(
     ui: &mut egui::Ui,
     names: &mut Vec<String>,
     mut all: Vec<String>,
-    salt: impl std::hash::Hash + std::fmt::Debug,
+    key: impl std::hash::Hash + std::fmt::Debug,
 ) {
     for n in names.iter() {
         if !all.contains(n) {
@@ -2423,7 +2423,7 @@ fn fields_ticked(
     // Four rows and more: inside the inspector's own scrolling, egui gives a list only the
     // room left in its view, at least `min_scrolled_height`, two rows by default.
     egui::ScrollArea::vertical()
-        .id_salt(salt)
+        .id_salt(key)
         .min_scrolled_height(120.0)
         .max_height(120.0)
         .show(ui, |ui| {
