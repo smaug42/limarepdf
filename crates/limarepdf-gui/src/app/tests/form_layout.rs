@@ -9,6 +9,7 @@
 use super::align::drag_with;
 use super::form_making::{near, right_click, run, steps, tap, text_field, widget};
 use super::form_props::{choose, click_in, in_inspector, select, usable};
+use super::form_settings::to_foot;
 use super::*;
 use crate::editor::{Align, Axis, Extent};
 
@@ -721,6 +722,8 @@ fn copy_fields_to_other_pages_puts_the_same_field_on_each() {
     let one = "One field on each page: what is filled in one shows in all.";
     assert!(says(&tree, one), "not said they are one");
     let before = steps(&app);
+    // Below a text field's format, calculation and check (#232's stage 3).
+    to_foot(&mut app, &ctx);
     click_in(&mut app, &ctx, "Make this one separate");
     assert_eq!(steps(&app), before + 1);
     assert_eq!(pages_of(&app, "Text1"), [0, 2]);

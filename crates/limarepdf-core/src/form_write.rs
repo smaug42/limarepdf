@@ -201,6 +201,21 @@ impl Pdf {
         self.commit_change(staged)
     }
 
+    /// Work the form's calculated fields out from the values as they are, once the field named
+    /// `name` was given a calculation (#232's stage 3), as [`Pdf::set_field`] does after a
+    /// change: those that change written as one change, refused when a signature locks one.
+    pub(crate) fn work_out_again(&mut self, name: &str) -> Result<()> {
+        let (all, left_out) = self.field_nodes(Reach::Every);
+        let Some(i) = all.iter().position(|(f, _)| f.name == name) else {
+            return Ok(());
+        };
+        let given = [(i, all[i].0.value.clone())];
+        let mut staged = Vec::new();
+        let mut report = FillReport::default();
+        self.stage_calculations(&all, left_out, &given, &mut staged, &mut report)?;
+        self.commit_change(staged)
+    }
+
     /// Write `staged`, a change to fields' values, as one ([`Pdf::commit_values`]).
     fn commit_change(&mut self, staged: Vec<(usize, Staged)>) -> Result<()> {
         if !staged.is_empty() {

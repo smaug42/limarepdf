@@ -57,7 +57,8 @@ and other commands wait until then.
 
 The inspector shows how the field shows a value (**Shown as**) and what it takes (**Takes**). Other scripts the
 form's maker wrote don't run, and the inspector names those a field has. Values imported from a form data file
-aren't checked, as in Acrobat.
+aren't checked, as in Acrobat. To give a field a format or a check, see [Formats, calculations and
+checks](making-forms.md#formats-calculations-and-checks).
 
 ## Totals and fields worked out
 
@@ -75,6 +76,8 @@ data, **Reset form** and a button's reset. One **Undo** takes back the change an
 Each field is worked out after the fields it reads, so a total of subtotals is right after one change, whatever
 order the form lists them in. Numbers are read and written as JavaScript reads and writes them, a decimal comma
 read as a point (`1,5` is 1.5); a form's sum, product and the like are rounded to six decimals, as in Acrobat.
+To work a field out from others, see [Formats, calculations and
+checks](making-forms.md#formats-calculations-and-checks).
 
 A field worked out from others can't be typed in: hovering over it says **Worked out from other fields**. One whose
 calculation starts from what you type, such as a field that rounds it, can be, and is worked out as you leave it.

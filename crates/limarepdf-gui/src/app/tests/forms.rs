@@ -534,7 +534,7 @@ fn typing_its_checks_refuse_is_said_under_the_field_and_not_saved() {
 
 /// The screen bounds of the text starting with `text` that `tree` shows, if it does: the
 /// whole text's, not one of its lines' (a text run, as egui gives each line of a label).
-fn shown(tree: &egui::accesskit::TreeUpdate, text: &str) -> Option<egui::Rect> {
+pub(super) fn shown(tree: &egui::accesskit::TreeUpdate, text: &str) -> Option<egui::Rect> {
     let run = egui::accesskit::Role::TextRun;
     let (_, n) = (tree.nodes.iter())
         .find(|(_, n)| n.role() != run && n.value().is_some_and(|v| v.starts_with(text)))?;

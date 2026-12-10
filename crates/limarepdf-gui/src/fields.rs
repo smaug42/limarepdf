@@ -143,6 +143,11 @@ impl FormUi {
         self.xfa_only
     }
 
+    /// The pages of the fields the form works out from others (#232), as last read.
+    pub fn calc_pages(&self) -> &[usize] {
+        &self.calc_pages
+    }
+
     /// Every field widget on `page`, shown on screen or not, as making a form shows them
     /// (#231): its id, its box, and whether it is shown on screen.
     pub fn on_page(&mut self, pdf: &Pdf, page: usize) -> Vec<((u32, u16), [f32; 4], bool)> {

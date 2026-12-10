@@ -419,6 +419,14 @@ group = "G6"
 needs = ["pdftotext", "qpdf"]
 
 [[test]]
+name = "form_settings::cross_check_made_settings_with_poppler_and_qpdf"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_settings.rs"
+group = "G6"
+needs = ["pdfinfo", "pdftotext", "qpdf"]
+
+[[test]]
 name = "form_copy::cross_check_pasted_fields_with_qpdf"
 crate = "limarepdf-core"
 target = "--test all"

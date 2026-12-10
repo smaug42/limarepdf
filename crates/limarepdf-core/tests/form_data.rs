@@ -617,6 +617,7 @@ fn blank_form() -> Pdf {
             password: false,
             max_len: None,
             comb: false,
+            scripts: Default::default(),
         }
     });
     let code = add(&mut p, NewField::Text, 70.0, "code");
@@ -626,6 +627,7 @@ fn blank_form() -> Pdf {
             password: false,
             max_len: Some(5),
             comb: false,
+            scripts: Default::default(),
         }
     });
     let secret = add(&mut p, NewField::Text, 90.0, "secret");
@@ -635,6 +637,7 @@ fn blank_form() -> Pdf {
             password: true,
             max_len: None,
             comb: false,
+            scripts: Default::default(),
         }
     });
     let reference = add(&mut p, NewField::Text, 110.0, "reference");

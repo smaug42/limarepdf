@@ -2,7 +2,10 @@
 //! and values shown, typed and kept with them: the input's parts, split at each zero byte, are
 //! the four scripts, then the values. What a value kept becomes is taken again as it is. The
 //! calculation is worked out with the values as the form's fields (`name=text`), twice, to
-//! the same result.
+//! the same result. Each of Acrobat's settings the scripts stand for, written as LimarePDF
+//! makes it, reads back as the same setting; and the calculate part, read as a formula in
+//! Acrobat's simplified field notation and written, reads back as the same formula (#232's
+//! stage 3).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

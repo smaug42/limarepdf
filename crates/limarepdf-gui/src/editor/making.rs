@@ -18,8 +18,10 @@ use crate::spin::Spin;
 use crate::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use limarepdf_core::{
-    Align, BorderStyle, ButtonAction, ButtonMark, ButtonStep, FieldFont, FieldKind,
-    FieldProperties, FieldValue, KindProperties, NewField, Pdf, ResetFields, ShowHide, Shown,
+    formula_fields, is_time, notation_name, Align, BorderStyle, ButtonAction, ButtonMark,
+    ButtonStep, CalcKind, CalcSetting, FieldFont, FieldKind, FieldProperties, FieldScripts,
+    FieldValue, Format, KindProperties, NewField, NumberFormat, Pdf, ResetFields, Setting,
+    ShowHide, Shown, Special, TextScripts, Validate, DATE_CHOICES, TIME_CHOICES,
 };
 
 /// The size (points across and down) of the field a click puts down, as Acrobat's: a line
@@ -1066,7 +1068,7 @@ impl Editor {
             return;
         };
         let p = &mut insp.props;
-        let doc = ButtonCtx {
+        let doc = FormCtx {
             form: &self.form,
             pages: self.page_count,
             page: key.0,
@@ -1129,8 +1131,9 @@ impl Editor {
             left |= own_ui(ui, p, &doc);
         });
         // A web address added to a button's actions is kept once it is typed (on leaving
-        // its box), not before: an empty one would be refused.
-        let typing = address_wanted(p);
+        // its box), not before: an empty one would be refused. So a calculation waits for
+        // its fields or a formula LimarePDF reads, and a check for its range (#232).
+        let typing = address_wanted(p) || scripts_problem(p, &doc).is_some();
         ui.separator();
         facts(ui, "field-made", &rows);
         if copied {
@@ -1599,14 +1602,16 @@ fn shared_look_ui(ui: &mut egui::Ui, s: &mut Shared, parts: (bool, bool, bool, b
 /// options and whether one may type or choose several; a button's label and actions. A
 /// chosen default follows a value changed or deleted. Returns whether a box let go of the
 /// keyboard.
-fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &ButtonCtx) -> bool {
+fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &FormCtx) -> bool {
     let mut left = false;
+    let own = p.name.clone();
     match &mut p.kind {
         KindProperties::Text {
             multiline,
             password,
             max_len,
             comb,
+            scripts,
         } => {
             ui.separator();
             let mut changed = false;
@@ -1637,6 +1642,7 @@ fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &ButtonCtx) -> bool {
             let tip = "One character in each of as many equal boxes as the limit";
             ui.add_enabled(can, egui::Checkbox::new(comb, "Character boxes"))
                 .on_hover_text(tip);
+            left |= scripts_ui(ui, scripts, doc, &own);
         }
         KindProperties::Checkbox { export, .. } => {
             ui.separator();
@@ -1681,15 +1687,512 @@ fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &ButtonCtx) -> bool {
     left
 }
 
-/// What a button's actions in the inspector need of the document (#401): its fields, its
-/// page count and the page the button is on.
-struct ButtonCtx<'a> {
+/// What a text field's format is, as the inspector offers it (#232).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FormatKind {
+    None,
+    Number,
+    Percent,
+    Date,
+    Time,
+    Special,
+    /// A script of its own, kept as it is.
+    Own,
+}
+
+impl FormatKind {
+    fn of(f: &Setting<Format>) -> FormatKind {
+        match f {
+            Setting::None => FormatKind::None,
+            Setting::Own | Setting::Standard(Format::Upper) => FormatKind::Own,
+            Setting::Standard(Format::Number(_)) => FormatKind::Number,
+            Setting::Standard(Format::Percent { .. }) => FormatKind::Percent,
+            Setting::Standard(Format::Date(d)) if is_time(d) => FormatKind::Time,
+            Setting::Standard(Format::Date(_)) => FormatKind::Date,
+            Setting::Standard(Format::Special(_)) => FormatKind::Special,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            FormatKind::None => "None",
+            FormatKind::Number => "Number",
+            FormatKind::Percent => "Percentage",
+            FormatKind::Date => "Date",
+            FormatKind::Time => "Time",
+            FormatKind::Special => "Special",
+            FormatKind::Own => "Its own script",
+        }
+    }
+
+    /// The format a field is given when this is chosen for it: Acrobat's first choices, but a
+    /// date in the order ISO 8601 writes it and a phone number.
+    fn start(self) -> Setting<Format> {
+        Setting::Standard(match self {
+            FormatKind::None => return Setting::None,
+            FormatKind::Own => return Setting::Own,
+            FormatKind::Number => Format::Number(NumberFormat {
+                decimals: 2,
+                sep: 0,
+                neg: 0,
+                currency: String::new(),
+                before: true,
+            }),
+            FormatKind::Percent => Format::Percent {
+                decimals: 2,
+                sep: 0,
+                before: false,
+            },
+            FormatKind::Date => Format::Date("yyyy-mm-dd".into()),
+            FormatKind::Time => Format::Date("HH:MM".into()),
+            FormatKind::Special => Format::Special(Special::Phone),
+        })
+    }
+}
+
+/// What a text field's calculation is, as the inspector offers it (#232).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CalcPick {
+    None,
+    Of(CalcKind),
+    Formula,
+    /// A script of its own, kept as it is.
+    Own,
+}
+
+impl CalcPick {
+    fn of(c: &Setting<CalcSetting>) -> CalcPick {
+        match c {
+            Setting::None => CalcPick::None,
+            Setting::Own => CalcPick::Own,
+            Setting::Standard(CalcSetting::Of(kind, _)) => CalcPick::Of(*kind),
+            Setting::Standard(CalcSetting::Formula(_)) => CalcPick::Formula,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            CalcPick::None => "None",
+            CalcPick::Of(CalcKind::Sum) => "Sum of fields",
+            CalcPick::Of(CalcKind::Product) => "Product of fields",
+            CalcPick::Of(CalcKind::Average) => "Average of fields",
+            CalcPick::Of(CalcKind::Smallest) => "Smallest of fields",
+            CalcPick::Of(CalcKind::Largest) => "Largest of fields",
+            CalcPick::Formula | CalcPick::Of(CalcKind::Formula) => "Formula",
+            CalcPick::Own => "Its own script",
+        }
+    }
+}
+
+/// A text field's format, calculation and check (#232), as Acrobat's Format, Calculate and
+/// Validate tabs set them, each a list of what it can be with what that takes below it; a
+/// script of the field's own is offered, as it is, only while the field has it. Returns
+/// whether a box let go of the keyboard this frame, with what it holds ready to keep.
+fn scripts_ui(ui: &mut egui::Ui, s: &mut TextScripts, doc: &FormCtx, own: &str) -> bool {
+    ui.separator();
+    let mut left = format_ui(ui, &mut s.format);
+    ui.separator();
+    left |= calculate_ui(ui, &mut s.calculate, doc, own);
+    ui.separator();
+    check_ui(ui, &mut s.check);
+    left
+}
+
+/// A text field's format: none, a number, a percentage, a date, a time or a special one, and
+/// how a value is shown in it, with an example. Returns whether a box let go of the keyboard.
+fn format_ui(ui: &mut egui::Ui, f: &mut Setting<Format>) -> bool {
+    let was = FormatKind::of(f);
+    let mut kind = was;
+    let mut kinds = vec![
+        FormatKind::None,
+        FormatKind::Number,
+        FormatKind::Percent,
+        FormatKind::Date,
+        FormatKind::Time,
+        FormatKind::Special,
+    ];
+    if was == FormatKind::Own {
+        kinds.push(FormatKind::Own);
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Format").strong());
+        pick(ui, "Format", &mut kind, &kinds, |k| k.name().into());
+    });
+    if kind != was {
+        *f = kind.start();
+    }
+    let mut left = false;
+    match f {
+        Setting::Standard(Format::Number(n)) => left = number_ui(ui, n),
+        Setting::Standard(Format::Percent {
+            decimals,
+            sep,
+            before,
+        }) => {
+            decimals_row(ui, decimals);
+            separators_row(ui, sep);
+            ui.checkbox(before, "% before the number");
+        }
+        Setting::Standard(Format::Date(d)) => left = date_ui(ui, d, kind == FormatKind::Time),
+        Setting::Standard(Format::Special(s)) => {
+            let all = [
+                Special::Zip,
+                Special::ZipPlus4,
+                Special::Phone,
+                Special::Ssn,
+            ];
+            let name = |s: &Special| match s {
+                Special::Zip => "ZIP code",
+                Special::ZipPlus4 => "ZIP + 4",
+                Special::Phone => "Phone number",
+                Special::Ssn => "Social security number",
+            };
+            pick(ui, "Special format", s, &all, |s| name(s).into());
+        }
+        Setting::Own | Setting::Standard(Format::Upper) => {
+            ui.weak("Set by a script of its own, kept as it is.");
+        }
+        Setting::None => {}
+    }
+    if let Setting::Standard(format) = f {
+        let scripts = FieldScripts {
+            format: Some(format.clone()),
+            ..FieldScripts::default()
+        };
+        if let Some(shows) = scripts.shows() {
+            ui.weak(format!("Shown as {shows}"));
+        }
+    }
+    left
+}
+
+fn decimals_row(ui: &mut egui::Ui, decimals: &mut u32) {
+    ui.horizontal(|ui| {
+        ui.label("Decimals");
+        let w = ui.available_width().min(96.0);
+        ui.add(Spin::new(decimals, 0..=10).name("Decimals").width(w));
+    });
+}
+
+/// How a number's groups of digits and decimals are set apart (`AFNumber_Format`'s styles).
+fn separators_row(ui: &mut egui::Ui, sep: &mut u8) {
+    ui.horizontal(|ui| {
+        ui.label("Separators");
+        let all = ["1,234.56", "1234.56", "1.234,56", "1234,56", "1'234.56"];
+        pick(ui, "Separators", sep, &[0, 1, 2, 3, 4], |&s| {
+            all.get(usize::from(s)).copied().unwrap_or("").into()
+        });
+    });
+}
+
+/// Where a currency is put: before the number with a space or without, or after it.
+const CURRENCY_PLACES: [&str; 4] = [
+    "Before, with a space",
+    "Before",
+    "After, with a space",
+    "After",
+];
+
+/// A currency `currency`, before the number when `before`, as the inspector shows it: the
+/// symbol, and its place in [`CURRENCY_PLACES`].
+fn currency_parts(currency: &str, before: bool) -> (String, usize) {
+    match before {
+        true => match currency.strip_suffix(' ') {
+            Some(s) => (s.into(), 0),
+            None => (currency.into(), 1),
+        },
+        false => match currency.strip_prefix(' ') {
+            Some(s) => (s.into(), 2),
+            None => (currency.into(), 3),
+        },
+    }
+}
+
+/// The currency and whether it goes before the number, for the symbol `symbol` put at
+/// `place` ([`CURRENCY_PLACES`]): without a symbol, no space either.
+fn currency_of(symbol: &str, place: usize) -> (String, bool) {
+    let before = place < 2;
+    match (symbol.is_empty(), place) {
+        (true, _) => (String::new(), before),
+        (_, 0) => (format!("{symbol} "), true),
+        (_, 2) => (format!(" {symbol}"), false),
+        _ => (symbol.into(), before),
+    }
+}
+
+/// A number format's decimals, separators, currency and how numbers below zero are shown.
+/// Returns whether the currency's box let go of the keyboard.
+fn number_ui(ui: &mut egui::Ui, n: &mut NumberFormat) -> bool {
+    decimals_row(ui, &mut n.decimals);
+    separators_row(ui, &mut n.sep);
+    let (mut symbol, mut place) = currency_parts(&n.currency, n.before);
+    let mut left = false;
+    ui.horizontal(|ui| {
+        ui.label("Currency");
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut symbol)
+                .hint_text("None, or $")
+                .desired_width(f32::INFINITY),
+        );
+        dialogs::set_name(&r, "Currency");
+        if r.changed() {
+            (n.currency, n.before) = currency_of(&symbol, place);
+        }
+        left = r.lost_focus();
+    });
+    if !symbol.is_empty() {
+        let was = place;
+        ui.horizontal(|ui| {
+            ui.label("Placed");
+            let name = |&p: &usize| CURRENCY_PLACES[p].to_string();
+            pick(ui, "Currency placed", &mut place, &[0, 1, 2, 3], name);
+        });
+        if place != was {
+            (n.currency, n.before) = currency_of(&symbol, place);
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        let (mut brackets, mut red) = (n.neg & 2 != 0, n.neg & 1 != 0);
+        ui.checkbox(&mut brackets, "Below zero in brackets");
+        ui.checkbox(&mut red, "Below zero in red");
+        n.neg = u8::from(brackets) * 2 + u8::from(red);
+    });
+    left
+}
+
+/// A date's or a time's format, chosen from those offered or typed. Returns whether its box
+/// let go of the keyboard with one that can be kept.
+fn date_ui(ui: &mut egui::Ui, d: &mut String, time: bool) -> bool {
+    let (choices, name): (&[&str], _) = match time {
+        true => (&TIME_CHOICES, "Time format"),
+        false => (&DATE_CHOICES, "Date format"),
+    };
+    let mut all: Vec<String> = choices.iter().map(|c| c.to_string()).collect();
+    if !all.contains(d) {
+        all.push(d.clone());
+    }
+    pick(ui, name, d, &all, Clone::clone);
+    let r = ui.add(
+        egui::TextEdit::singleline(d)
+            .hint_text("Or type one, such as dd/mm/yyyy")
+            .desired_width(f32::INFINITY),
+    );
+    dialogs::set_name(&r, &format!("{name} of its own"));
+    r.clone().on_hover_text(
+        "d day, m month, y year, H hour (h from 1 to 12), M minute, s second, tt am or pm",
+    );
+    let empty = d.trim().is_empty();
+    if empty && !r.has_focus() {
+        note(ui, "A format can't be empty.");
+    }
+    r.lost_focus() && !empty
+}
+
+/// A text field's calculation: none, the sum (and so on) of the fields ticked, or a formula
+/// in Acrobat's simplified field notation, said under it when LimarePDF can't read it or a
+/// field it names isn't the form's. Returns whether the formula's box let go of the keyboard
+/// with one that can be kept.
+fn calculate_ui(ui: &mut egui::Ui, c: &mut Setting<CalcSetting>, doc: &FormCtx, own: &str) -> bool {
+    let was = CalcPick::of(c);
+    let mut chosen = was;
+    let mut all = vec![
+        CalcPick::None,
+        CalcPick::Of(CalcKind::Sum),
+        CalcPick::Of(CalcKind::Product),
+        CalcPick::Of(CalcKind::Average),
+        CalcPick::Of(CalcKind::Smallest),
+        CalcPick::Of(CalcKind::Largest),
+        CalcPick::Formula,
+    ];
+    if was == CalcPick::Own {
+        all.push(CalcPick::Own);
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Calculate").strong());
+        pick(ui, "Calculate", &mut chosen, &all, |p| p.name().into());
+    });
+    if chosen != was {
+        // The fields ticked stay ticked for another function, and start a formula adding
+        // them up.
+        let names = match c {
+            Setting::Standard(CalcSetting::Of(_, n)) => n.clone(),
+            _ => Vec::new(),
+        };
+        *c = match chosen {
+            CalcPick::None => Setting::None,
+            CalcPick::Own => Setting::Own,
+            CalcPick::Of(kind) => Setting::Standard(CalcSetting::Of(kind, names)),
+            CalcPick::Formula => {
+                let sum: Vec<String> = names.iter().map(|n| notation_name(n)).collect();
+                Setting::Standard(CalcSetting::Formula(sum.join(" + ")))
+            }
+        };
+    }
+    let mut left = false;
+    match c {
+        Setting::Standard(CalcSetting::Of(_, names)) => {
+            fields_ticked(ui, names, doc.value_fields(own), "calculate-fields");
+            if names.is_empty() {
+                ui.weak("Tick the fields to work it out from.");
+            }
+        }
+        Setting::Standard(CalcSetting::Formula(f)) => {
+            // On as many lines as it takes, as in Acrobat, so that long names are seen whole;
+            // Enter keeps it, as in a box of one line.
+            let r = ui.add(
+                egui::TextEdit::multiline(f)
+                    .return_key(None)
+                    .desired_rows(1)
+                    .hint_text("Line1 + Line2 - Line3")
+                    .desired_width(f32::INFINITY),
+            );
+            if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                r.surrender_focus();
+            }
+            dialogs::set_name(&r, "Formula");
+            r.clone().on_hover_text(
+                "Fields by name, numbers, + - * / and brackets; in a field's name, a space, a \
+                 period or another sign after \\, as in Line\\ 1",
+            );
+            let problem = formula_problem(f, doc, own);
+            if let Some(p) = problem
+                .as_ref()
+                .filter(|_| !r.has_focus() && !f.trim().is_empty())
+            {
+                note(ui, p);
+            }
+            left = r.lost_focus() && problem.is_none();
+        }
+        Setting::Own => _ = ui.weak("Worked out by a script of its own, kept as it is."),
+        Setting::None => {}
+    }
+    left
+}
+
+/// Why the formula `f` of the field named `own` can't be kept: LimarePDF can't read it, or it
+/// names the field itself or a field the form doesn't have.
+fn formula_problem(f: &str, doc: &FormCtx, own: &str) -> Option<String> {
+    let names = match formula_fields(f) {
+        Ok(names) => names,
+        Err(why) => return Some(format!("LimarePDF can't read this formula: {why}.")),
+    };
+    names.iter().find_map(|n| {
+        if n == own || own.starts_with(&format!("{n}.")) {
+            Some("A field can't be worked out from itself.".to_string())
+        } else if !doc.has(n) {
+            Some(format!("There is no field named \"{n}\"."))
+        } else {
+            None
+        }
+    })
+}
+
+/// A text field's check: none, or a number in a range, either end left open.
+fn check_ui(ui: &mut egui::Ui, v: &mut Setting<Validate>) {
+    let was = match v {
+        Setting::None => 0,
+        Setting::Standard(_) => 1,
+        Setting::Own => 2,
+    };
+    let mut chosen = was;
+    let mut all = vec![0, 1];
+    if was == 2 {
+        all.push(2);
+    }
+    let names = ["None", "A number in a range", "Its own script"];
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Check").strong());
+        pick(ui, "Check", &mut chosen, &all, |&k| names[k].into());
+    });
+    if chosen != was {
+        *v = match chosen {
+            1 => Setting::Standard(Validate::Range {
+                min: Some(0.0),
+                max: None,
+            }),
+            2 => Setting::Own,
+            _ => Setting::None,
+        };
+    }
+    match v {
+        Setting::Standard(Validate::Range { min, max }) => {
+            // A new end starts where it is allowed by the other.
+            let other = *max;
+            end_row(ui, "At least", min, || other.map_or(0.0, |m| m.min(0.0)));
+            let other = *min;
+            end_row(ui, "At most", max, || other.map_or(100.0, |m| m.max(100.0)));
+            if let Some(why) = range_problem(*min, *max) {
+                note(ui, why);
+            }
+        }
+        Setting::Own => _ = ui.weak("Checked by a script of its own, kept as it is."),
+        Setting::None => {}
+    }
+}
+
+/// One end of a range, ticked when it has one, `start` giving it when ticked.
+fn end_row(ui: &mut egui::Ui, label: &str, end: &mut Option<f64>, start: impl Fn() -> f64) {
+    ui.horizontal(|ui| {
+        let mut on = end.is_some();
+        if ui.checkbox(&mut on, label).changed() {
+            *end = on.then(&start);
+        }
+        if let Some(x) = end {
+            let w = ui.available_width().min(120.0);
+            ui.add(Spin::new(x, -1e15..=1e15).name(label).width(w));
+        }
+    });
+}
+
+/// Why a range can't be kept: it has no end, or its ends are the wrong way round.
+fn range_problem(min: Option<f64>, max: Option<f64>) -> Option<&'static str> {
+    match (min, max) {
+        (None, None) => Some("Tick at least one end of the range."),
+        (Some(a), Some(b)) if a > b => Some("The smallest number is more than the largest."),
+        _ => None,
+    }
+}
+
+/// Why the text field `p`'s format, calculation or check, as chosen, can't be kept yet: its
+/// change waits until it can.
+fn scripts_problem(p: &FieldProperties, doc: &FormCtx) -> Option<String> {
+    let KindProperties::Text { scripts, .. } = &p.kind else {
+        return None;
+    };
+    if let Setting::Standard(Format::Date(d)) = &scripts.format {
+        if d.trim().is_empty() {
+            return Some("A format can't be empty.".into());
+        }
+    }
+    match &scripts.calculate {
+        Setting::Standard(CalcSetting::Of(_, names)) if names.is_empty() => {
+            return Some("Tick the fields to work it out from.".into());
+        }
+        Setting::Standard(CalcSetting::Formula(f)) => {
+            if let Some(why) = formula_problem(f, doc, &p.name) {
+                return Some(why);
+            }
+        }
+        _ => {}
+    }
+    match &scripts.check {
+        Setting::Standard(Validate::Range { min, max }) => {
+            range_problem(*min, *max).map(Into::into)
+        }
+        _ => None,
+    }
+}
+
+/// What a field's own properties in the inspector need of the document: its fields (a
+/// button's actions and a calculation name them), its page count and the page the field is
+/// on (a button goes to a page).
+struct FormCtx<'a> {
     form: &'a FormUi,
     pages: usize,
     page: usize,
 }
 
-impl ButtonCtx<'_> {
+impl FormCtx<'_> {
     /// The name of the field the widget `id` shows, if it is one.
     fn field_of(&self, id: (u32, u16)) -> Option<String> {
         self.form.widget(id).map(|(f, _)| f.name.clone())
@@ -1698,6 +2201,23 @@ impl ButtonCtx<'_> {
     /// The form's fields' names, in its order.
     fn names(&self) -> Vec<String> {
         self.form.fields().iter().map(|f| f.name.clone()).collect()
+    }
+
+    /// The names of the fields holding a value, which a calculation can be worked out from,
+    /// but the field named `own`: in the form's order, without buttons and signatures.
+    fn value_fields(&self, own: &str) -> Vec<String> {
+        let valued = |f: &&limarepdf_core::Field| {
+            !matches!(f.kind, FieldKind::Button | FieldKind::Signature) && f.name != own
+        };
+        (self.form.fields().iter().filter(valued))
+            .map(|f| f.name.clone())
+            .collect()
+    }
+
+    /// Whether a field has the name `name`, or is under a parent of that name.
+    fn has(&self, name: &str) -> bool {
+        let below = format!("{name}.");
+        (self.form.fields().iter()).any(|f| f.name == name || f.name.starts_with(&below))
     }
 
     /// The actions Add action offers, each by its name, as it starts: in Acrobat's order.
@@ -1739,7 +2259,7 @@ fn address_wanted(p: &FieldProperties) -> bool {
 /// file) when LimarePDF makes it, then up, down and Delete; Add action ▾ after them. One
 /// LimarePDF doesn't make (a script, a send) is kept as it is, moved or deleted. Returns
 /// whether a box let go of the keyboard this frame.
-fn actions_ui(ui: &mut egui::Ui, steps: &mut Vec<ButtonStep>, doc: &ButtonCtx) -> bool {
+fn actions_ui(ui: &mut egui::Ui, steps: &mut Vec<ButtonStep>, doc: &FormCtx) -> bool {
     ui.label(egui::RichText::new("Actions").strong());
     if steps.is_empty() {
         ui.weak("None yet: a click does nothing.");
@@ -1805,7 +2325,7 @@ fn actions_ui(ui: &mut egui::Ui, steps: &mut Vec<ButtonStep>, doc: &ButtonCtx) -
 /// hidden, the page gone to, the web address (written in full on leaving its box, as a
 /// link's), the data file's name (asked for when pressed if none). Returns whether a box
 /// let go of the keyboard this frame.
-fn action_ui(ui: &mut egui::Ui, a: &mut ButtonAction, doc: &ButtonCtx, k: usize) -> bool {
+fn action_ui(ui: &mut egui::Ui, a: &mut ButtonAction, doc: &FormCtx, k: usize) -> bool {
     let mut left = false;
     match a {
         ButtonAction::Reset(which) => {
@@ -1822,7 +2342,7 @@ fn action_ui(ui: &mut egui::Ui, a: &mut ButtonAction, doc: &ButtonCtx, k: usize)
             let name = format!("Action {k} resets");
             pick(ui, &name, &mut how, &[0, 1, 2], |&i| all[i].into());
             if how != 0 {
-                fields_ticked(ui, &mut names, doc, k);
+                fields_ticked(ui, &mut names, doc.names(), ("button-action-fields", k));
             }
             *which = match how {
                 1 => ResetFields::Only(names),
@@ -1834,7 +2354,7 @@ fn action_ui(ui: &mut egui::Ui, a: &mut ButtonAction, doc: &ButtonCtx, k: usize)
             let name = format!("Action {k} shows or hides");
             let label = |&hide: &bool| if hide { "Hide" } else { "Show" }.to_string();
             pick(ui, &name, &mut s.hide, &[true, false], label);
-            fields_ticked(ui, &mut s.fields, doc, k);
+            fields_ticked(ui, &mut s.fields, doc.names(), ("button-action-fields", k));
         }
         ButtonAction::Page(n) => {
             ui.horizontal(|ui| {
@@ -1880,18 +2400,22 @@ fn action_ui(ui: &mut egui::Ui, a: &mut ButtonAction, doc: &ButtonCtx, k: usize)
     left
 }
 
-/// The form's fields, each with a tick for whether it is among `names`, in a list that
-/// scrolls when long; a name `names` holds that isn't a field's is listed too. The names
-/// ticked are kept in the list's order.
-fn fields_ticked(ui: &mut egui::Ui, names: &mut Vec<String>, doc: &ButtonCtx, k: usize) {
-    let mut all = doc.names();
+/// The fields `all`, each with a tick for whether it is among `names`, in a list that
+/// scrolls when long (`key` telling it from others); a name `names` holds that isn't one of
+/// them is listed too. The names ticked are kept in the list's order.
+fn fields_ticked(
+    ui: &mut egui::Ui,
+    names: &mut Vec<String>,
+    mut all: Vec<String>,
+    key: impl std::hash::Hash + std::fmt::Debug,
+) {
     for n in names.iter() {
         if !all.contains(n) {
             all.push(n.clone());
         }
     }
     if all.is_empty() {
-        ui.weak("The form has no fields yet.");
+        ui.weak("No fields to choose yet.");
         return;
     }
     let mut ticked: Vec<bool> = all.iter().map(|n| names.contains(n)).collect();
@@ -1899,7 +2423,7 @@ fn fields_ticked(ui: &mut egui::Ui, names: &mut Vec<String>, doc: &ButtonCtx, k:
     // Four rows and more: inside the inspector's own scrolling, egui gives a list only the
     // room left in its view, at least `min_scrolled_height`, two rows by default.
     egui::ScrollArea::vertical()
-        .id_salt(("button-action-fields", k))
+        .id_salt(key)
         .min_scrolled_height(120.0)
         .max_height(120.0)
         .show(ui, |ui| {
@@ -1973,6 +2497,7 @@ mod tests {
             password: false,
             max_len: None,
             comb: false,
+            scripts: TextScripts::default(),
         });
         let mut check = field(KindProperties::Checkbox {
             mark: ButtonMark::Cross,

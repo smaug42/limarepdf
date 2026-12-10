@@ -211,6 +211,31 @@ app: `FormUi` keeps it by name (`calc`) and the pages of those fields (`calc_pag
 whose calculation doesn't read its own value, `page_ui` outlines one not worked out in dashes, and the inspector's
 `field_facts` adds Worked out (`inspector::worked_out`).
 
+Making them is #232's stage 3, in `form_settings.rs`. `KindProperties::Text` carries `TextScripts`: the format,
+calculation and check, each a `Setting` (none, `Standard`, or `Own`, a script LimarePDF doesn't make, kept as it
+is), read by `TextScripts::of` from `FieldScripts` (the F script decides the format; a keystroke script alone, an
+F or K not read, and capitals are `Own`). `check_properties` calls `check_scripts`, which refuses what changed and
+can't be written: `Own` chosen anew, a format's decimals or styles out of range, an empty date format, capitals, a
+range without an end or with its ends the wrong way round, and a calculation `calculation_script` can't write.
+`format_scripts` writes Acrobat's F and K calls (a date or a time by `is_time`, so `AFTime_FormatEx` for a time),
+`check_script` `AFRange_Validate` (an open end `false, 0`), and `calculation_script` `AFSimple_Calculate` or a
+formula: `read_formula` reads simplified field notation (names with `\` escapes, numbers, `+ - * /`, brackets,
+nested at most 32 deep) and writes it as JavaScript of `AFMakeNumber(getField("…").value)` after the
+`/** BVCALC … EVCALC **/` comment that keeps the notation, as Acrobat does; strings are written by `js_string`, with
+`\uXXXX` beyond printable ASCII and for a dollar sign, as Acrobat writes them (so the survey's scripts are made again
+byte for byte). `put_properties` calls `Pdf::put_scripts` once the field is renamed, which sets the
+field's `/AA` F, K, V and C (direct JavaScript actions; `/AA` dropped when empty, a widget's own triggers kept),
+reads them back with `TextScripts::of` and refuses anything that doesn't read as set (a script past `MAX_SCRIPT`). A
+calculation set or taken away moves the field in `/CO`; `order_calculations` then has `form_calc.rs`'s
+`check_calculation` (a field that isn't the form's, the field itself and a loop refused, through the same
+`with_calculations`, `read_graph` and `work_order` that `work_out` uses) give the work order, and `/CO` is that order
+with any other entries after. `form_write.rs`'s `work_out_again` then works the form out in the same commit. In the
+app, `making.rs`'s `scripts_ui` draws Format, Calculate and Check below the kind's own rows (`FormatKind`,
+`CalcPick`, `fields_ticked` with `FormCtx::value_fields`), and `scripts_problem` holds the change back as
+`address_wanted` does while a calculation has no field, a formula can't be read (`formula_fields`) or names the
+field itself or one the form lacks, or a range has no end in order, a note saying why. `Tab`'s `SetFieldProps`
+redraws the pages of the fields worked out (`FormUi::calc_pages`) with the field's.
+
 Push buttons' actions are read in `form_buttons.rs` (#401's stage 1). `Pdf::button_actions` reads a widget's mouse-down
 action (`/AA /D`), then its `/A`, or else its mouse-up (`/AA /U`), each followed through `/Next` (arrays and
 dictionaries, each object once, at most `MAX_BUTTON_ACTIONS` (32) actions taken of 1,024 looked at, `MAX_DEPTH`

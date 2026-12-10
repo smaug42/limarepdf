@@ -40,7 +40,9 @@ source.
   save as and import, and a send button says how to send the form.
 - **Make forms:** add text fields, checkboxes, radio buttons, lists, buttons and signature fields to any document,
   set their names, options, defaults and look, what a button does when clicked (reset the form, go to a page, open
-  a web address, print, save as, show or hide fields, import data), the order Tab goes through them, then move,
+  a web address, print, save as, show or hide fields, import data), a text field's format (a number, a currency,
+  a date), what it is worked out from (a sum of fields or a formula) and the range it takes, as Acrobat writes
+  them, the order Tab goes through them, then move,
   resize and lock them,
   several at a time; line them up and give them one size; duplicate them, copy them into another document, or
   put the same field on every page.
