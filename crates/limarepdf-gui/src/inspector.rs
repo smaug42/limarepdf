@@ -31,8 +31,9 @@ use eframe::egui::{self, Ui};
 use limarepdf_core::render::{ImageFormat, MAX_DPI, MIN_DPI};
 use limarepdf_core::{
     display_line, parse_page_range, quoted_list, Bates, CalcKind, Calculation, Cipher,
-    EditableFonts, Encryption, FieldKind, HeaderFooter, Info, LabelRange, LabelStyle, OcrLanguage,
-    OpenLayout, OpenPanel, Restrictions, ScanMode, ScanOptions, Trigger, ViewPrefs, Watermark,
+    EditableFonts, Encryption, FieldKind, HeaderFooter, Info, LabelRange, LabelStyle, NotDone,
+    OcrLanguage, OpenLayout, OpenPanel, Restrictions, ScanMode, ScanOptions, Trigger, ViewPrefs,
+    Watermark,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -997,8 +998,9 @@ fn split_ui(ui: &mut Ui, f: &mut Forms, busy: bool) -> bool {
 }
 
 /// What the document is: its pages and their paper, how it is protected (as it will be
-/// saved), and its form fields and digital signatures when it has them.
-fn document_facts(t: &Tab) -> Vec<(&'static str, String)> {
+/// saved), and its form fields and digital signatures when it has them; a hybrid form's
+/// XFA part, kept for Adobe Reader or removed and why (#236).
+pub fn document_facts(t: &Tab) -> Vec<(&'static str, String)> {
     let security = match &t.encryption {
         Some(e) if !e.user_password.is_empty() => "Open password",
         Some(_) => "Permissions password",
@@ -1014,6 +1016,12 @@ fn document_facts(t: &Tab) -> Vec<(&'static str, String)> {
     let fields = t.ed.form.fields().len();
     if fields > 0 {
         rows.push(("Form fields", fields.to_string()));
+        // Undo puts a part removed back, so whether it is there comes first.
+        if t.pdf.has_xfa() {
+            rows.push(("XFA part", "Kept, for Adobe Reader".into()));
+        } else if let Some(why) = t.pdf.xfa_removed() {
+            rows.push(("XFA part", format!("Removed, as {why}")));
+        }
     }
     if let Some(s) = &t.sigs {
         let said = match &s.check {
@@ -1182,6 +1190,7 @@ pub fn field_facts(t: &Tab) -> Option<Vec<(&'static str, String)>> {
         let how = (f.scripts.calculate.as_ref())
             .map_or_else(|| "By a script of its own".to_string(), worked_out);
         let how = match not_done {
+            Some(NotDone::Xfa) => "By Adobe Reader, with the form's XFA scripts".to_string(),
             Some(_) => format!("{how}, not by LimarePDF"),
             None => how,
         };

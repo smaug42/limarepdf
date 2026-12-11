@@ -1799,6 +1799,12 @@ fn form_list(input: &Path, json: bool, password: &Option<String>) -> Result<()> 
         return Ok(());
     }
     let fields = pdf.form_fields();
+    if !json && pdf.has_xfa() {
+        eprintln!(
+            "note: the form also has an XFA part, for Adobe Reader; values filled in are \
+             written into it too"
+        );
+    }
     if json {
         // Written by hand to keep the form's order; serde_json's map would sort the names.
         let rows: Vec<String> = fields
@@ -1989,8 +1995,18 @@ fn open_io(io: &Io) -> Result<(Pdf, Vec<u8>)> {
 /// `--accept-disallowed`, and when the edits can't be added that way, unless
 /// `--break-signatures` (the whole file is written, and the signatures break). `removes`
 /// marks edits that remove information for good, which the signed version would still
-/// hold: those always need the whole file written.
+/// hold: those always need the whole file written. Once written, a note says why the edits
+/// took a hybrid form's XFA part away, when they did (#236).
 fn save_edited(io: &Io, pdf: &mut Pdf, original: &[u8], removes: bool) -> Result<()> {
+    write_edited(io, pdf, original, removes)?;
+    if let Some(why) = pdf.xfa_removed() {
+        eprintln!("note: the form's XFA part, for Adobe Reader, was removed, as {why}");
+    }
+    Ok(())
+}
+
+/// [`save_edited`]'s writing.
+fn write_edited(io: &Io, pdf: &mut Pdf, original: &[u8], removes: bool) -> Result<()> {
     if Pdf::from_bytes(original, io.password.as_deref())?.signature_count() == 0 {
         return saved(pdf.save(&io.output));
     }

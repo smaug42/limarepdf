@@ -3,7 +3,8 @@
 //! taken back with a read-only field among them (PB-207). `form export` writes form data (FDF
 //! or XFDF), which `form fill --values` takes back; values that don't fit are each listed,
 //! and filled around with `--partial` (#233). A field's standard format and checks are done
-//! for `--set` (#232).
+//! for `--set` (#232). A hybrid form keeps its XFA part, unless a value can't be kept in it,
+//! which a note says (#236).
 
 use limarepdf_core::{FieldValue, Pdf};
 use std::path::{Path, PathBuf};
@@ -365,6 +366,86 @@ fn values_given_to_fields_worked_out_are_replaced_with_a_warning() {
     let text = |name: &str| pdf.form_field(name).unwrap().value;
     assert_eq!(text("Total"), FieldValue::Text("2.5".into()));
     assert_eq!(text("Age"), FieldValue::Text(String::new()));
+}
+
+/// A one-page hybrid form at `dir/in.pdf` (#236), as Adobe's form designer makes them: the
+/// text fields `form1[0].Page1[0].Name[0]`, which its XFA part's data keeps, and
+/// `form1[0].Page1[0].Note[0]`, which it keeps no value for.
+fn make_hybrid(dir: &Path) -> PathBuf {
+    let template = "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\">\
+        <subform name=\"form1\"><subform name=\"Page1\">\
+        <field name=\"Name\"><ui><textEdit/></ui></field>\
+        <field name=\"Note\"><ui><textEdit/></ui><bind match=\"none\"/></field>\
+        </subform></subform></template>";
+    let data = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">\
+        <xfa:data><form1><Page1><Name/></Page1></form1></xfa:data></xfa:datasets>";
+    let widget = |name: &str, y: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (form1[0].Page1[0].{name}[0]) /F 4 \
+             /Rect [10 {y} 160 {}] /P 3 0 R >>",
+            y + 20
+        )
+    };
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> \
+         /XFA [(preamble) 8 0 R (template) 9 0 R (datasets) 10 0 R (postamble) 11 0 R] >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        widget("Name", 150),
+        widget("Note", 110),
+        stream("", "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\">"),
+        stream("", template),
+        stream("", data),
+        stream("", "</xdp:xdp>"),
+    ];
+    write_pdf(dir, &objects)
+}
+
+/// #236: a hybrid form keeps its XFA part when filled in, its values written into it, which
+/// `form list` says (not with `--json`, which only lists); a value the part can't keep takes
+/// it away, and a note says why.
+#[test]
+fn a_hybrid_form_keeps_its_xfa_part_unless_a_value_cant_be_kept() {
+    let dir = folder("hybrid");
+    make_hybrid(&dir);
+    let (code, _, err) = said(&run(&dir, &["form", "list", "in.pdf"]));
+    assert_eq!(code, Some(0), "{err}");
+    let listed = "note: the form also has an XFA part, for Adobe Reader; values filled in are \
+                  written into it too";
+    assert!(err.contains(listed), "{err}");
+    let (code, _, err) = said(&run(&dir, &["form", "list", "in.pdf", "--json"]));
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+
+    let name = "form1[0].Page1[0].Name[0]=Ada";
+    let args = ["form", "fill", "in.pdf", "-o", "kept.pdf", "--set", name];
+    let (code, _, err) = said(&run(&dir, &args));
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!err.contains("XFA"), "{err}");
+    let args = ["form", "reset", "kept.pdf", "-o", "reset.pdf"];
+    let (code, _, err) = said(&run(&dir, &args));
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!err.contains("XFA"), "{err}");
+    for file in ["kept.pdf", "reset.pdf"] {
+        let pdf = Pdf::open(dir.join(file), None).unwrap();
+        assert!(pdf.has_xfa(), "{file}");
+    }
+
+    let note = "form1[0].Page1[0].Note[0]=x";
+    let args = ["form", "fill", "in.pdf", "-o", "gone.pdf", "--set", note];
+    let (code, _, err) = said(&run(&dir, &args));
+    assert_eq!(code, Some(0), "{err}");
+    let why = "note: the form's XFA part, for Adobe Reader, was removed, as it keeps no value for \
+               the field \"form1[0].Page1[0].Note[0]\"";
+    assert!(err.contains(why), "{err}");
+    let pdf = Pdf::open(dir.join("gone.pdf"), None).unwrap();
+    assert!(!pdf.has_xfa());
+    assert_eq!(
+        pdf.form_field("form1[0].Page1[0].Note[0]").unwrap().value,
+        FieldValue::Text("x".into())
+    );
 }
 
 /// `res`'s exit code, standard output and standard error.

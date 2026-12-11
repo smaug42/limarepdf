@@ -730,3 +730,102 @@ fn a_total_follows_typing_and_one_undo_takes_both_back() {
     ty.pause(&mut app);
     assert_eq!(saved_field(&app.tabs[0], "Street"), "2.35");
 }
+
+/// The fields of [`hybrid_form`], by their names in the form.
+const NAME: &str = "form1[0].Page1[0].Name[0]";
+const NOTE: &str = "form1[0].Page1[0].Note[0]";
+const COUNT: &str = "form1[0].Page1[0].Count[0]";
+
+/// A one-page hybrid form (#236), as Adobe's form designer makes them: the text fields
+/// [`NAME`], which its XFA part's data keeps, [`NOTE`], which it keeps no value for, and
+/// [`COUNT`], which an XFA script works out, one under another.
+fn hybrid_form() -> Pdf {
+    let mut p = Pdf::new();
+    p.insert_blank(0, 612.0, 792.0).unwrap();
+    let page = p.page_ids()[0];
+    let mut ids: Vec<Object> = Vec::new();
+    for (i, name) in [NAME, NOTE, COUNT].into_iter().enumerate() {
+        let r = rect(72.0, 40.0 + 30.0 * i as f32, 260.0, 22.0);
+        let d = dictionary! { "FT" => "Tx", "T" => Object::string_literal(name), "Rect" => r };
+        ids.push(widget(&mut p, page, d).into());
+    }
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    d.set("Annots", ids.clone());
+    let template = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1"><subform name="Page1">
+<field name="Name"><ui><textEdit/></ui></field>
+<field name="Note"><ui><textEdit/></ui><bind match="none"/></field>
+<field name="Count"><ui><numericEdit/></ui><calculate><script>Name.rawValue.length</script></calculate></field>
+</subform></subform></template>"#;
+    let data = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<xfa:data><form1><Page1><Name/><Count/></Page1></form1></xfa:data></xfa:datasets>"#;
+    let preamble = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">"#;
+    let mut xfa = Vec::new();
+    for (name, body) in [
+        ("preamble", preamble),
+        ("template", template),
+        ("datasets", data),
+        ("postamble", "</xdp:xdp>"),
+    ] {
+        let s = lopdf::Stream::new(dictionary! {}, body.as_bytes().to_vec());
+        xfa.push(Object::string_literal(name));
+        xfa.push(p.doc.add_object(s).into());
+    }
+    let helv = p.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let form = dictionary! {
+        "Fields" => ids,
+        "DA" => Object::string_literal("/Helv 0 Tf 0 g"),
+        "DR" => dictionary! { "Font" => dictionary! { "Helv" => helv } },
+        "XFA" => xfa,
+    };
+    p.doc.catalog_mut().unwrap().set("AcroForm", form);
+    p
+}
+
+/// #236: the inspector says a hybrid form's XFA part is kept for Adobe Reader, as it is
+/// once a value its data keeps is typed; that a value it can't keep took it away, and why;
+/// that Undo put it back; and that Adobe Reader works out a field its XFA scripts do.
+#[test]
+fn the_inspector_says_what_became_of_a_hybrid_form_s_xfa_part() {
+    use super::form_making::run;
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    assert!(app.add_tab(&ctx, hybrid_form(), None, None, false));
+    ty.pause(&mut app);
+    let xfa = |app: &App| {
+        let facts = inspector::document_facts(&app.tabs[0]);
+        (facts.iter().find(|r| r.0 == "XFA part")).map(|r| r.1.clone())
+    };
+    let kept = Some("Kept, for Adobe Reader".to_string());
+    assert_eq!(xfa(&app), kept);
+
+    ty.click_field(&mut app, COUNT, 0);
+    ty.pause(&mut app);
+    let facts = inspector::field_facts(&app.tabs[0]).unwrap();
+    let by = "By Adobe Reader, with the form's XFA scripts".to_string();
+    assert_eq!(facts.last(), Some(&("Worked out", by)));
+    ty.key(&mut app, Key::Escape, NONE);
+    ty.pause(&mut app);
+
+    ty.click_field(&mut app, NAME, 0);
+    ty.text(&mut app, "Ada");
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    assert_eq!(saved_field(&app.tabs[0], NAME), "Ada");
+    assert_eq!(xfa(&app), kept);
+
+    ty.click_field(&mut app, NOTE, 0);
+    ty.text(&mut app, "x");
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    assert_eq!(saved_field(&app.tabs[0], NOTE), "x");
+    let removed = format!("Removed, as it keeps no value for the field \"{NOTE}\"");
+    assert_eq!(xfa(&app), Some(removed));
+    run(&mut app, &ctx, Act::Undo);
+    assert_eq!(saved_field(&app.tabs[0], NOTE), "");
+    assert_eq!(xfa(&app), kept);
+}
