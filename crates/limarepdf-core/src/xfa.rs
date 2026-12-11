@@ -1498,12 +1498,14 @@ impl Pdf {
 
 /// A hybrid form of the packets `template` and `data`, with a field for each field the
 /// template names (the first 16 by name), of the kind its `<ui>` is; filled with `values` in
-/// turn, one field after another, then reset, saved and opened again: for the fuzz target
-/// ([`crate::fuzz_seam`]). Data changed by a fill reads as XML; an XFA part taken away stays
-/// away; and the form saved opens with its XFA part, or without it, as it was.
+/// turn, one field after another, its buttons pressed, then reset, saved and opened again:
+/// for the fuzz target ([`crate::fuzz_seam`]). Data changed by a fill reads as XML; an XFA
+/// part taken away stays away; a button does at most one thing; and the form saved opens with
+/// its XFA part, or without it, as it was. `template` is read as a click script too.
 #[cfg(fuzzing)]
 pub(crate) fn fuzz_fill(template: &str, data: &str, values: &[&str]) {
     use lopdf::{dictionary, Stream, StringFormat};
+    let _ = click_call(template);
     let Ok(t) = Template::read(template) else {
         return;
     };
@@ -1540,6 +1542,10 @@ pub(crate) fn fuzz_fill(template: &str, data: &str, values: &[&str]) {
                 d.set("Ff", 1 << 17);
                 let items: Vec<Object> = t.nodes[i].items.iter().map(|s| text(s)).collect();
                 d.set("Opt", items);
+            }
+            _ if t.nodes[i].click.is_some() => {
+                d.set("FT", "Btn");
+                d.set("Ff", 1 << 16);
             }
             _ => d.set("FT", "Tx"),
         }
@@ -1585,6 +1591,17 @@ pub(crate) fn fuzz_fill(template: &str, data: &str, values: &[&str]) {
             _ => FieldValue::Text(v.to_string()),
         };
         let _ = p.set_field(name, value);
+        check(&p);
+    }
+    // Each button pressed does at most what one call of its XFA click script does, a reset
+    // written into the data as the app writes it.
+    let buttons = (p.form_fields().into_iter())
+        .filter(|f| f.kind == FieldKind::Button)
+        .flat_map(|f| f.widgets);
+    for w in buttons.collect::<Vec<_>>() {
+        let does = p.button_actions(&w);
+        assert!(does.len() <= 1, "more than one call: {does:?}");
+        let _ = p.button_changes(&does);
         check(&p);
     }
     let _ = p.reset_form();
