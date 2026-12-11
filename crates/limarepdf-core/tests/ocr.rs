@@ -2659,12 +2659,13 @@ fn a_box_beside_a_word_is_left_out_of_its_box() {
         let w = words.iter().find(|w| w.text == t);
         w.unwrap_or_else(|| panic!("no {t} in {words:?}")).bbox
     };
-    let salary = word("Salary");
-    assert!(salary[0] > 32.0 && salary[2] < 66.0, "Salary at {salary:?}");
-    let lump = word("Lump");
-    assert!(lump[0] > 82.0, "Lump at {lump:?}");
-    let married = word("Married");
-    assert!(married[2] < 187.0, "Married at {married:?}");
+    // The first word, the middle one and the last, each beside a box.
+    let first = word("Salary");
+    assert!(first[0] > 32.0 && first[2] < 66.0, "the first at {first:?}");
+    let middle = word("Lump");
+    assert!(middle[0] > 82.0, "the middle at {middle:?}");
+    let last = word("Married");
+    assert!(last[2] < 187.0, "the last at {last:?}");
 }
 
 #[test]
