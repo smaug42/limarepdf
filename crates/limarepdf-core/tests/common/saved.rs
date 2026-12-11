@@ -948,10 +948,15 @@ pub mod tools {
 
     /// Page `page` (1-based) as poppler draws it, at 72 dpi.
     pub fn pdftoppm_page(bytes: &[u8], page: usize) -> super::super::compare::Image {
-        let page = page.to_string();
+        pdftoppm_page_at(bytes, page, 72)
+    }
+
+    /// Page `page` (1-based) as poppler draws it, at `dpi`.
+    pub fn pdftoppm_page_at(bytes: &[u8], page: usize, dpi: u32) -> super::super::compare::Image {
+        let (page, dpi) = (page.to_string(), dpi.to_string());
         let args = [
             "-r",
-            "72",
+            &dpi,
             "-f",
             &page,
             "-l",

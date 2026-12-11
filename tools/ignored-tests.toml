@@ -232,6 +232,15 @@ file = "crates/limarepdf-core/tests/form_detect.rs"
 group = "G3"
 needs = ["pdftoppm"]
 
+# For looking at by hand, not pass or fail: the scans are named by DETECT_LOOK.
+[[test]]
+name = "form_detect::look_at_fields_detected_on_scans"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_detect.rs"
+group = "G3"
+needs = []
+
 [[test]]
 name = "paragraph_check::paragraph_check"
 crate = "limarepdf-core"
@@ -442,6 +451,14 @@ target = "--test all"
 file = "crates/limarepdf-core/tests/form_detect.rs"
 group = "G6"
 needs = ["pdftoppm", "qpdf"]
+
+[[test]]
+name = "form_detect::cross_check_a_detected_scan_with_qpdf_and_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/form_detect.rs"
+group = "G6"
+needs = ["pdftotext", "qpdf"]
 
 [[test]]
 name = "form_copy::cross_check_pasted_fields_with_qpdf"

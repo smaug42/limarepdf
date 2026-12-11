@@ -1310,8 +1310,9 @@ pub(crate) struct Upright {
 const LITTLE_TILT: f32 = 0.01745;
 /// The least tilt a page is reported tilted by ([`OcrResult::Added`]), in radians: 2°. Its
 /// text is written level, at the height each line crosses the middle of the page's text, and
-/// from there a highlight at the side of a page sits most of a line off the print.
-const SHOWN_TILT: f32 = 0.0349;
+/// from there a highlight at the side of a page sits most of a line off the print. Detect
+/// fields says a page so tilted too (#234).
+pub(crate) const SHOWN_TILT: f32 = 0.0349;
 /// How much surer of the longest lines turned round than as they are the model must be for
 /// a page to be read upside down.
 const UPSIDE_DOWN: f32 = 0.1;
@@ -1669,7 +1670,7 @@ fn rows(points: &[(f32, f32)], w: f32, h: f32, bin: f32, a: f32) -> f64 {
 
 /// `img` turned so lines sloping by `slope` run level, onto a picture large enough for all
 /// of it, white around it, and the matrix from its pixels to those of `img`.
-fn straightened(img: GrayImage, slope: f32) -> (GrayImage, mx::M) {
+pub(crate) fn straightened(img: GrayImage, slope: f32) -> (GrayImage, mx::M) {
     if slope == 0.0 {
         return (img, mx::ID);
     }
@@ -2204,6 +2205,64 @@ impl Pdf {
     pub fn ocr_pages(&mut self, pages: &[usize], ocr: &Ocr) -> Result<Vec<(usize, OcrResult)>> {
         let asked: Vec<_> = pages.iter().map(|&p| (p, None)).collect();
         self.ocr_with(&asked, ocr, false)
+    }
+
+    /// The scans among `pages` (0-based) that [`Pdf::ocr_pages`] would read, as Detect fields
+    /// recognises them first (#234): a picture covering half the page or more, no recognised
+    /// text, and no text of its own but what a page number or a stamp adds. Each once, in the
+    /// order given. Refused for a page that isn't there.
+    pub fn pages_to_recognise(&self, pages: &[usize]) -> Result<Vec<usize>> {
+        let ids = self.page_ids();
+        if let Some(&bad) = pages.iter().find(|&&p| p >= ids.len()) {
+            bail!("no page {}", bad + 1);
+        }
+        let mut seen = HashSet::new();
+        let scan = |id| {
+            (self.parse_page_of(id)).is_ok_and(|parsed| self.large_picture(id, &parsed))
+                && self.ocr_target(id, false).is_ok()
+        };
+        Ok((pages.iter().copied())
+            .filter(|&p| seen.insert(p) && scan(ids[p]))
+            .collect())
+    }
+
+    /// [`Pdf::ocr_pages`], a few pages at a time, so Detect fields can stop while it
+    /// recognises scans first (#234): `stop` is asked before each few and once all are read,
+    /// and `done` told how many pages are read after each few. All or nothing: `None`, with
+    /// nothing changed, once `stop` says so.
+    pub fn ocr_pages_stoppable(
+        &mut self,
+        pages: &[usize],
+        ocr: &Ocr,
+        stop: &dyn Fn() -> bool,
+        done: &dyn Fn(usize),
+    ) -> Result<Option<Vec<(usize, OcrResult)>>> {
+        // As many as are read at once.
+        let few = rayon::current_num_threads().max(1);
+        let stopped = std::cell::Cell::new(false);
+        let halt = || {
+            stopped.set(stop());
+            stopped.get()
+        };
+        let read = self.atomically(|p| {
+            let (mut out, mut n) = (Vec::new(), 0);
+            for some in pages.chunks(few) {
+                if halt() {
+                    bail!("stopped");
+                }
+                out.extend(p.ocr_pages(some, ocr)?);
+                n += some.len();
+                done(n);
+            }
+            if halt() {
+                bail!("stopped");
+            }
+            Ok(out)
+        });
+        match read {
+            Err(_) if stopped.get() => Ok(None),
+            read => read.map(Some),
+        }
     }
 
     /// [`Pdf::ocr_pages`], with pages that have recognised text read again: their recognised

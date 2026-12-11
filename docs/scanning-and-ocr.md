@@ -484,6 +484,9 @@ as [A picture or an area](#a-picture-or-an-area) does, the page's own text left 
 - **Ordinary print:** 150 dpi is enough. A clean page read as well at 100 and 150 dpi as at 300.
 - **Forms on patterned backgrounds:** recognise them without optimising first. Optimised, twelve of fourteen such
   forms read the same, but the two from one phone's scanning app lost one and four points of words found.
+- **Forms to fill in:** **Detect fields** recognises a scanned form's text itself, to name the fields it makes
+  ([Detect fields](making-forms.md#scans)). Optimise a tilted form first, with Straighten tilted pages on, for
+  its fields to sit squarely on its lines and boxes.
 
 ### Accuracy and speed
 

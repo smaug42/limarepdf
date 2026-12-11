@@ -109,7 +109,9 @@
   character boxes over a row of small boxes, checkboxes on tick boxes, and signature fields where the label says
   Signature. Each is named from its label, which becomes its description. It runs with its progress and Cancel in
   the status bar; then the fields are made in one undo step, the arrow is on, the Form fields view lists them and
-  a message counts them. On real forms it found most of the places their makers put fields: check what it made
+  a message counts them. On a scan, its text is recognised first to name the fields, in the same undo step, and a
+  page tilted 2° or more is named with how to straighten it. On real forms, as they are and printed as scans, it
+  found most of the places their makers put fields: check what it made
   ([Detect fields](docs/making-forms.md#detect-fields)) (#234).
 
 ### Fixed

@@ -727,26 +727,10 @@ impl Pdf {
         turn: &Turn,
     ) -> std::result::Result<(), String> {
         let parsed = (self.parse_page_of(id)).map_err(|e| format!("cannot read the page: {e}"))?;
-        let to_shown = self.to_shown(id)?;
-        let lines: Vec<(usize, &TextData, [f32; 4])> = (parsed.objs.iter().enumerate())
-            .filter_map(|(i, o)| {
-                let t = o.text.as_ref().filter(|t| t.recognised())?;
-                Some((i, t, mx::transform_rect(to_shown, o.bbox)))
-            })
-            .collect();
-        let placed: Vec<LinePlace> = (lines.iter())
-            .map(|&(_, t, b)| {
-                let o = mx::apply(to_shown, t.origin.0, t.origin.1);
-                let d = t.dir;
-                let d = (
-                    to_shown[0] * d.0 + to_shown[2] * d.1,
-                    to_shown[1] * d.0 + to_shown[3] * d.1,
-                );
-                (o, d, b)
-            })
-            .collect();
-        let moves: Vec<(usize, M)> = (lines.iter().map(|l| l.0))
-            .zip(line_moves(turn, &placed))
+        let places = recognised_places(&parsed, self.to_shown(id)?);
+        let (objects, placed): (Vec<usize>, Vec<LinePlace>) = places.into_iter().unzip();
+        let moves: Vec<(usize, M)> = (objects.into_iter())
+            .zip(line_moves(turn.shown, &placed))
             .collect();
         (self.transform_objects(p, &moves)).map_err(|e| format!("{e:#}"))
     }
@@ -930,16 +914,36 @@ fn along(m: M) -> Option<(f32, f32)> {
 
 /// A recognised line, as [`line_moves`] takes it: where its baseline starts, its direction and
 /// its box, in displayed-page points (y down).
-type LinePlace = ((f32, f32), (f32, f32), [f32; 4]);
+pub(crate) type LinePlace = ((f32, f32), (f32, f32), [f32; 4]);
 
-/// Where `turn` takes each of a page's recognised lines ([`LinePlace`]) as it straightens the
-/// page: a turn in displayed-page points a line ([`Pdf::transform_objects`]). A line written
-/// level, as LimarePDF writes a tilted page's lines (`ocr.rs`'s `text_layer`), is on its print
-/// where the print crosses the middle of the page's text, across it, and from there along it:
-/// it goes level to where the print goes, from that point, as long as its print is then. Any
-/// other line turns with the page.
-fn line_moves(turn: &Turn, lines: &[LinePlace]) -> Vec<M> {
-    let r = turn.shown;
+/// The recognised lines of a page parsed as `parsed` ([`TextData::recognised`]), those of its
+/// content, each its object's place in it and where it is ([`LinePlace`]), `to_shown` taking
+/// the page's space to displayed-page points.
+pub(crate) fn recognised_places(parsed: &Parsed, to_shown: M) -> Vec<(usize, LinePlace)> {
+    (parsed.objs.iter().enumerate())
+        .filter_map(|(i, o)| {
+            let t = o.text.as_ref().filter(|t| t.recognised())?;
+            let b = mx::transform_rect(to_shown, o.bbox);
+            let origin = mx::apply(to_shown, t.origin.0, t.origin.1);
+            let d = t.dir;
+            let d = (
+                to_shown[0] * d.0 + to_shown[2] * d.1,
+                to_shown[1] * d.0 + to_shown[3] * d.1,
+            );
+            Some((i, (origin, d, b)))
+        })
+        .collect()
+}
+
+/// Where the turn `r` (in displayed-page points: from where a point was to where it is), as
+/// it straightens a page, takes each of the page's recognised lines ([`LinePlace`]): a move
+/// in displayed-page points a line ([`Pdf::transform_objects`]). A line written level, as
+/// LimarePDF writes a tilted page's lines (`ocr.rs`'s `text_layer`), is on its print where the
+/// print crosses the middle of the page's text, across it, and from there along it: it goes
+/// level to where the print goes, from that point, as long as its print is then. Any other
+/// line turns with the page. Detect fields (#234) moves the words it reads a tilted scan's
+/// labels from so.
+pub(crate) fn line_moves(r: M, lines: &[LinePlace]) -> Vec<M> {
     let Some((ux, uy)) = along(r) else {
         return vec![r; lines.len()];
     };

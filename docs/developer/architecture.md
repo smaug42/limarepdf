@@ -140,7 +140,8 @@ pixels, `MOST_PIXELS`), asking `stop` before each page and telling `done` after 
 commonest grey and ink what is 28 darker (`INK`); the page's words (`pieces_of`, words split from their leaders
 and typed boxes) are masked out, but for light words on a dark band, which stay ink. Lines are long thin runs of
 ink, gaps up to `GAP` bridged; `close_ends` closes a table's open ends; a line written on is at most `WRITING_LINE`
-thick, a heavier rule decorating the page. Cells are the closed spaces a flood fill leaves between lines and changes
+thick, a heavier rule decorating the page (`Seg::thick`, its rows' runs over its length, so a line a little sloped
+that steps down rows is thin all along), and rises at most `SLOPE` along its length (not a chart's line). Cells are the closed spaces a flood fill leaves between lines and changes
 of shade (`SHADE_STEP`), too dark ones (`DARKEST_SHADE`) dropped; holes, a second fill over what isn't ink, give
 round and square tick boxes, which must stand alone (`alone`) and not inside a word. Typed boxes (`BOXES`) come
 first, then cells, then holes. Labels are read from the words (`labelled`: a box's top left, else beside on its
@@ -151,9 +152,25 @@ lines (`Join`). Names are labels cut down (`name_from`: colons, leaders and a le
 `NAME_CHARS`); what holds text, what a field covers and office-use places (`official`) are left out.
 `add_found_fields` makes them in one `atomically` through `add_form_field` and `set_field_properties`, named by
 `form_copy`'s `Taken::next_free`, described by the label, a comb field's `max_len` its boxes, a checkbox without a
-border of its own. In the app (`App::detect_fields`, `dialogs::detect_fields`) it is a `spawn_job` whose result is
-one undoable edit; `Detecting` holds the job's number, pages done and the Cancel flag the status bar shows and sets,
-and `form_detect::said` writes the message.
+border of its own. A scan (`large_picture`) is read from its recognised text, recognised first by the caller
+(`pages_to_recognise`, the pages `ocr_pages` would read; `ocr_pages_stoppable`, `ocr_pages` a few pages at a time in
+one `atomically`, asking `stop` between). Its tilt is measured as Optimise measures it (`scan::estimate_skew`, all
+the ink, rules too: `ocr::slope` reads letters and mismeasured forms); a tilted page's picture is straightened
+(`ocr::straightened`) and its words turned with it, recognised lines through `ocr_editable`'s `line_moves` (written
+level, each at the height its print crosses the page's middle) and the rest by the turn; each blank found goes back
+through the turn, level on its middle (`moved`), and a page tilted `SHOWN_TILT` or more goes in `FoundFields::tilted`.
+A scan's word boxes are padded by `SCAN_MARGIN` (letters reach past recognised boxes), a long run of ink in one is
+the word's unless it goes on past the box (scanned letters run together, their tops and feet read as lines), boxes
+and tick boxes found grow by `SCAN_BLUR` (the blur the ink threshold takes in shrinks them), `segments` joins a
+thin line's pieces that step a row (a hair off level once straightened), and on a black-and-white scan tilted
+(`black_and_white_dot`, from `scan_target`'s resolution) `bridged` joins a line's runs across a gap of up to
+`BROKEN_GAP` with no text in it, each run `BROKEN_PIECE` times the gap or longer and no piece of it drawn without a
+gap (`Stretch::solid`) longer than `BROKEN_STEPS` times the distance between the steps, a dot over the tilt's tangent
+(a hairline thresholded breaks where it steps from one row of dots to the next; two lines side by side are longer).
+In the app (`App::detect_fields`,
+`dialogs::detect_fields`) it is a `spawn_job` whose result is one undoable edit, the scans' text recognised in it
+first (in Recognise text's language, its file checked only then); `Detecting` holds the job's number, the scans
+read and pages done and the Cancel flag the status bar shows and sets, and `form_detect::said` writes the message.
 
 Form data files are read and written in `form_data.rs` (#233): FDF (ISO 32000 §12.7.8) and XFDF (ISO 19444-1), told
 apart by content (`read_form_data`: `%FDF-` within the first 1,024 bytes, or XML). An FDF file is loaded by lopdf
