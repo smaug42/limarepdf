@@ -39,7 +39,8 @@ source.
   work: reset, show and hide, go to a page, open a web address, print,
   save as and import, and a send button says how to send the form.
 - **Make forms:** add text fields, checkboxes, radio buttons, lists, buttons and signature fields to any document,
-  or let LimarePDF find the lines, boxes and tick boxes a printed form draws and make named fields on them; set
+  or let LimarePDF find the lines, boxes and tick boxes a printed form draws, or a scan of one shows, and make
+  named fields on them; set
   their names, options, defaults and look, what a button does when clicked (reset the form, go to a page, open
   a web address, print, save as, show or hide fields, import data), a text field's format (a number, a currency,
   a date), what it is worked out from (a sum of fields or a formula) and the range it takes, as Acrobat writes

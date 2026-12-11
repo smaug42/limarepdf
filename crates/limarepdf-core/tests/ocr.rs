@@ -2639,6 +2639,35 @@ fn recognised_words_can_be_selected() {
     assert!(first.bbox[1] > 26.0 && first.bbox[3] < 52.0, "{first:?}");
 }
 
+/// A tick box drawn beside a word, before it or after it, isn't the word's, though the model
+/// reads nothing in it: the word's box holds its letters, so it is highlighted on them and
+/// the box stays a form's to find (#234).
+#[test]
+fn a_box_beside_a_word_is_left_out_of_its_box() {
+    let ocr = Ocr::bundled().unwrap();
+    // 10 pt squares, one 4 pt before "Salary" (x 34 to 62) and one 4 pt after "Married" (x 150
+    // to 184), and one between "Lump" and "sum" and the word before them.
+    let content = "0.5 w 20 60 10 10 re S 70 60 10 10 re S 188 60 10 10 re S \
+                   BT /F1 10 Tf 34 61 Td (Salary) Tj 50 0 Td (Lump sum) Tj 66 0 Td (Married) Tj \
+                   ET"
+    .to_string();
+    let mut page = helvetica_page(288.0, 108.0, content);
+    let mut p = scanned(gray(&mut page, 300.0 / 72.0));
+    p.ocr_pages(&[0], &ocr).unwrap();
+    let words = p.page_words(0).unwrap();
+    let word = |t: &str| {
+        let w = words.iter().find(|w| w.text == t);
+        w.unwrap_or_else(|| panic!("no {t} in {words:?}")).bbox
+    };
+    // The first word, the middle one and the last, each beside a box.
+    let first = word("Salary");
+    assert!(first[0] > 32.0 && first[2] < 66.0, "the first at {first:?}");
+    let middle = word("Lump");
+    assert!(middle[0] > 82.0, "the middle at {middle:?}");
+    let last = word("Married");
+    assert!(last[2] < 187.0, "the last at {last:?}");
+}
+
 #[test]
 fn correcting_recognised_text_keeps_it_invisible_and_in_place() {
     let ocr = Ocr::bundled().unwrap();

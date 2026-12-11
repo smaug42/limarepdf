@@ -1250,12 +1250,30 @@ const REDUCE_JOB: &str = "Reduce file size";
 /// it, its progress and Cancel in the status bar ([`Detecting`]).
 const DETECT_JOB: &str = "Detect fields";
 
-/// Detect fields' job under way (#234): how many of its pages are done, and its Cancel.
+/// Detect fields' job under way (#234): how many of its pages are done, and its Cancel;
+/// first, how many of the `scans` among them are recognised (`read`).
 struct Detecting {
     job: u64,
     pages: usize,
     done: Arc<AtomicUsize>,
+    scans: usize,
+    read: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
+}
+
+impl Detecting {
+    /// What the status bar says of it.
+    fn said(&self) -> String {
+        let read = self.read.load(Ordering::Relaxed);
+        match read < self.scans {
+            true => format!("Recognising text: {read} of {}", pages_said(self.scans)),
+            false => format!(
+                "Detecting fields: {} of {}",
+                self.done.load(Ordering::Relaxed),
+                pages_said(self.pages)
+            ),
+        }
+    }
 }
 
 /// Title of the split background job and its messages.
@@ -2639,10 +2657,12 @@ impl App {
                     self.job_ended(job);
                     // Detect fields cancelled: said in the status bar, nothing changed.
                     let detecting = self.detecting.take_if(|d| d.job == job);
-                    if detecting.is_some_and(|d| d.stop.load(Ordering::Relaxed)) {
+                    if (detecting.as_ref()).is_some_and(|d| d.stop.load(Ordering::Relaxed)) {
                         self.status = "Detecting fields was cancelled: nothing changed.".into();
                         continue;
                     }
+                    // Scans recognised first, to name the fields found (#234).
+                    let recognised = detecting.is_some_and(|d| d.scans > 0);
                     let click = (title == OCR_EDIT_JOB || title == OCR_AREA_EDIT_JOB)
                         .then(|| self.scan_click.take())
                         .flatten();
@@ -2688,7 +2708,7 @@ impl App {
                         // without text are left (#347, #355). An area's leaves it, the rest of
                         // the scan to read, but for a page clicked.
                         let pages = [OCR_JOB, OCR_TEXT_JOB, OCR_EDIT_JOB, OCR_REMOVE_JOB];
-                        if pages.contains(&title) || click.is_some() {
+                        if pages.contains(&title) || click.is_some() || recognised {
                             t.rescan(true);
                         }
                         // One page's (#347): the line clicked opens, if its text was made
@@ -6008,15 +6028,47 @@ impl App {
 
     /// Detects fields on `pages` of the tab in front in the background, how many pages are
     /// done and Cancel in the status bar: the fields found made in one step, or nothing when
-    /// cancelled.
+    /// cancelled. Scans without text among them are recognised first, in Recognise text's
+    /// language, for the labels: in the same step, said in the status bar as they are read.
+    /// Without that language's file nothing starts, and the OCR section shows, which says how
+    /// to add it.
     fn detect_fields(&mut self, ctx: &egui::Context, pages: Vec<usize>) {
+        let t = &self.tabs[self.active];
+        let scans = (t.pdf.pages_to_recognise(&pages)).unwrap_or_default();
+        if !scans.is_empty() && !self.ocr_ready() {
+            let language = self.settings.ocr_language.name();
+            let text = format!(
+                "Fields weren't detected: the scans' text is recognised first, to name the \
+                 fields, and {language} is read with a language file that isn't added"
+            );
+            self.notify(ctx, self.active, text, false);
+            return;
+        }
+        let s = &self.settings;
+        let ocr = (!scans.is_empty()).then(|| ocr_maker(s.ocr_language, s.ocr_languages_folder()));
         let done = Arc::new(AtomicUsize::new(0));
+        let read = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let (told, asked, repaint) = (done.clone(), stop.clone(), ctx.clone());
-        let count = pages.len();
+        let reading = read.clone();
+        let (count, scan_count) = (pages.len(), scans.len());
         let before = self.jobs_made;
         self.spawn_job(ctx, DETECT_JOB, Vec::new(), move |p| {
             let stopped = || asked.load(Ordering::Relaxed);
+            let recognised = match ocr {
+                Some(ocr) => {
+                    let ocr = ocr()?;
+                    let progress = |n: usize| {
+                        reading.store(n, Ordering::Relaxed);
+                        repaint.request_repaint();
+                    };
+                    match p.ocr_pages_stoppable(&scans, &ocr, &stopped, &progress)? {
+                        Some(r) => r,
+                        None => return Ok((false, String::new())),
+                    }
+                }
+                None => Vec::new(),
+            };
             let progress = |n: usize| {
                 told.store(n, Ordering::Relaxed);
                 repaint.request_repaint();
@@ -6028,9 +6080,10 @@ impl App {
             if !found.found.is_empty() {
                 p.add_found_fields(&found.found)?;
             }
+            let added = |r: &(usize, OcrResult)| matches!(r.1, OcrResult::Added { .. });
             Ok((
-                !found.found.is_empty(),
-                crate::form_detect::said(&found, count),
+                !found.found.is_empty() || recognised.iter().any(added),
+                crate::form_detect::said(&found, count, &recognised),
             ))
         });
         if self.jobs_made != before {
@@ -6039,6 +6092,8 @@ impl App {
                 job,
                 pages: count,
                 done,
+                scans: scan_count,
+                read,
                 stop,
             });
         }
@@ -9880,8 +9935,7 @@ impl eframe::App for App {
                 let removing = self.removing.as_ref().map(Removing::sign);
                 let quitting = self.quit_sign();
                 // Detect fields under way (#234): its pages done, and its Cancel.
-                let detecting = (self.detecting.as_ref())
-                    .map(|d| (d.done.load(Ordering::Relaxed), d.pages, d.stop.clone()));
+                let detecting = (self.detecting.as_ref()).map(|d| (d.said(), d.stop.clone()));
                 let muted = theme::muted(ui.visuals().dark_mode);
                 let small = |text: &str| egui::RichText::new(text).size(12.0).color(muted);
                 let status = |ui: &mut egui::Ui| {
@@ -9908,12 +9962,9 @@ impl eframe::App for App {
                     if let Some(text) = &quitting {
                         ui.add(egui::Spinner::new().size(12.0));
                         said.push(text.clone());
-                    } else if let Some((done, pages, _)) = &detecting {
+                    } else if let Some((text, _)) = &detecting {
                         ui.add(egui::Spinner::new().size(12.0));
-                        said.push(format!(
-                            "Detecting fields: {done} of {}",
-                            pages_said(*pages)
-                        ));
+                        said.push(text.clone());
                     } else if !self.status.is_empty() {
                         said.push(self.status.clone());
                     }
@@ -9930,7 +9981,7 @@ impl eframe::App for App {
                         timing::once("removal shown", || n.to_string());
                     }
                     ui.label(small(&said.join(" · ")));
-                    if let Some((_, _, stop)) = &detecting {
+                    if let Some((_, stop)) = &detecting {
                         let on = !stop.load(Ordering::Relaxed);
                         let r = ui.add_enabled(on, egui::Button::new(small("Cancel")).small());
                         let name = "Cancel detecting fields";

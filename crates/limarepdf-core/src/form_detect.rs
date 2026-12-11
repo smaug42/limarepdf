@@ -19,12 +19,16 @@
 
 use crate::form_copy::Taken;
 use crate::form_make::{in_order, KindProperties, NewField, TabOrder, XFA_ONLY};
+use crate::matrix::{self as mx, M};
 use crate::objects::{PageObject, PageWord};
+use crate::ocr::SHOWN_TILT;
+use crate::ocr_editable::{line_moves, recognised_places};
 use crate::render::Renderer;
+use crate::scan::{estimate_skew, Img};
 use crate::{Field, Pdf, Result};
-use anyhow::bail;
-use lopdf::ObjectId;
-use std::collections::HashSet;
+use anyhow::{anyhow, bail};
+use lopdf::{Object, ObjectId};
+use std::collections::{HashMap, HashSet};
 
 /// Pixels to a point the page is drawn at to find its blanks: 144 dpi.
 const SCALE: f32 = 2.0;
@@ -71,8 +75,27 @@ const FAR_LABEL_GAP: f32 = 216.0;
 /// The thickest line written on, in points, a pixel taken off for its edges drawn grey: a
 /// heavier rule decorates the page.
 const WRITING_LINE: f32 = 2.0;
+/// The most a line written on rises along its length, a pixel left out: a scan's line left a
+/// little sloped (a fax's warped 0.4°), not a chart's.
+const SLOPE: f32 = 0.02;
 /// The widest gap between a label's words, in points.
 const WORD_GAP: f32 = 8.0;
+/// How far round a scan's word its print may reach past the box recognising it found, in
+/// points: the bottoms of its letters, left behind, read as a leader.
+const SCAN_MARGIN: f32 = 1.0;
+/// How far a scan's ink reaches past its print each way, in points: the blur and grain
+/// darker than the paper by [`INK`]. A box found on a scan is that much larger each way, as
+/// the same form printed by a computer has it.
+const SCAN_BLUR: f32 = 0.5;
+/// The widest gap in a scan's line, in points, where a hairline scanned in black and white a
+/// little tilted breaks as it steps from one row of dots to the next (about 3 points at 0.6°
+/// and 300 dpi, wider the less it is tilted): bridged where nothing is written in it and the
+/// pieces either side are [`BROKEN_PIECE`] times as long or longer, none of their pieces
+/// drawn without a gap longer than [`BROKEN_STEPS`] times the length between two steps (two
+/// lines side by side are each longer). A dashed line's gaps are shorter.
+const BROKEN_GAP: f32 = 8.0;
+const BROKEN_PIECE: usize = 3;
+const BROKEN_STEPS: f32 = 1.25;
 /// A gap this wide, in points, between the captions under a line or the headings along a
 /// box's top parts them: each has a field of its own.
 const SPLIT_GAP: f32 = 20.0;
@@ -111,6 +134,10 @@ pub struct FoundFields {
     pub found: Vec<FoundField>,
     /// Pages that couldn't be looked at (zero-based), and why.
     pub skipped: Vec<(usize, String)>,
+    /// Scanned pages (zero-based) tilted 2° or more, and by how much, in degrees: positive,
+    /// tilted clockwise (lines run down to the right). Their fields are level, each on its
+    /// blank's middle, so a long one is off its blank towards its ends.
+    pub tilted: Vec<(usize, f32)>,
 }
 
 impl Pdf {
@@ -122,6 +149,11 @@ impl Pdf {
     /// document. `stop` is asked before each page: `None` once it says so. `done` is told how
     /// many pages are done after each. Refused for a page that isn't there and in an
     /// XFA-only form.
+    ///
+    /// A scan's labels are its recognised text: recognise the pages
+    /// [`Pdf::pages_to_recognise`] names first ([`Pdf::ocr_pages_stoppable`]). A tilted scan
+    /// is looked at straightened, its words turned with it, and each field put level on its
+    /// blank's middle; one tilted 2° or more is in [`FoundFields::tilted`].
     pub fn detect_form_fields(
         &mut self,
         pages: &[usize],
@@ -149,7 +181,12 @@ impl Pdf {
             }
             if seen.insert(i) {
                 match self.blanks_on(&r, ids[i], i, &fields) {
-                    Ok(found) => out.found.extend(found),
+                    Ok((found, slope)) => {
+                        out.found.extend(found);
+                        if slope.abs() >= SHOWN_TILT {
+                            out.tilted.push((i, slope.to_degrees()));
+                        }
+                    }
                     Err(e) => out.skipped.push((i, format!("{e:#}"))),
                 }
             }
@@ -207,30 +244,101 @@ impl Pdf {
     }
 
     /// The blanks on page `index` (zero-based), object `page`, drawn by `r`, those `fields`
-    /// cover left out.
+    /// cover left out; and, for a scan, how much it is tilted (radians, y down: clockwise
+    /// positive), else 0. A tilted scan's blanks are found in its picture straightened, the
+    /// words its labels are read from and the fields on it moved with their print, and each
+    /// put back level on its middle.
     fn blanks_on(
         &self,
         r: &Renderer,
         page: ObjectId,
         index: usize,
         fields: &[Field],
-    ) -> Result<Vec<FoundField>> {
+    ) -> Result<(Vec<FoundField>, f32)> {
         let (w, h) = r.page_size(index)?;
         let scale = SCALE.min((MOST_PIXELS / (w * h).max(1.0)).sqrt());
         let picture = crate::ocr::luma(r.render(index, scale)?)?;
         let parsed = self.parse_page_of(page)?;
-        let words = self.words_in(page, &parsed)?;
+        let mut words = self.words_in(page, &parsed)?;
         let objects = self.objects_of(page, &parsed)?;
-        let pieces = pieces_of(&words, &objects);
-        let covered: Vec<[f32; 4]> = (fields.iter().flat_map(|f| &f.widgets))
+        let mut covered: Vec<[f32; 4]> = (fields.iter().flat_map(|f| &f.widgets))
             .filter(|w| w.page == index)
             .map(|w| w.bbox)
             .collect();
+        let s = picture.width() as f32 / w.max(1.0);
+        // A scan: a picture covering half the page or more, its text recognised. Its tilt is
+        // measured as Optimise measures one, its rules and print together.
+        let scan = self.large_picture(page, &parsed);
+        let slope = match scan {
+            true => estimate_skew(&Img::Gray(picture.clone())).unwrap_or(0.0),
+            false => 0.0,
+        };
+        let (picture, back) = if slope == 0.0 {
+            (picture, None)
+        } else {
+            let (level, to_tilted) = crate::ocr::straightened(picture, slope);
+            let tilted_px =
+                mx::inv(to_tilted).ok_or_else(|| anyhow!("the page can't be turned"))?;
+            let turn = mx::mul(
+                mx::mul([s, 0.0, 0.0, s, 0.0, 0.0], tilted_px),
+                [1.0 / s, 0.0, 0.0, 1.0 / s, 0.0, 0.0],
+            );
+            let back = mx::inv(turn).ok_or_else(|| anyhow!("the page can't be turned"))?;
+            let to_shown = self.to_shown(page).map_err(|why| anyhow!(why))?;
+            let (lines, placed): (Vec<usize>, Vec<_>) =
+                recognised_places(&parsed, to_shown).into_iter().unzip();
+            let moves: HashMap<usize, M> =
+                lines.into_iter().zip(line_moves(turn, &placed)).collect();
+            for w in &mut words {
+                let m = (w.object.and_then(|o| moves.get(&o))).copied();
+                w.bbox = moved(m.unwrap_or(turn), w.bbox);
+            }
+            for c in &mut covered {
+                *c = moved(turn, *c);
+            }
+            (level, Some(back))
+        };
+        // In black and white, a tilted scan's hairlines break where they step from one row of
+        // dots to the next: this far apart.
+        let steps = match slope != 0.0 {
+            true => (self.black_and_white_dot(page)).map(|d| d / slope.abs().tan()),
+            false => None,
+        };
+        let pieces = pieces_of(&words, &objects);
         let (pw, ph) = (picture.width() as usize, picture.height() as usize);
-        let s = pw as f32 / w.max(1.0);
-        let blanks = find(picture.as_raw(), pw, ph, s, &pieces, &covered);
-        Ok(blanks.into_iter().map(|b| b.at(index)).collect())
+        let blanks = find(picture.as_raw(), pw, ph, s, &pieces, &covered, scan, steps);
+        let found = (blanks.into_iter())
+            .map(|b| {
+                let mut f = b.at(index);
+                if let Some(back) = back {
+                    f.rect = moved(back, f.rect);
+                }
+                f
+            })
+            .collect();
+        Ok((found, slope))
     }
+
+    /// The size of a dot of the scan the page with object `page` is, in points, when its
+    /// picture is black and white (a bit a dot).
+    fn black_and_white_dot(&self, page: ObjectId) -> Option<f32> {
+        let t = self.scan_target(page).ok()?;
+        let d = &(self.doc.get_object(t.id).ok()?.as_stream().ok()?).dict;
+        let one_bit = d.get(b"BitsPerComponent").and_then(Object::as_i64).ok() == Some(1)
+            || d.get(b"ImageMask").and_then(Object::as_bool).ok() == Some(true);
+        (one_bit && t.dpi > 0.0).then(|| 72.0 / t.dpi)
+    }
+}
+
+/// The box `b` (points) moved by `m`: by a move along the page's sides as it moves it; by a
+/// turn, its middle where the turn takes it and its size kept, so a level box stays level.
+fn moved(m: M, b: [f32; 4]) -> [f32; 4] {
+    if m[1].abs() < 1e-6 && m[2].abs() < 1e-6 {
+        return mx::transform_rect(m, b);
+    }
+    let (x, y) = mx::apply(m, (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    let (hw, hh) = ((b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0);
+    [x - hw, y - hh, x + hw, y + hh]
 }
 
 /// What a piece of a page's text is: words; a leader, a run of underscores, dots or dashes
@@ -464,14 +572,15 @@ const V: u8 = 2;
 const EDGE: u8 = 4;
 
 /// A run of a line along a row or column of pixels: its row (column), where it starts and
-/// ends along it, and how many of its pixels are drawn (the rest bridge a dotted line's
-/// gaps).
+/// ends along it, how many of its pixels are drawn (the rest bridge a dotted line's gaps),
+/// and its longest piece drawn without a gap.
 #[derive(Clone, Copy, Debug)]
 struct Stretch {
     line: usize,
     from: usize,
     to: usize,
     drawn: usize,
+    solid: usize,
 }
 
 /// For each pixel drawn on, how long the run of drawn pixels it is in is across and down.
@@ -532,9 +641,13 @@ fn stretches(
                 continue;
             }
             let (from, mut to, mut drawn) = (a, a, 1);
+            // The longest piece without a gap, and the one ending at `to`.
+            let (mut solid, mut piece) = (1, 1);
             let mut k = a + 1;
             while k < along {
                 if thin(at(l, k)) {
+                    piece = if k == to + 1 { piece + 1 } else { 1 };
+                    solid = solid.max(piece);
                     (to, drawn) = (k, drawn + 1);
                 } else if k - to > gap {
                     break;
@@ -547,10 +660,47 @@ fn stretches(
                     from,
                     to,
                     drawn,
+                    solid,
                 });
             }
             a = to + 1;
         }
+    }
+    out
+}
+
+/// `runs`, in order as [`stretches`] gives them, each joined to the next along its row
+/// (column) across a gap of up to `wide` pixels that is `clear` (row or column, the gap's
+/// first pixel and the one after its last) when both are [`BROKEN_PIECE`] times the gap long
+/// or longer, with no piece drawn without a gap longer than `longest` pixels: a scan's line
+/// broken ([`BROKEN_GAP`]).
+fn bridged(
+    runs: Vec<Stretch>,
+    wide: usize,
+    longest: usize,
+    clear: impl Fn(usize, usize, usize) -> bool,
+) -> Vec<Stretch> {
+    let mut out: Vec<Stretch> = Vec::with_capacity(runs.len());
+    // The last run joined to the last of `out`.
+    let mut piece: Option<Stretch> = None;
+    for r in runs {
+        if let (Some(last), Some(p)) = (out.last_mut(), piece) {
+            let gap = r.from.saturating_sub(last.to + 1);
+            let fits = |s: Stretch| s.to + 1 - s.from >= BROKEN_PIECE * gap && s.solid <= longest;
+            if last.line == r.line
+                && gap <= wide
+                && fits(p)
+                && fits(r)
+                && clear(r.line, last.to + 1, r.from)
+            {
+                (last.to, last.drawn) = (r.to, last.drawn + r.drawn);
+                last.solid = last.solid.max(r.solid);
+                piece = Some(r);
+                continue;
+            }
+        }
+        out.push(r);
+        piece = Some(r);
     }
     out
 }
@@ -604,7 +754,9 @@ struct Cell {
     tint: bool,
 }
 
-/// A horizontal line, in points: its ends, its top and bottom, and how much of it is drawn.
+/// A horizontal line, in points: its ends, its top and bottom, how much of it is drawn, and
+/// how thick it is: its rows' runs over its length, as a line a little sloped steps down rows
+/// thin all along (on a scan tilted too little to straighten, or warped as a fax feed warps).
 #[derive(Clone, Copy, Debug)]
 struct Seg {
     x0: f32,
@@ -612,6 +764,7 @@ struct Seg {
     y0: f32,
     y1: f32,
     drawn: f32,
+    thick: f32,
 }
 
 impl Seg {
@@ -641,15 +794,29 @@ struct Sheet<'a> {
 }
 
 impl<'a> Sheet<'a> {
-    fn new(lum: &'a [u8], w: usize, h: usize, s: f32, pieces: &[Piece]) -> Self {
+    /// The picture `lum`, `w` by `h`, `s` pixels to a point, the page's text `pieces` left out
+    /// of its ink; on a `scan`, each word's box and [`SCAN_MARGIN`] round it, as recognising
+    /// text finds a word's box only about its print. On a scan in black and white tilted, its
+    /// lines step from one row of dots to the next every `steps` points, and break there.
+    fn new(
+        lum: &'a [u8],
+        w: usize,
+        h: usize,
+        s: f32,
+        pieces: &[Piece],
+        scan: bool,
+        steps: Option<f32>,
+    ) -> Self {
         let paper = paper_of(lum);
         let cut = paper.saturating_sub(INK);
         let raw: Vec<bool> = lum.iter().map(|&v| v < cut).collect();
         let (across0, down0) = extents(&raw, w, h);
         let long = (LONG * s) as u16;
         let mut mark = raw;
+        let m = if scan { SCAN_MARGIN } else { 0.0 };
         for p in pieces.iter().filter(|p| p.bit == Bit::Words) {
-            let [x0, y0, x1, y1] = px(p.bbox, s, w, h);
+            let b = p.bbox;
+            let [x0, y0, x1, y1] = px([b[0] - m, b[1] - m, b[2] + m, b[3] + m], s, w, h);
             let inked: Vec<usize> = (y0..y1)
                 .map(|y| mark[y * w + x0..y * w + x1].iter().filter(|&&m| m).count())
                 .collect();
@@ -658,10 +825,25 @@ impl<'a> Sheet<'a> {
             let band = 10 * inked.iter().sum::<usize>() >= 6 * (x1 - x0) * (y1 - y0);
             for y in y0..y1 {
                 let dark = band && 2 * inked[y - y0] > x1 - x0;
-                for i in y * w + x0..y * w + x1 {
+                let row = y * w;
+                // On a scan, a long run along the row is the word's own unless it goes on past
+                // its box, as a border or a rule passing it does: scanned print's letters run
+                // together, and their tops and feet read as lines to write on.
+                let on = |x: usize| mark[row + x];
+                let passing_to = match x0 > 0 && on(x0 - 1) {
+                    true => (x0..x1).find(|&x| !on(x)).unwrap_or(x1),
+                    false => x0,
+                };
+                let passing_from = match x1 < w && on(x1) {
+                    true => (x0..x1).rev().find(|&x| !on(x)).map_or(x0, |x| x + 1),
+                    false => x1,
+                };
+                for x in x0..x1 {
+                    let i = row + x;
+                    let passing = !scan || x < passing_to || x >= passing_from;
                     if dark {
                         mark[i] = true;
-                    } else if across0[i] < long && down0[i] < long {
+                    } else if (across0[i] < long || !passing) && down0[i] < long {
                         mark[i] = false;
                     }
                 }
@@ -671,14 +853,35 @@ impl<'a> Sheet<'a> {
         let thick = (THICK * s).ceil() as u16;
         let run = ((RUN * s).round() as usize).max(2);
         let gap = ((GAP * s).round() as usize).max(1);
+        // A scan's lines broken where they step, joined where none of its text is in the gap.
+        let written: Vec<[usize; 4]> = (pieces.iter())
+            .map(|p| p.bbox)
+            .map(|b| px([b[0] - m, b[1] - m, b[2] + m, b[3] + m], s, w, h))
+            .collect();
+        let broken = (BROKEN_GAP * s).round() as usize;
+        let joined = |runs: Vec<Stretch>, down: bool| match steps {
+            Some(p) if p.is_finite() && p > 0.0 => {
+                let longest = (BROKEN_STEPS * p * s).min(w.max(h) as f32) as usize;
+                bridged(runs, broken, longest, |l, from, to| {
+                    !written.iter().any(|b| match down {
+                        false => (b[1]..b[3]).contains(&l) && from < b[2] && to > b[0],
+                        true => (b[0]..b[2]).contains(&l) && from < b[3] && to > b[1],
+                    })
+                })
+            }
+            _ => runs,
+        };
         let mut line = vec![0u8; w * h];
-        let rows = stretches(
-            h,
-            w,
-            |l, a| l * w + a,
-            |i| mark[i] && down[i] <= thick,
-            gap,
-            run,
+        let rows = joined(
+            stretches(
+                h,
+                w,
+                |l, a| l * w + a,
+                |i| mark[i] && down[i] <= thick,
+                gap,
+                run,
+            ),
+            false,
         );
         for st in &rows {
             for i in st.line * w + st.from..=st.line * w + st.to {
@@ -687,13 +890,16 @@ impl<'a> Sheet<'a> {
                 }
             }
         }
-        let cols = stretches(
-            w,
-            h,
-            |l, a| a * w + l,
-            |i| mark[i] && across[i] <= thick,
-            gap,
-            run,
+        let cols = joined(
+            stretches(
+                w,
+                h,
+                |l, a| a * w + l,
+                |i| mark[i] && across[i] <= thick,
+                gap,
+                run,
+            ),
+            true,
         );
         for st in &cols {
             for a in st.from..=st.to {
@@ -974,10 +1180,14 @@ impl<'a> Sheet<'a> {
         })
     }
 
-    /// The horizontal lines: the rows' runs joined where they lie on each other.
+    /// The horizontal lines: the rows' runs joined where they lie on each other. A run lying on
+    /// several joins them all: a line drawn over rows of pixels, its edge broken in the row
+    /// above where it is drawn grey (as a scan straightened draws it), is one line.
     fn segments(&self) -> Vec<Seg> {
         // x0, x1, y0, y1, drawn, length summed
         let mut segs: Vec<[usize; 6]> = Vec::new();
+        // Joined into another.
+        let mut gone: Vec<bool> = Vec::new();
         let (mut active, mut next): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
         let mut row = usize::MAX;
         for st in &self.rows {
@@ -990,13 +1200,28 @@ impl<'a> Sheet<'a> {
                 row = st.line;
             }
             let len = st.to + 1 - st.from;
-            let on = active.iter().copied().find(|&k| {
-                let g = &segs[k];
-                let ov = g[1].min(st.to) as isize - g[0].max(st.from) as isize + 1;
-                ov > 0 && 2 * ov as usize >= len.min(g[1] + 1 - g[0])
-            });
-            let k = match on {
-                Some(k) => {
+            let on: Vec<usize> = (active.iter().copied())
+                .filter(|&k| !gone[k])
+                .filter(|&k| {
+                    let g = &segs[k];
+                    let ov = g[1].min(st.to) as isize - g[0].max(st.from) as isize + 1;
+                    // Lying on it; or going on from its end a row lower or higher, as a thin
+                    // line a little sloped steps (a scan straightened all but a fraction of a
+                    // degree).
+                    let steps = (0..=2).contains(&ov) && (st.to > g[1] || st.from < g[0]);
+                    (ov > 0 && 2 * ov as usize >= len.min(g[1] + 1 - g[0])) || steps
+                })
+                .collect();
+            let k = match on.split_first() {
+                Some((&k, rest)) => {
+                    for &j in rest {
+                        let o = segs[j];
+                        let g = &mut segs[k];
+                        (g[0], g[1]) = (g[0].min(o[0]), g[1].max(o[1]));
+                        (g[2], g[3]) = (g[2].min(o[2]), g[3].max(o[3]));
+                        (g[4], g[5]) = (g[4] + o[4], g[5] + o[5]);
+                        gone[j] = true;
+                    }
                     let g = &mut segs[k];
                     (g[0], g[1], g[3]) = (g[0].min(st.from), g[1].max(st.to), st.line);
                     (g[4], g[5]) = (g[4] + st.drawn, g[5] + len);
@@ -1004,21 +1229,25 @@ impl<'a> Sheet<'a> {
                 }
                 None => {
                     segs.push([st.from, st.to, st.line, st.line, st.drawn, len]);
+                    gone.push(false);
                     segs.len() - 1
                 }
             };
+            next.retain(|&j| !gone[j]);
             if !next.contains(&k) {
                 next.push(k);
             }
         }
         let s = self.s;
-        (segs.into_iter())
-            .map(|g| Seg {
+        (segs.into_iter().zip(gone))
+            .filter(|(_, gone)| !gone)
+            .map(|(g, _)| Seg {
                 x0: g[0] as f32 / s,
                 x1: (g[1] + 1) as f32 / s,
                 y0: g[2] as f32 / s,
                 y1: (g[3] + 1) as f32 / s,
                 drawn: g[4] as f32 / g[5].max(1) as f32,
+                thick: g[5] as f32 / (g[1] + 1 - g[0]) as f32 / s,
             })
             .collect()
     }
@@ -1254,7 +1483,10 @@ fn above<'p>(r: [f32; 4], words: &[&'p Piece]) -> Vec<&'p Piece> {
 }
 
 /// The blanks of a page's picture `lum` (`w` by `h`, `s` pixels to a point), its text
-/// `pieces`; places `covered` (fields there already) left out. In rows.
+/// `pieces`; places `covered` (fields there already) left out; whether it is a `scan`, and,
+/// for one in black and white tilted, how far its lines go between the steps they break at
+/// (points). In rows.
+#[allow(clippy::too_many_arguments)]
 fn find(
     lum: &[u8],
     w: usize,
@@ -1262,11 +1494,13 @@ fn find(
     s: f32,
     pieces: &[Piece],
     covered: &[[f32; 4]],
+    scan: bool,
+    steps: Option<f32>,
 ) -> Vec<Blank> {
     if w < 2 || h < 2 || lum.len() != w * h || s.is_nan() || s <= 0.0 {
         return Vec::new();
     }
-    let mut sheet = Sheet::new(lum, w, h, s, pieces);
+    let mut sheet = Sheet::new(lum, w, h, s, pieces, scan, steps);
     let segs = sheet.segments();
     sheet.close_ends(&segs);
     let cells = sheet.cells();
@@ -1387,11 +1621,17 @@ fn find(
         }
     }
     let typed = ticks.len();
+    // A box's inside grown to the middle of its border, and on a scan by the blur too.
+    let blur = if scan { SCAN_BLUR } else { 0.0 };
+    let grown = |r: [f32; 4]| {
+        let e = 0.75 + blur;
+        [r[0] - e, r[1] - e, r[2] + e, r[3] + e]
+    };
     // Drawn ones: small, square and empty spaces the lines leave.
     for (i, c) in cells.iter().enumerate() {
         let r = c.r;
         let (cw, ch) = (r[2] - r[0], r[3] - r[1]);
-        let t = [r[0] - 0.75, r[1] - 0.75, r[2] + 0.75, r[3] + 0.75];
+        let t = grown(r);
         if in_rows.contains(&i)
             || !(TICK.0..=TICK.1).contains(&cw)
             || !(TICK.0..=TICK.1).contains(&ch)
@@ -1407,7 +1647,7 @@ fn find(
     }
     // Round ones, and squares the lines missed.
     for r in sheet.holes() {
-        let t = [r[0] - 0.75, r[1] - 0.75, r[2] + 0.75, r[3] + 0.75];
+        let t = grown(r);
         if empty(r) && !in_word(r) && !ticks.iter().any(|&o| overlap(o, t) > 0.0) && sheet.alone(r)
         {
             ticks.push(t);
@@ -1459,7 +1699,7 @@ fn find(
         if ruled {
             continue;
         }
-        let pad = if c.tint { -0.5 } else { 1.0 };
+        let pad = if c.tint { -0.5 } else { 1.0 - blur };
         let room = [r[0] + pad, r[1] + pad, r[2] - pad, r[3] - pad];
         let held: Vec<&Piece> = (words.iter().copied())
             .filter(|p| holds(r, middle(p.bbox)))
@@ -1541,7 +1781,8 @@ fn find(
     // Lines to write on, and whether each may join the one above it (see below).
     let mut lines: Vec<(Blank, Join)> = Vec::new();
     for g in &segs {
-        if g.len() < SHORTEST_LINE || g.y1 - g.y0 - 1.0 / s > WRITING_LINE {
+        let rise = g.y1 - g.y0 - g.thick - 1.0 / s;
+        if g.len() < SHORTEST_LINE || g.thick - 1.0 / s > WRITING_LINE || rise > SLOPE * g.len() {
             continue;
         }
         let next_to = |c: &Cell| {
@@ -1976,18 +2217,18 @@ mod tests {
 
     #[test]
     fn nothing_on_a_blank_picture_or_a_bad_one() {
-        assert!(find(&picture(50, 50, &[]), 50, 50, 1.0, &[], &[]).is_empty());
-        assert!(find(&[0; 10], 50, 50, 1.0, &[], &[]).is_empty());
-        assert!(find(&[], 0, 0, 1.0, &[], &[]).is_empty());
-        assert!(find(&picture(5, 5, &[]), 5, 5, f32::NAN, &[], &[]).is_empty());
+        assert!(find(&picture(50, 50, &[]), 50, 50, 1.0, &[], &[], false, None).is_empty());
+        assert!(find(&[0; 10], 50, 50, 1.0, &[], &[], false, None).is_empty());
+        assert!(find(&[], 0, 0, 1.0, &[], &[], true, None).is_empty());
+        assert!(find(&picture(5, 5, &[]), 5, 5, f32::NAN, &[], &[], false, None).is_empty());
         // Black all over: no paper, nothing drawn on it.
-        assert!(find(&[0; 2500], 50, 50, 1.0, &[], &[]).is_empty());
+        assert!(find(&[0; 2500], 50, 50, 1.0, &[], &[], true, None).is_empty());
     }
 
     #[test]
     fn a_line_on_its_own_is_a_blank() {
         let lum = picture(200, 100, &[[20, 60, 120, 61]]);
-        let found = find(&lum, 200, 100, 1.0, &[], &[]);
+        let found = find(&lum, 200, 100, 1.0, &[], &[], false, None);
         assert_eq!(found.len(), 1, "{found:?}");
         let r = found[0].rect;
         assert!(
@@ -2000,7 +2241,150 @@ mod tests {
     #[test]
     fn a_field_there_already_is_left_alone() {
         let lum = picture(200, 100, &[[20, 60, 120, 61]]);
-        let found = find(&lum, 200, 100, 1.0, &[], &[[20.0, 50.0, 120.0, 60.0]]);
+        let covered = [[20.0, 50.0, 120.0, 60.0]];
+        let found = find(&lum, 200, 100, 1.0, &[], &covered, false, None);
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// On a scan, a bold heading's letters running together leave a long thin run of ink along
+    /// their tops in its box: the word's, not a line to write on above it (failed: fields above
+    /// a heading's words); a rule passing through the box still is one. Printed by a computer,
+    /// the letters stand apart, and a long run in a word's box is a line passing it.
+    #[test]
+    fn a_scanned_words_letters_run_together_are_not_a_line() {
+        let word = Piece {
+            text: "Ministry".into(),
+            bbox: [40.0, 58.0, 80.0, 70.0],
+            bit: Bit::Words,
+        };
+        let words = [word];
+        let tops = picture(200, 100, &[[44, 59, 76, 60]]);
+        let found = find(&tops, 200, 100, 1.0, &words, &[], true, None);
+        assert!(found.is_empty(), "{found:?}");
+        let found = find(&tops, 200, 100, 1.0, &words, &[], false, None);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let rule = picture(200, 100, &[[20, 60, 120, 61]]);
+        let found = find(&rule, 200, 100, 1.0, &words, &[], true, None);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let r = found[0].rect;
+        assert!(
+            (r[0] - 20.0).abs() < 0.5 && (r[2] - 120.0).abs() < 0.5,
+            "{r:?}"
+        );
+    }
+
+    /// A tick box scanned, its border thickened by the blur either side, gets the checkbox the
+    /// same box printed by a computer gets (failed: half a point smaller each way).
+    #[test]
+    fn a_scanned_tick_box_is_as_large_as_printed() {
+        // 2 pixels a point: a 10-point box, its border half a point; scanned, a point.
+        let clean = [
+            [40, 40, 60, 41],
+            [40, 59, 60, 60],
+            [40, 40, 41, 60],
+            [59, 40, 60, 60],
+        ];
+        let blurred = [
+            [39, 39, 61, 42],
+            [39, 58, 61, 61],
+            [39, 39, 42, 61],
+            [58, 39, 61, 61],
+        ];
+        let (clean, blurred) = (picture(200, 100, &clean), picture(200, 100, &blurred));
+        let printed = find(&clean, 200, 100, 2.0, &[], &[], false, None);
+        let scanned = find(&blurred, 200, 100, 2.0, &[], &[], true, None);
+        assert!(printed.len() == 1 && printed[0].tick, "{printed:?}");
+        assert!(scanned.len() == 1 && scanned[0].tick, "{scanned:?}");
+        let (a, b) = (printed[0].rect, scanned[0].rect);
+        let alike = a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1);
+        assert!(alike, "{a:?} {b:?}");
+    }
+
+    /// A rule a scan left a hair off level, a row lower halfway along, is one line: in pieces,
+    /// a box's side split in two and an upright line was put where they parted (#234).
+    #[test]
+    fn a_line_stepping_a_row_is_one_blank() {
+        let lum = picture(200, 100, &[[20, 60, 70, 61], [70, 61, 120, 62]]);
+        let found = find(&lum, 200, 100, 1.0, &[], &[], true, None);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let r = found[0].rect;
+        assert!(
+            (r[0] - 20.0).abs() < 0.5 && (r[2] - 120.0).abs() < 0.5,
+            "{r:?}"
+        );
+    }
+
+    /// A thin line a little sloped, stepping down a row every 40 points, as a scan tilted too
+    /// little to straighten or warped by a fax's feed has it: a line to write on, thin all
+    /// along though its ends are 4 points apart in height (failed: none, as a rule too thick,
+    /// on a fax with 30 such lines). A chart's line, rising a row every 4 points, is not one
+    /// (failed so: fields along a graph).
+    #[test]
+    fn a_long_line_a_little_sloped_is_thin() {
+        let step = |k: usize| [20 + 40 * k, 60 + k, 60 + 40 * k, 61 + k];
+        let lum = picture(200, 100, &(0..4).map(step).collect::<Vec<_>>());
+        let found = find(&lum, 200, 100, 1.0, &[], &[], true, None);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let r = found[0].rect;
+        assert!(
+            (r[0] - 20.0).abs() < 0.5 && (r[2] - 180.0).abs() < 0.5,
+            "{r:?}"
+        );
+        let rise = |k: usize| [20 + 4 * k, 30 + k, 24 + 4 * k, 31 + k];
+        let chart = picture(200, 100, &(0..25).map(rise).collect::<Vec<_>>());
+        let found = find(&chart, 200, 100, 1.0, &[], &[], false, None);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// A box drawn in hairlines, scanned in black and white a little tilted: its rules break
+    /// where they step from one row of dots to the next, every 20 points. It is still one box,
+    /// a field to fill in (failed: no field, and tick boxes found in the pieces about it)
+    /// (#234). Level, or in grey, a scan's rules don't break: gaps there are drawn.
+    #[test]
+    fn a_box_scanned_with_its_rules_broken_is_one_field() {
+        // Pieces 16 points long, 4 apart, along the top and the foot; the sides whole.
+        let broken = |y: usize| (0..5).map(move |k| [20 + 20 * k, y, 36 + 20 * k, y + 1]);
+        let mut ink: Vec<[usize; 4]> = broken(40).chain(broken(60)).collect();
+        ink.extend([[20, 40, 21, 61], [115, 40, 116, 61]]);
+        let lum = picture(200, 100, &ink);
+        let found = find(&lum, 200, 100, 1.0, &[], &[], true, Some(20.0));
+        assert_eq!(found.len(), 1, "{found:?}");
+        let r = found[0].rect;
+        assert!(!found[0].tick, "{found:?}");
+        assert!(
+            (r[0] - 21.0).abs() < 1.5 && (r[2] - 115.0).abs() < 1.5,
+            "{r:?}"
+        );
+        let (top, foot) = (r[1] - 41.0, r[3] - 60.0);
+        assert!(top.abs() < 1.5 && foot.abs() < 1.5, "{r:?}");
+        let level = find(&lum, 200, 100, 1.0, &[], &[], true, None);
+        let narrow = level.iter().all(|f| f.rect[2] - f.rect[0] < 90.0);
+        assert!(narrow, "{level:?}");
+    }
+
+    /// Two lines to write on in a row with a slash between, as a date's are, stay two on a
+    /// scan: a line's pieces are joined only across a gap with nothing written in it.
+    #[test]
+    fn lines_a_word_parts_stay_apart_on_a_scan() {
+        let lum = picture(200, 100, &[[20, 60, 60, 61], [66, 60, 106, 61]]);
+        let slash = Piece {
+            text: "/".into(),
+            bbox: [62.0, 50.0, 64.0, 62.0],
+            bit: Bit::Words,
+        };
+        let found = find(&lum, 200, 100, 1.0, &[slash], &[], true, Some(40.0));
+        assert_eq!(found.len(), 2, "{found:?}");
+        let found = find(&lum, 200, 100, 1.0, &[], &[], true, Some(40.0));
+        assert_eq!(found.len(), 1, "{found:?}");
+    }
+
+    /// A signature's line and a date's side by side, 7 points apart, stay two on a scan in
+    /// black and white: a line broken by a tilt breaks every so far, and they are longer
+    /// (failed: one field over both, on the measure's forms).
+    #[test]
+    fn lines_longer_than_a_tilts_steps_stay_apart() {
+        let lum = picture(300, 100, &[[20, 60, 120, 61], [127, 60, 187, 61]]);
+        let found = find(&lum, 300, 100, 1.0, &[], &[], true, Some(23.0));
+        assert_eq!(found.len(), 2, "{found:?}");
     }
 }

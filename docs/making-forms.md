@@ -60,6 +60,26 @@ Check the fields: a place may be missed, or a field made where none is wanted. O
 taken off, it found 86% of the places their makers had put fields where the page draws a line, a box or shading,
 and 81% of the fields it made were where theirs were.
 
+### Scans
+
+A scanned form has no text to name the fields from, so its text is recognised first, as **Recognise text** reads
+it, in the language chosen there ([Scans and OCR](scanning-and-ocr.md#recognising-text-ocr)). While it runs the
+status bar says how many pages are read, then how many are looked at, and **Cancel** still changes nothing. The
+text is added in the same step as the fields, so Undo takes both away, and the message says how many words were
+read. A scan whose text is recognised already is read as it is. If the language chosen needs a language file that
+isn't added, nothing is detected: a note says why, and the Recognise text (OCR) tool shows, which says how to add
+it.
+
+A scan tilted a little is looked at straightened, and each field is made level, on the middle of its place, so on
+a tilted page a long field is a little off its line towards its ends. A page tilted 2° or more is named in the
+message, with how to straighten it: undo, optimise it with **Straighten tilted pages** on (**Pages > Optimise**),
+then detect fields again. Optimise doesn't straighten a page with text on it, so if the scan's text was recognised
+before, remove it first (**Remove recognised text** in the Recognise text (OCR) tool).
+
+On the same 61 forms printed as scans, tilted 0.3–1.5° and specked with dust, it found 80% of the drawn places
+scanned in greyscale at 200 dpi, and 81% of the fields it made were where their makers' were; in black and white at
+300 dpi, 76% and 81%. Black and white loses light shading, and the fields in it.
+
 ## Set a field's properties
 
 A new field is selected, and the inspector at the right is headed **Form field**, with its name selected in the
@@ -320,9 +340,9 @@ order is its own: by rows or columns when it asks for them, else the order its f
 - Fields can't be added to forms made for Adobe Reader (XFA forms): the Create fields tools are greyed, and
   hovering over one says why.
 - Detect fields makes text fields, checkboxes and signature fields: drop-down lists, list boxes, radio buttons and
-  buttons are made with their tools. It is made for pages drawn by a computer: on a scan it may miss places or find
-  ones that aren't there, and it doesn't recognise a scan's text first, so recognise the text before detecting
-  (see [Scanning and OCR](scanning-and-ocr.md)) to have the fields named.
+  buttons are made with their tools. It is made for forms printed by a computer, as they are or scanned: a form
+  written by hand, a photo of a form or a faint copy may have places missed or found where there are none, and
+  words misread in a scan name their fields wrongly.
 
 ---
 

@@ -109,7 +109,9 @@
   character boxes over a row of small boxes, checkboxes on tick boxes, and signature fields where the label says
   Signature. Each is named from its label, which becomes its description. It runs with its progress and Cancel in
   the status bar; then the fields are made in one undo step, the arrow is on, the Form fields view lists them and
-  a message counts them. On real forms it found most of the places their makers put fields: check what it made
+  a message counts them. On a scan, its text is recognised first to name the fields, in the same undo step, and a
+  page tilted 2° or more is named with how to straighten it. On real forms, as they are and printed as scans, it
+  found most of the places their makers put fields: check what it made
   ([Detect fields](docs/making-forms.md#detect-fields)) (#234).
 
 ### Fixed
@@ -129,6 +131,8 @@
 - The first read of the installed fonts no longer risks stopping for good when it starts while text is set on
   several threads at once, as when a scan's pages are made editable from the command line in the standard fonts
   and a character falls back to an installed font (#411).
+- A word recognised beside a tick box or another mark with no letters in it, as on a scanned form, now ends at the
+  word: before, its box reached over the mark, so searching and selecting highlighted the mark with it (#234).
 
 ## [0.15.0] - 2026-12-06
 

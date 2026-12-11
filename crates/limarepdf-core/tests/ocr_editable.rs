@@ -8,6 +8,7 @@ use crate::common;
 
 use common::compare::cer;
 use common::saved::{tools, Saved};
+use common::scans::{luma, picture_page, scan_at, Kind};
 use common::tool::Scratch;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, GrayImage, Luma};
@@ -16,7 +17,6 @@ use limarepdf_core::{
     ObjectKind, Ocr, OcrLanguage, OcrResult, PageObject, Pdf, TextEdit, Tilt,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
-use std::io::Write;
 use std::sync::OnceLock;
 
 /// The lines of [`sheet_page`], printed in standard fonts, which hayro draws in Foxit's faces,
@@ -95,23 +95,6 @@ fn gray(p: &mut Pdf, page: usize) -> GrayImage {
     luma(&b)
 }
 
-fn luma(b: &render::Bitmap) -> GrayImage {
-    GrayImage::from_fn(b.width as u32, b.height as u32, |x, y| {
-        Luma([b.rgba[(y as usize * b.width + x as usize) * 4]])
-    })
-}
-
-/// How a scan's picture is stored.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
-    Flate,
-    Jpeg,
-    /// Black and white, darker than 128 black: CCITT group 4.
-    Ccitt,
-    /// Black and white, darker than 128 black: JBIG2, a generic region coded MMR.
-    Jbig2,
-}
-
 /// [`sheet_page`] scanned at 300 dpi as a picture of `kind`.
 fn sheet_scan(kind: Kind) -> Pdf {
     let mut sheet = sheet_page();
@@ -121,100 +104,6 @@ fn sheet_scan(kind: Kind) -> Pdf {
 /// `img` scanned at 300 dpi: a page drawing it alone, as a picture of `kind`.
 fn scan_of(img: &GrayImage, kind: Kind) -> Pdf {
     scan_at(img, kind, 300.0)
-}
-
-/// `img` scanned at `dpi`, as [`scan_of`].
-fn scan_at(img: &GrayImage, kind: Kind, dpi: f32) -> Pdf {
-    let (w, h) = img.dimensions();
-    let mut dict = dictionary! {
-        "Type" => "XObject", "Subtype" => "Image", "Width" => w as i64, "Height" => h as i64,
-        "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
-    };
-    let black = |p: &Luma<u8>| p[0] < 128;
-    let data = match kind {
-        Kind::Flate => {
-            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
-            z.write_all(img.as_raw()).unwrap();
-            dict.set("Filter", "FlateDecode");
-            z.finish().unwrap()
-        }
-        Kind::Jpeg => {
-            let mut out = Vec::new();
-            JpegEncoder::new_with_quality(&mut out, 75)
-                .encode(img.as_raw(), w, h, ExtendedColorType::L8)
-                .unwrap();
-            dict.set("Filter", "DCTDecode");
-            out
-        }
-        Kind::Ccitt => {
-            dict.set("BitsPerComponent", 1);
-            dict.set("Filter", "CCITTFaxDecode");
-            let parms = dictionary! { "K" => -1, "Columns" => w as i64, "Rows" => h as i64 };
-            dict.set("DecodeParms", parms);
-            mmr(img, black)
-        }
-        Kind::Jbig2 => {
-            dict.set("BitsPerComponent", 1);
-            dict.set("Filter", "JBIG2Decode");
-            jbig2(w, h, &mmr(img, black))
-        }
-    };
-    picture_page(w, h, dpi, Stream::new(dict, data))
-}
-
-/// A page drawing `picture`, `w` x `h` pixels, alone at `dpi`, named Im1 in its resources.
-fn picture_page(w: u32, h: u32, dpi: f32, picture: Stream) -> Pdf {
-    let (pw, ph) = (w as f32 * 72.0 / dpi, h as f32 * 72.0 / dpi);
-    let mut p = Pdf::new();
-    p.insert_blank(0, pw, ph).unwrap();
-    let pic = p.doc.add_object(picture);
-    let content = format!("q {pw} 0 0 {ph} 0 0 cm /Im1 Do Q");
-    let cs = (p.doc).add_object(Stream::new(Dictionary::new(), content.into_bytes()));
-    let page = p.page_ids()[0];
-    let d = p.doc.get_dictionary_mut(page).unwrap();
-    d.set("Contents", cs);
-    d.set(
-        "Resources",
-        dictionary! { "XObject" => dictionary! { "Im1" => pic } },
-    );
-    p
-}
-
-/// `img` coded MMR (CCITT group 4), black where `black` says.
-fn mmr(img: &GrayImage, black: impl Fn(&Luma<u8>) -> bool) -> Vec<u8> {
-    let mut enc = fax::encoder::Encoder::new(fax::VecWriter::new());
-    for y in 0..img.height() {
-        let pels = (0..img.width()).map(|x| match black(img.get_pixel(x, y)) {
-            true => fax::Color::Black,
-            false => fax::Color::White,
-        });
-        enc.encode_line(pels, img.width()).unwrap();
-    }
-    enc.finish().unwrap().finish()
-}
-
-/// A JBIG2 page as PDF holds one, with no file header: its page information and one
-/// immediate generic region, `w` x `h`, of `mmr`.
-fn jbig2(w: u32, h: u32, mmr: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    // Page information: size, no resolution, flags, not striped.
-    let mut info = [w.to_be_bytes(), h.to_be_bytes(), [0; 4], [0; 4]].concat();
-    info.extend([0, 0, 0]);
-    segment(&mut out, 0, 48, &info);
-    // The region: size, at 0,0, drawn over the page with OR; coded MMR.
-    let mut region = [w.to_be_bytes(), h.to_be_bytes(), [0; 4], [0; 4]].concat();
-    region.extend([0, 1]);
-    region.extend(mmr);
-    segment(&mut out, 1, 38, &region);
-    out
-}
-
-/// A JBIG2 segment, number `n`, of type `kind`, on page 1, referring to none.
-fn segment(out: &mut Vec<u8>, n: u32, kind: u8, data: &[u8]) {
-    out.extend(n.to_be_bytes());
-    out.extend([kind, 0, 1]);
-    out.extend((data.len() as u32).to_be_bytes());
-    out.extend(data);
 }
 
 /// The objects of the pictures page `page` (0-based) names in its resources.

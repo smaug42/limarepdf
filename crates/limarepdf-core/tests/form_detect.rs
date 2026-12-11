@@ -4,13 +4,15 @@
 //! line labelled below it, a dotted leader before an amount) and what isn't one (a title, a
 //! box already filled in, the leader itself); places a field covers left out; the fields made
 //! in one step, named from their labels as Duplicate names copies; a turned page; stopping;
-//! XFA-only forms refused.
+//! XFA-only forms refused. The same form scanned: its text recognised first, specks of dust and
+//! a tilt and all.
 
 use crate::common;
 
 use common::saved::{tools, Saved};
+use common::scans::{self, Kind};
 use limarepdf_core::{
-    FieldKind, FieldValue, FoundField, FoundFields, KindProperties, NewField, Pdf,
+    FieldKind, FieldValue, FoundField, FoundFields, KindProperties, NewField, Ocr, OcrResult, Pdf,
 };
 use lopdf::{dictionary, Dictionary, Object, Stream};
 
@@ -494,6 +496,140 @@ fn an_xfa_only_form_is_refused() {
     assert!(p.add_found_fields(&found).is_err());
 }
 
+/// The flat form as a scanner gives it: drawn at `dpi`, turned `deg` degrees anticlockwise,
+/// with specks of dust, its picture stored as `kind`, alone on a Letter page.
+fn scanned_form(deg: f32, dpi: f32, kind: Kind) -> Pdf {
+    let mut p = page_with(&scans::turned(&form_content(), deg, 612.0, 792.0));
+    let img = scans::specked(scans::drawn(&mut p, 0, dpi), 300, 7);
+    scans::scan_at(&img, kind, dpi)
+}
+
+/// Recognises the text of the scans among `p`'s pages, as Detect fields does first.
+fn recognise(p: &mut Pdf) -> Vec<(usize, OcrResult)> {
+    let pages: Vec<usize> = (0..p.page_count()).collect();
+    let read = p.pages_to_recognise(&pages).unwrap();
+    let ocr = Ocr::bundled().unwrap();
+    (p.ocr_pages_stoppable(&read, &ocr, &|| false, &|_| {}))
+        .unwrap()
+        .expect("not stopped")
+}
+
+/// Where the middle of `r` (displayed-page points, y down) goes when a Letter page's content is
+/// turned `deg` degrees anticlockwise about its middle ([`scans::turned`]).
+fn turned_middle(r: [f32; 4], deg: f32) -> (f32, f32) {
+    let (s, c) = deg.to_radians().sin_cos();
+    let (cx, cy) = (306.0, 396.0);
+    let (x, y) = ((r[0] + r[2]) / 2.0 - cx, (r[1] + r[3]) / 2.0 - cy);
+    (cx + c * x + s * y, cy - s * x + c * y)
+}
+
+/// Each blank found on the flat form is found on the scan of it turned `deg` degrees, but those
+/// named in `gone`, named the same, of its kind: a level field about its size, on the blank's
+/// middle.
+fn finds_the_flat_forms_blanks(scan: &FoundFields, deg: f32, gone: &[&str]) {
+    let mut flat = detect(&mut form()).found;
+    flat.retain(|f| !gone.contains(&f.name.as_str()));
+    let mut names: Vec<&str> = scan.found.iter().map(|f| f.name.as_str()).collect();
+    names.sort();
+    let mut want: Vec<&str> = flat.iter().map(|f| f.name.as_str()).collect();
+    want.sort();
+    assert_eq!(names, want);
+    for f in &flat {
+        let got = named(&scan.found, &f.name);
+        let kind = |f: &FoundField| (f.kind, f.multiline, f.comb);
+        assert_eq!(kind(got), kind(f), "{}", f.name);
+        let (x, y) = turned_middle(f.rect, deg);
+        let r = got.rect;
+        let (gx, gy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        assert!(
+            (gx - x).abs() <= 3.0 && (gy - y).abs() <= 3.0,
+            "{} at {r:?}, its middle not ({x}, {y})",
+            f.name
+        );
+        let size = |r: [f32; 4]| (r[2] - r[0], r[3] - r[1]);
+        let ((gw, gh), (w, h)) = (size(r), size(f.rect));
+        assert!(
+            (gw - w).abs() <= 5.0 && (gh - h).abs() <= 4.0,
+            "{} is {gw} x {gh}, not {w} x {h}",
+            f.name
+        );
+    }
+}
+
+/// A scanned form, its text not recognised: recognised first, its blanks are found and named
+/// as on the form printed, specks of dust and all, kept as a grey JPEG or in black and white.
+/// In black and white the light grey area to write the email in is white: nothing shows it.
+#[test]
+fn a_scanned_form_is_read_once_its_text_is_recognised() {
+    for (dpi, kind, gone) in [
+        (200.0, Kind::Jpeg, &[][..]),
+        (300.0, Kind::Ccitt, &["Email"][..]),
+    ] {
+        let mut p = scanned_form(0.0, dpi, kind);
+        let read = recognise(&mut p);
+        assert!(
+            matches!(read[..], [(0, OcrResult::Added { .. })]),
+            "{read:?}"
+        );
+        let found = detect(&mut p);
+        finds_the_flat_forms_blanks(&found, 0.0, gone);
+        assert!(found.tilted.is_empty(), "{:?}", found.tilted);
+    }
+}
+
+/// A scan tilted a little has its fields found level, each on its blank's middle; tilted 2° or
+/// more, the page is said to be, by how much (clockwise positive). Tilted half a degree, its
+/// boxes' edges step a row in the picture straightened: still one line each. A small tilted
+/// scan without text seeds the fuzz target, straightened and looked at there unread.
+#[test]
+fn a_tilted_scan_has_its_fields_on_their_blanks() {
+    common::seeds::pdf(&scanned_form(1.2, 100.0, Kind::Ccitt));
+    for deg in [0.5f32, 1.2, -2.5] {
+        let mut p = scanned_form(deg, 200.0, Kind::Jpeg);
+        recognise(&mut p);
+        let found = detect(&mut p);
+        finds_the_flat_forms_blanks(&found, deg, &[]);
+        match found.tilted[..] {
+            [] => assert!(deg.abs() < 2.0, "{deg}° not said"),
+            [(0, a)] => assert!((a + deg).abs() <= 0.3, "said {a}° for {deg}°"),
+            _ => panic!("{:?}", found.tilted),
+        }
+    }
+}
+
+/// Detect fields recognises the text of scans that have none: not of a form printed by a
+/// computer, a blank page, or a scan whose text is recognised already.
+#[test]
+fn only_scans_without_text_are_recognised() {
+    assert!(form().pages_to_recognise(&[0]).unwrap().is_empty());
+    let mut p = scanned_form(0.0, 200.0, Kind::Jpeg);
+    p.insert_blank(1, 612.0, 792.0).unwrap();
+    assert_eq!(p.pages_to_recognise(&[0, 1]).unwrap(), [0]);
+    recognise(&mut p);
+    assert!(!p.page_words(0).unwrap().is_empty());
+    assert!(p.pages_to_recognise(&[0, 1]).unwrap().is_empty());
+    assert!(p.pages_to_recognise(&[2]).is_err());
+}
+
+/// Recognising for Detect fields is all or nothing: stopped before it starts, or after the
+/// pages are read, nothing is added; how many pages are read is told as they are.
+#[test]
+fn stopping_recognition_changes_nothing() {
+    let mut p = scanned_form(0.0, 200.0, Kind::Jpeg);
+    // Its objects: a document put back keeps its highest object number (Pdf::go_back).
+    let before = p.doc.objects.clone();
+    let ocr = Ocr::bundled().unwrap();
+    let got = p.ocr_pages_stoppable(&[0], &ocr, &|| true, &|_| {});
+    assert!(got.unwrap().is_none());
+    assert_eq!(p.doc.objects, before);
+    let read = std::cell::Cell::new(0);
+    let got = p.ocr_pages_stoppable(&[0], &ocr, &|| read.get() > 0, &|n| read.set(n));
+    assert!(got.unwrap().is_none());
+    assert_eq!(read.get(), 1);
+    assert_eq!(p.doc.objects, before);
+    assert!(p.page_words(0).unwrap().is_empty());
+}
+
 /// qpdf reads the fields made as the form's, its check finds nothing wrong, and Poppler draws
 /// them.
 #[test]
@@ -555,6 +691,58 @@ fn cross_check_detected_fields_with_qpdf_and_poppler() {
             }
         }
         assert!(ink > 0, "box {i} is empty");
+    }
+}
+
+/// A tilted scan recognised and detected: qpdf reads the fields made as the form's, named as
+/// on the form printed by a computer, its check finds nothing wrong, and Poppler reads the
+/// text recognised.
+#[test]
+#[ignore = "runs qpdf and pdftotext"]
+fn cross_check_a_detected_scan_with_qpdf_and_poppler() {
+    let mut p = scanned_form(1.2, 200.0, Kind::Jpeg);
+    recognise(&mut p);
+    let found = detect(&mut p).found;
+    p.add_found_fields(&found).unwrap();
+    let bytes = Saved::of(&mut p).bytes;
+    let mut names: Vec<String> = (tools::qpdf_fields(&bytes).into_iter())
+        .map(|(n, _, _, page)| {
+            assert_eq!(page, 1);
+            n
+        })
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Comments",
+            "Date",
+            "Email",
+            "First name",
+            "Last name",
+            "Lump sum",
+            "Name",
+            "Other",
+            "Phone",
+            "Postal code",
+            "Salary",
+            "Signature of applicant",
+            "Total contributions",
+        ]
+    );
+    let checked = tools::run("qpdf", &["--check", "{}"], &bytes);
+    assert!(
+        checked.contains("No syntax or stream encoding errors"),
+        "{checked}"
+    );
+    let text = tools::pdftotext(&bytes);
+    let read = [
+        "Postal code",
+        "Signature of applicant",
+        "Total contributions",
+    ];
+    for words in read {
+        assert!(text.contains(words), "{words} not read:\n{text}");
     }
 }
 
@@ -714,12 +902,26 @@ fn pairs(made: &[Made], found: &[FoundField], least: f32) -> Vec<(usize, usize, 
 /// field found matches one of theirs of its kind whose box it overlaps by half their union or
 /// more. Each form's figures, and the pairs for checking names by hand, go to `DETECT_OUT`
 /// (JSON lines) when it is set, and each form without its fields to the folder `DETECT_BLANKS`.
+/// With `DETECT_SCAN` (`jpeg` or `bw`), each page is first printed by Poppler as a scan, in
+/// grey at 200 dpi kept as JPEG or in black and white at 300 dpi kept as CCITT group 4,
+/// turned 0.3° to 1.5° one way or the other and specked, and its text recognised; their
+/// fields' middles turn with it, as each field found is level on its blank's middle. Each page
+/// scanned, with the fields found on it, goes to the folder `DETECT_SCANS` when it is set, and
+/// `DETECT_TILT` (degrees, anticlockwise) turns every page the same, to look at one case.
 /// A measurement, not pass or fail.
 #[test]
 #[ignore = "reads forms that aren't committed (DETECT_FORMS), runs pdftoppm"]
 fn measure_on_fillable_forms_with_their_fields_taken_off() {
     use std::io::Write;
     let dir = std::env::var("DETECT_FORMS").expect("DETECT_FORMS: a folder of fillable forms");
+    let scan = std::env::var("DETECT_SCAN").ok().map(|s| match s.as_str() {
+        "jpeg" => (Kind::Jpeg, 200),
+        "bw" => (Kind::Ccitt, 300),
+        _ => panic!("DETECT_SCAN: jpeg or bw, not {s}"),
+    });
+    let ocr = scan.map(|_| Ocr::bundled().unwrap());
+    let one_tilt = (std::env::var("DETECT_TILT").ok()).map(|t| t.parse::<f32>().unwrap());
+    let mut reading = std::time::Duration::ZERO;
     let mut files: Vec<std::path::PathBuf> = (std::fs::read_dir(&dir).unwrap())
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
@@ -732,7 +934,7 @@ fn measure_on_fillable_forms_with_their_fields_taken_off() {
     let mut sum = [0usize; 7];
     let mut time = std::time::Duration::ZERO;
     let mut pages_read = 0;
-    for file in files {
+    for (n, file) in files.into_iter().enumerate() {
         let name = file.file_name().unwrap().to_string_lossy().to_string();
         let bytes = std::fs::read(&file).unwrap();
         let mut p = match Pdf::from_bytes(&bytes, None) {
@@ -760,10 +962,67 @@ fn measure_on_fillable_forms_with_their_fields_taken_off() {
         mark_drawn(&blank, &mut made, pages);
         let all: Vec<usize> = (0..pages).collect();
         let started = std::time::Instant::now();
-        let found = p
-            .detect_form_fields(&all, &|| false, &|_| {})
-            .unwrap()
-            .unwrap();
+        // The pages recognition turned upright, and how far.
+        let mut turned = Vec::new();
+        let found = match (scan, &ocr) {
+            (Some((kind, dpi)), Some(ocr)) => {
+                let mut found = FoundFields::default();
+                for page in 0..pages {
+                    // Tilted the same each run: 0.3° to 1.5°, one way then the other.
+                    let k = 7 * n + page;
+                    let way = if k % 2 == 0 { 1.0 } else { -1.0 };
+                    let deg = one_tilt.unwrap_or((0.3 + 0.1 * ((5 * k) % 13) as f32) * way);
+                    let img = tools::pdftoppm_page_at(&blank, page + 1, dpi);
+                    let (w, h) = (img.width as u32, img.height as u32);
+                    let grey = image::GrayImage::from_fn(w, h, |x, y| {
+                        let k = 3 * (y as usize * img.width + x as usize);
+                        let rgb = [img.rgb[k], img.rgb[k + 1], img.rgb[k + 2]];
+                        let [r, g, b] = rgb.map(u32::from);
+                        image::Luma([((r * 299 + g * 587 + b * 114) / 1000) as u8])
+                    });
+                    let grey = scans::specked(scans::tilted(&grey, deg), 150, k as u64 + 1);
+                    let mut s = scans::scan_at(&grey, kind, dpi as f32);
+                    let read = std::time::Instant::now();
+                    for (_, r) in s.ocr_pages(&[0], ocr).unwrap() {
+                        match r {
+                            OcrResult::Added { turned: t, .. } if t != 0 => turned.push((page, t)),
+                            _ => {}
+                        }
+                    }
+                    reading += read.elapsed();
+                    let one = (s.detect_form_fields(&[0], &|| false, &|_| {}))
+                        .unwrap()
+                        .unwrap();
+                    if let Ok(d) = std::env::var("DETECT_SCANS") {
+                        let mut kept = s.clone();
+                        kept.add_found_fields(&one.found).unwrap();
+                        let file = format!("{name}-{}.pdf", page + 1);
+                        let path = std::path::Path::new(&d).join(file);
+                        std::fs::write(path, kept.snapshot().unwrap()).unwrap();
+                    }
+                    let on_page = |f: FoundField| FoundField { page, ..f };
+                    found.found.extend(one.found.into_iter().map(on_page));
+                    let skipped = one.skipped.into_iter().map(|s| (page, s.1));
+                    found.skipped.extend(skipped);
+                    let tilted = one.tilted.into_iter().map(|t| (page, t.1));
+                    found.tilted.extend(tilted);
+                    // Theirs turned with the page, each level on its middle.
+                    let to_points = 72.0 / dpi as f32;
+                    let (w, h) = (w as f32 * to_points, h as f32 * to_points);
+                    for m in made.iter_mut().filter(|m| m.page == page) {
+                        let r = m.rect;
+                        let middle = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+                        let (x, y) = scans::tilted_point(middle, deg, w, h);
+                        let (hw, hh) = ((r[2] - r[0]) / 2.0, (r[3] - r[1]) / 2.0);
+                        m.rect = [x - hw, y - hh, x + hw, y + hh];
+                    }
+                }
+                found
+            }
+            _ => (p.detect_form_fields(&all, &|| false, &|_| {}))
+                .unwrap()
+                .unwrap(),
+        };
         time += started.elapsed();
         pages_read += pages;
         let paired = pairs(&made, &found.found, 0.5);
@@ -784,11 +1043,12 @@ fn measure_on_fillable_forms_with_their_fields_taken_off() {
             *s += r;
         }
         println!(
-            "{name}: made {} (drawn {drawn}), found {}, matched {} (of the drawn {matched_drawn}), ticks {ticks_matched}/{ticks}, skipped {:?}",
+            "{name}: made {} (drawn {drawn}), found {}, matched {} (of the drawn {matched_drawn}), ticks {ticks_matched}/{ticks}, skipped {:?}, tilted {:?}, turned {turned:?}",
             made.len(),
             found.found.len(),
             paired.len(),
-            found.skipped
+            found.skipped,
+            found.tilted
         );
         if let Some(o) = out.as_mut() {
             let names: Vec<serde_json::Value> = (paired.iter())
@@ -834,4 +1094,57 @@ fn measure_on_fillable_forms_with_their_fields_taken_off() {
         pages_read,
         time.as_secs_f32()
     );
+    if scan.is_some() {
+        println!("of which recognising {:.1} s", reading.as_secs_f32());
+    }
+}
+
+/// Fields detected on real scans, for looking at by hand (#234): each PDF in the folder
+/// `DETECT_LOOK` has its scans' text recognised, as Detect fields does first, and its fields
+/// detected and added, and goes to the folder `DETECT_SCANS` under its own name; each field
+/// found (page, box in displayed-page points, kind, name) goes to `DETECT_OUT` (JSON lines)
+/// when it is set. Not pass or fail.
+#[test]
+#[ignore = "reads scans that aren't committed (DETECT_LOOK)"]
+fn look_at_fields_detected_on_scans() {
+    use std::io::Write;
+    let dir = std::env::var("DETECT_LOOK").expect("DETECT_LOOK: a folder of scans");
+    let kept = std::env::var("DETECT_SCANS").expect("DETECT_SCANS: a folder for them");
+    let mut out = std::env::var("DETECT_OUT")
+        .ok()
+        .map(|p| std::fs::File::create(p).unwrap());
+    let mut files: Vec<std::path::PathBuf> = (std::fs::read_dir(&dir).unwrap())
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
+        .collect();
+    files.sort();
+    for file in files {
+        let name = file.file_name().unwrap().to_string_lossy().to_string();
+        let mut p = Pdf::from_bytes(&std::fs::read(&file).unwrap(), None).unwrap();
+        let read = recognise(&mut p);
+        let all: Vec<usize> = (0..p.page_count()).collect();
+        let found = (p.detect_form_fields(&all, &|| false, &|_| {}))
+            .unwrap()
+            .unwrap();
+        p.add_found_fields(&found.found).unwrap();
+        let path = std::path::Path::new(&kept).join(&name);
+        std::fs::write(path, p.snapshot().unwrap()).unwrap();
+        let ticks = (found.found.iter())
+            .filter(|f| f.kind == NewField::Checkbox)
+            .count();
+        println!(
+            "{name}: {} pages read, {} found ({ticks} tick boxes), skipped {:?}, tilted {:?}",
+            read.len(),
+            found.found.len(),
+            found.skipped,
+            found.tilted
+        );
+        if let Some(o) = out.as_mut() {
+            let fields: Vec<serde_json::Value> = (found.found.iter())
+                .map(|f| serde_json::json!([f.page, f.rect, format!("{:?}", f.kind), f.name]))
+                .collect();
+            let line = serde_json::json!({ "form": name, "found": fields });
+            writeln!(o, "{line}").unwrap();
+        }
+    }
 }
