@@ -735,18 +735,24 @@ fn a_total_follows_typing_and_one_undo_takes_both_back() {
 const NAME: &str = "form1[0].Page1[0].Name[0]";
 const NOTE: &str = "form1[0].Page1[0].Note[0]";
 const COUNT: &str = "form1[0].Page1[0].Count[0]";
+const CLEAR: &str = "form1[0].Page1[0].Clear[0]";
 
 /// A one-page hybrid form (#236), as Adobe's form designer makes them: the text fields
 /// [`NAME`], which its XFA part's data keeps, [`NOTE`], which it keeps no value for, and
-/// [`COUNT`], which an XFA script works out, one under another.
+/// [`COUNT`], which an XFA script works out, one under another; then [`CLEAR`], a button of
+/// no action of its own, which resets the form through its XFA click script.
 fn hybrid_form() -> Pdf {
     let mut p = Pdf::new();
     p.insert_blank(0, 612.0, 792.0).unwrap();
     let page = p.page_ids()[0];
     let mut ids: Vec<Object> = Vec::new();
-    for (i, name) in [NAME, NOTE, COUNT].into_iter().enumerate() {
+    for (i, name) in [NAME, NOTE, COUNT, CLEAR].into_iter().enumerate() {
         let r = rect(72.0, 40.0 + 30.0 * i as f32, 260.0, 22.0);
-        let d = dictionary! { "FT" => "Tx", "T" => Object::string_literal(name), "Rect" => r };
+        let mut d = dictionary! { "FT" => "Tx", "T" => Object::string_literal(name), "Rect" => r };
+        if name == CLEAR {
+            d.set("FT", "Btn");
+            d.set("Ff", 1 << 16);
+        }
         ids.push(widget(&mut p, page, d).into());
     }
     let d = p.doc.get_dictionary_mut(page).unwrap();
@@ -756,6 +762,7 @@ fn hybrid_form() -> Pdf {
 <field name="Name"><ui><textEdit/></ui></field>
 <field name="Note"><ui><textEdit/></ui><bind match="none"/></field>
 <field name="Count"><ui><numericEdit/></ui><calculate><script>Name.rawValue.length</script></calculate></field>
+<field name="Clear"><ui><button/></ui><bind match="none"/><event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>
 </subform></subform></template>"#;
     let data = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
 <xfa:data><form1><Page1><Name/><Count/></Page1></form1></xfa:data></xfa:datasets>"#;
@@ -828,4 +835,23 @@ fn the_inspector_says_what_became_of_a_hybrid_form_s_xfa_part() {
     run(&mut app, &ctx, Act::Undo);
     assert_eq!(saved_field(&app.tabs[0], NOTE), "");
     assert_eq!(xfa(&app), kept);
+}
+
+/// #236: a hybrid form's button that resets the form through its XFA click script resets it
+/// when pressed, as Adobe Reader does, and the XFA part is kept, its data emptied with it.
+#[test]
+fn a_hybrid_form_s_xfa_reset_button_resets_it() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    assert!(app.add_tab(&ctx, hybrid_form(), None, None, false));
+    ty.pause(&mut app);
+    ty.click_field(&mut app, NAME, 0);
+    ty.text(&mut app, "Ada");
+    ty.click_field(&mut app, CLEAR, 0);
+    ty.pause(&mut app);
+    assert_eq!(toast(&app).as_deref(), Some("Reset the form"));
+    assert_eq!(saved_field(&app.tabs[0], NAME), "");
+    let pdf = &app.tabs[0].pdf;
+    assert!(pdf.has_xfa(), "{:?}", pdf.xfa_removed());
 }
