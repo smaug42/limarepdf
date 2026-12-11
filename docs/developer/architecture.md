@@ -283,11 +283,15 @@ deep), apart from the field walk, whose steps are counted. Each becomes a `Butto
 (field names, and annotations named by their object), `SubmitForm` a `Send` (`Sending`: the address and `Sent`, by
 `/Flags`: PDF, XFDF, HTML, else FDF), `ImportData` an `Import` by its file name, and the rest go through `links.rs`'s
 `action_target`, shared with links: a page, a web address, `Named` Print and SaveAs, or `Unfollowed` (scripts,
-programs, other files). A `JavaScript` action with no script is passed over. `Pdf::button_changes` makes the resets
+programs, other files). A `JavaScript` action with no script is passed over. A button whose own actions give nothing
+(`own_click`) takes, while the form has an XFA part, what its XFA click does (`xfa_button`, #236's stage 2): `xfa.rs`'s
+`xfa_click` by its full name (`node_name`), an address through `links.rs`'s `uri_target` (`action_target`'s rule for
+`URI`), a page only one the document has. `Pdf::button_changes` makes the resets
 (`form_write.rs`'s `reset_fields`, which `reset_form` calls with `ResetFields::All`) and the show/hide (the
 annotation's hidden flag, other flags kept) in one `atomically`. In the app, `FormUi` reads every button's actions as
-it loads (`buttons`) and whether the form has had an XFA part (`xfa`, kept: a value the part can't keep removes `/XFA`), which
-`FormUi::why_not` uses to tell a button that does nothing, one that works only through XFA scripts, and one Tab
+it loads (`buttons`), whether the form has had an XFA part (`xfa`, kept: a value the part can't keep removes `/XFA`)
+and whether it still has (`xfa_kept`), which `FormUi::why_not` uses to tell a button that does nothing, one that
+works only through XFA scripts, one whose scripts went with the part, and one Tab
 reaches; the tooltip and the inspector give `fields::button_line`s. A click, or Space or Enter, gives
 `Action::PressButton`, and `Tab::press_button` reads the actions again: the form changes in one `Tab::edit_form` (one
 undo step, the view kept where it is, as Reset form keeps it), then the last page move, then the first action that asks (`open_link`, `Act::Print`, `Act::SaveAs`, or
@@ -303,8 +307,10 @@ show the down appearance while it is pressed. `form_write.rs`'s `stage_widget` d
 centred) for `/AP /N` and again on a darker background (`pressed_fill`) for `/AP /D`. A button showing a picture
 (`button_picture`: `/MK /I`, or a picture in its normal drawing) is never drawn again, and `check_properties`
 refuses a change to its look or label. `KindProperties::Button` holds the label, the actions as `ButtonStep`s
-(`Pdf::click_steps`: what a click runs, each with the dictionary it was read from, less `/Next`) and whether it
-has a picture. `put_click_steps` writes them: an action read and unchanged is its own dictionary again, so scripts
+(`Pdf::click_steps`: what a click runs, each with the dictionary it was read from, less `/Next`, or with none for
+what a hybrid's button does through its XFA part, `ButtonStep::in_file` false) and whether it has a picture.
+`put_click_steps` writes them, when they change or when one is from the XFA part, which any change to the
+properties takes away (`form_changed`): an action read and unchanged is its own dictionary again, so scripts
 and sends stay as they were, and a changed or new one is a standard action (`action_of`: `ResetForm` with `/Fields`
 and `/Flags`, `Hide` with names and annotations, `GoTo` to the page's top as links write it (`links.rs`'s
 `page_top`), `URI`, `Named` Print and SaveAs, `ImportData`), chained through `/Next` as new objects from `/A`; the
@@ -317,8 +323,14 @@ in `xfa.rs`. `Template::read` reads the template packet with `roxmltree` (no DTD
 `Container`s, each with its name, `Bind` (`once`, `global`, `dataRef`, `none`), `Ui`, items, pictures (format, edit,
 the bind's data picture) and whether a calculate script works it out (`calculated`, unless `layout_only`: a page
 number or count). `name_fields` gives each field the full name Adobe's form designer gives its ordinary field
-(`by_name`): `Name[i]` counted among that name in its scope, `#subform[i]` among the unnamed, through every `area`
-and unnamed subform (a named subform starts a scope), a period escaped as `\.`. A template read is kept by its
+(`by_name`): `Name[i]` counted among that name in its scope, drawings (`draw`) too, `#subform[i]` among the
+unnamed, through every `area` and unnamed subform (a named subform starts a scope), a period escaped as `\.`; and
+the master pages (`pageArea`) the only ones of their names (`copies`), whose copies on later pages the designer
+numbers. Every lookup goes through `Template::node`: the name, or, for a copy of a master page, its name on the
+first (`P[3]` as `P[0]`). A button's one click event of its own, a JavaScript of one call (`click_of`, `click_call`:
+`pieces` drops comments, `string` reads a string's escapes, at most `MAX_PIECES`) is its `Click`: `app.launchURL`
+or `xfa.host.gotoURL` of a string, `app.execMenuItem` SaveAs or Print, `xfa.host.print` of every page
+(`every_page`), `xfa.host.resetData()`, `xfa.host.currentPage = n`. A template read is kept by its
 stream's hash (`TEMPLATES`, one that can't be read too). `form_write.rs`'s `commit_change` calls `values_changed`
 with the fields changed: `write_xfa` binds the template to the data packet (`bindings`: by name in its scope,
 `global`, `dataRef`; unnamed subforms and areas pass through; an element with element children other than XHTML is a

@@ -6,13 +6,15 @@
 //! A click runs the button's mouse-down actions (`/AA /D`), then its own action (`/A`), or,
 //! when it has none, its mouse-up actions (`/AA /U`), as Acrobat does; each followed by the
 //! actions it chains (`/Next`). Scripts never run: a button's script is named, as is anything
-//! else LimarePDF doesn't do ([`Unfollowed`], as links name them).
+//! else LimarePDF doesn't do ([`Unfollowed`], as links name them). A hybrid form's button with
+//! none does what its XFA click script does, when that is one call LimarePDF knows (#236).
 
 use crate::annots::HIDDEN;
 use crate::doc::decode_text;
 use crate::form_make::text;
 use crate::forms::{self, LeftOut, Reach, MAX_DEPTH, MAX_FIELDS};
-use crate::links::{web_link, LinkTarget, Unfollowed};
+use crate::links::{uri_target, web_link, LinkTarget, Unfollowed};
+use crate::xfa::Click;
 use crate::{Pdf, Widget};
 use anyhow::{bail, Result};
 use lopdf::{dictionary, Dictionary, Object, ObjectId, StringFormat};
@@ -92,6 +94,12 @@ impl ButtonStep {
             true => Some(&mut self.does),
             false => None,
         }
+    }
+
+    /// Whether the file has it as an action, as read: not a new one, nor what a hybrid form's
+    /// button does through its XFA part (#236).
+    pub(crate) fn in_file(&self) -> bool {
+        self.read.is_some()
     }
 }
 
@@ -190,7 +198,8 @@ impl Pdf {
     /// mouse-down actions (`/AA /D`), then its own (`/A`), or its mouse-up ones (`/AA /U`)
     /// when it has none; each followed by those it chains (`/Next`). An action reached again
     /// isn't read again, and a click takes at most [`MAX_BUTTON_ACTIONS`]. Scripts that hold
-    /// nothing are left out, as are actions of no kind.
+    /// nothing are left out, as are actions of no kind. A hybrid form's button with none does
+    /// what its XFA click script does, when LimarePDF knows the call (#236).
     pub fn button_actions(&self, w: &Widget) -> Vec<ButtonAction> {
         self.click(w.id, w.page)
             .into_iter()
@@ -199,24 +208,59 @@ impl Pdf {
     }
 
     /// The push button widget `widget`'s click actions as its properties hold them
-    /// ([`ButtonStep`]), as [`Pdf::button_actions`] reads them.
+    /// ([`ButtonStep`]), as [`Pdf::button_actions`] reads them: what a hybrid form's button
+    /// does through its XFA part as a new action, written as one when the button changes.
     pub(crate) fn click_steps(&self, widget: ObjectId) -> Vec<ButtonStep> {
         let page = self.annot_page(widget).ok();
         let here = page.and_then(|p| self.page_index().get(&p).copied());
         let read = self.click(widget, here.unwrap_or(0)).into_iter();
-        read.map(|(does, mut action)| {
-            action.remove(b"Next");
-            ButtonStep {
-                does: does.clone(),
-                read: Some(Box::new((does, action))),
-            }
+        read.map(|(does, action)| ButtonStep {
+            read: action.map(|mut action| {
+                action.remove(b"Next");
+                Box::new((does.clone(), action))
+            }),
+            does,
         })
         .collect()
     }
 
     /// [`Pdf::button_actions`] of the widget `id` on page `here` (zero-based), each with the
-    /// action as the file has it.
-    fn click(&self, id: ObjectId, here: usize) -> Vec<(ButtonAction, Dictionary)> {
+    /// action as the file has it; or, when the file has none that does anything, what a click
+    /// does through a hybrid form's XFA part ([`Pdf::xfa_button`]), with none.
+    fn click(&self, id: ObjectId, here: usize) -> Vec<(ButtonAction, Option<Dictionary>)> {
+        let own = self.own_click(id, here);
+        if own.is_empty() {
+            return self.xfa_button(id).map(|a| (a, None)).into_iter().collect();
+        }
+        own.into_iter().map(|(a, d)| (a, Some(d))).collect()
+    }
+
+    /// What a click on the push button widget `id` does through a hybrid form's XFA part
+    /// (#236): Adobe's form designer gives such a button no action of its own, and Adobe
+    /// Reader runs its XFA click script, which LimarePDF follows when it is one call it knows
+    /// ([`Pdf::xfa_click`]): opening an address as a link opens it, printing, saving as a new
+    /// file, resetting the form, or going to a page the document has.
+    fn xfa_button(&self, id: ObjectId) -> Option<ButtonAction> {
+        if !self.has_xfa() {
+            return None;
+        }
+        Some(match self.xfa_click(&self.node_name(id)?)? {
+            Click::Uri(u) => match uri_target(&u) {
+                LinkTarget::Uri(u) => ButtonAction::Uri(u),
+                LinkTarget::Page(n) => ButtonAction::Page(n),
+                LinkTarget::Unfollowed(u) => ButtonAction::Unfollowed(u),
+            },
+            Click::Print => ButtonAction::Print,
+            Click::SaveAs => ButtonAction::SaveAs,
+            Click::Reset => ButtonAction::Reset(ResetFields::All),
+            Click::Page(n) if n < self.page_count() => ButtonAction::Page(n),
+            Click::Page(_) => return None,
+        })
+    }
+
+    /// The widget `id`'s own click actions, on page `here`, each with the action as the file
+    /// has it.
+    fn own_click(&self, id: ObjectId, here: usize) -> Vec<(ButtonAction, Dictionary)> {
         let Ok(d) = self.doc.get_dictionary(id) else {
             return Vec::new();
         };

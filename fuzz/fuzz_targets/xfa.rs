@@ -2,7 +2,8 @@
 //! byte, are its template and data packets, then values. The form made of them has a field for
 //! each field the template names, filled with the values in turn, each written into the data
 //! as the app writes it; data a fill changed reads as XML, an XFA part taken away stays away,
-//! and the form, reset, saved and opened again, keeps its XFA part or not as it was.
+//! and the form, reset, saved and opened again, keeps its XFA part or not as it was. Its
+//! buttons are pressed: each does at most what one XFA click script call does.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

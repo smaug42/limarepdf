@@ -196,9 +196,11 @@ Hovering over a button says what it does, and so does the inspector while the bu
 
 Reset, show and hide change the form as one step, which Undo takes back. A button that does several things does
 them in order, but only the first that opens a dialog or asks; then a message names what it didn't do. Buttons that
-run scripts don't work, as LimarePDF doesn't run form JavaScript, and neither do buttons of forms made for Adobe
-Reader that work only through the form's XFA scripts. Hovering over one says so. Tab passes by them, and by
-buttons that do nothing.
+run scripts don't work, as LimarePDF doesn't run form JavaScript. A form with a part for Adobe Reader is an
+exception: its buttons work through that part's scripts, and those that only open a web address, print, save as,
+reset the form or go to a page do that in LimarePDF too (see
+[Forms with a part for Adobe Reader](#forms-with-a-part-for-adobe-reader)). Hovering over a button that doesn't
+work says so. Tab passes by those buttons, and by buttons that do nothing.
 
 To make a button or change what one does, see [Making forms](making-forms.md#buttons).
 
@@ -261,6 +263,13 @@ hovering over it, or the inspector's **Worked out**, says **By Adobe Reader, wit
 change a value, such a field is emptied if it can't be typed in, and Adobe Reader works it out again when it opens
 the form.
 
+The form's buttons work through the XFA part's scripts, which LimarePDF doesn't run. A button whose script does one
+thing LimarePDF does, such as opening a web address, printing, Save As, resetting the form or going to a page, does
+it here too, the same as any other button. One whose script does more, such as asking before it resets the form or
+checking the answers before it prints, works only in Adobe Reader, and hovering over it says so. If you change a
+button's properties (see [Buttons](making-forms.md#buttons)), what it does becomes the button's own action, which
+other apps follow too.
+
 Some answers can't be written into the XFA part: one for a field the part keeps no answer for, different answers
 for two fields the part keeps one answer for, or a date the part keeps in a way of its own. LimarePDF then removes
 the XFA part, so it can't show answers that are out of date, and Adobe Reader shows the ordinary fields instead,
@@ -268,7 +277,8 @@ with every answer. Changing the fields themselves removes it too (making, moving
 or hide button, flattening some), and so does removing scripts with Remove hidden information (see
 [Removing hidden information](redaction.md#removing-hidden-information)). The inspector,
 while it shows the document, says under **XFA part** whether it is **Kept, for Adobe Reader**, or was removed and
-why. Undo puts it back.
+why. Undo puts it back. Once the part is removed, its scripts go with it, so a button that worked only through them
+does nothing in any app, and hovering over it says so.
 
 Saving the whole file also takes out the form's Reader usage rights, which Adobe adds to some forms so that older
 versions of Adobe Reader can save them filled in. They are a signature over the file as it was, so they no longer

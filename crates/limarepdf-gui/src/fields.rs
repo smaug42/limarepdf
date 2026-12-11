@@ -80,6 +80,8 @@ pub struct FormUi {
     /// The form had an XFA part, where buttons may work only through its scripts: kept once
     /// seen, as a value the part can't keep takes it away (#236).
     xfa: bool,
+    /// It still has it, as last read.
+    xfa_kept: bool,
     /// The fields the form works out from others (#232), by name, read with the fields: why
     /// LimarePDF doesn't work one out, if it doesn't.
     calc: HashMap<String, Option<NotDone>>,
@@ -101,6 +103,7 @@ impl Default for FormUi {
             xfa_only: false,
             buttons: HashMap::new(),
             xfa: false,
+            xfa_kept: false,
             calc: HashMap::new(),
             calc_pages: Vec::new(),
         }
@@ -169,7 +172,8 @@ impl FormUi {
             return;
         }
         self.xfa_only = pdf.xfa_only();
-        self.xfa |= pdf.has_xfa();
+        self.xfa_kept = pdf.has_xfa();
+        self.xfa |= self.xfa_kept;
         let fields = pdf.form_fields();
         self.buttons = (fields.iter())
             .filter(|f| f.kind == FieldKind::Button)
@@ -521,8 +525,11 @@ impl FormUi {
             return None;
         }
         Some(match actions {
-            [] if self.xfa => "A button that works only through the form's XFA scripts, which \
-                               only Adobe software runs"
+            [] if self.xfa_kept => "A button that works only through the form's XFA scripts, \
+                                    which only Adobe software runs"
+                .into(),
+            [] if self.xfa => "A button that worked only through the form's XFA scripts, which \
+                               were removed with its XFA part"
                 .into(),
             [] => "A button that does nothing".into(),
             _ => self.button_lines(actions).join("\n"),
@@ -1452,10 +1459,17 @@ mod tests {
         let xfa = lopdf::Stream::new(dictionary! {}, b"<xdp/>".to_vec());
         let xfa = p.doc.add_object(xfa);
         p.doc.get_dictionary_mut(form_id).unwrap().set("XFA", xfa);
-        let ui = loaded(&p);
+        let mut ui = loaded(&p);
         let xfa_why = "A button that works only through the form's XFA scripts, which only \
                        Adobe software runs";
         assert_eq!(ui.why_not(3, 0).as_deref(), Some(xfa_why));
+        // #236: once a change has taken the XFA part away, its scripts are gone too.
+        p.doc.get_dictionary_mut(form_id).unwrap().remove(b"XFA");
+        ui.invalidate();
+        ui.load(&p);
+        let gone = "A button that worked only through the form's XFA scripts, which were \
+                    removed with its XFA part";
+        assert_eq!(ui.why_not(3, 0).as_deref(), Some(gone));
     }
 
     /// #231: Tab follows each page's tab order, as other readers do: the page's own list of

@@ -165,6 +165,19 @@ fn followed(uri: &str) -> bool {
     scheme_of(uri).is_none_or(|s| matches!(s.as_str(), "http" | "https" | "mailto"))
 }
 
+/// Where an address a file gives goes, as a link's or a button's: nowhere when it is empty, an
+/// address LimarePDF follows ([`followed`]), or one it doesn't.
+pub(crate) fn uri_target(uri: &str) -> LinkTarget {
+    let uri = uri.trim();
+    if uri.is_empty() {
+        LinkTarget::Unfollowed(Unfollowed::Nowhere)
+    } else if followed(uri) {
+        LinkTarget::Uri(uri.to_string())
+    } else {
+        LinkTarget::Unfollowed(Unfollowed::Address(uri.to_string()))
+    }
+}
+
 /// An address checked again before it is written: only the web and email addresses
 /// [`web_link`] and [`email_link`] make.
 fn checked(uri: &str) -> Result<String> {
@@ -299,14 +312,7 @@ impl Pdf {
                     .and_then(|(_, o)| o.as_str().ok())
                     .map(decode_text)
                     .unwrap_or_default();
-                let uri = uri.trim();
-                if uri.is_empty() {
-                    LinkTarget::Unfollowed(Unfollowed::Nowhere)
-                } else if followed(uri) {
-                    LinkTarget::Uri(uri.to_string())
-                } else {
-                    LinkTarget::Unfollowed(Unfollowed::Address(uri.to_string()))
-                }
+                uri_target(&uri)
             }
             b"Named" => {
                 let name = action.get(b"N").ok().and_then(|o| o.as_name().ok());

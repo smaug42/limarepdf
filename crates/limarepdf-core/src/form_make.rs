@@ -1158,7 +1158,9 @@ impl Pdf {
                     self.doc.get_dictionary_mut(widget)?.set("MK", mk);
                     redraw = true;
                 }
-                if actions != did {
+                // What a hybrid form's button did through its XFA part, which this change
+                // takes away, it keeps as its own action (#236).
+                if actions != did || did.iter().any(|s| !s.in_file()) {
                     self.put_click_steps(widget, actions)?;
                 }
             }
