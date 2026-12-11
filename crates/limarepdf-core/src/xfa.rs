@@ -17,7 +17,8 @@
 //! written, so a change to one takes the XFA part away.
 
 use crate::budget::{self, Work};
-use crate::forms::{Field, FieldValue};
+use crate::form_scripts::{FieldScripts, Format, Keystroke, NumberFormat};
+use crate::forms::{Field, FieldKind, FieldValue};
 use crate::Pdf;
 use lopdf::{Object, ObjectId};
 use roxmltree::{Document as Xml, Node as XNode, NodeId, ParsingOptions};
@@ -123,6 +124,11 @@ pub(crate) struct Container {
     /// A checkbox's values on and off; a list's values saved; a radio group's buttons'
     /// values on.
     items: Vec<String>,
+    /// How a field shows its value, how it takes it while typed, and how its data holds it
+    /// (picture clauses, such as `date{YYYY-MM-DD}`).
+    format: Option<String>,
+    edit: Option<String>,
+    data_picture: Option<String>,
     /// Worked out by a script that reads more than the page layout.
     pub(crate) calculated: bool,
 }
@@ -246,6 +252,103 @@ fn items_of(e: XNode, ui: Ui) -> Vec<String> {
     })
 }
 
+/// The picture clause in `e` (`<format>`, `<ui>`, `<bind>`), if any.
+fn picture(e: Option<XNode>) -> Option<String> {
+    let p = text_of(child(e?, "picture")?);
+    let p = p.trim();
+    (!p.is_empty()).then(|| p.to_string())
+}
+
+/// A picture clause's first choice (of `a|b`), inside its kind's braces: `YYYY` of `date{YYYY}`
+/// or `date(fr_CA){YYYY}` for the kind `date`. One with no kind is its own.
+fn clause<'p>(picture: &'p str, kind: &str) -> Option<&'p str> {
+    let first = picture.split('|').next()?.trim();
+    let Some(rest) = first.strip_prefix(kind) else {
+        return (!first.contains(['{', '}'])).then_some(first);
+    };
+    let rest = match rest.strip_prefix('(') {
+        Some(r) => &r[r.find(')')? + 1..],
+        None => rest,
+    };
+    rest.strip_prefix('{')?.strip_suffix('}')
+}
+
+/// An XFA date picture (`date{D MMMM YYYY}`) as a field's date format (`d mmmm yyyy`); `None`
+/// for one with what those don't write (a day of the year, an era, a week).
+fn date_format(picture: &str) -> Option<String> {
+    let p = clause(picture, "date")?;
+    let mut out = String::new();
+    let literal = |out: &mut String, c: char| {
+        if c.is_ascii_alphabetic() || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    };
+    let mut chars = p.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            // Quoted text as it is, '' a quote.
+            if chars.next_if_eq(&'\'').is_some() {
+                literal(&mut out, '\'');
+                continue;
+            }
+            loop {
+                match chars.next()? {
+                    '\'' if chars.next_if_eq(&'\'').is_some() => literal(&mut out, '\''),
+                    '\'' => break,
+                    q => literal(&mut out, q),
+                }
+            }
+        } else if c.is_ascii_alphabetic() {
+            let mut n = 1;
+            while chars.next_if_eq(&c).is_some() {
+                n += 1;
+            }
+            out.push_str(match (c, n) {
+                ('Y', 4) => "yyyy",
+                ('Y', 2) => "yy",
+                ('M', 1) => "m",
+                ('M', 2) => "mm",
+                ('M', 3) => "mmm",
+                ('M', 4) => "mmmm",
+                ('D', 1) => "d",
+                ('D', 2) => "dd",
+                ('E', 3) => "ddd",
+                ('E', 4) => "dddd",
+                _ => return None,
+            });
+        } else {
+            literal(&mut out, c);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// An XFA number picture (`num{$z,zzz,zz9.99}`) as a field's number format: its decimals, its
+/// thousands, a dollar sign before it; `None` for one with what those don't show (a percent,
+/// a sign after it, text).
+fn number_format(picture: &str) -> Option<NumberFormat> {
+    let p = clause(picture, "num")?;
+    let digit = |c: char| matches!(c, 'z' | 'Z' | '9');
+    let (whole, part) = p.split_once('.').unwrap_or((p, ""));
+    let first = whole.find(digit)?;
+    let ok = part.chars().all(digit)
+        && whole[..first].chars().all(|c| matches!(c, 's' | '$' | ' '))
+        && whole[first..].chars().all(|c| digit(c) || c == ',')
+        && whole.matches('$').count() <= 1;
+    ok.then(|| NumberFormat {
+        decimals: part.len() as u32,
+        sep: if whole.contains(',') { 0 } else { 1 },
+        neg: 0,
+        currency: if whole.contains('$') {
+            "$".into()
+        } else {
+            String::new()
+        },
+        before: true,
+    })
+}
+
 /// Whether a container has a calculate script that reads more than the page layout (a page
 /// number is worked out by Adobe Reader alone, and stays right).
 fn calculated(e: XNode) -> bool {
@@ -322,6 +425,10 @@ impl Template {
             _ => Vec::new(),
         };
         let field = matches!(tag, Tag::Field | Tag::ExclGroup);
+        let pictured = |name: &str| match tag {
+            Tag::Field => picture(child(e, name)),
+            _ => None,
+        };
         let at = self.nodes.len();
         self.nodes.push(Container {
             tag,
@@ -334,6 +441,9 @@ impl Template {
             repeats,
             ui,
             items,
+            format: pictured("format"),
+            edit: pictured("ui"),
+            data_picture: pictured("bind"),
             calculated: field && calculated(e),
         });
         // A radio group's buttons are the group's own, not fields of their own.
@@ -537,9 +647,10 @@ impl<'a, 'i> Merge<'a, 'i> {
 }
 
 /// `value`, an ordinary field's value, as the XFA data holds it for its template field `n`:
-/// text as it is, its line breaks as XML's; a number or a date as it is, when it is written as
-/// the data's are; a checkbox's on or off value, a radio group's button's, a list's choice.
-/// `None` when the field can't hold it so.
+/// text as it is, its line breaks as XML's; a number as it is, when it is written as the
+/// data's are; a date so, or read as the field's picture for typing reads it; a checkbox's on
+/// or off value, a radio group's button's, a list's choice. `None` when the field can't hold
+/// it so.
 pub(crate) fn data_text(n: &Container, value: &FieldValue) -> Option<String> {
     let text = match (n.tag, n.ui, value) {
         (_, _, FieldValue::None) => String::new(),
@@ -561,11 +672,26 @@ pub(crate) fn data_text(n: &Container, value: &FieldValue) -> Option<String> {
         (_, Ui::Choice | Ui::Text, FieldValue::Text(t)) => {
             t.replace("\r\n", "\n").replace('\r', "\n")
         }
-        (_, Ui::Number, FieldValue::Text(t)) => number(t)?,
-        (_, Ui::Date, FieldValue::Text(t)) => date(t)?,
+        (_, Ui::Number | Ui::Date, FieldValue::Text(t)) if t.trim().is_empty() => String::new(),
+        // A number or a date the data holds in a picture of its own isn't written.
+        (_, Ui::Number, FieldValue::Text(t)) if n.data_picture.is_none() => number(t)?,
+        (_, Ui::Date, FieldValue::Text(t)) if n.dates_canonical() => date(t).or_else(|| {
+            let typed = n.edit.as_deref().or(n.format.as_deref());
+            let given = crate::form_scripts::data_date(&date_format(typed?)?, t)?;
+            date(&given)
+        })?,
         _ => return None,
     };
     text.chars().all(xml_char).then_some(text)
+}
+
+impl Container {
+    /// Whether its data holds dates as XFA writes them (`2026-12-11`), with no picture of its
+    /// own or that one.
+    fn dates_canonical(&self) -> bool {
+        (self.data_picture.as_deref())
+            .is_none_or(|p| date_format(p).as_deref() == Some("yyyy-mm-dd"))
+    }
 }
 
 /// A number as the data holds it (`-1234.5`), from one written so; empty stays empty.
@@ -820,9 +946,11 @@ fn data_kids_xfa<'a, 'i>(e: XNode<'a, 'i>, local: &str) -> Option<XNode<'a, 'i>>
     })
 }
 
-/// Templates read lately, by what their streams hold: the app reads a form's fields often, and
-/// a template can be megabytes.
-static TEMPLATES: Mutex<Vec<(u64, Arc<Template>)>> = Mutex::new(Vec::new());
+/// Templates read lately, or found unreadable, by what their streams hold: the app reads a
+/// form's fields often, and a template can be megabytes.
+static TEMPLATES: Mutex<Vec<(u64, Read)>> = Mutex::new(Vec::new());
+/// A template read, or why not.
+type Read = Result<Arc<Template>, String>;
 /// How many are kept.
 const KEPT: usize = 4;
 
@@ -898,16 +1026,18 @@ impl Pdf {
         if let Some(at) = kept.iter().position(|(k, _)| *k == key) {
             let t = kept.remove(at);
             kept.push(t.clone());
-            return Ok(t.1);
+            return t.1;
         }
         drop(kept);
-        let t = Arc::new(Template::read(&self.packet_text(p.template)?)?);
+        let t = (self.packet_text(p.template))
+            .and_then(|text| Template::read(&text))
+            .map(Arc::new);
         let mut kept = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
         if kept.len() >= KEPT {
-            kept.remove(0);
+            drop(kept.remove(0));
         }
         kept.push((key, t.clone()));
-        Ok(t)
+        t
     }
 
     /// After a change to the values of the fields `changed` (by place in `all`, the fields as
@@ -1009,6 +1139,42 @@ impl Pdf {
         Ok(())
     }
 
+    /// A hybrid form's date and number fields, of no format of their own (Adobe's form
+    /// designer gives them none), given what their XFA pictures say: what is typed checked as
+    /// Adobe Reader checks it, the value shown as it shows it.
+    pub(crate) fn xfa_formats(&self, fields: &mut [(Field, crate::forms::Node)]) {
+        if !self.has_xfa() {
+            return;
+        }
+        let Ok(t) = self.xfa_template() else {
+            return;
+        };
+        for (f, _) in fields {
+            let plain = f.scripts == FieldScripts::default();
+            if !plain || !matches!(f.kind, FieldKind::Text { .. }) {
+                continue;
+            }
+            let Some(&i) = t.by_name.get(&f.name) else {
+                continue;
+            };
+            let n = &t.nodes[i];
+            match n.ui {
+                Ui::Date => {
+                    let shown = n.format.as_deref().and_then(date_format);
+                    let typed = n.edit.as_deref().and_then(date_format);
+                    f.scripts.keystroke = typed.or_else(|| shown.clone()).map(Keystroke::Date);
+                    f.scripts.format = shown.map(Format::Date);
+                }
+                Ui::Number => {
+                    f.scripts.keystroke = Some(Keystroke::Number { comma: false });
+                    let shown = n.format.as_deref().and_then(number_format);
+                    f.scripts.format = shown.map(Format::Number);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Take the form's XFA part away, keeping `why` when there was one.
     pub(crate) fn drop_xfa(&mut self, why: String) {
         let Ok(form) = self.acro_form_id() else {
@@ -1066,6 +1232,41 @@ mod tests {
             "this.rawValue = Total.rawValue + xfa.layout.page(this);"
         ));
         assert!(!layout_only("this.rawValue = 3;"));
+    }
+
+    #[test]
+    fn pictures_as_field_formats() {
+        let cases = [
+            ("date{YYYY-MM-DD}", Some("yyyy-mm-dd")),
+            ("date{YYYY/MM/DD}|date{YYYY/M/D}", Some("yyyy/mm/dd")),
+            ("date(fr_CA){D MMMM YYYY}", Some("d mmmm yyyy")),
+            ("date{EEE, MMM D, YY}", Some("ddd, mmm d, yy")),
+            ("date{MMYY}", Some("mmyy")),
+            ("YYYYMMDD", Some("yyyymmdd")),
+            ("date{'Day' DD 'of' MMMM}", Some("\\D\\a\\y dd \\o\\f mmmm")),
+            ("date{DD''MM}", Some("dd'mm")),
+            ("date{JJJ YYYY}", None),
+            ("date.short{}", None),
+            ("time{HH:MM}", None),
+            ("date{'open", None),
+        ];
+        for (picture, want) in cases {
+            assert_eq!(date_format(picture).as_deref(), want, "{picture}");
+        }
+        let n = |picture: &str| number_format(picture).map(|f| (f.decimals, f.sep, f.currency));
+        assert_eq!(n("num{s z,zzz,zz9.99}"), Some((2, 0, String::new())));
+        assert_eq!(n("num{$z,zzz,zzz,zz9}"), Some((0, 0, "$".into())));
+        assert_eq!(n("num{zzzzzzzzzzzz9.zz}"), Some((2, 1, String::new())));
+        assert_eq!(n("zz9"), Some((0, 1, String::new())));
+        for bad in [
+            "num{zzzz9.9%}",
+            "num{z,zz9$}",
+            "num.integer{zz9}",
+            "num{}",
+            "date{YYYY}",
+        ] {
+            assert_eq!(n(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! before, when a value can't be written there or the fields themselves change.
 
 use crate::form_fill::{acro_form, form, page, rect, text, value};
-use limarepdf_core::{FieldValue, Pdf};
+use limarepdf_core::{FieldScripts, FieldValue, Format, Keystroke, Pdf};
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 
 const TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
@@ -26,6 +26,10 @@ const TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-templat
 <subform><field name="City"><ui><textEdit/></ui></field></subform>
 <field name="Sin"><ui><textEdit/></ui><bind match="global"/></field>
 <field name="Total"><ui><numericEdit/></ui><bind match="dataRef" ref="$.Sums.Total"/></field>
+<field name="Month"><ui><dateTimeEdit/></ui><format><picture>date{YYYY-MM}</picture></format></field>
+<field name="Moved"><ui><picture>date{YYYY/MM/DD}|date{YYYY/M/D}</picture><dateTimeEdit/></ui><format><picture>date{YYYY/MM/DD}</picture></format></field>
+<field name="Paid"><ui><numericEdit/></ui><format><picture>num{$z,zzz,zz9.99}</picture></format></field>
+<field name="Ended"><ui><dateTimeEdit/></ui><format><picture>date{YYYY-MM-DD}</picture></format><bind match="once"><picture>date{DD/MM/YYYY}</picture></bind></field>
 <subform><field name="Sin"><ui><textEdit/></ui><bind match="global"/></field></subform>
 </subform>
 </subform>
@@ -34,7 +38,8 @@ const TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-templat
 /// The data, as Adobe writes it: a closing `>` on the next line, empty values closed at once.
 const DATA: &str = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"\n\
 ><xfa:data\n><form1\n><Page1\n><Name\n>old</Name\n><Name\n/><Age\n/><Born\n/><Agree\n>0</Agree\n\
-><Size\n/><Prov\n/><City\n/><Sums\n><Total\n/></Sums\n></Page1\n><Sin\n/></form1\n></xfa:data\n\
+><Size\n/><Prov\n/><City\n/><Sums\n><Total\n/></Sums\n><Month\n/><Moved\n/><Paid\n/><Ended\n/></Page1\n\
+><Sin\n/></form1\n></xfa:data\n\
 ><!-- kept --></xfa:datasets\n>";
 
 const PREAMBLE: &str = "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\">";
@@ -57,6 +62,11 @@ const SIN: &str = "form1[0].Page1[0].Sin[0]";
 /// no name.
 const SIN2: &str = "form1[0].Page1[0].#subform[1].Sin[1]";
 const TOTAL: &str = "form1[0].Page1[0].Total[0]";
+const MONTH: &str = "form1[0].Page1[0].Month[0]";
+const MOVED: &str = "form1[0].Page1[0].Moved[0]";
+const PAID: &str = "form1[0].Page1[0].Paid[0]";
+/// A date its data holds in a picture of its own.
+const ENDED: &str = "form1[0].Page1[0].Ended[0]";
 
 fn stream(p: &mut Pdf, s: &str) -> ObjectId {
     p.doc
@@ -108,6 +118,10 @@ fn hybrid(template: &str, data: &str) -> (Pdf, ObjectId) {
         tx(SIN, 60.0),
         tx(TOTAL, 45.0),
         tx(SIN2, 15.0),
+        tx(MONTH, 200.0),
+        tx(MOVED, 215.0),
+        tx(PAID, 230.0),
+        tx(ENDED, 245.0),
     ];
     for f in &mut fields {
         f.set("F", 4);
@@ -225,7 +239,7 @@ fn filling_writes_each_value_into_the_xfa_data() {
         ><xfa:data\n><form1\n><Page1\n><Name\n>Ann &amp; &lt;Bob&gt;</Name\n><Name\n>two\nlines</Name>\
         <Age\n>12.5</Age><Born\n>2026-12-11</Born><Agree\n>1</Agree\n\
         ><Size\n>large</Size><Prov\n>BC</Prov><City\n>Victoria</City><Sums\n><Total\n>5</Total>\
-        </Sums\n></Page1\n><Sin\n>123</Sin></form1\n></xfa:data\n\
+        </Sums\n><Month\n/><Moved\n/><Paid\n/><Ended\n/></Page1\n><Sin\n>123</Sin></form1\n></xfa:data\n\
         ><!-- kept --></xfa:datasets\n>";
     assert_eq!(data(&p), want);
     for (name, was) in before.iter().filter(|(n, _)| n != "datasets") {
@@ -299,6 +313,87 @@ fn boxes_bound_to_one_value_are_ticked_one_at_a_time() {
     // Both ticked at once: the data can't hold both.
     p.fill_fields(&both(true, true), false).unwrap();
     assert!(!p.has_xfa());
+}
+
+fn scripts(p: &Pdf, name: &str) -> FieldScripts {
+    let all = p.form_fields();
+    all.into_iter().find(|f| f.name == name).unwrap().scripts
+}
+
+#[test]
+fn a_date_or_number_field_takes_what_its_xfa_picture_takes() {
+    let (mut p, _) = hybrid(TEMPLATE, DATA);
+    let date = |f: &str| Some(Format::Date(f.into()));
+    assert_eq!(scripts(&p, BORN).format, date("yyyy-mm-dd"));
+    assert_eq!(scripts(&p, MONTH).format, date("yyyy-mm"));
+    assert_eq!(scripts(&p, MOVED).format, date("yyyy/mm/dd"));
+    // Typed as the picture for typing says, the first of its choices.
+    let typed = |f: &str| Some(Keystroke::Date(f.into()));
+    assert_eq!(scripts(&p, BORN).keystroke, typed("yyyy-mm-dd"));
+    assert_eq!(scripts(&p, MOVED).keystroke, typed("yyyy/mm/dd"));
+    let number = Some(Keystroke::Number { comma: false });
+    assert_eq!(scripts(&p, AGE).keystroke, number);
+    assert_eq!(scripts(&p, AGE).format, None);
+    assert_eq!(scripts(&p, PAID).keystroke, number);
+    assert_eq!(scripts(&p, PAID).shown("1234.5").text, "$1,234.50");
+    assert_eq!(scripts(&p, NAME), FieldScripts::default());
+
+    // What Adobe Reader refuses is refused, nothing changing.
+    let before = data(&p);
+    let text = |t: &str| FieldValue::Text(t.into());
+    assert!(p.set_field(BORN, text("someday")).is_err());
+    assert!(p.set_field(AGE, text("twelve")).is_err());
+    assert!(p.has_xfa());
+    assert_eq!(data(&p), before);
+
+    // A date written another way: the data holds it as XFA writes dates, to the day the
+    // picture shows.
+    p.set_field(BORN, text("Dec 11, 2026")).unwrap();
+    p.set_field(MOVED, text("2026/12/1")).unwrap();
+    p.set_field(MONTH, text("December 2026")).unwrap();
+    p.set_field(PAID, text("1234.5")).unwrap();
+    assert!(p.has_xfa(), "{:?}", p.xfa_removed());
+    let d = data(&p);
+    for kept in [
+        "<Born\n>2026-12-11</Born>",
+        "<Moved\n>2026-12-01</Moved>",
+        "<Month\n>2026-12</Month>",
+        "<Paid\n>1234.5</Paid>",
+    ] {
+        assert!(d.contains(kept), "{kept}: {d}");
+    }
+    // The field keeps what was typed, shown as the picture shows it.
+    assert_eq!(value(&p, BORN), text("Dec 11, 2026"));
+    assert_eq!(scripts(&p, BORN).shown("Dec 11, 2026").text, "2026-12-11");
+}
+
+#[test]
+fn a_date_its_data_holds_its_own_way_takes_it_away() {
+    let (mut p, _) = hybrid(TEMPLATE, DATA);
+    p.set_field(ENDED, FieldValue::Text("2026-12-11".into()))
+        .unwrap();
+    assert!(!p.has_xfa());
+    assert!(p.xfa_removed().unwrap().contains(ENDED));
+}
+
+#[test]
+fn a_field_s_own_format_comes_first() {
+    let (mut p, _) = hybrid(TEMPLATE, DATA);
+    let f = p
+        .form_fields()
+        .into_iter()
+        .find(|f| f.name == BORN)
+        .unwrap();
+    let js = |s: &str| dictionary! { "S" => "JavaScript", "JS" => Object::string_literal(s) };
+    let aa = dictionary! {
+        "F" => js("AFDate_FormatEx(\"mm/dd/yyyy\");"),
+        "K" => js("AFDate_KeystrokeEx(\"mm/dd/yyyy\");"),
+    };
+    (p.doc.get_dictionary_mut(f.widgets[0].id).unwrap()).set("AA", aa);
+    assert_eq!(
+        scripts(&p, BORN).format,
+        Some(Format::Date("mm/dd/yyyy".into()))
+    );
 }
 
 #[test]

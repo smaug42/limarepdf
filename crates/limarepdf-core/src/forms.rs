@@ -450,6 +450,7 @@ impl Pdf {
         }
         #[cfg(test)]
         tests::TOOK.set(walk.work.taken());
+        self.xfa_formats(&mut walk.out);
         (walk.out, walk.left_out)
     }
 

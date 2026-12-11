@@ -1303,6 +1303,21 @@ fn parse_date(format: &str, text: &str, year: i32) -> Option<When> {
     found.and_then(When::checked)
 }
 
+/// `text`, a date a field takes in `format`, as an XFA form's data holds dates (2026-12-11), to
+/// the month or the year when the format shows no day or no month: `None` when it gives none.
+pub(crate) fn data_date(format: &str, text: &str) -> Option<String> {
+    let parts = parts(format);
+    let has = |toks: &[&str]| (parts.iter()).any(|p| matches!(p, Part::Tok(t) if toks.contains(t)));
+    let w = parse_date(format, text, this_year())?;
+    Some(if has(&["dd", "d"]) {
+        format!("{:04}-{:02}-{:02}", w.year, w.month + 1, w.day)
+    } else if has(&["mmmm", "mmm", "mm", "m"]) {
+        format!("{:04}-{:02}", w.year, w.month + 1)
+    } else {
+        format!("{:04}", w.year)
+    })
+}
+
 /// What the format's tokens read, before the date is put together.
 #[derive(Clone, Copy, Debug, Default)]
 struct Read {
