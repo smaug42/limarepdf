@@ -450,6 +450,7 @@ impl Pdf {
         }
         #[cfg(test)]
         tests::TOOK.set(walk.work.taken());
+        self.xfa_formats(&mut walk.out);
         (walk.out, walk.left_out)
     }
 
@@ -566,10 +567,17 @@ impl Pdf {
     }
 
     /// Whether the form has an XFA part, hybrid or XFA-only: where its push buttons may work
-    /// only through XFA scripts (#401). Filling a field in takes it away
-    /// ([`Pdf::set_field`]), as what it says of the values no longer holds.
+    /// only through XFA scripts (#401). Filling a field in keeps it, the value written into
+    /// its data, unless the value can't be written there (#236; [`Pdf::xfa_removed`]).
     pub fn has_xfa(&self) -> bool {
         self.acro_form().is_some_and(|f| f.has(b"XFA"))
+    }
+
+    /// Why a change took the form's XFA part away, for people, when the last change that took
+    /// one away did so since the document was opened: a hybrid form's XFA part is kept when
+    /// its values change, each written into its data for Adobe Reader, unless one can't be.
+    pub fn xfa_removed(&self) -> Option<&str> {
+        self.xfa_gone.as_deref()
     }
 
     /// The catalog's `/AcroForm` dictionary.

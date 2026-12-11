@@ -83,3 +83,4 @@ mod too_complex;
 mod unfillable;
 mod unicode_text;
 mod viewprefs;
+mod xfa;

@@ -976,7 +976,8 @@ fn an_xfa_only_form_is_refused_and_a_hybrid_ones_xfa_goes() {
         .to_string();
     assert!(e.contains("XFA form"), "{e}");
 
-    // A hybrid form: its XFA part would hold the old values, so it goes, as when filling.
+    // A hybrid form whose XFA part LimarePDF can't read: it would hold the old values, so it
+    // goes, as when filling.
     let mut p = blank_form();
     let form = p
         .doc

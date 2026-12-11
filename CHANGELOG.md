@@ -134,6 +134,19 @@
 - A word recognised beside a tick box or another mark with no letters in it, as on a scanned form, now ends at the
   word: before, its box reached over the mark, so searching and selecting highlighted the mark with it (#234).
 
+### Changed
+
+- Filling in a form that has both ordinary fields and a part for Adobe Reader (an XFA part, as many government forms
+  have) keeps that part and writes each answer into it, so Adobe Reader shows the same answers as other apps.
+  Before, the part was removed, and Adobe Reader showed the ordinary fields instead. A date or number field takes
+  the format of the part's pattern for it, and fields the part's own scripts work out are left to Adobe Reader.
+  When an answer can't be written into the part, it is still removed: the inspector says why, and so does
+  `limarepdf-cli form fill` ([Forms with a part for Adobe Reader](docs/forms.md#forms-with-a-part-for-adobe-reader))
+  (#236).
+- Saving the whole file takes out a form's Reader usage rights, which no longer hold once the file changes, as
+  Acrobat does. Before, they were kept, and Adobe Reader said the document had been changed and turned off what
+  they allowed (#236).
+
 ## [0.15.0] - 2026-12-06
 
 ### Added

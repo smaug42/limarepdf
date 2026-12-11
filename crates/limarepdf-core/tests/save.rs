@@ -25,6 +25,83 @@ fn replaces_a_file_and_leaves_nothing_behind() {
     assert_eq!(names.len(), 1, "a temporary file was left behind");
 }
 
+/// Reader usage rights (`/Perms /UR3`, `/UR`) are signed over the file's bytes as they were,
+/// which a whole save rewrites: they go, as Acrobat takes them away, and a certification stays.
+/// The document open keeps them.
+#[test]
+fn a_whole_save_takes_reader_usage_rights_away() {
+    use lopdf::{dictionary, Dictionary, Object};
+    let sig = |p: &mut Pdf, how: &str| {
+        let r = dictionary! { "Type" => "SigRef", "TransformMethod" => how };
+        p.doc.add_object(dictionary! {
+            "Type" => "Sig", "Filter" => "Adobe.PPKLite",
+            "Reference" => vec![Object::Dictionary(r)],
+        })
+    };
+    let signed = |p: &Pdf| {
+        let sigs = (p.doc.objects.values()).filter_map(|o| o.as_dict().ok());
+        let sigs =
+            sigs.filter(|d| d.get(b"Type").and_then(Object::as_name).ok() == Some(&b"Sig"[..]));
+        let refs = sigs.flat_map(|d| d.get(b"Reference").and_then(Object::as_array));
+        let mut how: Vec<String> = (refs.flatten())
+            .filter_map(|r| {
+                r.as_dict()
+                    .ok()?
+                    .get(b"TransformMethod")
+                    .ok()?
+                    .as_name()
+                    .ok()
+            })
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect();
+        how.sort();
+        how
+    };
+    let perms = |p: &Pdf| {
+        let c = p.doc.catalog().unwrap();
+        let d = c
+            .get(b"Perms")
+            .ok()
+            .map(|o| p.doc.dereference(o).unwrap().1.clone());
+        let d = d.map(|o| o.as_dict().unwrap().clone());
+        let mut keys: Vec<String> = (d.iter().flat_map(Dictionary::iter))
+            .map(|(k, _)| String::from_utf8_lossy(k).into_owned())
+            .collect();
+        keys.sort();
+        (d.is_some(), keys)
+    };
+    for (rights, apart, left) in [
+        (
+            &["UR3", "DocMDP"][..],
+            false,
+            (true, vec!["DocMDP".to_string()]),
+        ),
+        (&["UR3", "UR"][..], true, (false, vec![])),
+    ] {
+        let mut p = pages(1);
+        let mut d = Dictionary::new();
+        for k in rights {
+            let s = sig(&mut p, k);
+            d.set(*k, s);
+        }
+        let d = match apart {
+            true => Object::Reference(p.doc.add_object(d)),
+            false => Object::Dictionary(d),
+        };
+        p.doc.catalog_mut().unwrap().set("Perms", d);
+        let before = (perms(&p), signed(&p));
+        let back = Pdf::from_bytes(&p.to_bytes().unwrap(), None).unwrap();
+        assert_eq!(perms(&back), left, "{rights:?}");
+        let kept: Vec<String> = left.1.clone();
+        assert_eq!(signed(&back), kept, "{rights:?}: their signatures go too");
+        assert_eq!(
+            (perms(&p), signed(&p)),
+            before,
+            "{rights:?}: the document open keeps them"
+        );
+    }
+}
+
 #[test]
 fn a_failed_save_creates_nothing() {
     let dir = Scratch::new("save-fail");

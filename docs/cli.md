@@ -98,7 +98,11 @@ being drawn. Once no fields are left the form itself is removed, so readers no l
 Forms made only for Adobe Reader (XFA forms, whose pages say "Please wait..." elsewhere) have no fields LimarePDF can
 reach: `form list` says so (with `--json` it prints `{}` and the reason on standard error), and `form fill` and
 `form export` stop with that reason. Hybrid forms, which carry ordinary fields alongside the XFA, are filled and
-exported as usual.
+exported as usual, and `form list` notes that the form has an XFA part. Filling one in, or resetting it, writes
+each value into the XFA part's data too, as in the app ([Forms with a part for Adobe
+Reader](forms.md#forms-with-a-part-for-adobe-reader)); when a value can't be written there, the XFA part is removed
+and a note says why (`note: the form's XFA part, for Adobe Reader, was removed, as it keeps no value for the field
+"form1[0].Page1[0].Note[0]"`). A file saved whole loses the form's Reader usage rights, as when Acrobat saves it.
 
 A form whose fields hold more than LimarePDF reads of a form (their names, values and options taking tens of
 megabytes, as no real form's do) is read only that far: `form list` lists the fields read, and `form flatten`,

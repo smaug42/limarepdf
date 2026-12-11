@@ -78,7 +78,7 @@ pub struct FormUi {
     /// What each push button's widget does when pressed, read with the fields (#401).
     buttons: HashMap<(u32, u16), Vec<ButtonAction>>,
     /// The form had an XFA part, where buttons may work only through its scripts: kept once
-    /// seen, as filling a field in takes the part away.
+    /// seen, as a value the part can't keep takes it away (#236).
     xfa: bool,
     /// The fields the form works out from others (#232), by name, read with the fields: why
     /// LimarePDF doesn't work one out, if it doesn't.
