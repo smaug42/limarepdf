@@ -34,6 +34,21 @@ pub struct Pdf {
     pub(crate) xfa_gone: Option<String>,
 }
 
+/// Reader usage rights taken out of a document for a whole save ([`Pdf::take_rights`]).
+struct Rights {
+    /// The catalog.
+    root: ObjectId,
+    /// The catalog's `/Perms` entry, when it went.
+    entry: Option<Object>,
+    /// The `/Perms` dictionary's object, when it is one of its own.
+    apart: Option<ObjectId>,
+    /// Its entries taken out.
+    taken: Vec<(Vec<u8>, Object)>,
+    /// The objects taken out with them: their signatures, and the `/Perms` dictionary's
+    /// object when it went.
+    objects: Vec<(ObjectId, Object)>,
+}
+
 /// The document's pages in order: the page tree's entries whose object is a page. lopdf also
 /// lists an entry whose object is missing or isn't a page (one without `/Type /Page`) as a
 /// blank stand-in page. Those are passed over, as the renderer passes over a missing one, so
@@ -367,9 +382,11 @@ impl Pdf {
     fn write_to<W: Write>(&mut self, w: &mut W) -> Result<()> {
         self.doc.prune_objects();
         self.doc.compress();
-        match &self.encryption {
+        // Not written: Reader usage rights, which a whole save breaks.
+        let rights = self.take_rights();
+        let written = match &self.encryption {
             // Encryption must be the last step: compressing ciphertext would corrupt streams.
-            Some(enc) => {
+            Some(enc) => (|| {
                 let mut d = self.doc.clone();
                 // A copy: nothing to put back.
                 crate::compact::merge_identical(&mut d);
@@ -383,10 +400,78 @@ impl Pdf {
                 d.encrypt(&state)?;
                 fix_encrypted(&mut d, enc.cipher);
                 d.save_to(w)?;
+                Ok(())
+            })(),
+            None => self.write_compact(w),
+        };
+        self.put_rights(rights);
+        written
+    }
+
+    /// The catalog's Reader usage rights (`/Perms /UR3`, and Reader 5's `/UR`) taken out of
+    /// the document, with their signatures, for a whole save: they are signed over the file's
+    /// bytes as they were, which the save rewrites, and Adobe Reader would say the document was
+    /// changed and turn off what they allowed; Acrobat takes them away when it saves. Its
+    /// `/Perms` too when nothing else is left in it (a certification, `/DocMDP`, stays).
+    fn take_rights(&mut self) -> Option<Rights> {
+        let root = self.doc.trailer.get(b"Root").ok()?.as_reference().ok()?;
+        let catalog = self.doc.get_dictionary(root).ok()?;
+        let entry = catalog.get(b"Perms").ok()?.clone();
+        let apart = entry.as_reference().ok();
+        let perms = match apart {
+            Some(id) => self.doc.get_dictionary_mut(id).ok()?,
+            None => {
+                let catalog = self.doc.get_dictionary_mut(root).ok()?;
+                catalog.get_mut(b"Perms").ok()?.as_dict_mut().ok()?
             }
-            None => self.write_compact(w)?,
+        };
+        let taken: Vec<(Vec<u8>, Object)> = [&b"UR3"[..], b"UR"]
+            .into_iter()
+            .filter_map(|k| Some((k.to_vec(), perms.remove(k)?)))
+            .collect();
+        if taken.is_empty() {
+            return None;
         }
-        Ok(())
+        let emptied = perms.is_empty();
+        let mut objects = Vec::new();
+        for id in taken.iter().filter_map(|(_, o)| o.as_reference().ok()) {
+            objects.extend(self.doc.objects.remove(&id).map(|o| (id, o)));
+        }
+        if emptied {
+            if let Ok(c) = self.doc.get_dictionary_mut(root) {
+                c.remove(b"Perms");
+            }
+            objects.extend(apart.and_then(|id| Some((id, self.doc.objects.remove(&id)?))));
+        }
+        Some(Rights {
+            root,
+            entry: emptied.then_some(entry),
+            apart,
+            taken,
+            objects,
+        })
+    }
+
+    /// The usage rights [`Pdf::take_rights`] took, put back.
+    fn put_rights(&mut self, rights: Option<Rights>) {
+        let Some(r) = rights else {
+            return;
+        };
+        self.doc.objects.extend(r.objects);
+        if let (Some(entry), Ok(c)) = (r.entry, self.doc.get_dictionary_mut(r.root)) {
+            c.set("Perms", entry);
+        }
+        let perms = match r.apart {
+            Some(id) => self.doc.get_dictionary_mut(id).ok(),
+            None => (self.doc.get_dictionary_mut(r.root).ok())
+                .and_then(|c| c.get_mut(b"Perms").ok())
+                .and_then(|p| p.as_dict_mut().ok()),
+        };
+        if let Some(perms) = perms {
+            for (k, v) in r.taken {
+                perms.set(k, v);
+            }
+        }
     }
 
     /// Writes the document compactly (see [`Pdf::write_to`]), leaving it as it was: lopdf's
