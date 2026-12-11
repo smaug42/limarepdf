@@ -29,6 +29,9 @@ pub struct Pdf {
     pub(crate) checked: crate::unfillable::Checked,
     /// Whether a caller puts the document back when an operation fails ([`Pdf::holding`]).
     pub(crate) held: crate::history::Held,
+    /// Why the last change that took a hybrid form's XFA part away did so
+    /// ([`Pdf::xfa_removed`]).
+    pub(crate) xfa_gone: Option<String>,
 }
 
 /// The document's pages in order: the page tree's entries whose object is a page. lopdf also
@@ -281,6 +284,7 @@ impl Pdf {
             made_fonts: Default::default(),
             checked: Default::default(),
             held: Default::default(),
+            xfa_gone: None,
         };
         // A copy ends with its own update, so whether the file ends cleanly is the file's.
         let ends_cleanly = crate::sig_changes::last_startxref(bytes).is_some();
@@ -350,6 +354,7 @@ impl Pdf {
             made_fonts: Default::default(),
             checked: Default::default(),
             held: Default::default(),
+            xfa_gone: None,
         }
     }
 
@@ -930,6 +935,7 @@ impl Pdf {
             made_fonts: self.made_fonts.clone(),
             checked: self.checked.clone(),
             held: Default::default(),
+            xfa_gone: self.xfa_gone.clone(),
         }
     }
 

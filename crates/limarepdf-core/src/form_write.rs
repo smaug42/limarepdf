@@ -198,7 +198,7 @@ impl Pdf {
         let mut staged = vec![(i, self.stage_value(field, node, &value)?)];
         let mut report = FillReport::default();
         self.stage_calculations(&all, left_out, &[(i, value)], &mut staged, &mut report)?;
-        self.commit_change(staged)
+        self.commit_change(&all, staged)
     }
 
     /// Work the form's calculated fields out from the values as they are, once the field named
@@ -213,14 +213,17 @@ impl Pdf {
         let mut staged = Vec::new();
         let mut report = FillReport::default();
         self.stage_calculations(&all, left_out, &given, &mut staged, &mut report)?;
-        self.commit_change(staged)
+        self.commit_change(&all, staged)
     }
 
-    /// Write `staged`, a change to fields' values, as one ([`Pdf::commit_values`]).
-    fn commit_change(&mut self, staged: Vec<(usize, Staged)>) -> Result<()> {
+    /// Write `staged`, a change to the values of fields of `all` (by place), as one
+    /// ([`Pdf::commit_values`]); a hybrid form's XFA part gets the new values in its data, or
+    /// goes ([`Pdf::values_changed`]).
+    fn commit_change(&mut self, all: &[(Field, Node)], staged: Vec<(usize, Staged)>) -> Result<()> {
         if !staged.is_empty() {
+            let changed: Vec<usize> = staged.iter().map(|s| s.0).collect();
             self.commit_values(staged.into_iter().map(|s| s.1).collect())?;
-            self.form_changed();
+            self.values_changed(all, &changed);
         }
         Ok(())
     }
@@ -360,7 +363,7 @@ impl Pdf {
         }
         report.filled = staged.len();
         self.stage_calculations(&all, left_out, &given, &mut staged, &mut report)?;
-        self.commit_change(staged)?;
+        self.commit_change(&all, staged)?;
         Ok(report)
     }
 
@@ -473,7 +476,7 @@ impl Pdf {
         }
         let mut report = FillReport::default();
         self.stage_calculations(&all, left_out, &given, &mut staged, &mut report)?;
-        self.commit_change(staged)
+        self.commit_change(&all, staged)
     }
 
     /// Clear every form field's value for good, as removing hidden information does: current,
@@ -853,14 +856,12 @@ impl Pdf {
         Ok(())
     }
 
-    /// After a change: a hybrid form's XFA part still holds the old values, and readers
-    /// that prefer XFA would show those, so it goes.
+    /// After a change to the form's fields themselves (made, moved, deleted, pasted, shown or
+    /// hidden, flattened, merged, their values removed for good): a hybrid form's XFA part
+    /// would no longer say what the fields are, and readers that prefer XFA would show its
+    /// form, so it goes. A change to their values only keeps it ([`Pdf::values_changed`]).
     pub(crate) fn form_changed(&mut self) {
-        if let Ok(form) = self.acro_form_id() {
-            if let Ok(d) = self.doc.get_dictionary_mut(form) {
-                d.remove(b"XFA");
-            }
-        }
+        self.drop_xfa("the form's fields were changed".into());
     }
 
     /// Whether a widget has a normal appearance that can be placed on its page: one whose

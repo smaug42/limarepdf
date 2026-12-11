@@ -1,0 +1,1100 @@
+//! A hybrid form's XFA part (#236): the XML Adobe Reader builds the form from, beside the
+//! ordinary fields LimarePDF fills. Adobe Reader takes a hybrid form's values from the XFA
+//! part's data, so when values change LimarePDF writes each into the data where the XFA
+//! template binds its field, and the form keeps working in Adobe Reader: its checks,
+//! calculations, barcodes and buttons, scripts LimarePDF never runs. Only those values
+//! change: every other byte of the XFA part stays as it was, and what was written is read back
+//! through the bindings before it is kept. When a value can't be written there (its field is
+//! bound to no data, or to data the file doesn't hold), the XFA part goes, as it always did,
+//! and the reason is kept for the app and the command line to give
+//! ([`Pdf::xfa_removed`]).
+//!
+//! What is read of the template is what Adobe's form designer writes for a hybrid ("static")
+//! form: fields matched to the ordinary fields by name (`form1[0].Page1[0].Name[0]`), bound
+//! to the data by name in their subforms' data groups, the same names in order, or globally,
+//! or by a simple reference (`$.Group.Name`). Fields in subforms that repeat or may be left
+//! out, on master pages, or made from prototypes aren't followed: their values can't be
+//! written, so a change to one takes the XFA part away.
+
+use crate::budget::{self, Work};
+use crate::forms::{Field, FieldValue};
+use crate::Pdf;
+use lopdf::{Object, ObjectId};
+use roxmltree::{Document as Xml, Node as XNode, NodeId, ParsingOptions};
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
+
+/// The work reading a packet may take ([`Work::decode`]).
+const XFA_STEPS: u64 = 1 << 28;
+const READING: &str = "reading the form's XFA part";
+/// The most XML nodes read of a packet.
+const MAX_NODES: u32 = 4_000_000;
+/// Containers nested deeper than this in a template aren't read.
+const MAX_DEPTH: usize = 256;
+/// The data's namespace (`xfa:`).
+const DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
+
+/// The reason given when the XFA part can't be read, or its packets aren't where they belong.
+fn unreadable() -> String {
+    "LimarePDF can't read it".into()
+}
+
+/// What kind of container a template element is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Tag {
+    Subform,
+    SubformSet,
+    Area,
+    ExclGroup,
+    Field,
+    PageSet,
+    PageArea,
+}
+
+impl Tag {
+    fn of(name: &str) -> Option<Tag> {
+        Some(match name {
+            "subform" => Tag::Subform,
+            "subformSet" => Tag::SubformSet,
+            "area" => Tag::Area,
+            "exclGroup" => Tag::ExclGroup,
+            "field" => Tag::Field,
+            "pageSet" => Tag::PageSet,
+            "pageArea" => Tag::PageArea,
+            _ => return None,
+        })
+    }
+
+    /// What a name of the form's fields calls one of no name of its own (`#subform`).
+    fn unnamed(self) -> &'static str {
+        match self {
+            Tag::Subform => "#subform",
+            Tag::SubformSet => "#subformSet",
+            Tag::Area => "#area",
+            Tag::ExclGroup => "#exclGroup",
+            Tag::Field => "#field",
+            Tag::PageSet => "#pageSet",
+            Tag::PageArea => "#pageArea",
+        }
+    }
+}
+
+/// How a container binds to the data (`<bind match>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Bind {
+    /// By name, in its parent's data group (the default).
+    Once,
+    /// To no data: its value is kept only in Adobe Reader's own state.
+    None,
+    /// To data of its name in its data group or any around it, shared by every field of that
+    /// name bound so.
+    Global,
+    /// To the data a reference names.
+    Ref(String),
+    /// Some other way, or one LimarePDF doesn't follow (a prototype's).
+    Unknown,
+}
+
+/// What a field shows and takes, as its `<ui>` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ui {
+    Text,
+    Number,
+    Date,
+    Check,
+    Choice,
+    /// A button, signature, barcode, picture, or none: nothing a fill writes.
+    Other,
+}
+
+/// A container of the template.
+#[derive(Clone, Debug)]
+pub(crate) struct Container {
+    tag: Tag,
+    name: Option<String>,
+    bind: Bind,
+    /// The containers in it, by their places in [`Template::nodes`].
+    kids: Vec<usize>,
+    /// Inside a subform that repeats or may be left out: its data isn't followed.
+    repeats: bool,
+    /// A field's.
+    pub(crate) ui: Ui,
+    /// A checkbox's values on and off; a list's values saved; a radio group's buttons'
+    /// values on.
+    items: Vec<String>,
+    /// Worked out by a script that reads more than the page layout.
+    pub(crate) calculated: bool,
+}
+
+/// An XFA template, as far as LimarePDF reads it: its fields, and how they bind to the data.
+#[derive(Debug, Default)]
+pub(crate) struct Template {
+    nodes: Vec<Container>,
+    roots: Vec<usize>,
+    /// Each field's and radio group's place in `nodes`, by the full name of the ordinary
+    /// field Adobe's form designer made for it.
+    by_name: HashMap<String, usize>,
+}
+
+fn options<'i>() -> ParsingOptions<'i> {
+    ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: MAX_NODES,
+        ..Default::default()
+    }
+}
+
+/// `text`'s XML, read from its first `<`: a packet may start with a byte order mark or a line
+/// break. With where it starts in `text`.
+fn parse(text: &str) -> Result<(Xml<'_>, usize), String> {
+    let at = text.find('<').ok_or_else(unreadable)?;
+    let doc = Xml::parse_with_options(&text[at..], options()).map_err(|_| unreadable())?;
+    Ok((doc, at))
+}
+
+/// The element named `local` (in `ns`, when given): the document's own, or one of its
+/// children (in a whole XDP).
+fn packet<'a, 'i>(doc: &'a Xml<'i>, local: &str, ns: Option<&str>) -> Option<XNode<'a, 'i>> {
+    let is = |e: &XNode| {
+        e.is_element()
+            && e.tag_name().name() == local
+            && ns.is_none_or(|ns| e.tag_name().namespace() == Some(ns))
+    };
+    let root = doc.root_element();
+    if is(&root) {
+        return Some(root);
+    }
+    root.children().find(is)
+}
+
+fn child<'a, 'i>(e: XNode<'a, 'i>, local: &str) -> Option<XNode<'a, 'i>> {
+    e.children()
+        .find(|c| c.is_element() && c.tag_name().name() == local)
+}
+
+/// An element's text, its text and CDATA pieces together.
+fn text_of(e: XNode) -> String {
+    e.children()
+        .filter(XNode::is_text)
+        .filter_map(|t| t.text())
+        .collect()
+}
+
+/// A container's `<bind>`.
+fn bind_of(e: XNode) -> Bind {
+    let Some(b) = child(e, "bind") else {
+        return Bind::Once;
+    };
+    match b.attribute("match").unwrap_or("once") {
+        "once" => Bind::Once,
+        "none" => Bind::None,
+        "global" => Bind::Global,
+        "dataRef" => b
+            .attribute("ref")
+            .map_or(Bind::Unknown, |r| Bind::Ref(r.to_string())),
+        _ => Bind::Unknown,
+    }
+}
+
+/// Whether a subform repeats or may be left out (`<occur>` other than once).
+fn repeating(e: XNode) -> bool {
+    child(e, "occur").is_some_and(|o| {
+        ["min", "max", "initial"]
+            .iter()
+            .any(|k| o.attribute(*k).is_some_and(|v| v.trim() != "1"))
+    })
+}
+
+fn ui_of(e: XNode) -> Ui {
+    let Some(ui) = child(e, "ui") else {
+        return Ui::Other;
+    };
+    let widget = ui
+        .children()
+        .filter(XNode::is_element)
+        .find(|c| !matches!(c.tag_name().name(), "picture" | "extras"));
+    match widget.map(|w| w.tag_name().name()) {
+        Some("textEdit" | "passwordEdit") => Ui::Text,
+        Some("numericEdit") => Ui::Number,
+        Some("dateTimeEdit") => Ui::Date,
+        Some("checkButton") => Ui::Check,
+        Some("choiceList") => Ui::Choice,
+        _ => Ui::Other,
+    }
+}
+
+/// A field's items: for a list, those saved (`<items save="1">`, else the first); for a
+/// checkbox or a radio button, its first (on, off, neutral).
+fn items_of(e: XNode, ui: Ui) -> Vec<String> {
+    let all: Vec<XNode> = e
+        .children()
+        .filter(|c| c.is_element() && c.tag_name().name() == "items")
+        .collect();
+    let pick = match ui {
+        Ui::Choice => all
+            .iter()
+            .find(|i| i.attribute("save") == Some("1"))
+            .or(all.first()),
+        _ => all.first(),
+    };
+    pick.map_or_else(Vec::new, |i| {
+        i.children()
+            .filter(XNode::is_element)
+            .map(text_of)
+            .collect()
+    })
+}
+
+/// Whether a container has a calculate script that reads more than the page layout (a page
+/// number is worked out by Adobe Reader alone, and stays right).
+fn calculated(e: XNode) -> bool {
+    let Some(script) = child(e, "calculate").and_then(|c| child(c, "script")) else {
+        return false;
+    };
+    let s = text_of(script);
+    !s.trim().is_empty() && !layout_only(&s)
+}
+
+/// Whether a script only gives its field a page number or count, from the layout.
+fn layout_only(s: &str) -> bool {
+    if !s.contains("xfa.layout.") {
+        return false;
+    }
+    let mut t = s.to_string();
+    for call in [
+        "xfa.layout.pageCount()",
+        "xfa.layout.absPageCount()",
+        "xfa.layout.page(this)",
+        "xfa.layout.absPage(this)",
+        "xfa.layout.page($)",
+        "xfa.layout.absPage($)",
+        "this.rawValue",
+        "$.rawValue",
+    ] {
+        t = t.replace(call, " ");
+    }
+    t.chars()
+        .all(|c| c.is_ascii_digit() || " \t\r\n+-*/().=;$".contains(c))
+}
+
+impl Template {
+    /// The template in the packet `text` (a template packet, or a whole XDP).
+    pub(crate) fn read(text: &str) -> Result<Template, String> {
+        let (doc, _) = parse(text)?;
+        let t = packet(&doc, "template", None).ok_or_else(unreadable)?;
+        let mut out = Template::default();
+        for c in t.children() {
+            if c.is_element() && c.tag_name().name() == "subform" {
+                let i = out.container(c, false, 0)?;
+                out.roots.push(i);
+            }
+        }
+        out.name_fields();
+        Ok(out)
+    }
+
+    fn container(&mut self, e: XNode, repeats: bool, depth: usize) -> Result<usize, String> {
+        if depth > MAX_DEPTH {
+            return Err(unreadable());
+        }
+        let tag = Tag::of(e.tag_name().name()).ok_or_else(unreadable)?;
+        let proto = e.has_attribute("use") || e.has_attribute("usehref");
+        let repeats = repeats || tag == Tag::Subform && repeating(e);
+        let ui = if tag == Tag::Field {
+            ui_of(e)
+        } else {
+            Ui::Other
+        };
+        let items = match tag {
+            Tag::Field => items_of(e, ui),
+            // A radio group's value is its button's on value.
+            Tag::ExclGroup => e
+                .children()
+                .filter(|c| c.is_element() && c.tag_name().name() == "field")
+                .map(|f| {
+                    items_of(f, Ui::Check)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default()
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let field = matches!(tag, Tag::Field | Tag::ExclGroup);
+        let at = self.nodes.len();
+        self.nodes.push(Container {
+            tag,
+            name: e
+                .attribute("name")
+                .filter(|n| !n.is_empty())
+                .map(str::to_string),
+            bind: if proto { Bind::Unknown } else { bind_of(e) },
+            kids: Vec::new(),
+            repeats,
+            ui,
+            items,
+            calculated: field && calculated(e),
+        });
+        // A radio group's buttons are the group's own, not fields of their own.
+        if !field {
+            for c in e.children() {
+                if c.is_element() && Tag::of(c.tag_name().name()).is_some() {
+                    let k = self.container(c, repeats, depth + 1)?;
+                    self.nodes[at].kids.push(k);
+                }
+            }
+        }
+        Ok(at)
+    }
+
+    /// Whether a SOM expression looks through a container to what it holds, as through an
+    /// unnamed subform or any area: what it holds is counted with its own neighbours.
+    fn transparent(&self, i: usize) -> bool {
+        let n = &self.nodes[i];
+        n.tag == Tag::Area || n.name.is_none() && matches!(n.tag, Tag::Subform | Tag::SubformSet)
+    }
+
+    /// Each field's full name, as Adobe's form designer gives its ordinary field: each step
+    /// a container's name and its place among those called the same (`Name[1]`), or, with no
+    /// name, its kind's and its place among those of its kind, named or not (`#subform[5]`),
+    /// counted in order in the container a SOM expression stops at, through the transparent
+    /// ones; a dot in a name escaped (`2\.5`).
+    fn name_fields(&mut self) {
+        let mut scopes: Vec<(String, Vec<usize>)> = vec![(String::new(), self.roots.clone())];
+        while let Some((path, kids)) = scopes.pop() {
+            let mut named: HashMap<&str, usize> = HashMap::new();
+            let mut kinds: HashMap<Tag, usize> = HashMap::new();
+            // In order, depth first: each container with its parent's full name.
+            let mut todo: Vec<(usize, String)> =
+                (kids.iter().rev()).map(|&k| (k, path.clone())).collect();
+            while let Some((k, at)) = todo.pop() {
+                let n = &self.nodes[k];
+                let of_kind = kinds.entry(n.tag).or_insert(0);
+                let step = match n.name.as_deref() {
+                    Some(name) => {
+                        let count = named.entry(name).or_insert(0);
+                        let step = format!("{}[{count}]", name.replace('.', "\\."));
+                        *count += 1;
+                        step
+                    }
+                    None => format!("{}[{of_kind}]", n.tag.unnamed()),
+                };
+                *of_kind += 1;
+                let full = if at.is_empty() {
+                    step
+                } else {
+                    format!("{at}.{step}")
+                };
+                if matches!(n.tag, Tag::Field | Tag::ExclGroup) {
+                    self.by_name.entry(full).or_insert(k);
+                } else if self.transparent(k) {
+                    todo.extend(n.kids.iter().rev().map(|&c| (c, full.clone())));
+                } else {
+                    scopes.push((full, n.kids.clone()));
+                }
+            }
+        }
+    }
+
+    /// Where each field binds in the data `data` (the `xfa:data` element), by its place in
+    /// `nodes`, as Adobe Reader merges data into a form its designer made: a named subform
+    /// takes the next data group of its name in its parent's, a field the next value of its
+    /// name; a subform with no name, or bound to no data, takes its parent's; a global field
+    /// takes a value of its name in its data group or the nearest around it, which other
+    /// global fields of the name share; a reference is followed when it is a simple one.
+    fn bindings<'a, 'i>(&self, data: XNode<'a, 'i>) -> HashMap<usize, XNode<'a, 'i>> {
+        let mut m = Merge {
+            data,
+            used: HashSet::new(),
+            out: HashMap::new(),
+        };
+        let mut stack: Vec<(usize, Option<XNode>)> =
+            self.roots.iter().rev().map(|&r| (r, Some(data))).collect();
+        while let Some((i, scope)) = stack.pop() {
+            let n = &self.nodes[i];
+            let inner = match n.tag {
+                Tag::Subform if n.repeats => None,
+                Tag::Subform => match (&n.bind, &n.name) {
+                    (Bind::None, _) | (Bind::Once, None) => scope,
+                    (Bind::Once, Some(name)) => scope.and_then(|s| m.take(s, name, true)),
+                    (Bind::Ref(r), _) => scope.and_then(|s| m.follow(r, s)),
+                    _ => None,
+                },
+                Tag::SubformSet | Tag::Area => scope,
+                Tag::PageSet | Tag::PageArea => None,
+                Tag::Field | Tag::ExclGroup => {
+                    let found = match (&n.bind, &n.name) {
+                        _ if n.repeats => None,
+                        (Bind::Once, Some(name)) => scope.and_then(|s| m.take(s, name, false)),
+                        (Bind::Global, Some(name)) => scope.and_then(|s| m.global(s, name)),
+                        (Bind::Ref(r), _) => scope.and_then(|s| m.follow(r, s)),
+                        _ => None,
+                    };
+                    if let Some(d) = found {
+                        m.out.insert(i, d);
+                    }
+                    continue;
+                }
+            };
+            // In the template's order: the same names take the data in turn.
+            stack.extend(n.kids.iter().rev().map(|&k| (k, inner)));
+        }
+        m.out
+    }
+}
+
+/// A merge of the data into the template's fields ([`Template::bindings`]).
+struct Merge<'a, 'i> {
+    data: XNode<'a, 'i>,
+    /// The data nodes taken.
+    used: HashSet<NodeId>,
+    out: HashMap<usize, XNode<'a, 'i>>,
+}
+
+/// XHTML's namespace: a data value holding rich text holds its `<body>`.
+const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
+
+/// Whether a data node is a group (holds others, or says it is one), not a value: rich text
+/// (XHTML) in a value doesn't make it one.
+fn is_group(d: XNode) -> bool {
+    d.attribute((DATA_NS, "dataNode")) == Some("dataGroup")
+        || d.children()
+            .any(|c| c.is_element() && c.tag_name().namespace() != Some(XHTML_NS))
+}
+
+/// A data value's text: its rich text's, when it holds some, read as a field shows it.
+fn value_text(d: XNode) -> String {
+    if d.children().any(|c| c.is_element()) {
+        return d
+            .descendants()
+            .filter(XNode::is_text)
+            .filter_map(|t| t.text())
+            .collect();
+    }
+    text_of(d)
+}
+
+/// The data nodes in `scope`: its elements, but the XFA data's own (`xfa:…`).
+fn data_kids<'a, 'i>(scope: XNode<'a, 'i>) -> impl Iterator<Item = XNode<'a, 'i>> {
+    scope
+        .children()
+        .filter(|c| c.is_element() && c.tag_name().namespace() != Some(DATA_NS))
+}
+
+impl<'a, 'i> Merge<'a, 'i> {
+    /// The first data node named `name` in `scope` not taken yet, a group or a value.
+    fn take(&mut self, scope: XNode<'a, 'i>, name: &str, group: bool) -> Option<XNode<'a, 'i>> {
+        let found = data_kids(scope).find(|c| {
+            c.tag_name().name() == name && is_group(*c) == group && !self.used.contains(&c.id())
+        })?;
+        self.used.insert(found.id());
+        Some(found)
+    }
+
+    fn global(&mut self, scope: XNode<'a, 'i>, name: &str) -> Option<XNode<'a, 'i>> {
+        let mut at = Some(scope);
+        while let Some(s) = at {
+            if let Some(found) = data_kids(s).find(|c| c.tag_name().name() == name && !is_group(*c))
+            {
+                self.used.insert(found.id());
+                return Some(found);
+            }
+            if s == self.data {
+                return None;
+            }
+            at = s.parent_element();
+        }
+        None
+    }
+
+    /// The data a reference names from `scope`: `$` (the scope), `$record` (the record) or
+    /// `$data` (the data), then names, each with a place among those called the same
+    /// (`Name[1]`).
+    fn follow(&mut self, r: &str, scope: XNode<'a, 'i>) -> Option<XNode<'a, 'i>> {
+        let mut steps = r.split('.').map(str::trim);
+        let mut at = match steps.next()? {
+            "$" => scope,
+            "$record" => data_kids(self.data).next()?,
+            "$data" => self.data,
+            _ => return None,
+        };
+        for step in steps {
+            let (name, place) = match step.split_once('[') {
+                Some((n, rest)) => (n.trim(), rest.strip_suffix(']')?.trim().parse().ok()?),
+                None => (step, 0),
+            };
+            if name.is_empty() || name.contains(['#', '$', '*', '!', '"', '(']) {
+                return None;
+            }
+            at = data_kids(at)
+                .filter(|c| c.tag_name().name() == name)
+                .nth(place)?;
+        }
+        self.used.insert(at.id());
+        Some(at)
+    }
+}
+
+/// `value`, an ordinary field's value, as the XFA data holds it for its template field `n`:
+/// text as it is, its line breaks as XML's; a number or a date as it is, when it is written as
+/// the data's are; a checkbox's on or off value, a radio group's button's, a list's choice.
+/// `None` when the field can't hold it so.
+pub(crate) fn data_text(n: &Container, value: &FieldValue) -> Option<String> {
+    let text = match (n.tag, n.ui, value) {
+        (_, _, FieldValue::None) => String::new(),
+        (Tag::ExclGroup, _, FieldValue::Choice(c)) => match c.as_slice() {
+            [] => String::new(),
+            [one] if n.items.contains(one) => one.clone(),
+            _ => return None,
+        },
+        (Tag::ExclGroup, _, _) => return None,
+        (_, Ui::Check, FieldValue::Check(on)) => {
+            let (place, or) = if *on { (0, "1") } else { (1, "0") };
+            n.items.get(place).map_or(or.to_string(), Clone::clone)
+        }
+        (_, Ui::Choice, FieldValue::Choice(c)) => match c.as_slice() {
+            [] => String::new(),
+            [one] => one.clone(),
+            _ => return None,
+        },
+        (_, Ui::Choice | Ui::Text, FieldValue::Text(t)) => {
+            t.replace("\r\n", "\n").replace('\r', "\n")
+        }
+        (_, Ui::Number, FieldValue::Text(t)) => number(t)?,
+        (_, Ui::Date, FieldValue::Text(t)) => date(t)?,
+        _ => return None,
+    };
+    text.chars().all(xml_char).then_some(text)
+}
+
+/// A number as the data holds it (`-1234.5`), from one written so; empty stays empty.
+fn number(t: &str) -> Option<String> {
+    let t = t.trim();
+    let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+    let ok = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if t.is_empty() {
+        return Some(String::new());
+    }
+    (ok(whole) && ok(part) && !(whole.is_empty() && part.is_empty()))
+        .then(|| t.trim_start_matches('+').to_string())
+}
+
+/// A date as the data holds it (`2026-12-11`, or `2026-12` or `2026` for less), from one
+/// written so; empty stays empty.
+fn date(t: &str) -> Option<String> {
+    let t = t.trim();
+    let parts: Vec<&str> = t.split('-').collect();
+    let sizes = [4, 2, 2];
+    let ok = t.is_empty()
+        || parts.len() <= 3
+            && (parts.iter().zip(sizes))
+                .all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_digit()));
+    ok.then(|| t.to_string())
+}
+
+/// Whether XML 1.0 can hold `c` as text.
+fn xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
+}
+
+fn escaped(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    for c in t.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Where an element's start tag ends in its text `raw` (at its `>`), and whether it closes
+/// there too (`/>`).
+fn start_tag_end(raw: &str) -> Option<(usize, bool)> {
+    let b = raw.as_bytes();
+    let mut quote = None;
+    for (i, &c) in b.iter().enumerate().skip(1) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'>' => return Some((i, b[i - 1] == b'/')),
+                _ => {}
+            },
+        }
+    }
+    None
+}
+
+/// The element `raw` (a data value, its whole text) holding `value` instead: its tags as they
+/// were, but an empty one's (`<Name/>`), which is opened and closed.
+fn element_with(raw: &str, value: &str) -> Option<String> {
+    let (gt, empty) = start_tag_end(raw)?;
+    let body = escaped(value);
+    if empty {
+        let name_end = raw[1..]
+            .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .map_or(raw.len(), |e| e + 1);
+        Some(format!("{}>{body}</{}>", &raw[..gt - 1], &raw[1..name_end]))
+    } else {
+        let close = raw.rfind("</")?;
+        (close > gt).then(|| format!("{}{body}{}", &raw[..=gt], &raw[close..]))
+    }
+}
+
+/// A value to write into the data: the template field's place, the ordinary field's name,
+/// the data's text, and whether the field's value changed (when it didn't, its data needn't
+/// be found).
+pub(crate) struct Write {
+    node: usize,
+    name: String,
+    text: String,
+    changed: bool,
+    /// A box unticked: its on value, the only one its off value is written over. Boxes bound
+    /// to one value are ticked one at a time, as a radio group's buttons are, and one unticked
+    /// leaves another's tick.
+    over: Option<String>,
+}
+
+/// A field holding a value Adobe Reader works out from the data only when the data holds it.
+enum Held {
+    /// Bound: the template field's place, the ordinary field's name.
+    Bound(usize, String),
+    /// Not, and why, for people.
+    Lost(String),
+}
+
+/// Whether a field's value is one the person gave: text, a tick, a choice (a blank one, as a
+/// province list's first, isn't).
+fn holds_value(v: &FieldValue) -> bool {
+    match v {
+        FieldValue::None | FieldValue::Check(false) => false,
+        FieldValue::Text(t) => !t.trim().is_empty(),
+        FieldValue::Choice(c) => c.iter().any(|s| !s.trim().is_empty()),
+        FieldValue::Check(true) => true,
+    }
+}
+
+/// The data packet `text` with each of `writes` written in, everything else as it was, read
+/// back through the bindings to check; why not, for people, when one can't be, or when a
+/// field `held` holds a value the changed data wouldn't give back.
+fn written(
+    t: &Template,
+    text: &str,
+    writes: &[Write],
+    held: &[Held],
+) -> Result<Option<String>, String> {
+    let (doc, at) = parse(text)?;
+    let data = packet(&doc, "datasets", Some(DATA_NS))
+        .and_then(|d| data_kids_xfa(d, "data"))
+        .ok_or_else(unreadable)?;
+    let bound = t.bindings(data);
+    // The writes by the data value they go to: fields bound globally share one.
+    let mut by_node: Vec<(XNode, Vec<&Write>)> = Vec::new();
+    let mut place: HashMap<NodeId, usize> = HashMap::new();
+    for w in writes {
+        let Some(&node) = bound.get(&w.node) else {
+            if !w.changed {
+                continue;
+            }
+            return Err(format!(
+                "its data has no place for the field \"{}\"",
+                crate::display_line(&w.name, 60)
+            ));
+        };
+        let i = *place.entry(node.id()).or_insert_with(|| {
+            by_node.push((node, Vec::new()));
+            by_node.len() - 1
+        });
+        by_node[i].1.push(w);
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut expect: Vec<(usize, &str)> = Vec::new();
+    for (node, ws) in &by_node {
+        // A box unticked gives way to a value, and clears only its own tick.
+        let set: Vec<&Write> = ws.iter().copied().filter(|w| w.over.is_none()).collect();
+        let ws = if set.is_empty() {
+            let now = value_text(*node);
+            let mine = |w: &&Write| w.over.as_deref() == Some(now.as_str());
+            ws.iter().copied().filter(mine).collect()
+        } else {
+            set
+        };
+        if ws.is_empty() {
+            continue;
+        }
+        // The value of the fields changed, or, when none was, of those written anyway.
+        let moved: Vec<&Write> = ws.iter().copied().filter(|w| w.changed).collect();
+        let from = if moved.is_empty() { &ws } else { &moved };
+        let w = from[0];
+        if let Some(other) = from.iter().find(|o| o.text != w.text) {
+            if !w.changed {
+                continue;
+            }
+            return Err(format!(
+                "its data keeps one value for the fields \"{}\" and \"{}\", which were given \
+                 different ones",
+                crate::display_line(&w.name, 60),
+                crate::display_line(&other.name, 60)
+            ));
+        }
+        expect.push((w.node, &w.text));
+        if !is_group(*node) && value_text(*node) == w.text {
+            continue;
+        }
+        let range = node.range();
+        let mut raw = text[at + range.start..at + range.end].to_string();
+        // Rich text is written as plain, which isn't to be read as rich.
+        let rich = node
+            .attributes()
+            .find(|a| a.namespace() == Some(DATA_NS) && a.name() == "contentType");
+        if let Some(a) = rich {
+            let (start, end) = (a.range().start - range.start, a.range().end - range.start);
+            let cut = raw[..start].trim_end().len();
+            raw.replace_range(cut..end, "");
+        }
+        let new = (!is_group(*node))
+            .then(|| element_with(&raw, &w.text))
+            .flatten()
+            .ok_or_else(|| {
+                format!(
+                    "its data holds more than a value for the field \"{}\"",
+                    crate::display_line(&w.name, 60)
+                )
+            })?;
+        edits.push((at + range.start..at + range.end, new));
+    }
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    for h in held {
+        match h {
+            Held::Lost(why) => return Err(why.clone()),
+            Held::Bound(node, _) if bound.contains_key(node) => {}
+            Held::Bound(_, name) => {
+                return Err(format!(
+                    "its data has no place for the field \"{}\"",
+                    crate::display_line(name, 60)
+                ));
+            }
+        }
+    }
+    edits.sort_by_key(|e| e.0.start);
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut from = 0;
+    for (range, new) in edits {
+        if range.start < from {
+            return Err(unreadable());
+        }
+        out.push_str(&text[from..range.start]);
+        out.push_str(&new);
+        from = range.end;
+    }
+    out.push_str(&text[from..]);
+    // Read back: each value where the bindings find it.
+    let (doc, _) = parse(&out)?;
+    let data = packet(&doc, "datasets", Some(DATA_NS))
+        .and_then(|d| data_kids_xfa(d, "data"))
+        .ok_or_else(unreadable)?;
+    let bound = t.bindings(data);
+    for (node, want) in expect {
+        if bound
+            .get(&node)
+            .is_none_or(|d| is_group(*d) || value_text(*d) != want)
+        {
+            return Err("LimarePDF couldn't write the values into it".into());
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The child of the XFA data's own named `local` (`xfa:data`).
+fn data_kids_xfa<'a, 'i>(e: XNode<'a, 'i>, local: &str) -> Option<XNode<'a, 'i>> {
+    e.children().find(|c| {
+        c.is_element() && c.tag_name().name() == local && c.tag_name().namespace() == Some(DATA_NS)
+    })
+}
+
+/// Templates read lately, by what their streams hold: the app reads a form's fields often, and
+/// a template can be megabytes.
+static TEMPLATES: Mutex<Vec<(u64, Arc<Template>)>> = Mutex::new(Vec::new());
+/// How many are kept.
+const KEPT: usize = 4;
+
+/// Where an XFA part's template and data are: the streams of its `template` and `datasets`
+/// packets, or its one stream holding both.
+#[derive(Clone, Copy, Debug)]
+struct Packets {
+    template: ObjectId,
+    data: ObjectId,
+}
+
+impl Pdf {
+    fn xfa_packets(&self) -> Option<Packets> {
+        let x = self.acro_form()?.get(b"XFA").ok()?;
+        let (id, o) = self.doc.dereference(x).ok()?;
+        match o {
+            Object::Array(a) => {
+                let (mut template, mut data) = (None, None);
+                for pair in a.chunks(2) {
+                    let [name, stream] = pair else {
+                        break;
+                    };
+                    let Ok(Object::String(name, _)) = self.doc.dereference(name).map(|d| d.1)
+                    else {
+                        continue;
+                    };
+                    let Ok(s) = stream.as_reference() else {
+                        continue;
+                    };
+                    match name.trim_ascii() {
+                        b"template" => template = template.or(Some(s)),
+                        b"datasets" => data = data.or(Some(s)),
+                        _ => {}
+                    }
+                }
+                Some(Packets {
+                    template: template?,
+                    data: data?,
+                })
+            }
+            Object::Stream(_) => {
+                let id = id?;
+                Some(Packets {
+                    template: id,
+                    data: id,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// A packet's text, decoded.
+    fn packet_text(&self, id: ObjectId) -> Result<String, String> {
+        let s = (self.doc.get_object(id).ok())
+            .and_then(|o| o.as_stream().ok())
+            .ok_or_else(unreadable)?;
+        let mut work = Work::new(READING, budget::limit(XFA_STEPS));
+        let bytes = work.decode(s).ok().flatten().ok_or_else(unreadable)?;
+        String::from_utf8(bytes).map_err(|_| unreadable())
+    }
+
+    /// The form's XFA template, read when it can be.
+    pub(crate) fn xfa_template(&self) -> Result<Arc<Template>, String> {
+        let p = self.xfa_packets().ok_or_else(unreadable)?;
+        let s = (self.doc.get_object(p.template).ok())
+            .and_then(|o| o.as_stream().ok())
+            .ok_or_else(unreadable)?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        s.content.hash(&mut h);
+        format!("{:?}", s.dict.get(b"Filter").ok()).hash(&mut h);
+        let key = h.finish();
+        let mut kept = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = kept.iter().position(|(k, _)| *k == key) {
+            let t = kept.remove(at);
+            kept.push(t.clone());
+            return Ok(t.1);
+        }
+        drop(kept);
+        let t = Arc::new(Template::read(&self.packet_text(p.template)?)?);
+        let mut kept = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() >= KEPT {
+            kept.remove(0);
+        }
+        kept.push((key, t.clone()));
+        Ok(t)
+    }
+
+    /// After a change to the values of the fields `changed` (by place in `all`, the fields as
+    /// they were): a hybrid form's XFA part gets each new value in its data, or, when one
+    /// can't be written there, goes, saying why ([`Pdf::xfa_removed`]).
+    pub(crate) fn values_changed(
+        &mut self,
+        all: &[(Field, crate::forms::Node)],
+        changed: &[usize],
+    ) {
+        if !self.has_xfa() || changed.is_empty() {
+            return;
+        }
+        if let Err(why) = self.write_xfa(all, changed) {
+            self.drop_xfa(why);
+        }
+    }
+
+    fn write_xfa(
+        &mut self,
+        all: &[(Field, crate::forms::Node)],
+        changed: &[usize],
+    ) -> Result<(), String> {
+        let p = self.xfa_packets().ok_or_else(unreadable)?;
+        let t = self.xfa_template()?;
+        let (fields, _) = self.field_nodes(crate::forms::Reach::Every);
+        let now: HashMap<&str, &Field> = fields.iter().map(|(f, _)| (f.name.as_str(), f)).collect();
+        let mut writes = Vec::new();
+        for &i in changed {
+            let was = &all[i].0;
+            let Some(field) = now.get(was.name.as_str()) else {
+                continue;
+            };
+            let moved = was.value != field.value;
+            let name = crate::display_line(&field.name, 60);
+            let Some(&node) = t.by_name.get(&field.name) else {
+                if moved {
+                    return Err(format!("the field \"{name}\" isn't in it"));
+                }
+                continue;
+            };
+            let n = &t.nodes[node];
+            if n.bind == Bind::None {
+                if moved {
+                    return Err(format!("it keeps no value for the field \"{name}\""));
+                }
+                continue;
+            }
+            let Some(text) = data_text(n, &field.value) else {
+                if moved {
+                    return Err(format!("it can't hold the value of the field \"{name}\""));
+                }
+                continue;
+            };
+            let over = (n.ui == Ui::Check && field.value == FieldValue::Check(false))
+                .then(|| data_text(n, &FieldValue::Check(true)))
+                .flatten();
+            writes.push(Write {
+                node,
+                name: field.name.clone(),
+                text,
+                changed: moved,
+                over,
+            });
+        }
+        if writes.is_empty() {
+            return Ok(());
+        }
+        // Values the data doesn't hold, which Adobe Reader keeps only in its own state (the
+        // `form` packet), and may work out again from the data once that changes: a field
+        // the person fills, bound to nothing or not found, holding one. Those it works out
+        // itself (read-only, calculated) it works out again.
+        let mut held = Vec::new();
+        let filled =
+            (fields.iter().map(|f| &f.0)).filter(|f| !f.read_only && holds_value(&f.value));
+        for field in filled {
+            let name = crate::display_line(&field.name, 60);
+            let Some(&node) = t.by_name.get(&field.name) else {
+                held.push(Held::Lost(format!("the field \"{name}\" isn't in it")));
+                continue;
+            };
+            let n = &t.nodes[node];
+            if n.calculated {
+                continue;
+            }
+            held.push(match n.bind {
+                Bind::None => Held::Lost(format!("it keeps no value for the field \"{name}\"")),
+                _ => Held::Bound(node, field.name.clone()),
+            });
+        }
+        let text = self.packet_text(p.data)?;
+        let Some(out) = written(&t, &text, &writes, &held)? else {
+            return Ok(());
+        };
+        let s = (self.doc.get_object_mut(p.data).ok())
+            .and_then(|o| o.as_stream_mut().ok())
+            .ok_or_else(unreadable)?;
+        s.set_plain_content(out.into_bytes());
+        Ok(())
+    }
+
+    /// Take the form's XFA part away, keeping `why` when there was one.
+    pub(crate) fn drop_xfa(&mut self, why: String) {
+        let Ok(form) = self.acro_form_id() else {
+            return;
+        };
+        if let Ok(d) = self.doc.get_dictionary_mut(form) {
+            if d.remove(b"XFA").is_some() {
+                self.xfa_gone = Some(why);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_follow_the_designer() {
+        let t = Template::read(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="form1"><subform><field name="A"/></subform><subform name="N">
+            <field name="A"/></subform><subform><field name="A"/><subform><field name="A"/>
+            </subform><field name="A"/></subform><field name="2.5"/>
+            <area name="R"><field name="A"/></area>
+            <pageSet><pageArea name="P"><field name="F"/></pageArea></pageSet>
+            <exclGroup name="G"><field name="x"/></exclGroup></subform></template>"#,
+        )
+        .unwrap();
+        let mut names: Vec<&str> = t.by_name.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        // Unnamed subforms and areas counted through, in order: their fields and subforms
+        // are numbered with their parent's; a named subform's are its own.
+        assert_eq!(
+            names,
+            [
+                "form1[0].#pageSet[0].P[0].F[0]",
+                "form1[0].#subform[0].A[0]",
+                "form1[0].#subform[2].#subform[3].A[2]",
+                "form1[0].#subform[2].A[1]",
+                "form1[0].#subform[2].A[3]",
+                "form1[0].2\\.5[0]",
+                "form1[0].G[0]",
+                "form1[0].N[0].A[0]",
+                "form1[0].R[0].A[4]",
+            ]
+        );
+    }
+
+    #[test]
+    fn page_numbers_are_the_layout_s() {
+        assert!(layout_only("this.rawValue = xfa.layout.page(this) - 4;"));
+        assert!(layout_only("$ = xfa.layout.pageCount()"));
+        assert!(!layout_only(
+            "this.rawValue = Total.rawValue + xfa.layout.page(this);"
+        ));
+        assert!(!layout_only("this.rawValue = 3;"));
+    }
+
+    #[test]
+    fn numbers_and_dates_as_the_data_holds_them() {
+        assert_eq!(number(" 12.50 ").as_deref(), Some("12.50"));
+        assert_eq!(number("+3").as_deref(), Some("3"));
+        assert_eq!(number("-.5").as_deref(), Some("-.5"));
+        for bad in ["1,234", "1e3", ".", "-", "12a"] {
+            assert_eq!(number(bad), None, "{bad}");
+        }
+        for good in ["2026-12-11", "2026-12", "2026", ""] {
+            assert_eq!(date(good).as_deref(), Some(good));
+        }
+        for bad in ["2026/12/11", "11-12-2026", "2026-1-5", "2026-12-11-1"] {
+            assert_eq!(date(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_element_takes_a_value_its_tags_kept() {
+        assert_eq!(element_with("<a\n/>", "x").as_deref(), Some("<a\n>x</a>"));
+        assert_eq!(
+            element_with("<a b=\"/>\"/>", "<").as_deref(),
+            Some("<a b=\"/>\">&lt;</a>")
+        );
+        assert_eq!(element_with("<a>old</a >", "").as_deref(), Some("<a></a >"));
+        assert_eq!(
+            element_with("<p:a>1</p:a>", "2").as_deref(),
+            Some("<p:a>2</p:a>")
+        );
+    }
+}

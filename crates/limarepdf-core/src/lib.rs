@@ -113,6 +113,7 @@ mod typefaces;
 mod uncertain;
 mod unfillable;
 mod viewprefs;
+mod xfa;
 
 pub use annot_ap::TextBoxSetting;
 pub use annots::{Annot, AnnotKind, Flattened, ShapeLook, TextStyle, MAX_ANNOTS};
