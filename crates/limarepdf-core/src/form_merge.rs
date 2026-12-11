@@ -9,7 +9,7 @@
 //! document's. Its signed signatures are drawn onto their pages first, as a signature
 //! covers only its own file, and its values without a drawing are drawn as opening it draws
 //! them; those LimarePDF can't draw are left to other readers (`/NeedAppearances`). A
-//! hybrid form's XFA part goes, as with every change to a form.
+//! hybrid form's XFA part goes, as with every change to a form's fields themselves.
 
 use crate::doc::{decode_text, encode_text};
 use crate::form_write::rename_da;

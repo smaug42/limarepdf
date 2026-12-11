@@ -286,7 +286,7 @@ deep), apart from the field walk, whose steps are counted. Each becomes a `Butto
 programs, other files). A `JavaScript` action with no script is passed over. `Pdf::button_changes` makes the resets
 (`form_write.rs`'s `reset_fields`, which `reset_form` calls with `ResetFields::All`) and the show/hide (the
 annotation's hidden flag, other flags kept) in one `atomically`. In the app, `FormUi` reads every button's actions as
-it loads (`buttons`) and whether the form has had an XFA part (`xfa`, kept: filling a field removes `/XFA`), which
+it loads (`buttons`) and whether the form has had an XFA part (`xfa`, kept: a value the part can't keep removes `/XFA`), which
 `FormUi::why_not` uses to tell a button that does nothing, one that works only through XFA scripts, and one Tab
 reaches; the tooltip and the inspector give `fields::button_line`s. A click, or Space or Enter, gives
 `Action::PressButton`, and `Tab::press_button` reads the actions again: the form changes in one `Tab::edit_form` (one
@@ -311,6 +311,30 @@ and `/Flags`, `Hide` with names and annotations, `GoTo` to the page's top as lin
 mouse-down actions (`/AA /D`) go, and so does a mouse-up action that stood for the click. In the app, the
 inspector's part is `making.rs`'s `actions_ui` and `action_ui` (`ButtonCtx`: the form's fields, its page count and
 the button's page); a web address being typed is kept only when its box is left (`address_wanted`).
+
+A hybrid form's XFA part (`/AcroForm /XFA`, packets or one stream) is kept when its values change (#236's stage 1),
+in `xfa.rs`. `Template::read` reads the template packet with `roxmltree` (no DTD, at most `MAX_NODES` nodes) into
+`Container`s, each with its name, `Bind` (`once`, `global`, `dataRef`, `none`), `Ui`, items, pictures (format, edit,
+the bind's data picture) and whether a calculate script works it out (`calculated`, unless `layout_only`: a page
+number or count). `name_fields` gives each field the full name Adobe's form designer gives its ordinary field
+(`by_name`): `Name[i]` counted among that name in its scope, `#subform[i]` among the unnamed, through every `area`
+and unnamed subform (a named subform starts a scope), a period escaped as `\.`. A template read is kept by its
+stream's hash (`TEMPLATES`, one that can't be read too). `form_write.rs`'s `commit_change` calls `values_changed`
+with the fields changed: `write_xfa` binds the template to the data packet (`bindings`: by name in its scope,
+`global`, `dataRef`; unnamed subforms and areas pass through; an element with element children other than XHTML is a
+group, XHTML alone a rich-text value), gives each new value as the data holds it (`data_text`: a check's items, a
+date as `YYYY-MM-DD`, `YYYY-MM` or `YYYY` through `form_scripts.rs`'s `data_date`), and `written` splices them into
+the packet's bytes, one edit for each data node (a box cleared writes its off value only over its own on value),
+everything else byte for byte, then reads the values back through the bindings. When one can't be written (no
+place, two values for one node, a value the data can't hold, a value only Adobe's form state keeps: `Held`), the
+part goes (`drop_xfa`), its reason kept for `Pdf::xfa_removed`, as `form_changed` takes it on any change to the
+fields themselves. `forms.rs`'s walk gives a text field without scripts of its own the format and keystroke its
+pictures stand for (`xfa_formats`: `date{…}` as a date format, `num{…}` as a `NumberFormat`, `numericEdit` a number
+keystroke), and `form_calc.rs`'s `calculated_fields` adds the fields an XFA script works out (`xfa_calculated`) as
+`NotDone::Xfa`, emptied when read-only and left out of the data, for Adobe Reader to work out. `doc.rs`'s `write_to`
+takes Reader usage rights (`/Perms /UR3`, `/UR`, and their signatures) out of a whole save (`take_rights`, put back
+after by `put_rights`), as Acrobat does. The inspector's `document_facts` says whether the part is kept or why it
+went, and `limarepdf-cli`'s `save_edited` notes why. The `xfa` fuzz target reaches it through `fuzz_fill`.
 
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
 is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the

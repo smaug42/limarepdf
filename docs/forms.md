@@ -113,7 +113,9 @@ the field. A cleared list stays empty, also one in a group of fields that has a 
 
 <img src="images/form-field.png" width="205" alt="The inspector headed Form field while the Notes field is typed in: Name notes, Kind Text field, several lines, Page 1, Required No, then the field's description, Anything we should know, Clear field, and the folded Form section">
 
-When you leave the field, the inspector shows the document again, and says how many form fields it has. Both views
+When you leave the field, the inspector shows the document again, and says how many form fields it has and, for a
+form with a part for Adobe Reader, whether that part is kept (see
+[Forms with a part for Adobe Reader](#forms-with-a-part-for-adobe-reader)). Both views
 have a folded **Form** section with the commands for the whole form, which are in **Forms and sign > Fill fields ▾**
 too:
 
@@ -206,7 +208,8 @@ To make a button or change what one does, see [Making forms](making-forms.md#but
   Hovering over one says why.
 - Forms made only for Adobe Reader (XFA forms) can't be shown or filled in. A notice says so, and LimarePDF shows
   the placeholder page the file contains, often "Please wait...". Forms with both kinds of field are filled in
-  through their ordinary fields.
+  through their ordinary fields, and their part for Adobe Reader gets the answers too (see
+  [Forms with a part for Adobe Reader](#forms-with-a-part-for-adobe-reader)).
 - Form JavaScript doesn't run. Acrobat's standard formats and checks, totals and short formulas are done without
   it (see [Numbers, dates and checked fields](#numbers-dates-and-checked-fields) and
   [Totals and fields worked out](#totals-and-fields-worked-out)), but checks the form's maker wrote aren't, and a
@@ -239,6 +242,39 @@ the signatures allow (see [Saving a signed document](signatures.md#saving-a-sign
 A value filled in by another app in characters LimarePDF can't write (Hebrew or Arabic, for example) shows only
 if that app drew it. If it didn't, LimarePDF can't either: Flatten form… stops and names the fields rather than lose their values, and Print
 asks whether to print without them, since they would come out empty on paper.
+
+## Forms with a part for Adobe Reader
+
+Many forms made with Adobe's tools, government forms among them, hold the form twice: as ordinary fields, which
+LimarePDF and other apps fill in, and as a part only Adobe software uses (an XFA part), with its own copy of the
+answers. Adobe Reader shows that part when it opens the file.
+
+When you fill in such a form, LimarePDF writes each answer into the XFA part too, so Adobe Reader shows the same
+answers as other apps, and keeps the rest of the part as it was. A date or number field with no format of its own
+takes the format and checks of the XFA part's pattern for it, such as a date written `yyyy-mm-dd` (see
+[Numbers, dates and checked fields](#numbers-dates-and-checked-fields)), and its answer is written into the part the
+way the part keeps dates and numbers. Clear field, Reset form, a reset button and importing form data write into it
+the same way.
+
+A field the XFA part's own scripts work out, such as a total, is left to Adobe Reader: it is outlined in dashes, and
+hovering over it, or the inspector's **Worked out**, says **By Adobe Reader, with the form's XFA scripts**. Once you
+change a value, such a field is emptied if it can't be typed in, and Adobe Reader works it out again when it opens
+the form.
+
+Some answers can't be written into the XFA part: one for a field the part keeps no answer for, different answers
+for two fields the part keeps one answer for, or a date the part keeps in a way of its own. LimarePDF then removes
+the XFA part, so it can't show answers that are out of date, and Adobe Reader shows the ordinary fields instead,
+with every answer. Changing the fields themselves removes it too (making, moving, deleting or pasting them, a show
+or hide button, flattening some), and so does removing scripts with Remove hidden information (see
+[Removing hidden information](redaction.md#removing-hidden-information)). The inspector,
+while it shows the document, says under **XFA part** whether it is **Kept, for Adobe Reader**, or was removed and
+why. Undo puts it back.
+
+Saving the whole file also takes out the form's Reader usage rights, which Adobe adds to some forms so that older
+versions of Adobe Reader can save them filled in. They are a signature over the file as it was, so they no longer
+hold once it changes, and Adobe Reader would say the document had been changed and turn off what they allowed.
+Acrobat does the same when it saves. A digitally signed document's changes, added after what was signed, leave them
+in place.
 
 ## From the command line
 

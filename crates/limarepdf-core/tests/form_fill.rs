@@ -177,6 +177,7 @@ fn sets_text_and_draws_it_inside_the_field() {
         .unwrap()
         .as_reference()
         .unwrap();
+    // An XFA part LimarePDF can't read (it has no template) goes with a change of value.
     p.doc
         .get_dictionary_mut(form)
         .unwrap()
@@ -888,8 +889,8 @@ fn resets_to_defaults() {
 }
 
 /// A value that can't be written in full is refused with nothing written (M-09): the value,
-/// the drawings and the form as they were, its XFA part too, which goes only when the value is
-/// written.
+/// the drawings and the form as they were, its XFA part too, which, being one LimarePDF can't
+/// read, goes only when the value is written.
 #[test]
 fn a_value_that_cant_be_written_changes_nothing() {
     // A text field with two widgets, the first or the second without a rectangle.

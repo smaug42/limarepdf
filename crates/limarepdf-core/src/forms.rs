@@ -567,8 +567,8 @@ impl Pdf {
     }
 
     /// Whether the form has an XFA part, hybrid or XFA-only: where its push buttons may work
-    /// only through XFA scripts (#401). Filling a field in takes it away
-    /// ([`Pdf::set_field`]), as what it says of the values no longer holds.
+    /// only through XFA scripts (#401). Filling a field in keeps it, the value written into
+    /// its data, unless the value can't be written there (#236; [`Pdf::xfa_removed`]).
     pub fn has_xfa(&self) -> bool {
         self.acro_form().is_some_and(|f| f.has(b"XFA"))
     }

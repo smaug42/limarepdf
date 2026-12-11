@@ -338,7 +338,9 @@ order is its own: by rows or columns when it asks for them, else the order its f
 - A format, a calculation and a check are those Acrobat offers: scripts of your own can't be written, and they are
   set for one text field at a time, not for several selected.
 - Fields can't be added to forms made for Adobe Reader (XFA forms): the Create fields tools are greyed, and
-  hovering over one says why.
+  hovering over one says why. A form with ordinary fields as well as a part for Adobe Reader (an XFA part) loses
+  that part once its fields are changed, as it would no longer match them (see
+  [Forms with a part for Adobe Reader](forms.md#forms-with-a-part-for-adobe-reader)).
 - Detect fields makes text fields, checkboxes and signature fields: drop-down lists, list boxes, radio buttons and
   buttons are made with their tools. It is made for forms printed by a computer, as they are or scanned: a form
   written by hand, a photo of a form or a faint copy may have places missed or found where there are none, and
