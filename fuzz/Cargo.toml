@@ -117,3 +117,10 @@ path = "fuzz_targets/ipp.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "xfa"
+path = "fuzz_targets/xfa.rs"
+test = false
+doc = false
+bench = false

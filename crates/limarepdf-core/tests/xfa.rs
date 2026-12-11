@@ -229,6 +229,13 @@ fn texts(values: &[(&str, &str)]) -> Vec<(String, FieldValue)> {
 #[test]
 fn filling_writes_each_value_into_the_xfa_data() {
     let (mut p, _) = hybrid(TEMPLATE, DATA);
+    // The form, and its packets with values of each kind its fields take, as the xfa
+    // target reads them (fuzz/README.md).
+    crate::common::seeds::pdf(&p);
+    let values = "Victoria|123|12.5|1||2026-12-11|2026-12|2026/12/11|11/12/2026|1234.5|BC|large|\
+                  Ann & <Bob>|two\rlines|x";
+    let seed = format!("{TEMPLATE}\0{DATA}\0{}", values.replace('|', "\0"));
+    crate::common::seeds::seed("xfa", seed.as_bytes());
     let before: Vec<(String, String)> = (packets(&p).into_iter())
         .map(|(n, id)| (n, content(&p, id)))
         .collect();

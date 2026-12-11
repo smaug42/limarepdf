@@ -1211,6 +1211,106 @@ impl Pdf {
     }
 }
 
+/// A hybrid form of the packets `template` and `data`, with a field for each field the
+/// template names (the first 16 by name), of the kind its `<ui>` is; filled with `values` in
+/// turn, one field after another, then reset, saved and opened again: for the fuzz target
+/// ([`crate::fuzz_seam`]). Data changed by a fill reads as XML; an XFA part taken away stays
+/// away; and the form saved opens with its XFA part, or without it, as it was.
+#[cfg(fuzzing)]
+pub(crate) fn fuzz_fill(template: &str, data: &str, values: &[&str]) {
+    use lopdf::{dictionary, Stream, StringFormat};
+    let Ok(t) = Template::read(template) else {
+        return;
+    };
+    let mut names: Vec<(&str, usize)> = (t.by_name.iter())
+        .map(|(name, &i)| (name.as_str(), i))
+        .collect();
+    names.sort_unstable();
+    names.truncate(16);
+    if names.is_empty() {
+        return;
+    }
+    let mut p = Pdf::new();
+    p.insert_blank(0, 612.0, 792.0).expect("a page is added");
+    let page = p.page_ids()[0];
+    let text = |s: &str| Object::String(crate::doc::encode_text(s), StringFormat::Literal);
+    let mut fields: Vec<Object> = Vec::new();
+    for (k, &(name, i)) in names.iter().enumerate() {
+        let y = 20.0 + 40.0 * k as f32;
+        let mut d = dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "F" => 4, "P" => page, "T" => text(name),
+            "Rect" => vec![Object::Integer(10), y.into(), Object::Integer(200), (y + 20.0).into()],
+        };
+        match t.nodes[i].ui {
+            Ui::Check => {
+                let on = p.doc.add_object(Stream::new(dictionary! {}, Vec::new()));
+                let off = p.doc.add_object(Stream::new(dictionary! {}, Vec::new()));
+                d.set("FT", "Btn");
+                let n = dictionary! { "1" => on, "Off" => off };
+                d.set("AP", dictionary! { "N" => n });
+                d.set("AS", "Off");
+            }
+            Ui::Choice => {
+                d.set("FT", "Ch");
+                d.set("Ff", 1 << 17);
+                let items: Vec<Object> = t.nodes[i].items.iter().map(|s| text(s)).collect();
+                d.set("Opt", items);
+            }
+            _ => d.set("FT", "Tx"),
+        }
+        fields.push(p.doc.add_object(d).into());
+    }
+    let mut xfa = Vec::new();
+    for (name, body) in [("template", template), ("datasets", data)] {
+        let s = Stream::new(dictionary! {}, body.as_bytes().to_vec());
+        xfa.push(Object::string_literal(name));
+        xfa.push(p.doc.add_object(s).into());
+    }
+    let helv = p.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let pg = p.doc.get_dictionary_mut(page).expect("the page");
+    pg.set("Annots", fields.clone());
+    let form = dictionary! {
+        "Fields" => fields, "DA" => Object::string_literal("/Helv 0 Tf 0 g"),
+        "DR" => dictionary! { "Font" => dictionary! { "Helv" => helv } }, "XFA" => xfa,
+    };
+    let catalog = p.doc.catalog_mut().expect("the catalog");
+    catalog.set("AcroForm", form);
+
+    let mut gone = false;
+    let mut check = |p: &Pdf| {
+        if !p.has_xfa() {
+            gone = true;
+            return;
+        }
+        assert!(!gone, "the XFA part came back");
+        let packets = p.xfa_packets().expect("the XFA part kept has its packets");
+        let now = p.packet_text(packets.data).expect("the data kept reads");
+        if now != data {
+            parse(&now).expect("the data written is XML");
+        }
+    };
+    for (k, v) in values.iter().enumerate() {
+        let (name, i) = names[k % names.len()];
+        let value = match t.nodes[i].ui {
+            Ui::Check => FieldValue::Check(!v.is_empty()),
+            Ui::Choice => FieldValue::Choice(vec![v.to_string()]),
+            _ => FieldValue::Text(v.to_string()),
+        };
+        let _ = p.set_field(name, value);
+        check(&p);
+    }
+    let _ = p.reset_form();
+    check(&p);
+    let _ = (p.form_fields(), p.calculations());
+    let kept = p.has_xfa();
+    let bytes = p.to_bytes().expect("the form saves");
+    let again = Pdf::from_bytes(&bytes, None).expect("the form saved opens");
+    assert_eq!(again.has_xfa(), kept);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
