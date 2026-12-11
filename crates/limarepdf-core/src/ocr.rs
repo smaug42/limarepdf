@@ -1989,15 +1989,19 @@ fn line_words(
         }
     }
     let mid = ((lo as u32 + hi as u32) / 2) as u8;
-    let ink: Vec<bool> = (x0..x1)
+    let darkest: Vec<u8> = (x0..x1)
         .map(|x| {
-            hi > lo
-                && pic
-                    .rows
-                    .clone()
-                    .any(|y| pic.crop.get_pixel(crop(x), y).0[0] < mid)
+            let rows = pic.rows.clone();
+            let column = rows.map(|y| pic.crop.get_pixel(crop(x), y).0[0]);
+            column.min().unwrap_or(255)
         })
         .collect();
+    let ink: Vec<bool> = darkest.iter().map(|&v| hi > lo && v < mid).collect();
+    // Ink too faint for that: a quarter of the way from the lightest to the darkest. A scan
+    // draws a letter's thin strokes grey, lighter than halfway: 는's across, between its
+    // uprights.
+    let faint = (hi as u32 - (hi as u32).saturating_sub(lo as u32) / 4) as u8;
+    let marked: Vec<bool> = darkest.iter().map(|&v| hi > lo && v < faint).collect();
     let half = 0.5 * STEP as f32 * pic.scale;
     // Where each word ends and the next begins: the middle of the widest gap in the ink
     // from the one's last character to the other's first, or of the space if there is no
@@ -2026,10 +2030,43 @@ fn line_words(
             }
         })
         .collect();
+    // Where ink beside a word that the model read nothing in is parted from it: the middle of
+    // the first gap about a space wide, from `at` in the word towards `end`, past `edge`, with
+    // ink past it before `end`. A tick box beside a label (#234) isn't the label's. The edge
+    // is half a step past the word's first or last step: the model reads a letter a little
+    // after its ink, and the gap in 12 between Helvetica's 1 and 2, before the step the 1 was
+    // read at, parted the 1 from its word. The gap is paper, no ink in it however faint: a
+    // Korean scan's 는, read at its first upright, its strokes across grey, lost the rest.
+    let parted = |at: f32, edge: f32, end: f32| -> Option<f32> {
+        let wide = 0.2 * tall;
+        let inked = |x: i64| x >= x0 as i64 && x < x1 as i64 && marked[(x - x0 as i64) as usize];
+        let step = if end < at { -1 } else { 1 };
+        let beyond = |c: f32| (c - edge) * step as f32 > 0.0;
+        let (mut x, stop) = (at.round() as i64, end.round() as i64);
+        let mut run: Option<i64> = None;
+        while x != stop {
+            match (inked(x), run) {
+                (false, None) => run = Some(x),
+                (true, Some(r)) => {
+                    let middle = (x + r) as f32 / 2.0;
+                    if (x - r).abs() as f32 >= wide && beyond(middle) {
+                        return Some(middle);
+                    }
+                    run = None;
+                }
+                _ => {}
+            }
+            x += step;
+        }
+        None
+    };
     (words.into_iter().enumerate())
         .map(|(i, (text, t0, t1, own))| {
             let from = if i == 0 { b[0] } else { cuts[i - 1] };
             let to = cuts.get(i).copied().unwrap_or(b[2]);
+            let (read0, read1) = (pic.at(t0), pic.at(t1));
+            let from = parted(read0 + half, read0 - half, from).map_or(from, |c| c.max(from));
+            let to = parted(read1 - half, read1 + half, to).map_or(to, |c| c.min(to));
             let cols = |x: &u32| (from..to).contains(&(*x as f32)) && ink[(x - x0) as usize];
             let first = (x0..x1).find(cols);
             let last = (x0..x1).rev().find(cols);
@@ -4823,6 +4860,49 @@ mod tests {
             [30.0, 8.0, 50.0, 32.0]
         ])
         .is_empty());
+    }
+
+    /// Ink past a gap beside a word that the model read nothing in is parted from it, as a
+    /// tick box beside a label (#234); a letter's thin stroke across, drawn grey by a scan,
+    /// fills the gap between its uprights, and the letter stays whole (failed: a Korean scan's
+    /// 는, read at its first upright, lost the rest, and lines fell apart read back).
+    #[test]
+    fn a_gap_parting_a_word_from_ink_beside_it_is_paper() {
+        // A letter 10 pixels wide, then uprights 30 to 32 and 44 to 46, 12 apart.
+        let page = |across: u8| {
+            let mut page = GrayImage::from_pixel(120, 40, image::Luma([255]));
+            for x in (10..20).chain(30..32).chain(44..46) {
+                for y in 10..30 {
+                    page.put_pixel(x, y, image::Luma([0]));
+                }
+            }
+            for x in 32..44 {
+                for y in 19..21 {
+                    page.put_pixel(x, y, image::Luma([across]));
+                }
+            }
+            page
+        };
+        // Steps 8 pixels wide: their middles at 4, 12, 20 and so on. The second letter is
+        // read at 28, before its first upright.
+        let chars = [('a', 1, 1), ('b', 3, 3)];
+        let ends = |page: GrayImage| {
+            let pic = LinePicture {
+                image: GrayImage::new(1, 1),
+                crop: page.clone(),
+                rows: 5..35,
+                x0: 0.0,
+                scale: 1.0,
+            };
+            let words = line_words(&page, [0.0, 5.0, 120.0, 35.0], &pic, (&chars, &[]), &[]);
+            (words.iter())
+                .map(|w| (w.text.clone(), w.bbox[0], w.bbox[2]))
+                .collect::<Vec<_>>()
+        };
+        // Paper between: the upright past it is parted.
+        assert_eq!(ends(page(255)), [("ab".to_string(), 10.0, 32.0)]);
+        // A grey stroke across, lighter than halfway: the letter is whole.
+        assert_eq!(ends(page(160)), [("ab".to_string(), 10.0, 46.0)]);
     }
 
     /// Chinese and Japanese, written without spaces, read as one word between gaps about as

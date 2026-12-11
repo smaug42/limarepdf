@@ -129,6 +129,8 @@
 - The first read of the installed fonts no longer risks stopping for good when it starts while text is set on
   several threads at once, as when a scan's pages are made editable from the command line in the standard fonts
   and a character falls back to an installed font (#411).
+- A word recognised beside a tick box or another mark with no letters in it, as on a scanned form, now ends at the
+  word: before, its box reached over the mark, so searching and selecting highlighted the mark with it (#234).
 
 ## [0.15.0] - 2026-12-06
 
