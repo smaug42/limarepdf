@@ -190,7 +190,10 @@ background are set in its look, and it looks darker while it is pressed.
 
 The actions are written as every PDF app reads them. A button from another app keeps what it does: an action
 LimarePDF doesn't make, such as a script or sending the form, is listed as it is and can be moved or deleted. A
-button showing a picture keeps its picture, look and label, and its actions can still be changed.
+button showing a picture keeps its picture, look and label, and its actions can still be changed. A button of a form
+with a part for Adobe Reader lists what its script there does when LimarePDF does it too (see
+[Forms with a part for Adobe Reader](forms.md#forms-with-a-part-for-adobe-reader)); changing the button writes that
+as its own action, as changing the form's fields removes that part.
 
 ## Move, resize and delete
 

@@ -143,6 +143,11 @@
   When an answer can't be written into the part, it is still removed: the inspector says why, and so does
   `limarepdf-cli form fill` ([Forms with a part for Adobe Reader](docs/forms.md#forms-with-a-part-for-adobe-reader))
   (#236).
+- The buttons of such a form work when their script in the XFA part does one thing LimarePDF does: open a web
+  address, print, Save As, reset the form, or go to a page, including buttons that a footer repeats on every page.
+  Before, each said it worked only through the form's XFA scripts. A button whose script does more still says so, and changing a
+  button's properties keeps what it did as its own action, which other apps follow too. Once the XFA part is
+  removed, its buttons say that their scripts went with it (#236).
 - Saving the whole file takes out a form's Reader usage rights, which no longer hold once the file changes, as
   Acrobat does. Before, they were kept, and Adobe Reader said the document had been changed and turned off what
   they allowed (#236).
