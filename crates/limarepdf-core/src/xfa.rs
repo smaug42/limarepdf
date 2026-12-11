@@ -51,6 +51,8 @@ enum Tag {
     Field,
     PageSet,
     PageArea,
+    /// Text or a picture drawn: no value, but counted among the fields of its name.
+    Draw,
 }
 
 impl Tag {
@@ -63,6 +65,7 @@ impl Tag {
             "field" => Tag::Field,
             "pageSet" => Tag::PageSet,
             "pageArea" => Tag::PageArea,
+            "draw" => Tag::Draw,
             _ => return None,
         })
     }
@@ -77,6 +80,7 @@ impl Tag {
             Tag::Field => "#field",
             Tag::PageSet => "#pageSet",
             Tag::PageArea => "#pageArea",
+            Tag::Draw => "#draw",
         }
     }
 }
@@ -141,6 +145,10 @@ pub(crate) struct Template {
     /// Each field's and radio group's place in `nodes`, by the full name of the ordinary
     /// field Adobe's form designer made for it.
     by_name: HashMap<String, usize>,
+    /// The master pages (`pageArea`) the only ones of their names: each one's full name but
+    /// its number. A master page used on several pages has a copy of its fields on each, the
+    /// designer's names numbering the copies (`P[0]`, `P[1]`, …), all the template's one.
+    copies: HashSet<String>,
 }
 
 fn options<'i>() -> ParsingOptions<'i> {
@@ -381,6 +389,16 @@ fn layout_only(s: &str) -> bool {
         .all(|c| c.is_ascii_digit() || " \t\r\n+-*/().=;$".contains(c))
 }
 
+/// The steps of a field's full name, split at each dot but an escaped one (`2\.5[0]`).
+fn steps(name: &str) -> impl Iterator<Item = &str> {
+    let mut escaped = false;
+    name.split(move |c| {
+        let split = c == '.' && !escaped;
+        escaped = c == '\\' && !escaped;
+        split
+    })
+}
+
 impl Template {
     /// The template in the packet `text` (a template packet, or a whole XDP).
     pub(crate) fn read(text: &str) -> Result<Template, String> {
@@ -446,8 +464,9 @@ impl Template {
             data_picture: pictured("bind"),
             calculated: field && calculated(e),
         });
-        // A radio group's buttons are the group's own, not fields of their own.
-        if !field {
+        // A radio group's buttons are the group's own, not fields of their own; a drawing
+        // holds none.
+        if !field && tag != Tag::Draw {
             for c in e.children() {
                 if c.is_element() && Tag::of(c.tag_name().name()).is_some() {
                     let k = self.container(c, repeats, depth + 1)?;
@@ -466,15 +485,18 @@ impl Template {
     }
 
     /// Each field's full name, as Adobe's form designer gives its ordinary field: each step
-    /// a container's name and its place among those called the same (`Name[1]`), or, with no
-    /// name, its kind's and its place among those of its kind, named or not (`#subform[5]`),
-    /// counted in order in the container a SOM expression stops at, through the transparent
-    /// ones; a dot in a name escaped (`2\.5`).
+    /// a container's name and its place among those called the same, drawings too
+    /// (`Name[1]`), or, with no name, its kind's and its place among those of its kind, named
+    /// or not (`#subform[5]`), counted in order in the container a SOM expression stops at,
+    /// through the transparent ones; a dot in a name escaped (`2\.5`). And the master pages
+    /// whose copies the designer numbers ([`Template::copies`]).
     fn name_fields(&mut self) {
         let mut scopes: Vec<(String, Vec<usize>)> = vec![(String::new(), self.roots.clone())];
         while let Some((path, kids)) = scopes.pop() {
             let mut named: HashMap<&str, usize> = HashMap::new();
             let mut kinds: HashMap<Tag, usize> = HashMap::new();
+            // The named master pages here: each one's full name but its number, and its name.
+            let mut areas: Vec<(String, &str)> = Vec::new();
             // In order, depth first: each container with its parent's full name.
             let mut todo: Vec<(usize, String)> =
                 (kids.iter().rev()).map(|&k| (k, path.clone())).collect();
@@ -496,15 +518,58 @@ impl Template {
                 } else {
                     format!("{at}.{step}")
                 };
-                if matches!(n.tag, Tag::Field | Tag::ExclGroup) {
-                    self.by_name.entry(full).or_insert(k);
-                } else if self.transparent(k) {
-                    todo.extend(n.kids.iter().rev().map(|&c| (c, full.clone())));
-                } else {
-                    scopes.push((full, n.kids.clone()));
+                match n.tag {
+                    Tag::Field | Tag::ExclGroup => _ = self.by_name.entry(full).or_insert(k),
+                    Tag::Draw => {}
+                    _ if self.transparent(k) => {
+                        todo.extend(n.kids.iter().rev().map(|&c| (c, full.clone())));
+                    }
+                    _ => {
+                        if let (Tag::PageArea, Some(name), Some(at)) =
+                            (n.tag, n.name.as_deref(), full.rfind('['))
+                        {
+                            areas.push((full[..at].to_string(), name));
+                        }
+                        scopes.push((full, n.kids.clone()));
+                    }
+                }
+            }
+            for (area, name) in areas {
+                if named.get(name) == Some(&1) {
+                    self.copies.insert(area);
                 }
             }
         }
+    }
+
+    /// The field or radio group whose ordinary field is named `name` (in full): by its name,
+    /// or, on a copy of a master page, by its name on the first ([`Template::copies`]).
+    fn node(&self, name: &str) -> Option<usize> {
+        if let Some(&i) = self.by_name.get(name) {
+            return Some(i);
+        }
+        if self.copies.is_empty() {
+            return None;
+        }
+        let mut first = String::with_capacity(name.len());
+        let mut copy = false;
+        for step in steps(name) {
+            let at = step.rfind('[')?;
+            if !first.is_empty() {
+                first.push('.');
+            }
+            first.push_str(&step[..at]);
+            if self.copies.contains(&first) {
+                copy |= &step[at..] != "[0]";
+                first.push_str("[0]");
+            } else {
+                first.push_str(&step[at..]);
+            }
+        }
+        if !copy {
+            return None;
+        }
+        self.by_name.get(&first).copied()
     }
 
     /// Where each field binds in the data `data` (the `xfa:data` element), by its place in
@@ -532,7 +597,7 @@ impl Template {
                     _ => None,
                 },
                 Tag::SubformSet | Tag::Area => scope,
-                Tag::PageSet | Tag::PageArea => None,
+                Tag::PageSet | Tag::PageArea | Tag::Draw => None,
                 Tag::Field | Tag::ExclGroup => {
                     let found = match (&n.bind, &n.name) {
                         _ if n.repeats => None,
@@ -1073,7 +1138,7 @@ impl Pdf {
             };
             let moved = was.value != field.value;
             let name = crate::display_line(&field.name, 60);
-            let Some(&node) = t.by_name.get(&field.name) else {
+            let Some(node) = t.node(&field.name) else {
                 if moved {
                     return Err(format!("the field \"{name}\" isn't in it"));
                 }
@@ -1119,7 +1184,7 @@ impl Pdf {
             (fields.iter().map(|f| &f.0)).filter(|f| !f.read_only && holds_value(&f.value));
         for field in filled {
             let name = crate::display_line(&field.name, 60);
-            let Some(&node) = t.by_name.get(&field.name) else {
+            let Some(node) = t.node(&field.name) else {
                 held.push(Held::Lost(format!("the field \"{name}\" isn't in it")));
                 continue;
             };
@@ -1158,7 +1223,7 @@ impl Pdf {
             if !plain || !matches!(f.kind, FieldKind::Text { .. }) {
                 continue;
             }
-            let Some(&i) = t.by_name.get(&f.name) else {
+            let Some(i) = t.node(&f.name) else {
                 continue;
             };
             let n = &t.nodes[i];
@@ -1189,11 +1254,7 @@ impl Pdf {
             return Vec::new();
         };
         (all.iter().enumerate())
-            .filter(|(_, (f, _))| {
-                t.by_name
-                    .get(&f.name)
-                    .is_some_and(|&n| t.nodes[n].calculated)
-            })
+            .filter(|(_, (f, _))| t.node(&f.name).is_some_and(|n| t.nodes[n].calculated))
             .map(|(i, _)| i)
             .collect()
     }
@@ -1345,6 +1406,46 @@ mod tests {
                 "form1[0].R[0].A[4]",
             ]
         );
+    }
+
+    /// A drawing (`<draw>`) is counted with the fields of its name, as Adobe's form designer
+    /// counts it (`Help[1]` after a drawing called Help); a master page used on several pages
+    /// gives a field on each, numbered by the page's copy (`P[3]`), all the template's one.
+    #[test]
+    fn drawings_and_master_pages_copies_named_as_the_designer_names_them() {
+        let t = Template::read(
+            r#"<template><subform name="f"><draw name="I"/><field name="I"/>
+            <subform><draw name="J"/></subform><field name="J"/><draw/><field name="K"/>
+            <subform name="S"><field name="X"/></subform>
+            <pageSet><pageArea name="P"><subform name="Foot"><field name="B"/></subform>
+            </pageArea><pageArea name="Q"><field name="B"/></pageArea><pageArea name="Q"/>
+            </pageSet></subform></template>"#,
+        )
+        .unwrap();
+        let node = |name: &str| t.node(name);
+        let field = |name: &str| {
+            let i = t.by_name[name];
+            assert_eq!(node(name), Some(i), "{name}");
+            i
+        };
+        field("f[0].I[1]");
+        field("f[0].J[1]");
+        field("f[0].K[0]");
+        assert_eq!(node("f[0].I[0]"), None);
+        let foot = field("f[0].#pageSet[0].P[0].Foot[0].B[0]");
+        for copy in [
+            "f[0].#pageSet[0].P[1].Foot[0].B[0]",
+            "f[0].#pageSet[0].P[7].Foot[0].B[0]",
+        ] {
+            assert_eq!(node(copy), Some(foot), "{copy}");
+        }
+        // Not a master page's copy: another subform, or a field.
+        assert_eq!(node("f[0].S[1].X[0]"), None);
+        assert_eq!(node("f[0].#pageSet[0].P[1].Foot[1].B[0]"), None);
+        assert_eq!(node("f[0].#pageSet[0].P[1].Foot[0].B[1]"), None);
+        // Two master pages of one name: which one a copy is of isn't known.
+        field("f[0].#pageSet[0].Q[0].B[0]");
+        assert_eq!(node("f[0].#pageSet[0].Q[2].B[0]"), None);
     }
 
     #[test]

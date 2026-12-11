@@ -575,6 +575,21 @@ fn fields_sharing_their_data_write_it_once() {
     assert!(why.contains(SIN) && why.contains(SIN2), "{why}");
 }
 
+/// A drawing called as a field is counted in the field's name, as Adobe's form designer
+/// counts it: each value goes into its own field's data, not its neighbour's.
+#[test]
+fn a_drawing_of_a_field_s_name_is_counted_in_its_name() {
+    let field = "<field name=\"Name\"><ui><textEdit/></ui></field>";
+    let template = TEMPLATE.replacen(field, &format!("<draw name=\"Name\"/>{field}"), 1);
+    let (mut p, _) = hybrid(&template, DATA);
+    // After the drawing, the designer's Name[1] is the first field, its data the first Name.
+    p.set_field(NAME2, FieldValue::Text("first".into()))
+        .unwrap();
+    assert!(p.has_xfa(), "{:?}", p.xfa_removed());
+    let d = data(&p);
+    assert!(d.contains("<Name\n>first</Name\n><Name\n/>"), "{d}");
+}
+
 #[test]
 fn changing_the_fields_themselves_takes_it_away() {
     let (mut p, _) = hybrid(TEMPLATE, DATA);
