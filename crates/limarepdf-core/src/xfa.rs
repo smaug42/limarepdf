@@ -15,6 +15,11 @@
 //! or by a simple reference (`$.Group.Name`). Fields in subforms that repeat or may be left
 //! out, on master pages, or made from prototypes aren't followed: their values can't be
 //! written, so a change to one takes the XFA part away.
+//!
+//! A hybrid form's buttons have no action of their own: Adobe Reader runs their XFA click
+//! scripts. One whose script is one call LimarePDF knows (open a web page, print, save as a
+//! new file, reset the form, go to a page: [`Click`]) does what the call does, through
+//! [`crate::ButtonAction`]; nothing is run, and any other script stays Adobe Reader's.
 
 use crate::budget::{self, Work};
 use crate::form_scripts::{FieldScripts, Format, Keystroke, NumberFormat};
@@ -135,6 +140,25 @@ pub(crate) struct Container {
     data_picture: Option<String>,
     /// Worked out by a script that reads more than the page layout.
     pub(crate) calculated: bool,
+    /// A button's: what a click does, when its click script is one call LimarePDF knows.
+    click: Option<Click>,
+}
+
+/// What a click on a hybrid form's button does, when its XFA click script is one call
+/// LimarePDF knows ([`click_call`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Click {
+    /// Open an address, as the script gives it (`app.launchURL`, `xfa.host.gotoURL`).
+    Uri(String),
+    /// Print the whole document (`xfa.host.print` of every page, `app.execMenuItem("Print")`).
+    Print,
+    /// Save the document under another name (`app.execMenuItem("SaveAs")`).
+    SaveAs,
+    /// Put every field back to its default (`xfa.host.resetData()`).
+    Reset,
+    /// Go to a page, counted from 0 (`xfa.host.currentPage = 2`): a hybrid form's pages are
+    /// those of its layout.
+    Page(usize),
 }
 
 /// An XFA template, as far as LimarePDF reads it: its fields, and how they bind to the data.
@@ -220,15 +244,18 @@ fn repeating(e: XNode) -> bool {
     })
 }
 
-fn ui_of(e: XNode) -> Ui {
-    let Some(ui) = child(e, "ui") else {
-        return Ui::Other;
-    };
+/// The kind of a field's `<ui>`: `textEdit`, `button` and so on.
+fn ui_kind<'a>(e: XNode<'a, '_>) -> Option<&'a str> {
+    let ui = child(e, "ui")?;
     let widget = ui
         .children()
         .filter(XNode::is_element)
         .find(|c| !matches!(c.tag_name().name(), "picture" | "extras"));
-    match widget.map(|w| w.tag_name().name()) {
+    widget.map(|w| w.tag_name().name())
+}
+
+fn ui_of(e: XNode) -> Ui {
+    match ui_kind(e) {
         Some("textEdit" | "passwordEdit") => Ui::Text,
         Some("numericEdit") => Ui::Number,
         Some("dateTimeEdit") => Ui::Date,
@@ -399,6 +426,192 @@ fn steps(name: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// What a click on the button field `e` does, when it is one LimarePDF knows: its one event
+/// of a click (`click`; none on the mouse going down or up), its own (`ref` `$`), runs one call
+/// it knows ([`click_call`]) as JavaScript on the person's computer. A button people can't
+/// press (read-only, protected) does nothing.
+fn click_of(e: XNode) -> Option<Click> {
+    let locked = ["readOnly", "protected", "nonInteractive"];
+    if e.attribute("access").is_some_and(|a| locked.contains(&a)) {
+        return None;
+    }
+    let clicking = ["click", "mouseDown", "mouseUp"];
+    let mut clicks = e.children().filter(|c| {
+        c.is_element()
+            && c.tag_name().name() == "event"
+            && c.attribute("activity")
+                .is_some_and(|a| clicking.contains(&a))
+    });
+    let event = clicks.next()?;
+    let own = matches!(event.attribute("ref"), None | Some("$"));
+    if clicks.next().is_some() || event.attribute("activity") != Some("click") || !own {
+        return None;
+    }
+    let mut does = (event.children()).filter(|c| c.is_element() && c.tag_name().name() != "extras");
+    let script = does.next().filter(|s| s.tag_name().name() == "script")?;
+    let js = script.attribute("contentType") == Some("application/x-javascript");
+    let here = matches!(script.attribute("runAt"), None | Some("client" | "both"));
+    if does.next().is_some() || !js || !here {
+        return None;
+    }
+    click_call(&text_of(script))
+}
+
+/// A piece of a script, as [`click_call`] reads it.
+#[derive(Debug, PartialEq)]
+enum Piece {
+    /// A name or a number, its dots and all: `xfa.host.print`, `0`, `.toString`.
+    Word(String),
+    /// A string, its escapes read.
+    Text(String),
+    /// Any other character.
+    Mark(char),
+}
+
+/// The most pieces read of a script: a call LimarePDF knows has fewer.
+const MAX_PIECES: usize = 64;
+
+fn word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.')
+}
+
+/// `script`'s pieces, its comments and spaces left out; `None` for a script of more than
+/// [`MAX_PIECES`], a comment left open, or a string LimarePDF doesn't read ([`string`]).
+fn pieces(script: &str) -> Option<Vec<Piece>> {
+    let mut out = Vec::new();
+    let mut s = script.chars().peekable();
+    while let Some(c) = s.next() {
+        match c {
+            c if c.is_whitespace() => {}
+            '/' if s.next_if_eq(&'/').is_some() => {
+                while s.next_if(|&c| c != '\n' && c != '\r').is_some() {}
+            }
+            '/' if s.next_if_eq(&'*').is_some() => {
+                let mut last = ' ';
+                loop {
+                    let c = s.next()?;
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+            }
+            '"' | '\'' => out.push(Piece::Text(string(&mut s, c)?)),
+            c if word_char(c) => {
+                let mut w = String::from(c);
+                while let Some(c) = s.next_if(|&c| word_char(c)) {
+                    w.push(c);
+                }
+                out.push(Piece::Word(w));
+            }
+            c => out.push(Piece::Mark(c)),
+        }
+        if out.len() > MAX_PIECES {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// The rest of a string opened with `quote`, its escapes read: a quote, a backslash, a slash
+/// and a `\u` code; `None` for any other escape, or a string not closed on its line.
+fn string(s: &mut std::iter::Peekable<std::str::Chars>, quote: char) -> Option<String> {
+    let mut out = String::new();
+    loop {
+        match s.next()? {
+            c if c == quote => return Some(out),
+            '\n' | '\r' => return None,
+            '\\' => match s.next()? {
+                c @ ('"' | '\'' | '\\' | '/') => out.push(c),
+                'u' => {
+                    let hex: String = (0..4).map(|_| s.next()).collect::<Option<_>>()?;
+                    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                        return None;
+                    }
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                _ => return None,
+            },
+            c => out.push(c),
+        }
+    }
+}
+
+/// What a button's click script does, when it is one call LimarePDF knows, alone but for
+/// comments and a closing `;`, as Adobe's form designer and the survey's forms write them:
+/// opening a string's address (`app.launchURL("…", true)`, `xfa.host.gotoURL("…")`), printing
+/// every page (`xfa.host.print(1, "0", (xfa.host.numPages -1).toString(), 0, 0, 0, 0, 0)`,
+/// `app.execMenuItem("Print")`), saving as a new file (`app.execMenuItem("SaveAs")`), resetting
+/// every field (`xfa.host.resetData()`) or going to a page (`xfa.host.currentPage = 2`).
+/// Anything else (another call, more than one, a condition, an address put together) is for
+/// Adobe Reader.
+fn click_call(script: &str) -> Option<Click> {
+    use Piece::{Mark, Text, Word};
+    let mut p = pieces(script)?;
+    if p.last() == Some(&Mark(';')) {
+        p.pop();
+    }
+    match p.as_slice() {
+        [Word(f), Mark('('), Text(u), rest @ ..]
+            if matches!(f.as_str(), "app.launchURL" | "xfa.host.gotoURL") =>
+        {
+            match rest {
+                [Mark(')')] => Some(Click::Uri(u.clone())),
+                [Mark(','), b, Mark(')')] if flag(std::slice::from_ref(b)) => {
+                    Some(Click::Uri(u.clone()))
+                }
+                _ => None,
+            }
+        }
+        [Word(f), Mark('('), Text(item), Mark(')')] if f == "app.execMenuItem" => {
+            match item.as_str() {
+                "SaveAs" => Some(Click::SaveAs),
+                "Print" => Some(Click::Print),
+                _ => None,
+            }
+        }
+        [Word(f), Mark('('), Mark(')')] if f == "xfa.host.resetData" => Some(Click::Reset),
+        [Word(f), Mark('='), Word(n) | Text(n)] if f == "xfa.host.currentPage" => {
+            n.parse().ok().map(Click::Page)
+        }
+        [Word(f), Mark('('), args @ .., Mark(')')] if f == "xfa.host.print" => {
+            every_page(args).then_some(Click::Print)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a script's argument is a plain flag: `0`, `1`, `true` or `false`.
+fn flag(arg: &[Piece]) -> bool {
+    matches!(arg, [Piece::Word(w)] if matches!(w.as_str(), "0" | "1" | "true" | "false"))
+}
+
+/// Whether `xfa.host.print`'s arguments print every page: the first to the last
+/// (`xfa.host.numPages - 1`), the others plain flags (a dialog or not, shrunk or not, …).
+fn every_page(args: &[Piece]) -> bool {
+    use Piece::{Mark, Text, Word};
+    let args: Vec<&[Piece]> = args.split(|p| *p == Mark(',')).collect();
+    let [ui, first, last, rest @ ..] = args.as_slice() else {
+        return false;
+    };
+    let first = matches!(first, [Word(n) | Text(n)] if n == "0");
+    let count = || Word("xfa.host.numPages".into());
+    let one = || Word("1".into());
+    let last_page = [count(), Mark('-'), one()];
+    let as_text = [
+        Mark('('),
+        count(),
+        Mark('-'),
+        one(),
+        Mark(')'),
+        Word(".toString".into()),
+        Mark('('),
+        Mark(')'),
+    ];
+    let last = *last == last_page || *last == as_text;
+    flag(ui) && first && last && rest.len() == 5 && rest.iter().all(|a| flag(a))
+}
+
 impl Template {
     /// The template in the packet `text` (a template packet, or a whole XDP).
     pub(crate) fn read(text: &str) -> Result<Template, String> {
@@ -463,6 +676,10 @@ impl Template {
             edit: pictured("ui"),
             data_picture: pictured("bind"),
             calculated: field && calculated(e),
+            // A prototype's events may be the button's too: not followed.
+            click: (tag == Tag::Field && !proto && ui_kind(e) == Some("button"))
+                .then(|| click_of(e))
+                .flatten(),
         });
         // A radio group's buttons are the group's own, not fields of their own; a drawing
         // holds none.
@@ -1259,6 +1476,13 @@ impl Pdf {
             .collect()
     }
 
+    /// What a click on the button named `name` (in full) does through the form's XFA part,
+    /// when the form keeps one and the button's XFA click script is one call LimarePDF knows.
+    pub(crate) fn xfa_click(&self, name: &str) -> Option<Click> {
+        let t = self.xfa_template().ok()?;
+        t.nodes[t.node(name)?].click.clone()
+    }
+
     /// Take the form's XFA part away, keeping `why` when there was one.
     pub(crate) fn drop_xfa(&mut self, why: String) {
         let Ok(form) = self.acro_form_id() else {
@@ -1406,6 +1630,138 @@ mod tests {
                 "form1[0].R[0].A[4]",
             ]
         );
+    }
+
+    #[test]
+    fn a_click_script_of_one_call_it_knows() {
+        let uri = |u: &str| Some(Click::Uri(u.into()));
+        let print = "xfa.host.print(1, \"0\", (xfa.host.numPages -1).toString(), 0, 0, 0, 0, 0);";
+        let cases = [
+            (
+                "app.launchURL(\"https://a.ca/x?y=1\", true);",
+                uri("https://a.ca/x?y=1"),
+            ),
+            ("app.launchURL('https://a.ca', false)", uri("https://a.ca")),
+            (
+                "  xfa.host.gotoURL(\"https://a.ca\") ;\n",
+                uri("https://a.ca"),
+            ),
+            (
+                "// a note\r\n/* and\n*/ app.launchURL(\"https://a.ca\")",
+                uri("https://a.ca"),
+            ),
+            (
+                "app.launchURL(\"https:\\/\\/a.ca\\u002Fb\\\"\")",
+                uri("https://a.ca/b\""),
+            ),
+            ("app.launchURL(\"\")", uri("")),
+            ("app.execMenuItem(\"SaveAs\");", Some(Click::SaveAs)),
+            ("app.execMenuItem('Print')", Some(Click::Print)),
+            (print, Some(Click::Print)),
+            (
+                "xfa.host.print(true,0,xfa.host.numPages-1,false,0,0,0,1)",
+                Some(Click::Print),
+            ),
+            ("xfa.host.resetData();", Some(Click::Reset)),
+            ("xfa.host.currentPage = 2;", Some(Click::Page(2))),
+            ("xfa.host.currentPage=\"0\"", Some(Click::Page(0))),
+            // Anything else is Adobe Reader's.
+            ("", None),
+            ("app.launchURL(\"https://a.ca\" + x)", None),
+            ("app.launchURL(\"https://a.ca\", true, 1)", None),
+            ("app.launchURL(url)", None),
+            ("app.launchURL(\"a\\nb\")", None),
+            ("app.launchURL(\"\\x41\")", None),
+            ("app.launchURL(\"\\uD800\")", None),
+            ("app.launchURL(\"\\u+041\")", None),
+            ("app.launchURL(\"open", None),
+            ("app.launchURL(\"a\nb\")", None),
+            ("app.execMenuItem(\"Close\")", None),
+            ("xfa.host.resetData(\"$form.A\")", None),
+            ("xfa.host.resetData(); xfa.host.resetData();", None),
+            ("xfa.host.resetData();;", None),
+            ("/* xfa.host.resetData();", None),
+            ("xfa.host.print(1, \"0\", \"0\", 0, 0, 0, 0, 0)", None),
+            (
+                "xfa.host.print(1, \"1\", xfa.host.numPages - 1, 0, 0, 0, 0, 0)",
+                None,
+            ),
+            (
+                "xfa.host.print(1, \"0\", xfa.host.numPages - 1, 0, 0, 0, 0)",
+                None,
+            ),
+            (
+                "xfa.host.print(x, \"0\", xfa.host.numPages - 1, 0, 0, 0, 0, 0)",
+                None,
+            ),
+            ("xfa.host.currentPage == 2", None),
+            ("xfa.host.currentPage = 2.5", None),
+            ("xfa.host.currentPage = n", None),
+            ("xfa.host.currentPage = -1", None),
+            ("xfa . host.resetData()", None),
+            ("event.target.print()", None),
+        ];
+        for (script, want) in cases {
+            assert_eq!(click_call(script), want, "{script:?}");
+        }
+        // A script past what a call it knows takes isn't read to its end.
+        let long = format!("xfa.host.resetData(){}", " ;".repeat(100));
+        assert_eq!(click_call(&long), None);
+        assert!(pieces(&"a ".repeat(65)).is_none());
+    }
+
+    #[test]
+    fn a_button_s_one_click_event_of_its_own() {
+        let click = |field: &str| {
+            let t = Template::read(&format!(
+                "<template><subform name=\"f\">{field}</subform></template>"
+            ))
+            .unwrap();
+            t.nodes[t.by_name["f[0].B[0]"]].click.clone()
+        };
+        let js = |s: &str| format!("<script contentType=\"application/x-javascript\">{s}</script>");
+        let reset = js("xfa.host.resetData();");
+        let button = |attrs: &str, events: &str| {
+            format!("<field name=\"B\"{attrs}><ui><button/></ui>{events}</field>")
+        };
+        let ev =
+            |attrs: &str, body: &str| format!("<event activity=\"click\"{attrs}>{body}</event>");
+        let yes = [
+            button("", &ev("", &reset)),
+            button("", &ev(" ref=\"$\"", &reset)),
+            button("", &ev("", &format!("<extras/>{reset}"))),
+            button(" access=\"open\"", &ev("", &reset)),
+            button(
+                "",
+                &format!(
+                    "<event activity=\"enter\">{reset}</event>{}",
+                    ev("", &reset)
+                ),
+            ),
+            button("", &ev("", &js("<![CDATA[xfa.host.resetData();]]>"))),
+        ];
+        for f in yes {
+            assert_eq!(click(&f), Some(Click::Reset), "{f}");
+        }
+        let no = [
+            // Not a button, or one of a prototype.
+            format!(
+                "<field name=\"B\"><ui><textEdit/></ui>{}</field>",
+                ev("", &reset)
+            ),
+            button(" use=\"#p\"", &ev("", &reset)),
+            button(" access=\"protected\"", &ev("", &reset)),
+            button("", &ev(" ref=\"$form\"", &reset)),
+            button("", &format!("{}{}", ev("", &reset), ev("", &reset))),
+            button("", &format!("<event activity=\"mouseUp\">{reset}</event>")),
+            button("", &ev("", &format!("{reset}{reset}"))),
+            button("", &ev("", "<script>xfa.host.resetData()</script>")),
+            button("", &ev("", "<execute connection=\"c\"/>")),
+            button("", ""),
+        ];
+        for f in no {
+            assert_eq!(click(&f), None, "{f}");
+        }
     }
 
     /// A drawing (`<draw>`) is counted with the fields of its name, as Adobe's form designer

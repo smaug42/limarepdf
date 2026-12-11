@@ -1,9 +1,13 @@
 //! A hybrid form's XFA part (#236): kept when the form's values change, each changed value
 //! written into its data as Adobe Reader binds it, every other byte as it was; taken away, as
-//! before, when a value can't be written there or the fields themselves change.
+//! before, when a value can't be written there or the fields themselves change. Its buttons
+//! whose click script is one call LimarePDF knows do what the call does.
 
 use crate::form_fill::{acro_form, form, page, rect, text, value};
-use limarepdf_core::{Calculated, FieldScripts, FieldValue, Format, Keystroke, NotDone, Pdf};
+use limarepdf_core::{
+    ButtonAction, Calculated, FieldScripts, FieldValue, Format, Keystroke, KindProperties, NotDone,
+    Pdf, ResetFields, Unfollowed,
+};
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 
 const TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
@@ -630,4 +634,210 @@ fn an_xfa_part_it_cant_read_still_goes() {
             .unwrap();
         assert!(!p.has_xfa(), "{broken}");
     }
+}
+
+/// A hybrid form's buttons, as Adobe's form designer writes them: Adobe Reader runs each one's
+/// XFA click script. Those of one call LimarePDF knows first, as the survey's forms write them
+/// (a comment before one, a `&` in an address, one after a drawing of its name), then those it
+/// doesn't; last, a master page's, on every page.
+const BUTTONS: &str = concat!(
+    r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1"><subform name="Page1">
+<field name="Name"><ui><textEdit/></ui></field>
+<draw name="Help"><value><text>Help</text></value></draw>
+<field name="Help"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">app.launchURL("https://www.canada.ca/en/help.html", true);</script></event></field>
+<field name="Web"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">// links become active when forms are Reader Extended
+app.launchURL("https://www.canada.ca/en/services.html?a=1&amp;b=2", true);</script></event></field>
+<field name="Save"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">app.execMenuItem("SaveAs");</script></event></field>
+<field name="Print"><ui><button highlight="inverted"/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.print(1, "0", (xfa.host.numPages -1).toString(), 0, 0, 0, 0, 0);</script></event></field>
+<field name="Clear"><ui><button/></ui><bind match="none"/><event activity="click"><script contentType="application/x-javascript">/* Clear the form. */
+xfa.host.resetData();</script></event></field>
+<field name="Third"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.currentPage = 2;</script></event></field>
+<field name="First"><ui><button/></ui><event activity="mouseEnter"><script contentType="application/x-javascript">this.border.fill.color.value = "0,0,0";</script></event><event activity="click"><script contentType="application/x-javascript">xfa.host.currentPage = "0";</script></event></field>
+<field name="Own"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">app.launchURL("https://www.canada.ca/", true);</script></event></field>
+<field name="Script"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">app.launchURL("javascript:app.alert(1)");</script></event></field>
+<field name="Ask"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">if (xfa.host.messageBox("Clear the form?", "Clear", 2, 2) == 4) { xfa.host.resetData(); }</script></event></field>
+<field name="Two"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.resetData(); utils.resetBarcode();</script></event></field>
+<field name="Built"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">app.launchURL("https://www.canada.ca/" + lang, true);</script></event></field>
+<field name="Some"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.resetData("$form.form1.Page1.Name");</script></event></field>
+<field name="Part"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.print(1, "0", "0", 0, 0, 0, 0, 0);</script></event></field>
+<field name="Note"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.messageBox("Keep your receipts.", "Note 3", 3);</script></event></field>
+<field name="Far"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.currentPage = 9;</script></event></field>
+<field name="Calc"><ui><button/></ui><event activity="click"><script>xfa.host.resetData()</script></event></field>
+<field name="Server"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript" runAt="server">xfa.host.resetData();</script></event></field>
+<field name="Down"><ui><button/></ui><event activity="mouseDown"><script contentType="application/x-javascript">xfa.host.resetData();</script></event><event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>
+<field name="Locked" access="readOnly"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>
+<field name="Open"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">/* xfa.host.resetData();</script></event></field>
+<field name="Odd"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">app.launchURL("https:\x2f\x2fexample.org");</script></event></field>
+"#,
+    "<field name=\"Escaped\"><ui><button/></ui><event activity=\"click\"><script contentType=\"application/x-javascript\">app.launchURL('https:\\/\\/example.org\\u002Fa');</script></event></field>",
+    r#"
+<field name="Sent"><ui><button/></ui><event activity="click"><submit target="mailto:forms@example.org"/></event></field>
+</subform>
+<pageSet><pageArea name="Page"><subform name="Footer"><field name="Print"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.print(1, "0", (xfa.host.numPages -1).toString(), 0, 0, 0, 0, 0);</script></event></field></subform></pageArea></pageSet>
+</subform>
+</template>"#
+);
+
+/// The footer's print button of [`BUTTONS`]'s master page, on page `page` (counted from 0).
+fn footer(page: usize) -> String {
+    format!("form1[0].#pageSet[0].Page[{page}].Footer[0].Print[0]")
+}
+
+const BUTTON_DATA: &str = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">\
+<xfa:data><form1><Page1><Name>old</Name></Page1></form1></xfa:data></xfa:datasets>";
+
+/// The buttons of [`BUTTONS`] whose script LimarePDF doesn't do: each says it works through
+/// the form's scripts.
+const UNKNOWN: [&str; 14] = [
+    "Ask", "Two", "Built", "Some", "Part", "Note", "Far", "Calc", "Server", "Down", "Locked",
+    "Open", "Odd", "Sent",
+];
+
+/// A field of [`BUTTONS`]'s first page by its name in the form: Help is the second of its name,
+/// after the drawing.
+fn named(field: &str) -> String {
+    let n = usize::from(field == "Help");
+    format!("form1[0].Page1[0].{field}[{n}]")
+}
+
+/// [`BUTTONS`] as a hybrid form of three pages: a text field and the buttons, as Adobe's form
+/// designer makes them, with no action of their own but `Own`, which prints; the footer's
+/// button once for each page.
+fn buttons() -> Pdf {
+    let mut p = page();
+    let mut fields = vec![dictionary! {
+        "FT" => "Tx", "T" => text(&named("Name")), "V" => text("old"),
+        "Rect" => rect(10.0, 180.0, 100.0, 12.0), "F" => 4,
+    }];
+    let page1 = BUTTONS.split("</subform>").next().unwrap();
+    let names = page1
+        .split("<field name=\"")
+        .skip(2)
+        .map(|s| s[..s.find('"').unwrap()].to_string());
+    for (i, name) in names.chain((0..3).map(footer)).enumerate() {
+        let full = match name.contains('[') {
+            true => name.clone(),
+            false => named(&name),
+        };
+        let mut d = dictionary! {
+            "FT" => "Btn", "Ff" => 1 << 16, "T" => text(&full), "F" => 4,
+            "Rect" => rect(10.0, 170.0 - 5.0 * i as f32, 40.0, 4.0),
+        };
+        if name == "Own" {
+            d.set("A", dictionary! { "S" => "Named", "N" => "Print" });
+        }
+        fields.push(d);
+    }
+    form(&mut p, fields);
+    for i in 1..3 {
+        p.insert_blank(i, 300.0, 200.0).unwrap();
+    }
+    let mut xfa = Vec::new();
+    for (name, body) in [
+        ("preamble", PREAMBLE),
+        ("template", BUTTONS),
+        ("datasets", BUTTON_DATA),
+        ("postamble", POSTAMBLE),
+    ] {
+        xfa.push(text(name));
+        xfa.push(stream(&mut p, body).into());
+    }
+    let f = acro_form(&p);
+    (p.doc.get_dictionary_mut(f).unwrap()).set("XFA", xfa);
+    p
+}
+
+/// What a click on the button `field` of [`BUTTONS`]'s first page, or of the full name
+/// `field`, does.
+fn clicked(p: &Pdf, field: &str) -> Vec<ButtonAction> {
+    let name = match field.contains('[') {
+        true => field.to_string(),
+        false => named(field),
+    };
+    let f = p.form_fields().into_iter().find(|f| f.name == name);
+    p.button_actions(&f.unwrap_or_else(|| panic!("no {name}")).widgets[0])
+}
+
+#[test]
+fn a_button_of_one_call_it_knows_does_what_the_call_does() {
+    let p = buttons();
+    crate::common::seeds::pdf(&p);
+    crate::common::seeds::seed("xfa", format!("{BUTTONS}\0{BUTTON_DATA}\0new").as_bytes());
+    let web = "https://www.canada.ca/en/services.html?a=1&b=2";
+    let known = [
+        ("Web", ButtonAction::Uri(web.into())),
+        ("Save", ButtonAction::SaveAs),
+        ("Print", ButtonAction::Print),
+        ("Clear", ButtonAction::Reset(ResetFields::All)),
+        ("Third", ButtonAction::Page(2)),
+        ("First", ButtonAction::Page(0)),
+        ("Escaped", ButtonAction::Uri("https://example.org/a".into())),
+        // An address it doesn't open, as a link's.
+        (
+            "Script",
+            ButtonAction::Unfollowed(Unfollowed::Address("javascript:app.alert(1)".into())),
+        ),
+        // A button's own action is what it does: Adobe's form designer gives it none.
+        ("Own", ButtonAction::Print),
+        (
+            "Help",
+            ButtonAction::Uri("https://www.canada.ca/en/help.html".into()),
+        ),
+    ];
+    for (field, does) in known {
+        assert_eq!(clicked(&p, field), [does], "{field}");
+    }
+    for page in 0..3 {
+        let print = [ButtonAction::Print];
+        assert_eq!(clicked(&p, &footer(page)), print, "page {page}");
+    }
+    for field in UNKNOWN {
+        assert_eq!(clicked(&p, field), [], "{field}");
+    }
+}
+
+#[test]
+fn its_buttons_do_nothing_once_the_xfa_part_is_gone() {
+    let mut p = buttons();
+    let id = p.form_field(&named("Name")).unwrap().widgets[0].id;
+    p.delete_form_field(id).unwrap();
+    assert!(!p.has_xfa());
+    assert_eq!(clicked(&p, "Web"), []);
+    assert_eq!(clicked(&p, "Own"), [ButtonAction::Print]);
+}
+
+#[test]
+fn a_reset_button_resets_the_form_and_its_xfa_data() {
+    let mut p = buttons();
+    let reset = clicked(&p, "Clear");
+    assert!(p.button_changes(&reset).unwrap());
+    assert_eq!(value(&p, &named("Name")), FieldValue::Text(String::new()));
+    assert!(p.has_xfa(), "{:?}", p.xfa_removed());
+    assert!(data(&p).contains("<Name></Name>"), "{}", data(&p));
+}
+
+/// The button's properties say what a click does; when they change, the XFA part goes, and
+/// the button keeps what it did as an ordinary action, which every PDF reader follows.
+#[test]
+fn a_button_s_xfa_click_becomes_its_own_action_when_its_properties_change() {
+    let mut p = buttons();
+    let id = p.form_field(&named("Web")).unwrap().widgets[0].id;
+    let web = ButtonAction::Uri("https://www.canada.ca/en/services.html?a=1&b=2".into());
+    let mut props = p.field_properties(id).unwrap();
+    let KindProperties::Button { label, actions, .. } = &mut props.kind else {
+        panic!("not a button: {:?}", props.kind);
+    };
+    let does: Vec<&ButtonAction> = actions.iter().map(|s| s.does()).collect();
+    assert_eq!(does, [&web]);
+    *label = "Services".into();
+    p.set_field_properties(id, &props).unwrap();
+    assert!(!p.has_xfa());
+    let a = p.doc.get_dictionary(id).unwrap().get(b"A").unwrap();
+    let a = p.doc.dereference(a).unwrap().1.as_dict().unwrap();
+    assert_eq!(a.get(b"S").unwrap().as_name().unwrap(), b"URI");
+    assert_eq!(clicked(&p, "Web"), [web]);
+    // Saved and opened again, as another reader would.
+    let again = Pdf::from_bytes(&p.to_bytes().unwrap(), None).unwrap();
+    assert_eq!(clicked(&again, "Web").len(), 1);
 }
