@@ -1387,6 +1387,8 @@ pub enum NotDone {
     Fails,
     /// It is worked out from the field named, which LimarePDF doesn't work out and empties.
     Reads(String),
+    /// A hybrid form's XFA scripts work it out, in Adobe Reader.
+    Xfa,
 }
 
 impl NotDone {
@@ -1402,6 +1404,7 @@ impl NotDone {
                 "it is worked out from \"{}\", which LimarePDF can't work out",
                 crate::display_line(n, 60)
             ),
+            NotDone::Xfa => "Adobe Reader works it out, with the form's XFA scripts".into(),
         }
     }
 }
@@ -1507,7 +1510,15 @@ fn with_calculations(
     all: &[(Field, Node)],
     order: Vec<usize>,
 ) -> Vec<(usize, Result<&Calculation, NotDone>)> {
-    let calc = |i: usize| all[i].0.scripts.calculate.as_ref().ok_or(NotDone::Script);
+    // One with no calculation of its own is worked out by the form's XFA scripts
+    // ([`Pdf::calculated_fields`]).
+    let calc = |i: usize| {
+        let s = &all[i].0.scripts;
+        (s.calculate.as_ref()).ok_or(match s.unread.contains(&Trigger::Calculate) {
+            true => NotDone::Script,
+            false => NotDone::Xfa,
+        })
+    };
     (order.into_iter()).map(|i| (i, calc(i))).collect()
 }
 
@@ -1587,9 +1598,27 @@ fn work_order(reads: &[Vec<usize>], work: &mut Work) -> Result<Vec<(usize, bool)
 impl Pdf {
     /// The fields of `all` the form works out: those its calculation order (`/CO`) lists, by
     /// field or by widget, that have a calculation script, by their place in `all`, each once,
-    /// in the form's order. Refused when one may be among the fields after those read
-    /// (`left_out`).
+    /// in the form's order; then a hybrid form's fields of no calculation of their own that its
+    /// XFA scripts work out (not a page number). Refused when one may be among the fields
+    /// after those read (`left_out`).
     pub(crate) fn calculated_fields(
+        &self,
+        all: &[(Field, Node)],
+        left_out: Option<LeftOut>,
+    ) -> anyhow::Result<Vec<usize>> {
+        let mut out = self.ordered_fields(all, left_out)?;
+        for i in self.xfa_calculated(all) {
+            let s = &all[i].0.scripts;
+            let own = s.calculate.is_some() || s.unread.contains(&Trigger::Calculate);
+            if !own && !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The fields of `all` the calculation order (`/CO`) lists ([`Pdf::calculated_fields`]).
+    fn ordered_fields(
         &self,
         all: &[(Field, Node)],
         left_out: Option<LeftOut>,
@@ -1727,7 +1756,8 @@ impl Pdf {
                 anyhow::bail!("a field can't be worked out from itself");
             }
         }
-        let calcs = with_calculations(&all, self.calculated_fields(&all, left_out)?);
+        // The order to write lists only fields with calculations of their own.
+        let calcs = with_calculations(&all, self.ordered_fields(&all, left_out)?);
         let reads = read_graph(&calcs, &texts, &mut work)?;
         let order = work_order(&reads, &mut work)?;
         if order.iter().any(|&(k, looped)| looped && calcs[k].0 == i) {

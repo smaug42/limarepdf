@@ -3,7 +3,7 @@
 //! before, when a value can't be written there or the fields themselves change.
 
 use crate::form_fill::{acro_form, form, page, rect, text, value};
-use limarepdf_core::{FieldScripts, FieldValue, Format, Keystroke, Pdf};
+use limarepdf_core::{Calculated, FieldScripts, FieldValue, Format, Keystroke, NotDone, Pdf};
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 
 const TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
@@ -30,6 +30,8 @@ const TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-templat
 <field name="Moved"><ui><picture>date{YYYY/MM/DD}|date{YYYY/M/D}</picture><dateTimeEdit/></ui><format><picture>date{YYYY/MM/DD}</picture></format></field>
 <field name="Paid"><ui><numericEdit/></ui><format><picture>num{$z,zzz,zz9.99}</picture></format></field>
 <field name="Ended"><ui><dateTimeEdit/></ui><format><picture>date{YYYY-MM-DD}</picture></format><bind match="once"><picture>date{DD/MM/YYYY}</picture></bind></field>
+<field name="Code" access="readOnly"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">this.rawValue = Name.rawValue;</script></calculate></field>
+<field name="PageNo" access="readOnly"><ui><numericEdit/></ui><calculate><script>this.rawValue = xfa.layout.page(this);</script></calculate></field>
 <subform><field name="Sin"><ui><textEdit/></ui><bind match="global"/></field></subform>
 </subform>
 </subform>
@@ -38,7 +40,8 @@ const TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-templat
 /// The data, as Adobe writes it: a closing `>` on the next line, empty values closed at once.
 const DATA: &str = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"\n\
 ><xfa:data\n><form1\n><Page1\n><Name\n>old</Name\n><Name\n/><Age\n/><Born\n/><Agree\n>0</Agree\n\
-><Size\n/><Prov\n/><City\n/><Sums\n><Total\n/></Sums\n><Month\n/><Moved\n/><Paid\n/><Ended\n/></Page1\n\
+><Size\n/><Prov\n/><City\n/><Sums\n><Total\n/></Sums\n><Month\n/><Moved\n/><Paid\n/><Ended\n/>\
+<Code\n>old code</Code\n><PageNo\n>1</PageNo\n></Page1\n\
 ><Sin\n/></form1\n></xfa:data\n\
 ><!-- kept --></xfa:datasets\n>";
 
@@ -67,6 +70,10 @@ const MOVED: &str = "form1[0].Page1[0].Moved[0]";
 const PAID: &str = "form1[0].Page1[0].Paid[0]";
 /// A date its data holds in a picture of its own.
 const ENDED: &str = "form1[0].Page1[0].Ended[0]";
+/// Read-only, worked out by an XFA script.
+const CODE: &str = "form1[0].Page1[0].Code[0]";
+/// Read-only, its page number from the layout.
+const PAGENO: &str = "form1[0].Page1[0].PageNo[0]";
 
 fn stream(p: &mut Pdf, s: &str) -> ObjectId {
     p.doc
@@ -122,6 +129,14 @@ fn hybrid(template: &str, data: &str) -> (Pdf, ObjectId) {
         tx(MOVED, 215.0),
         tx(PAID, 230.0),
         tx(ENDED, 245.0),
+        merge(
+            tx(CODE, 260.0),
+            dictionary! { "Ff" => 1, "V" => text("old code") },
+        ),
+        merge(
+            tx(PAGENO, 275.0),
+            dictionary! { "Ff" => 1, "V" => text("1") },
+        ),
     ];
     for f in &mut fields {
         f.set("F", 4);
@@ -239,7 +254,8 @@ fn filling_writes_each_value_into_the_xfa_data() {
         ><xfa:data\n><form1\n><Page1\n><Name\n>Ann &amp; &lt;Bob&gt;</Name\n><Name\n>two\nlines</Name>\
         <Age\n>12.5</Age><Born\n>2026-12-11</Born><Agree\n>1</Agree\n\
         ><Size\n>large</Size><Prov\n>BC</Prov><City\n>Victoria</City><Sums\n><Total\n>5</Total>\
-        </Sums\n><Month\n/><Moved\n/><Paid\n/><Ended\n/></Page1\n><Sin\n>123</Sin></form1\n></xfa:data\n\
+        </Sums\n><Month\n/><Moved\n/><Paid\n/><Ended\n/><Code\n>old code</Code\n><PageNo\n>1</PageNo\n>\
+        </Page1\n><Sin\n>123</Sin></form1\n></xfa:data\n\
         ><!-- kept --></xfa:datasets\n>";
     assert_eq!(data(&p), want);
     for (name, was) in before.iter().filter(|(n, _)| n != "datasets") {
@@ -394,6 +410,29 @@ fn a_field_s_own_format_comes_first() {
         scripts(&p, BORN).format,
         Some(Format::Date("mm/dd/yyyy".into()))
     );
+}
+
+#[test]
+fn a_field_xfa_works_out_is_emptied_for_adobe_reader_to_work_out_again() {
+    let (mut p, _) = hybrid(TEMPLATE, DATA);
+    let xfa = Calculated {
+        name: CODE.into(),
+        not_done: Some(NotDone::Xfa),
+    };
+    // A page number stays right: the layout gives it.
+    assert_eq!(p.calculations(), vec![xfa]);
+    assert!(NotDone::Xfa.said().contains("Adobe Reader"));
+
+    let report = p.fill_fields(&texts(&[(NAME, "Ann")]), false).unwrap();
+    assert_eq!(report.not_worked_out, vec![(CODE.into(), NotDone::Xfa)]);
+    // A stale value is worse than none.
+    assert_eq!(value(&p, CODE), FieldValue::Text(String::new()));
+    assert_eq!(value(&p, PAGENO), FieldValue::Text("1".into()));
+    // Its data as it was: Adobe Reader works it out again.
+    assert!(p.has_xfa(), "{:?}", p.xfa_removed());
+    let d = data(&p);
+    assert!(d.contains("<Code\n>old code</Code\n>"), "{d}");
+    assert!(d.contains("<Name\n>Ann</Name\n>"), "{d}");
 }
 
 #[test]

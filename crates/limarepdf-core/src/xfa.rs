@@ -1080,6 +1080,10 @@ impl Pdf {
                 continue;
             };
             let n = &t.nodes[node];
+            // Emptied here, its data as it was: Adobe Reader works it out again.
+            if n.calculated {
+                continue;
+            }
             if n.bind == Bind::None {
                 if moved {
                     return Err(format!("it keeps no value for the field \"{name}\""));
@@ -1173,6 +1177,25 @@ impl Pdf {
                 _ => {}
             }
         }
+    }
+
+    /// The fields of `all` a hybrid form's XFA scripts work out, but for a page number, by
+    /// their places in `all`.
+    pub(crate) fn xfa_calculated(&self, all: &[(Field, crate::forms::Node)]) -> Vec<usize> {
+        if !self.has_xfa() {
+            return Vec::new();
+        }
+        let Ok(t) = self.xfa_template() else {
+            return Vec::new();
+        };
+        (all.iter().enumerate())
+            .filter(|(_, (f, _))| {
+                t.by_name
+                    .get(&f.name)
+                    .is_some_and(|&n| t.nodes[n].calculated)
+            })
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// Take the form's XFA part away, keeping `why` when there was one.
