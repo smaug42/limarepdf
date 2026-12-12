@@ -365,6 +365,9 @@ fn digital_signing_takes_a_click_only_on_a_field_on_screen() {
     click_page(&mut app, &ctx, (172.0, 120.0), false);
     let w = app.sign_window.as_ref().expect("no signing window");
     assert_eq!(w.place, SignPlace::Field("Shown".into()));
+    // The fields kept off screen are empty still, so signing can't lock the document
+    // (#429), as the window knows from the document.
+    assert!(!w.offers_document_lock());
 }
 
 /// PB-39: a drop-down reached with Tab, from the text field before it, opens its list

@@ -216,7 +216,8 @@ pub use security::{Cipher, Encryption, Restrictions};
 pub use sig_changes::{Change, ChangeKind, Refusal};
 pub use sig_save::{append_edits, AppendedEdits};
 pub use sig_sign::{
-    sign_document, DisallowedChanges, SignPlace, SignRequest, SignedDocument, MIN_SIGNATURE_BOX,
+    sign_document, sign_locks, DisallowedChanges, SignLocks, SignPlace, SignRequest,
+    SignedDocument, MIN_SIGNATURE_BOX,
 };
 pub use sig_verify::{
     verify_signatures, DigitalSignature, EmptySignatureField, FieldLock, LockAction, Permissions,

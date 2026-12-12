@@ -1354,9 +1354,7 @@ impl Pdf {
         match lock {
             None => _ = self.doc.get_dictionary_mut(id)?.remove(b"Lock"),
             Some(l) => {
-                let mut d = l.entries();
-                d.set("Type", "SigFieldLock");
-                let l = self.doc.add_object(d);
+                let l = self.doc.add_object(l.field_dict());
                 self.doc.get_dictionary_mut(id)?.set("Lock", l);
             }
         }

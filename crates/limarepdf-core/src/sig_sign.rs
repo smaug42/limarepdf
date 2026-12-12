@@ -20,11 +20,11 @@ use crate::ids::UnlockedId;
 use crate::incremental;
 use crate::layout::Setter;
 use crate::matrix as mx;
-use crate::sig_verify::{Lexer, Tok};
+use crate::sig_verify::{empty_signature_fields, Lexer, Tok};
 use crate::sign::{signature_art, typed_signature};
 use crate::{
-    verify_signatures, FontChoice, InkColor, Pdf, Permissions, Result, SigKind, SigStatus, SignArt,
-    SignRole, SignStyle, SignatureReport, TrustList,
+    verify_signatures, FieldLock, FontChoice, InkColor, Pdf, Permissions, Result, SigKind,
+    SigStatus, SignArt, SignRole, SignStyle, SignatureReport, TrustList,
 };
 use anyhow::{anyhow, bail, Context};
 use chrono::{DateTime, FixedOffset, Utc};
@@ -51,12 +51,44 @@ pub struct SignRequest<'a> {
     /// Certify the document (allowed only before anyone has signed it), with what it
     /// allows afterwards, instead of an ordinary signature.
     pub certify: Option<Permissions>,
+    /// Lock the document after signing, as Acrobat's "Lock document after signing" does
+    /// (#429): every field locked and no changes after, written in the field's lock and in
+    /// the signature. Refused when certifying, and while another signature field is empty
+    /// (it couldn't be signed after).
+    pub lock_document: bool,
     /// The left part of the signature's look: the signer's own signature. `None` writes
     /// the ID's name in handwriting.
     pub art: Option<SignArt<'a>>,
     /// The caller showed the signer that their edits will show as disallowed changes to
     /// earlier signatures, and the signer went ahead. Without it, such signing is refused.
     pub accept_disallowed: bool,
+}
+
+/// What signing at a place locks, as signing reads it from the document as edited (#429).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignLocks {
+    /// The field's own lock, when the place is a signature field that has one.
+    pub field: Option<FieldLock>,
+    /// Another signature field still empty: while there is one, signing can't lock the
+    /// document, as that field couldn't be signed after.
+    pub empty_field: Option<String>,
+}
+
+/// What signing `pdf` (the document as edited) at `place` locks, and whether it can lock
+/// the document: the rule signing follows, for the app to say before signing.
+pub fn sign_locks(pdf: &Pdf, place: &SignPlace) -> Result<SignLocks> {
+    let empty = empty_signature_fields(pdf, &pdf.whole_form()?);
+    let own = match place {
+        SignPlace::Field(name) => Some(name.as_str()),
+        SignPlace::NewBox { .. } => None,
+    };
+    let field = (empty.iter())
+        .find(|f| Some(f.name.as_str()) == own)
+        .and_then(|f| f.lock.clone());
+    let empty_field = (empty.into_iter())
+        .find(|f| Some(f.name.as_str()) != own)
+        .map(|f| f.name);
+    Ok(SignLocks { field, empty_field })
 }
 
 /// A signed document.
@@ -139,6 +171,14 @@ pub(crate) fn sign_at(
         pdf = Pdf::from_bytes(&base, None)?;
         rewritten = true;
     }
+    // Read from the document as edited, so a lock just chosen is the one signed.
+    let locks = sign_locks(&pdf, &req.place)?;
+    if let Some(name) = locks.empty_field.as_ref().filter(|_| req.lock_document) {
+        bail!(
+            "the signature field \"{name}\" is still empty, and locking the document would keep \
+             it from being signed"
+        );
+    }
 
     let earlier = !before.signatures.is_empty();
     let finished_items = if earlier {
@@ -149,7 +189,7 @@ pub(crate) fn sign_at(
         pdf.finish_signing()?
     };
     let room = cms_write::signed_data(req.id, &[b""], now.with_timezone(&Utc))?.len() + ROOM_MARGIN;
-    let (field, sig_id) = place_signature(&mut pdf, &before, req, room, now)?;
+    let (field, sig_id) = place_signature(&mut pdf, locks.field, req, room, now)?;
 
     let appended = incremental::append_revision(&base, &pdf.doc)?;
     let mut bytes = appended.bytes;
@@ -223,15 +263,20 @@ fn check_rules(rep: &SignatureReport, pdf: &Pdf, req: &SignRequest) -> Result<()
             );
         }
     }
-    let locked_all = rep.signatures.iter().find(|s| {
-        s.locks
-            .as_ref()
-            .is_some_and(|l| l.permissions == Some(Permissions::NoChanges))
-    });
+    let locked_all = rep
+        .signatures
+        .iter()
+        .find(|s| s.locks.as_ref().is_some_and(FieldLock::locks_document));
     if let Some(s) = locked_all {
         bail!(
             "{} locked the document when signing, so it can't be signed again",
             signer_name(s)
+        );
+    }
+    if req.lock_document && req.certify.is_some() {
+        bail!(
+            "a certification says what the document allows after it, so it can't also lock the \
+             document"
         );
     }
     match &req.place {
@@ -304,10 +349,11 @@ fn settle_appearances(pdf: &mut Pdf) -> Result<()> {
 }
 
 /// Writes the signature dictionary (with placeholders), its field or widget and its
-/// appearance, locks and certification. Returns the field's name and the dictionary's id.
+/// appearance, locks and certification; `own` is the field's own lock. Returns the field's
+/// name and the dictionary's id.
 fn place_signature(
     pdf: &mut Pdf,
-    rep: &SignatureReport,
+    own: Option<FieldLock>,
     req: &SignRequest,
     room: usize,
     now: DateTime<FixedOffset>,
@@ -332,13 +378,12 @@ fn place_signature(
         SignPlace::Field(n) => n.clone(),
         SignPlace::NewBox { .. } => pdf.free_field_name("Signature")?,
     };
-    // Fields this signature locks, from the field's `/Lock`.
-    if let Some(lock) = rep
-        .empty_fields
-        .iter()
-        .find(|f| f.name == name)
-        .and_then(|f| f.lock.clone())
-    {
+    // Fields this signature locks: from the field's `/Lock`, or the document's lock, which
+    // is written in the field's lock too, as Acrobat writes it.
+    let document = req.lock_document.then(FieldLock::document);
+    let lock = document.clone().or(own);
+    let field_lock = document.map(|l| pdf.doc.add_object(l.field_dict()));
+    if let Some(lock) = lock {
         let mut params = lock.entries();
         params.set("Type", "TransformParams");
         params.set("V", Object::Name(b"1.2".to_vec()));
@@ -411,7 +456,11 @@ fn place_signature(
             if node.widgets.is_empty() {
                 bail!("the signature field \"{name}\" isn't shown anywhere, so it can't be signed");
             }
-            pdf.doc.get_dictionary_mut(node.id)?.set("V", sig_id);
+            let d = pdf.doc.get_dictionary_mut(node.id)?;
+            d.set("V", sig_id);
+            if let Some(l) = field_lock {
+                d.set("Lock", l);
+            }
             for w in node.widgets {
                 let d = pdf.doc.get_dictionary(w)?;
                 let r = d
@@ -461,6 +510,9 @@ fn place_signature(
             };
             if rot != 0 {
                 widget.set("MK", dictionary! { "R" => rot });
+            }
+            if let Some(l) = field_lock {
+                widget.set("Lock", l);
             }
             let widget = pdf.doc.add_object(widget);
             pdf.push_annot(page_id, widget)?;
@@ -799,6 +851,10 @@ fn self_check(
     };
     if new.kind != kind {
         return Err(fail(format!("the new signature is a {:?}", new.kind)));
+    }
+    let locks_document = new.locks.as_ref().is_some_and(FieldLock::locks_document);
+    if req.lock_document && !locks_document {
+        return Err(fail("the new signature doesn't lock the document".into()));
     }
     let disallowed = newly_disallowed(before, &after).map_err(fail)?;
     if !disallowed.is_empty() && !req.accept_disallowed {

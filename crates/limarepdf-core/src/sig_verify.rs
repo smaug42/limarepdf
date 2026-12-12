@@ -388,6 +388,29 @@ impl FieldLock {
         d
     }
 
+    /// As a signature field's lock dictionary, as Acrobat writes it: its entries and
+    /// `/Type /SigFieldLock`.
+    pub(crate) fn field_dict(&self) -> Dictionary {
+        let mut d = self.entries();
+        d.set("Type", "SigFieldLock");
+        d
+    }
+
+    /// The lock of Acrobat's "Lock document after signing": every field, and no changes to
+    /// the document after the signature (#429).
+    pub fn document() -> Self {
+        FieldLock {
+            action: LockAction::All,
+            fields: Vec::new(),
+            permissions: Some(Permissions::NoChanges),
+        }
+    }
+
+    /// Whether it is the document's lock: after it, the document allows no changes.
+    pub fn locks_document(&self) -> bool {
+        self.permissions == Some(Permissions::NoChanges)
+    }
+
     /// Whether the field with this fully qualified name is locked (a field named in the
     /// lock also covers the fields under it).
     pub fn locks(&self, field: &str) -> bool {
@@ -524,25 +547,14 @@ pub fn verify_signatures(
     let pdf = Pdf::from_bytes(bytes, password)?;
     let nodes = pdf.whole_form()?;
     let mut groups: Vec<(Place, Vec<(crate::Field, ObjectId)>)> = Vec::new();
-    let mut empty_fields = Vec::new();
+    let empty_fields = empty_signature_fields(&pdf, &nodes);
     for (field, node) in &nodes {
         if field.kind != FieldKind::Signature {
             continue;
         }
         let d = pdf.doc.get_dictionary(node.id).ok();
         let place = match d.and_then(|d| d.get(b"V").ok()) {
-            None | Some(Object::Null) => {
-                let w = field.widgets.first();
-                empty_fields.push(EmptySignatureField {
-                    lock: d
-                        .and_then(|d| d.get(b"Lock").ok())
-                        .and_then(|l| field_lock(&pdf, l)),
-                    page: w.map(|w| w.page),
-                    bbox: w.map(|w| w.bbox),
-                    name: field.name.clone(),
-                });
-                continue;
-            }
+            None | Some(Object::Null) => continue,
             Some(Object::Reference(id)) => Place::Indirect(*id),
             Some(Object::Dictionary(_)) => Place::Direct(node.id),
             Some(_) => Place::NotADictionary(node.id),
@@ -1453,6 +1465,32 @@ fn joined_lock(signature: Option<FieldLock>, field: Option<FieldLock>) -> Option
         lock.permissions = Some(lock.permissions.map_or(p, |q| q.min(p)));
     }
     Some(lock)
+}
+
+/// The signature fields among `nodes` (`pdf`'s fields) that hold no signature, each with
+/// what signing it locks: as checking reports them, and as signing reads them from the
+/// document as edited.
+pub(crate) fn empty_signature_fields(
+    pdf: &Pdf,
+    nodes: &[(crate::Field, Node)],
+) -> Vec<EmptySignatureField> {
+    let mut out = Vec::new();
+    for (field, node) in nodes {
+        if field.kind != FieldKind::Signature {
+            continue;
+        }
+        let d = pdf.doc.get_dictionary(node.id).ok();
+        if let None | Some(Object::Null) = d.and_then(|d| d.get(b"V").ok()) {
+            let w = field.widgets.first();
+            out.push(EmptySignatureField {
+                lock: (d.and_then(|d| d.get(b"Lock").ok())).and_then(|l| field_lock(pdf, l)),
+                page: w.map(|w| w.page),
+                bbox: w.map(|w| w.bbox),
+                name: field.name.clone(),
+            });
+        }
+    }
+    out
 }
 
 /// A field lock from a `/Lock` dictionary (or FieldMDP parameters, which have the same

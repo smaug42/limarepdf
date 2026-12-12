@@ -286,6 +286,7 @@ fn page_walks_child() {
             reason: None,
             location: None,
             certify: None,
+            lock_document: false,
             art: None,
             accept_disallowed: false,
         };

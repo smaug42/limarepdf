@@ -152,6 +152,7 @@ fn a_signed_file_changed_while_it_was_saved_is_not_replaced() {
         reason: None,
         location: None,
         certify: None,
+        lock_document: false,
         art: None,
         accept_disallowed: false,
     };

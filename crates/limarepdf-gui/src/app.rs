@@ -2241,9 +2241,11 @@ impl App {
             .sign
             .list(limarepdf_core::SignRole::Signature)
             .is_empty();
-        self.sign_window = Some(SignWindow::new(
-            t.id, t.revision, place, where_text, certify, has_saved,
-        ));
+        // As signing reads them, from the document as edited (#429). A form too complex to
+        // read fully says so when signed.
+        let locks = limarepdf_core::sign_locks(&t.pdf, &place).unwrap_or_default();
+        let w = SignWindow::new(t.id, t.revision, place, where_text, certify, has_saved);
+        self.sign_window = Some(w.with_locks(locks));
     }
 
     /// The signing window and the Digital IDs window, while open. The IDs window, opened from
@@ -2434,8 +2436,13 @@ impl App {
         });
         let page = replace.map(|i| self.tabs[i].current);
         let what = if s.certified { "Certified" } else { "Signed" };
+        let locked = if s.locked {
+            ", locking the document,"
+        } else {
+            ""
+        };
         let mut text = format!(
-            "{what} as \"{}\" in the field \"{}\", and saved to {}.",
+            "{what} as \"{}\" in the field \"{}\"{locked} and saved to {}.",
             s.signer,
             limarepdf_core::display_line(&s.field, 60),
             s.path.display()
@@ -18397,6 +18404,7 @@ mod tests {
             signer: "Tester".into(),
             self_issued: false,
             certified: false,
+            locked: false,
             confirmed: true,
             default_unsaved: None,
         }
