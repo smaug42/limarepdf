@@ -175,7 +175,27 @@ fn each_property_set_in_the_inspector_is_one_undo_step() {
                     password: false,
                     max_len: Some(5),
                     comb: true,
+                    spelling: true,
+                    scrolls: true,
                     scripts: Default::default(),
+                }
+            }),
+        ),
+        (
+            text,
+            "check spelling",
+            Box::new(|p| {
+                if let KindProperties::Text { spelling, .. } = &mut p.kind {
+                    *spelling = false;
+                }
+            }),
+        ),
+        (
+            text,
+            "scroll long text",
+            Box::new(|p| {
+                if let KindProperties::Text { scrolls, .. } = &mut p.kind {
+                    *scrolls = false;
                 }
             }),
         ),
@@ -218,6 +238,16 @@ fn each_property_set_in_the_inspector_is_one_undo_step() {
                 p.kind = KindProperties::Dropdown {
                     options: options(),
                     editable: true,
+                    spelling: true,
+                }
+            }),
+        ),
+        (
+            drop,
+            "check spelling",
+            Box::new(|p| {
+                if let KindProperties::Dropdown { spelling, .. } = &mut p.kind {
+                    *spelling = false;
                 }
             }),
         ),
@@ -485,6 +515,7 @@ fn a_refused_change_is_said_and_the_field_read_again() {
     typed.kind = KindProperties::Dropdown {
         options: vec![("a".into(), "A".into()), ("a".into(), "B".into())],
         editable: false,
+        spelling: true,
     };
     settle(&mut app, &ctx);
     assert_eq!((props(&app, id), steps(&app)), before, "changed");

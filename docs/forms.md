@@ -23,10 +23,13 @@ Each kind of field:
   from the field. While you type, Ctrl+Z and Ctrl+Y undo and redo the typing in that field only; once it is kept,
   Ctrl+Z takes it back. A value LimarePDF can't write (right-to-left text, say) stays in the field, with the
   reason shown, and the command doesn't run. Password fields show dots, and their value isn't kept in the file.
+  Words spelt wrongly are marked as you type (see [Checking spelling](spelling.md)), unless the form says not to
+  check the field. A field made not to scroll takes no more than it shows, as in Acrobat: once it is full, typing
+  and pasting stop there, and a note under the field says it is full.
 - **Checkboxes and radio buttons:** a click ticks or chooses. With the keyboard, Space ticks.
 - **Drop-downs and lists:** a click opens the options (so do Space and Enter). In a list that allows several
   choices, each click adds or removes one at once; a click outside the list, Esc or Enter closes it. A drop-down
-  you can type in has a text box at the top; Enter keeps the text.
+  you can type in has a text box at the top; Enter keeps the text. Its words are checked as a text field's are.
 
 Each value you change is one undo step. Hovering over a field shows its description.
 
@@ -97,7 +100,9 @@ fields), or the switch on the form's notice, turns this off or on again for ever
 remembered between runs.
 
 A field the document keeps off screen (one marked to be printed only, or never shown) isn't highlighted, and Tab
-and clicks pass it by, as in other PDF readers. It still prints if the document says so.
+and clicks pass it by, as in other PDF readers. It still prints if the document says so. A field a document
+shows only while the pointer is over it stays off screen too: LimarePDF doesn't show it on hover. Such fields
+are rare, and Acrobat's field properties don't offer them.
 
 ## The field and the form in the inspector
 
@@ -159,8 +164,8 @@ other apps use, FDF and XFDF (the same values written as XML).
   never signs. A read-only field the form works out, such as a total, is worked out from the values imported
   instead. The whole import is one step, which Undo takes back; when nothing fits, nothing changes.
 
-Only values are taken from a data file, as they are: a field's checks don't refuse them, as in Acrobat, and a
-number field shows them formatted. Its scripts and actions don't run and aren't added to the form, and its
+Only values are taken from a data file, as they are: a field's checks don't refuse them and a field that doesn't
+scroll takes them whole, as in Acrobat, and a number field shows them formatted. Its scripts and actions don't run and aren't added to the form, and its
 comments, pages, and changes to how fields look or work (their flags, options or drawings) are left out; the
 message says what was. An encrypted FDF file can't be read, and an XFDF file with a document type declaration
 (DTD) is refused, as such a file can be made to grow without end while it is read. LimarePDF reads data files of up
@@ -181,7 +186,8 @@ those of a form made only for Adobe Reader among them (see [Forms](cli.md#forms)
 ## Buttons
 
 A form's buttons do what they were made to do when you click one, or press Space or Enter on one reached with Tab.
-Hovering over a button says what it does, and so does the inspector while the button has the keyboard.
+A button made to act when it gets the keyboard acts when you click or press it, not when Tab reaches it. Hovering
+over a button says what it does, and so does the inspector while the button has the keyboard.
 
 - **Reset** puts back the defaults of every field, or of the fields the button names, as Reset form does.
 - **Show** and **hide** buttons show or hide fields and comments, as a form does to show a part only when it is

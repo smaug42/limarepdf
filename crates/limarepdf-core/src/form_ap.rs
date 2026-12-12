@@ -93,6 +93,9 @@ pub struct BoxSetting {
     own: Option<OwnFont>,
     /// The font the text is set in otherwise, falling back where it lacks a character.
     font: FontChoice,
+    /// A field of one line, whose text isn't wrapped ([`Self::fits`]); [`Self::lines`] and
+    /// [`Self::placed`] lay text out as several lines whatever it is.
+    one_line: bool,
 }
 
 impl BoxSetting {
@@ -119,6 +122,7 @@ impl BoxSetting {
             look,
             own: None,
             font: FontChoice::default(),
+            one_line: false,
         }
     }
 
@@ -130,9 +134,19 @@ impl BoxSetting {
     }
 
     /// A field's widget that looks as `look` says, its text written in `own` when that takes
-    /// it, else set in `font`.
-    pub(crate) fn field(look: Look, own: Option<OwnFont>, font: FontChoice) -> Self {
-        Self { look, own, font }
+    /// it, else set in `font`, on one line or several.
+    pub(crate) fn field(
+        look: Look,
+        own: Option<OwnFont>,
+        font: FontChoice,
+        one_line: bool,
+    ) -> Self {
+        Self {
+            look,
+            own,
+            font,
+            one_line,
+        }
     }
 
     /// `text` as it is written in the box, in a document whose language is `lang` (its
@@ -177,6 +191,20 @@ impl BoxSetting {
     /// How far apart its lines' baselines are, as a multiple of its text's size.
     pub fn leading(&self) -> f32 {
         LEADING
+    }
+
+    /// The size its text is written in, in points; 0 when it fits its text to the box. A
+    /// field's is its widget's, which may differ from the field's own (#427).
+    pub fn size(&self) -> f32 {
+        self.look.size
+    }
+
+    /// Whether `text` fits in the box as [`draw`] writes it, in a document whose language is
+    /// `lang`: a field of one line its width, a box of several lines its height, at its text
+    /// size, or when it fits its text to the box at the smallest size it shrinks text to.
+    /// What a field that doesn't scroll still takes (#427).
+    pub fn fits(&self, text: &str, lang: Option<&str>) -> bool {
+        fits(&self.look, text, self.one_line, &self.metrics(text, lang))
     }
 }
 
@@ -462,6 +490,28 @@ fn wrapped(look: &Look, text: &str, m: &Metrics) -> (f32, Vec<Range<usize>>) {
     (size, lines(size))
 }
 
+/// Whether `text` fits in `look` as [`draw`] writes it: on one line (`one_line`, as
+/// [`Body::Line`]) within the box's width, or wrapped (as [`Body::Lines`]) within its height;
+/// at its size, or at [`AUTO_MIN`], the smallest an auto size shrinks text to. Text that
+/// is empty always fits.
+fn fits(look: &Look, text: &str, one_line: bool, m: &Metrics) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let inset = look.inset();
+    let iw = (look.w - 2.0 * inset).max(0.0);
+    let ih = (look.h - 2.0 * inset).max(0.0);
+    let size = if look.size > 0.0 { look.size } else { AUTO_MIN };
+    // A rounding's worth to spare, so text drawn exactly as wide as the box fits.
+    const SPARE: f32 = 0.01;
+    if one_line {
+        return m.text_width(text, size) <= iw - 2.0 * PAD + SPARE;
+    }
+    let width = |l: &str| m.text_width(l, size);
+    let lines = break_ranges(text, iw - 2.0 * PAD, width, |w| m.ends(w));
+    lines.len() as f32 * LEADING * size <= ih - 2.0 * PAD + SPARE
+}
+
 /// The size to use: `size`, or the computed one when it is 0 (auto).
 fn auto(size: f32, f: impl FnOnce() -> f32) -> f32 {
     if size > 0.0 {
@@ -686,6 +736,46 @@ mod tests {
         let lots = "a\n".repeat(40);
         let s = shown(&drawn(&look(100.0, 60.0, 0.0), &Body::Lines(&lots), &m));
         assert_eq!(s[0].3, AUTO_MIN);
+    }
+
+    /// What a field that doesn't scroll takes (#427): text [`draw`] writes inside the box,
+    /// at its size or at the smallest an auto size gives, and no more.
+    #[test]
+    fn fits_takes_what_draw_writes_inside_the_box() {
+        let m = even();
+        // One line 100 wide: 96 points for text, a character 5 points at size 10.
+        let fixed = look(100.0, 20.0, 10.0);
+        assert!(fits(&fixed, &"x".repeat(19), true, &m));
+        assert!(!fits(&fixed, &"x".repeat(20), true, &m));
+        // Drawn inside the text area (2 to 98) when it fits, past it when it doesn't.
+        let right = |l: &Look, text: &str| {
+            let s = shown(&drawn(l, &Body::Line(text), &m));
+            s[0].1 + text.len() as f32 * 0.5 * s[0].3
+        };
+        assert!(right(&fixed, &"x".repeat(19)) <= 98.0);
+        assert!(right(&fixed, &"x".repeat(20)) > 98.0);
+        // Auto: shrunk to 4 points, a character 2 points: 48 fit in 96.
+        let auto = look(100.0, 20.0, 0.0);
+        assert!(fits(&auto, &"x".repeat(48), true, &m));
+        assert!(!fits(&auto, &"x".repeat(49), true, &m));
+        assert!(right(&auto, &"x".repeat(48)) <= 98.0);
+
+        // Several lines 60 high: 56 points, lines 11.5 apart at size 10, so 4 of them.
+        let box_ = look(100.0, 60.0, 10.0);
+        assert!(fits(&box_, "a\nb\nc\nd", false, &m));
+        assert!(!fits(&box_, "a\nb\nc\nd\ne", false, &m));
+        // Wrapped as drawn: 19 characters are one line, 20 two.
+        let fourth = |n: usize| format!("a\nb\nc\n{}", "x".repeat(n));
+        assert!(fits(&box_, &fourth(19), false, &m));
+        assert!(!fits(&box_, &fourth(20), false, &m));
+        // Auto: at 4 points lines are 4.6 apart, so 12 of them (the last after the break
+        // is one).
+        let auto = look(100.0, 60.0, 0.0);
+        assert!(fits(&auto, &"a\n".repeat(11), false, &m));
+        assert!(!fits(&auto, &"a\n".repeat(12), false, &m));
+        // Nothing always fits, even in a box too small for any text.
+        assert!(fits(&look(2.0, 2.0, 10.0), "", true, &m));
+        assert!(!fits(&look(2.0, 2.0, 10.0), "x", true, &m));
     }
 
     #[test]

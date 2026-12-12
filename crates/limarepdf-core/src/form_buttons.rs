@@ -3,8 +3,9 @@
 //! defaults, showing or hiding fields), made; a button's actions written, as its properties
 //! give them ([`ButtonStep`]).
 //!
-//! A click runs the button's mouse-down actions (`/AA /D`), then its own action (`/A`), or,
-//! when it has none, its mouse-up actions (`/AA /U`), as Acrobat does; each followed by the
+//! A click gives the button the keyboard, running what that runs (`/AA /Fo`, #426), then its
+//! mouse-down actions (`/AA /D`), then its own action (`/A`), or, when it has none, its
+//! mouse-up actions (`/AA /U`), as Acrobat does; each followed by the
 //! actions it chains (`/Next`). Scripts never run: a button's script is named, as is anything
 //! else LimarePDF doesn't do ([`Unfollowed`], as links name them). A hybrid form's button with
 //! none does what its XFA click script does, when that is one call LimarePDF knows (#236).
@@ -194,8 +195,9 @@ struct Reading {
 }
 
 impl Pdf {
-    /// What clicking the push button widget `w` does, in the order a click does it: its
-    /// mouse-down actions (`/AA /D`), then its own (`/A`), or its mouse-up ones (`/AA /U`)
+    /// What clicking the push button widget `w` does, in the order a click does it: what
+    /// getting the keyboard runs (`/AA /Fo`, as a click gives it the keyboard first, #426),
+    /// its mouse-down actions (`/AA /D`), then its own (`/A`), or its mouse-up ones (`/AA /U`)
     /// when it has none; each followed by those it chains (`/Next`). An action reached again
     /// isn't read again, and a click takes at most [`MAX_BUTTON_ACTIONS`]. Scripts that hold
     /// nothing are left out, as are actions of no kind. A hybrid form's button with none does
@@ -276,7 +278,10 @@ impl Pdf {
             out: Vec::new(),
             taken: 0,
         };
-        for o in [on(b"D"), own.or_else(|| on(b"U"))].into_iter().flatten() {
+        // A click gives the button the keyboard first, so what that runs (`/Fo`) comes first,
+        // as in Acrobat (#426); then mouse down, and its own action or else mouse up.
+        let click = [on(b"Fo"), on(b"D"), own.or_else(|| on(b"U"))];
+        for o in click.into_iter().flatten() {
             self.chain(o, &mut r, 0);
         }
         r.out
@@ -541,10 +546,10 @@ impl Pdf {
     /// Give the push button widget `widget` the click actions `steps`, in their order: its
     /// own action (`/A`) the first, each chaining the next (`/Next`); each read from the file
     /// and unchanged as the file had it, the others as standard actions ([`Pdf::action_of`]).
-    /// Its mouse-down actions (`/AA /D`) are among them and go, as do its mouse-up ones
-    /// (`/AA /U`) when a click ran them (it had no `/A`); its other actions (on entering it,
-    /// say) stay. With none, a click does nothing. Refused, with nothing changed, when one
-    /// can't be written.
+    /// What getting the keyboard runs (`/AA /Fo`) and its mouse-down actions (`/AA /D`) are
+    /// among them and go, as do its mouse-up ones (`/AA /U`) when a click ran them (it had no
+    /// `/A`); its other actions (on entering it, say) stay. With none, a click does nothing.
+    /// Refused, with nothing changed, when one can't be written.
     pub(crate) fn put_click_steps(&mut self, widget: ObjectId, steps: &[ButtonStep]) -> Result<()> {
         let actions = (steps.iter())
             .map(|s| self.action_of(s))
@@ -553,6 +558,7 @@ impl Pdf {
         let had_own = d.get(b"A").ok().is_some_and(|o| self.dict_of(o).is_some());
         let mut aa = d.get(b"AA").ok().and_then(|o| self.dict_of(o)).cloned();
         if let Some(aa) = aa.as_mut() {
+            aa.remove(b"Fo");
             aa.remove(b"D");
             if !had_own {
                 aa.remove(b"U");

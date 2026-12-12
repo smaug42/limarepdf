@@ -1781,6 +1781,7 @@ fn kind_name(k: &FieldKind) -> String {
             password,
             comb,
             max_len,
+            ..
         } => {
             let mut s = String::from("text");
             for (on, what) in [
@@ -1803,6 +1804,7 @@ fn kind_name(k: &FieldKind) -> String {
             combo,
             editable,
             multi,
+            ..
         } => match (combo, editable, multi) {
             (true, true, _) => "combo editable".into(),
             (true, false, _) => "combo".into(),

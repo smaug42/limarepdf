@@ -10,8 +10,11 @@ Australian English, or in French. It comes with those dictionaries, and you can 
 A word spelt wrongly gets a red wavy line under it once you finish it (type a space or a
 punctuation mark after it). This works everywhere you type the document's words: text you edit
 or add on the page, a paragraph being edited, a text box, a note, a comment or reply in the
-inspector, and a form field. The marks show while you type there: once you finish editing a line,
-a paragraph, a text box or a note, they go, and words on the page aren't marked while you read.
+inspector, and a form field, a drop-down list you can type in included. A password field isn't
+checked, nor a field its form says not to check (**Check spelling** unticked when it was made; see
+[Making forms](making-forms.md#set-a-fields-properties)). The marks show while you type there: once you
+finish editing a line, a paragraph, a text box or a note, they go, and words on the page aren't
+marked while you read.
 
 Right-click a marked word for:
 
@@ -31,7 +34,7 @@ remembered.
 
 **Review > Spelling** (F7, or Option+Cmd+L on a Mac) opens the Spelling view in the side panel.
 It goes through the words spelt wrongly in what was written in the document: its comments,
-replies, notes, text boxes and form fields, one word at a time. Each word is shown in its
+replies, notes, text boxes and text fields (those checked as you type), one word at a time. Each word is shown in its
 sentence, with what it is in and its page, and the page shows where it is.
 
 - **Change** puts the suggestion chosen in its place; double-clicking a suggestion does the same.

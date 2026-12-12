@@ -719,7 +719,9 @@ impl FormUi {
 
     /// The text box over a text field of `pdf` being typed in, its value drawn in the font it
     /// is written in, the words that lacks in the fonts core writes them in; a multi-line
-    /// field's on the lines core breaks it into, where it writes them in the field.
+    /// field's on the lines core breaks it into, where it writes them in the field. Its words
+    /// spelt wrongly are marked unless the form says not to check them; one that doesn't
+    /// scroll takes no more than fits in it, saying when it is full (#427).
     fn text_box(
         &mut self,
         ui: &mut egui::Ui,
@@ -737,10 +739,15 @@ impl FormUi {
             password,
             comb,
             max_len,
+            spelling,
+            scrolls,
         } = f.kind
         else {
             return;
         };
+        let spelling = spelling && !password;
+        // A comb field's limit is its boxes'.
+        let fills = !scrolls && !comb;
         let field = f.clone();
         let Some(Focus {
             widget,
@@ -763,11 +770,16 @@ impl FormUi {
         // when the field's checks refuse it.
         let before = text.clone();
         let state_before = egui::TextEdit::load_state(ui.ctx(), id);
+        // How the field is written: to lay several lines out as they will be, one line in the
+        // size its widget writes it in, and to measure what a field that doesn't scroll takes.
         let setting = (setting.get_or_init(|| {
             let w = field.widgets.get(*widget)?;
-            multiline.then(|| pdf.field_setting(&field.name, w.id).map(Box::new))?
+            pdf.field_setting(&field.name, w.id).map(Box::new)
         }))
         .as_deref();
+        let full = setting.filter(|_| fills);
+        let written = setting.map_or(field.text_size, BoxSetting::size);
+        let setting = setting.filter(|_| multiline);
         // In the field's font, as its value is written, not the interface's; a password's
         // dots in the interface's.
         let font = field.font;
@@ -776,11 +788,12 @@ impl FormUi {
             crate::page_text::set_in_box(ctx, s, t, font, k, color, lang)
         };
         let now = setting.as_ref().map(|s| set_in(ui.ctx(), s, text));
-        // One line in the size the field is saved with, so typing looks like the result; a
-        // field that fits its text to the box gets about what that gives.
+        // One line in the size its widget is written in, so typing looks like the result (a
+        // field's own size may differ, #427); a field that fits its text to the box gets about
+        // what that gives.
         let size = match &now {
             Some(now) => now.px,
-            None if field.text_size > 0.0 => (field.text_size * k).clamp(8.0, 48.0),
+            None if written > 0.0 => (written * k).clamp(8.0, 48.0),
             None => (rect.height() * 0.6).min(12.0 * k).clamp(8.0, 48.0),
         };
         let mut layouter = |ui: &egui::Ui, t: &dyn egui::TextBuffer, _: f32| match (setting, &now) {
@@ -791,7 +804,7 @@ impl FormUi {
                 crate::page_text::boxed_galley(ui.ctx(), t, font, size, color, None, lang).0
             }
         };
-        if !password {
+        if spelling {
             crate::spell::apply(ui.ctx(), id, text);
         }
         // A multi-line box would otherwise be four rows high, whatever the field's size.
@@ -857,6 +870,16 @@ impl FormUi {
                 Ok(t) => {
                     *text = t;
                     *note = None;
+                    // What doesn't fit in a field that doesn't scroll isn't taken (#427, Q1
+                    // A): as much of what was put in as fits, the caret after it.
+                    let cut = full.and_then(|s| what_fits(s, &before, text, password, lang));
+                    if let Some((t, caret)) = cut {
+                        *text = t;
+                        crate::page_text::select(ui.ctx(), id, (caret, caret));
+                        *note = Some(refusal("is full"));
+                        taken_back = true;
+                        ui.ctx().request_repaint();
+                    }
                 }
                 Err(why) => {
                     *text = before;
@@ -871,7 +894,7 @@ impl FormUi {
         }
         crate::page_text::snap_to_clusters(ui.ctx(), id, text, held);
         // (The box drew the typing taken back: marked next frame.)
-        if !password && !taken_back {
+        if spelling && !taken_back {
             crate::spell::marks(ui, id, &shown, text);
         }
         let out = shown.response.response;
@@ -933,17 +956,20 @@ impl FormUi {
 
     /// A choice's options in a list below the field. A click on one chooses it; in a
     /// multi-select list it adds or removes it, and the list stays open until a click
-    /// outside it, Esc or Enter.
+    /// outside it, Esc or Enter. A drop-down that takes typing has a box above them, its
+    /// words spelt wrongly marked as a text field's are, unless the form says not to (#427).
     fn options(&mut self, ui: &mut egui::Ui, fi: usize, rect: Rect, acts: &mut Vec<Action>) {
         let f = self.fields()[fi].clone();
         let FieldKind::Choice {
             combo,
             editable,
             multi,
+            spelling,
         } = f.kind
         else {
             return;
         };
+        let typed = self.scope.with(("field-typed", &f.name));
         let Some(Focus {
             edit: Edit::Options { text, fresh },
             ..
@@ -967,7 +993,15 @@ impl FormUi {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(rect.width().max(120.0));
                     if combo && editable {
-                        let r = ui.text_edit_singleline(text);
+                        if spelling {
+                            crate::spell::apply(ui.ctx(), typed, text);
+                        }
+                        let shown = egui::TextEdit::singleline(text).id(typed).show(ui);
+                        if spelling {
+                            crate::spell::marks(ui, typed, &shown, text);
+                        }
+                        let r = shown.response.response;
+                        crate::spell::menu_on(&r, typed);
                         if *fresh {
                             r.request_focus();
                         }
@@ -1038,6 +1072,55 @@ pub fn not_worked_out(why: &NotDone) -> String {
 /// [`limarepdf_core::FieldScripts::typing`] says it.
 fn refusal(why: &str) -> String {
     format!("This field {why}.")
+}
+
+/// The change from `before` to `after` in a field that doesn't scroll, set as `s` says,
+/// cut to what fits (#427): of what was put in, as many characters as readers see them as
+/// leave the text fitting, and the caret after them (a character count). `None` when it all
+/// fits. What was taken away always is, even from a value already too long (one imported).
+/// A password is measured as written, in stars.
+fn what_fits(
+    s: &BoxSetting,
+    before: &str,
+    after: &str,
+    password: bool,
+    lang: Option<&str>,
+) -> Option<(String, usize)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let fits = |t: &str| match password {
+        true => s.fits(&"*".repeat(t.chars().count()), lang),
+        false => s.fits(t, lang),
+    };
+    if fits(after) {
+        return None;
+    }
+    // What changed: between what both start with and what both end with (bytes).
+    fn same(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+        let pairs = a.zip(b).take_while(|(a, b)| a == b);
+        pairs.map(|(a, _)| a.len_utf8()).sum()
+    }
+    let head = same(before.chars(), after.chars());
+    let (was, now) = (&before[head..], &after[head..]);
+    let tail = same(was.chars().rev(), now.chars().rev());
+    let put = &now[..now.len() - tail];
+    if put.is_empty() {
+        return None;
+    }
+    let end = &was[was.len() - tail..];
+    let pieces: Vec<usize> = put.graphemes(true).map(str::len).collect();
+    let upto = |n: usize| pieces[..n].iter().sum::<usize>();
+    let with = |n: usize| format!("{}{}{end}", &after[..head], &put[..upto(n)]);
+    // All of it doesn't fit; the most that does.
+    let (mut fit, mut over) = (0, pieces.len());
+    while over - fit > 1 {
+        let mid = (fit + over) / 2;
+        match fits(&with(mid)) {
+            true => fit = mid,
+            false => over = mid,
+        }
+    }
+    let caret = after[..head].chars().count() + put[..upto(fit)].chars().count();
+    Some((with(fit), caret))
 }
 
 /// The note under a field whose checks refused to keep what was typed.

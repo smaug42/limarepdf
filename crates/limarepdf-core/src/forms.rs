@@ -38,6 +38,11 @@ pub(crate) const PUSH_BUTTON: i64 = 1 << 16;
 pub(crate) const COMBO: i64 = 1 << 17;
 pub(crate) const EDIT: i64 = 1 << 18;
 pub(crate) const MULTI_SELECT: i64 = 1 << 21;
+/// Text typed in a text field, or in a drop-down list one can type in, isn't checked for
+/// spelling (Acrobat's "Check spelling" unticked).
+pub(crate) const DO_NOT_SPELL_CHECK: i64 = 1 << 22;
+/// A text field takes no more text than it shows (Acrobat's "Scroll long text" unticked).
+pub(crate) const DO_NOT_SCROLL: i64 = 1 << 23;
 pub(crate) const COMB: i64 = 1 << 24;
 
 /// What kind of field it is.
@@ -50,6 +55,12 @@ pub enum FieldKind {
         /// Spread over `max_len` equal boxes, one character in each.
         comb: bool,
         max_len: Option<usize>,
+        /// Whether what is typed is checked for spelling, as the form says (#427).
+        spelling: bool,
+        /// Whether its text may run on past the field as it is typed, scrolling, as the
+        /// form says; when not, the field takes no more text than it shows (#427,
+        /// [`crate::BoxSetting::fits`]).
+        scrolls: bool,
     },
     Check,
     Radio,
@@ -59,6 +70,8 @@ pub enum FieldKind {
         combo: bool,
         editable: bool,
         multi: bool,
+        /// Whether text typed in it is checked for spelling, as the form says (#427).
+        spelling: bool,
     },
     /// A push button. It only runs JavaScript, so it has no value.
     Button,
@@ -163,6 +176,8 @@ fn field_kind(inh: &Inherited) -> Option<FieldKind> {
             password: ff & PASSWORD != 0,
             comb: ff & COMB != 0,
             max_len: inh.max_len,
+            spelling: ff & DO_NOT_SPELL_CHECK == 0,
+            scrolls: ff & DO_NOT_SCROLL == 0,
         },
         b"Btn" if ff & PUSH_BUTTON != 0 => FieldKind::Button,
         b"Btn" if ff & RADIO != 0 => FieldKind::Radio,
@@ -171,6 +186,7 @@ fn field_kind(inh: &Inherited) -> Option<FieldKind> {
             combo: ff & COMBO != 0,
             editable: ff & EDIT != 0,
             multi: ff & MULTI_SELECT != 0,
+            spelling: ff & DO_NOT_SPELL_CHECK == 0,
         },
         b"Sig" => FieldKind::Signature,
         _ => return None,

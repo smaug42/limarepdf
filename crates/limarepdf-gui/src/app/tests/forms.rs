@@ -444,7 +444,7 @@ fn tab_goes_on_from_a_field_with_a_ring() {
 }
 
 /// Sets `entries` on the field called `name` in `p`.
-fn set_on(p: &mut Pdf, name: &str, entries: Dictionary) {
+pub(super) fn set_on(p: &mut Pdf, name: &str, entries: Dictionary) {
     let id = (p.doc.objects.iter())
         .find(|(_, o)| {
             let t = o.as_dict().ok().and_then(|d| d.get(b"T").ok());
@@ -530,6 +530,103 @@ fn typing_its_checks_refuse_is_said_under_the_field_and_not_saved() {
     assert_eq!(app.tabs[0].ed.form.typing_in(), None);
     assert_eq!(saved_field(&app.tabs[0], "Town"), "");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// #427: a field its form says doesn't scroll (Acrobat's Scroll long text unticked) takes no
+/// more than it shows, as in Acrobat: typing stops once the text fills it, a note under it
+/// saying so (Q1 A); a paste takes what fits; Backspace still deletes. One of several lines
+/// takes as many lines as its height holds. A field that scrolls takes it all. Failed first
+/// on the old code, which took everything.
+#[test]
+fn a_field_that_doesnt_scroll_takes_only_what_fits() {
+    const DO_NOT_SCROLL: i64 = 1 << 23;
+    const MULTILINE: i64 = 1 << 12;
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut pdf = mixed_form();
+    let size = || Object::string_literal("/Helv 12 Tf 0 g");
+    // Town a field of 16 points whose widget is written at 12, as BC's FIN 401 has its
+    // fields: shown while typed as written, not in the field's size.
+    let text = |s: &str| Object::string_literal(s);
+    let named = |d: &Dictionary| d.get(b"T").and_then(Object::as_str).ok() == Some(b"Town");
+    let town = (pdf.doc.objects.iter())
+        .find(|(_, o)| o.as_dict().is_ok_and(named))
+        .map(|(&id, _)| id)
+        .unwrap();
+    let parent = pdf.doc.add_object(dictionary! {
+        "T" => text("Town"), "FT" => "Tx", "Ff" => DO_NOT_SCROLL,
+        "DA" => text("/Helv 16 Tf 0 g"), "Kids" => vec![town.into()],
+    });
+    let w = pdf.doc.get_dictionary_mut(town).unwrap();
+    w.remove(b"T");
+    w.remove(b"FT");
+    w.set("DA", size());
+    w.set("Parent", parent);
+    let form = pdf.doc.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap();
+    let fields = form.as_dict_mut().unwrap().get_mut(b"Fields").unwrap();
+    for f in fields.as_array_mut().unwrap() {
+        if f.as_reference().ok() == Some(town) {
+            *f = parent.into();
+        }
+    }
+    let street = dictionary! { "Ff" => DO_NOT_SCROLL | MULTILINE, "DA" => size() };
+    set_on(&mut pdf, "Street", street);
+    set_on(&mut pdf, "Email", dictionary! { "DA" => size() });
+    let mut app = super::ocr_correct::opened(&ctx, pdf, false);
+    let fits = |app: &App, name: &str, text: &str| {
+        let pdf = &app.tabs[0].pdf;
+        let w = pdf.form_field(name).unwrap().widgets[0].id;
+        let s = pdf.field_setting(name, w).unwrap();
+        s.fits(text, pdf.language().as_deref())
+    };
+    let full = "This field is full.";
+
+    // Typed a letter at a time: stops when full, and says so.
+    ty.click_field(&mut app, "Town", 0);
+    for _ in 0..40 {
+        ty.text(&mut app, "W");
+    }
+    let tree = ty.pause(&mut app);
+    assert!(shown(&tree, full).is_some(), "no note");
+    // All of it in view, from the box's left: not scrolled.
+    let run = egui::accesskit::Role::TextRun;
+    let typed = |role: bool| {
+        let n = (tree.nodes.iter()).find(|(_, n)| {
+            (n.role() == run) == role && n.value().is_some_and(|v| v.starts_with("WWW"))
+        });
+        n.and_then(|(_, n)| n.bounds()).expect("the typing").x0
+    };
+    let (at, left) = (typed(true), typed(false));
+    assert!(at >= left, "scrolled: {at} in a box at {left}");
+    ty.key(&mut app, Key::Backspace, NONE);
+    let tree = ty.pause(&mut app);
+    assert!(shown(&tree, full).is_none(), "the note stayed");
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    let town = saved_field(&app.tabs[0], "Town");
+    let n = town.chars().count();
+    assert!(n > 10 && n < 39, "{n} kept");
+    let one_more = fits(&app, "Town", &format!("{town}W"));
+    assert!(one_more, "Backspace took nothing");
+    assert!(!fits(&app, "Town", &format!("{town}WW")), "it wasn't full");
+
+    // A paste: what fits, on as many lines as the field holds (one, at 12 points in 22).
+    ty.click_field(&mut app, "Street", 0);
+    let long = "W".repeat(40);
+    ty.frame(&mut app, vec![egui::Event::Paste(long.clone())]);
+    ty.key(&mut app, Key::Tab, NONE);
+    ty.pause(&mut app);
+    let street = saved_field(&app.tabs[0], "Street");
+    assert!(street.len() < 40 && long.starts_with(&street), "{street:?}");
+    assert!(fits(&app, "Street", &street));
+    assert!(!fits(&app, "Street", &format!("{street}W")));
+
+    // A field that scrolls takes it all.
+    ty.click_field(&mut app, "Email", 0);
+    ty.frame(&mut app, vec![egui::Event::Paste(long.clone())]);
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    assert_eq!(saved_field(&app.tabs[0], "Email"), long);
 }
 
 /// The screen bounds of the text starting with `text` that `tree` shows, if it does: the

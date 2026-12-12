@@ -431,6 +431,27 @@ fn mouse_up_actions_go_only_when_a_click_ran_them() {
     assert_eq!(aa.get(b"U").unwrap().as_dict().unwrap(), &named("SaveAs"));
 }
 
+/// What getting the keyboard runs is the click's first (#426): written again, it becomes
+/// the button's own, so Tab reaching the button no longer runs it; what entering the button
+/// runs stays.
+#[test]
+fn actions_on_getting_the_keyboard_become_the_clicks_own() {
+    let mut p = pages(1);
+    let b = button(&mut p, [10.0, 10.0, 82.0, 34.0]);
+    let aa = dictionary! { "Fo" => named("Print"), "E" => named("SaveAs") };
+    p.doc.get_dictionary_mut(b).unwrap().set("AA", aa);
+    assert_eq!(clicked(&p, b), [ButtonAction::Print]);
+    let mut steps = own(&p, b).1;
+    steps.push(new(ButtonAction::SaveAs));
+    set_actions(&mut p, b, steps).unwrap();
+    assert_eq!(clicked(&p, b), [ButtonAction::Print, ButtonAction::SaveAs]);
+    assert_eq!(chain(&p, b), [named("Print"), named("SaveAs")]);
+    let aa = dict(&p, b).get(b"AA").unwrap();
+    let aa = p.doc.dereference(aa).unwrap().1.as_dict().unwrap();
+    assert_eq!(aa.len(), 1);
+    assert_eq!(aa.get(b"E").unwrap().as_dict().unwrap(), &named("SaveAs"));
+}
+
 #[test]
 fn what_a_button_cant_have_is_refused_with_nothing_changed() {
     let mut p = pages(2);

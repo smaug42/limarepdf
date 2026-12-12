@@ -11,8 +11,8 @@ use crate::form_buttons::ButtonStep;
 use crate::form_settings::{check_scripts, Setting, TextScripts};
 use crate::form_write::{check_value, encode_da, parse_da};
 use crate::forms::{
-    button_export, Node, COMB, COMBO, EDIT, MULTILINE, MULTI_SELECT, NO_TOGGLE_TO_OFF, PASSWORD,
-    PUSH_BUTTON, RADIO, READ_ONLY, REQUIRED,
+    button_export, Node, COMB, COMBO, DO_NOT_SCROLL, DO_NOT_SPELL_CHECK, EDIT, MULTILINE,
+    MULTI_SELECT, NO_TOGGLE_TO_OFF, PASSWORD, PUSH_BUTTON, RADIO, READ_ONLY, REQUIRED,
 };
 use crate::matrix as mx;
 use crate::{Align, Field, FieldKind, FieldValue, Pdf, Result};
@@ -244,6 +244,11 @@ pub enum KindProperties {
         max_len: Option<usize>,
         /// Spread over `max_len` equal boxes, one character in each.
         comb: bool,
+        /// Whether what is typed is checked for spelling (Acrobat's Check spelling, #427).
+        spelling: bool,
+        /// Whether its text may run on past the field, scrolling (Acrobat's Scroll long
+        /// text, #427); when not, it takes no more than it shows.
+        scrolls: bool,
         /// Its format, calculation and check (#232).
         scripts: TextScripts,
     },
@@ -262,6 +267,8 @@ pub enum KindProperties {
         options: Vec<(String, String)>,
         /// Whether a value of one's own can be typed.
         editable: bool,
+        /// Whether what is typed in it is checked for spelling (#427).
+        spelling: bool,
     },
     List {
         options: Vec<(String, String)>,
@@ -448,6 +455,7 @@ fn check_properties(old: &FieldProperties, new: &FieldProperties) -> Result<()> 
                 max_len,
                 comb,
                 scripts,
+                ..
             },
             KindProperties::Text { scripts: had, .. },
         ) if new.kind != old.kind => {
@@ -962,11 +970,15 @@ impl Pdf {
                 password,
                 comb,
                 max_len,
+                spelling,
+                scrolls,
             } => KindProperties::Text {
                 multiline,
                 password,
                 max_len,
                 comb,
+                spelling,
+                scrolls,
                 scripts: TextScripts::of(&field.scripts),
             },
             FieldKind::Check => KindProperties::Checkbox {
@@ -980,10 +992,12 @@ impl Pdf {
             FieldKind::Choice {
                 combo: true,
                 editable,
+                spelling,
                 ..
             } => KindProperties::Dropdown {
                 options: node.opt.clone(),
                 editable,
+                spelling,
             },
             FieldKind::Choice { multi, .. } => KindProperties::List {
                 options: node.opt.clone(),
@@ -1075,6 +1089,8 @@ impl Pdf {
                     password,
                     max_len,
                     comb,
+                    spelling,
+                    scrolls,
                     ..
                 },
                 KindProperties::Text { max_len: was, .. },
@@ -1082,6 +1098,8 @@ impl Pdf {
                 ff = with(ff, MULTILINE, *multiline);
                 ff = with(ff, PASSWORD, *password);
                 ff = with(ff, COMB, *comb);
+                ff = with(ff, DO_NOT_SPELL_CHECK, !*spelling);
+                ff = with(ff, DO_NOT_SCROLL, !*scrolls);
                 if max_len != was {
                     let d = self.doc.get_dictionary_mut(id)?;
                     match max_len {
@@ -1091,10 +1109,15 @@ impl Pdf {
                 }
             }
             (
-                KindProperties::Dropdown { options, editable },
+                KindProperties::Dropdown {
+                    options,
+                    editable,
+                    spelling,
+                },
                 KindProperties::Dropdown { options: was, .. },
             ) => {
                 ff = with(ff, EDIT, *editable);
+                ff = with(ff, DO_NOT_SPELL_CHECK, !*spelling);
                 if options != was {
                     self.put_options(id, options)?;
                 }
