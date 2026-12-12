@@ -216,6 +216,9 @@ this list once it works. The feature table below has the details.
   time, not for several selected. A send
   button doesn't send the form: it says where to, and offers to save it and copy the address or start an email. Form data is exchanged as FDF and XFDF files; XML data in other shapes (an XFA
   form's XDP, for one) isn't read.
+- A field shown only while the pointer is over it (the ToggleNoView flag) isn't read as such: it stays off screen,
+  unreached by Tab and clicks, as one never shown (#162). None of the 6,849 fields of the 77 forms surveyed has it,
+  and neither Acrobat's field properties nor its scripts' `field.display` values set it.
 - Digital signatures carry your computer's time, not a timestamp from a timestamp server; encrypted documents
   can't be signed; digital IDs on smart cards and USB tokens can't be used.
 - Print has no colour or printer-specific options. Booklets can't be bound along the top (Acrobat's Tall

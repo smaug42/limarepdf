@@ -97,7 +97,9 @@ fields), or the switch on the form's notice, turns this off or on again for ever
 remembered between runs.
 
 A field the document keeps off screen (one marked to be printed only, or never shown) isn't highlighted, and Tab
-and clicks pass it by, as in other PDF readers. It still prints if the document says so.
+and clicks pass it by, as in other PDF readers. It still prints if the document says so. A field a document
+shows only while the pointer is over it stays off screen too: LimarePDF doesn't show it on hover. Such fields
+are rare, and Acrobat's field properties don't offer them.
 
 ## The field and the form in the inspector
 
