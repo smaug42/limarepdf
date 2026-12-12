@@ -171,9 +171,13 @@ would be written without it).
    way). The pane also lists the document's empty signature fields to pick from (those its pages show). Esc, or
    another tool, stops.
 3. In the window, pick the digital ID (the default is picked; expired IDs can't sign), type its password (leave
-   it empty for an imported ID that has none), and optionally a reason and a location. **Show my saved signature
-   beside the text** uses the first signature in your fill-and-sign list for the left part of the look; without
-   one, your name is written in handwriting. **Digital IDs…** opens the Digital IDs window, to make or import one.
+   it empty for an imported ID that has none), and optionally a reason and a location. When the field locks other
+   fields as it is signed ([set as it is made](making-forms.md#set-a-fields-properties)), a line says which.
+   **Lock the document after signing**, off each time, locks every field and allows no change after your
+   signature, so nobody can sign the document again; it is offered only for the last signature, when no other
+   signature field is empty, and not when certifying. **Show my saved signature beside the text** uses the first
+   signature in your fill-and-sign list for the left part of the look; without one, your name is written in
+   handwriting. **Digital IDs…** opens the Digital IDs window, to make or import one.
 4. **Sign…** (or **Certify…**) asks where to save the signed document, suggesting `NAME-signed.pdf` beside the
    original, then signs in the background. The signed document opens in place of the one you signed, and is checked
    as any signed document is. If the document changes while it is being signed (an edit, a password set, text

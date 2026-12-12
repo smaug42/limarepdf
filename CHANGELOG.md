@@ -140,9 +140,21 @@
   ([Spreadsheets](docs/forms.md#spreadsheets), [Gather form data](docs/forms.md#gather-form-data)). On the command
   line, `limarepdf-cli form export` writes spreadsheets, `form fill --values` reads them with `--row N`, and `form
   gather` gathers forms into one ([Forms](docs/cli.md#forms)) (#428).
+- Fields locked on signing: a signature field's **When signed, lock** in the inspector chooses what signing it
+  locks (nothing, every field, or only or all but the fields ticked), written as Acrobat writes it. When you sign,
+  **Lock the document after signing** locks every field and allows no change after your signature, so nobody can
+  sign it again, as Acrobat's option does; it is offered for the last signature only, when no other signature field
+  is empty, and not when certifying. On the command line, `limarepdf-cli sign --lock-document`, and `verify` says
+  when a signature locked the document. Documents locked in Acrobat check as Acrobat and pyHanko check them: the
+  lock written in the field as it is signed is part of signing, for the signatures before it
+  ([Making forms](docs/making-forms.md#set-a-fields-properties),
+  [Signing in depth](docs/signatures-in-depth.md#what-signing-does)) (#429).
 
 ### Fixed
 
+- Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
+  actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
+  named no field. What a signature covers is left as it was signed (#434).
 - A form button made to act when it gets the keyboard, as some forms' Print and Save As buttons are, now does it
   when clicked or pressed, as in Acrobat; before, it did nothing. Tab reaching it doesn't press it. Changing its
   actions in the inspector writes them as its click, which every app follows (#426).

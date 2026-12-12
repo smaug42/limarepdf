@@ -55,9 +55,9 @@ limarepdf-cli verify locked.pdf --password secret
 
 For each signature it shows the field and page, the result, who signed according to the certificate and who issued
 that certificate, when it was signed and where that time comes from, the reason, location and contact the signer
-gave, the key and algorithms, fields the signature locked, the certificate's serial number, validity and SHA-256
-fingerprint, and any warnings. Signature fields that haven't been signed yet are listed too, with the fields
-signing them would lock.
+gave, the key and algorithms, fields the signature locked (or *the whole document: no changes allowed afterwards*
+for one that locked the document), the certificate's serial number, validity and SHA-256 fingerprint, and any
+warnings. Signature fields that haven't been signed yet are listed too, with the fields signing them would lock.
 
 When something was added to the file after a signature, it lists the changes under that signature, each marked
 allowed or NOT ALLOWED with the reason (see [Changes after signing](#changes-after-signing)).
@@ -309,11 +309,13 @@ memory until it is redrawn or LimarePDF closes; none is written anywhere.)
 ```
 limarepdf-cli sign contract.pdf -o contract-signed.pdf --page 2 --rect 350,600,200,60
 limarepdf-cli sign form.pdf -o form-signed.pdf --field Approver --reason "Approved" --location Ottawa
+limarepdf-cli sign form.pdf -o form-final.pdf --field Director --lock-document
 ```
 
 The first puts your signature in a new box on page 2: 200 by 60 points, 350 points from the left and 600 from the
 top of the page as shown. The second signs the document's empty signature field named `Approver` (`limarepdf-cli verify`
-lists empty fields by name). LimarePDF asks for the ID's password; `--password-file` reads it from a file instead, and
+lists empty fields by name). The third signs `Director` and locks the document after it (see
+[Locking the document](#what-signing-does) below). LimarePDF asks for the ID's password; `--password-file` reads it from a file instead, and
 `--id` chooses another ID than the default (its number or name in `limarepdf-cli id list`). The ID you sign with becomes the
 default; when that can't be noted, a `warning:` line says so after the signed file is written, and the command still
 succeeds. In the app, the Signed message says so. `--reason` and `--location` are your own statements, shown with the signature by every reader. On the
@@ -347,8 +349,19 @@ changes.
 **The document's rules are followed.** LimarePDF refuses, and says why, to sign: a field an earlier signer locked; any
 field once an earlier signer locked the whole document; a field that is already signed, read-only, or not a
 signature field. When the field you sign locks other fields (Acrobat's "Mark as read-only" in the field's
-properties), LimarePDF makes those fields read-only and records the lock in the signature, so later changes to them show
-as not allowed.
+properties, **When signed, lock** in LimarePDF's, see [Making forms](making-forms.md#set-a-fields-properties)), LimarePDF
+makes those fields read-only and records the lock in the signature, so later changes to them show as not allowed.
+The lock signed is the field's as it is in LimarePDF, also one chosen and not yet saved.
+
+**Locking the document** (**Lock the document after signing** in the app, `--lock-document` on the command line,
+Acrobat's "Lock document after signing") locks every field and allows no change at all after your signature, so
+nobody can sign the document again. Only the last signature can lock it: while another signature field is still
+empty, the app doesn't offer it and the command line refuses, naming the field, as nobody could sign that field
+after. It isn't offered when certifying, as a certification says itself what may change. LimarePDF writes the lock
+as Acrobat does, in the signature and in the field's lock, so Acrobat, pdfsig and pyHanko read it alike; earlier
+signatures take the field's lock written as part of signing (see the table in
+[Changes after signing](#changes-after-signing)). A field whose lock locks the document already (set in Acrobat)
+does so when signed; the signing window says so.
 
 **Fill-and-sign items** (your signature, initials, marks and text put down with them) are drawn into the page
 before signing, so they become part of what you sign. On a document someone already signed they are locked in
@@ -548,7 +561,9 @@ until you trust it.
 A **certification** is the author's signature, which also says what may change afterwards: nothing, filling in
 forms and signing, or that plus comments. LimarePDF shows the level. A signature can also **lock** form fields: all of
 them, some, or all but some, and (PDF 2.0, Acrobat's "Lock document after signing") limit what may change in the
-whole document, like a certification does.
+whole document, like a certification does. Acrobat writes that limit in the signature and in the signed field's
+lock; LimarePDF takes the stricter of the two, as pyHanko does, and reports the signature as having locked the
+document.
 
 ## Changes after signing
 
@@ -561,6 +576,7 @@ document can be altered, so LimarePDF compares each version with the next and ju
 | Form field filled in | allowed | allowed | allowed | not allowed |
 | Form field made read-only (signing a field that locks it) | allowed | allowed | allowed | not allowed |
 | Signed in an empty signature field | allowed | allowed | allowed | not allowed |
+| A signature field's lock made no looser as it is signed (Acrobat's "Lock document after signing") | allowed | allowed | allowed | not allowed |
 | Signature field added (signed or not, without actions) | allowed | only if invisible | only if invisible | not allowed |
 | Comment added, changed or removed | allowed | not allowed | allowed | not allowed |
 | Form settings for filling in (fonts) | allowed | allowed | allowed | not allowed |

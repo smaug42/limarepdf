@@ -437,7 +437,14 @@ selection: `FieldInsp` holds them as changed and as read (`was`), and the change
 once `settled` (no popup open, nothing held, no box with the keyboard), Esc, the next field put down, the selection
 moving elsewhere before the box sees it lose the keyboard (`sync_field`), and before commands (`Typed::FieldProps`);
 a change core refuses reads the field again (`props_refused`). Its controls are greyed but Locked for a locked field,
-and all of them for a signed one. Several fields selected (#402) show `fields_inspector`: `making::Shared` holds
+and all of them for a signed one. A signature field's own part is `lock_ui` (#429): **When signed, lock** as
+`KindProperties::Signature { lock }`, the fields ticked from `FormCtx::names` without the field itself, a line from
+`FormCtx::signature_fields` when it locks one, and another app's `/P` kept in `FieldLock::permissions`. Core reads
+it with `sig_verify::field_lock` and `put_lock` writes it as a new lock object (`FieldLock::field_dict`), or takes
+`/Lock` away for Nothing. Renaming a field (`place`) ends with `form_merge`'s `follow_rename` (#434), the rule
+Append PDFs uses for names taken apart (`follow_names`), over everything but `signed_parts`: signed signature
+fields, their widgets and what their `/V` and `/Lock` reach, so what a signature covers keeps the name it signed.
+Several fields selected (#402) show `fields_inspector`: `making::Shared` holds
 what they share, each `None` where they differ (shown "Mixed", a tick half ticked: `pick_mixed`, `tick_mixed`,
 `color_mixed`), the look's parts by kind (`look_parts`); `FieldsInsp` keeps it as chosen and as read, and once
 `settled` `take_fields_change` sends what changed (`changed_from`) as one `Action::SetFieldsShared`, which
@@ -2111,7 +2118,14 @@ copied). A widget that is a kid of a signature field is
 judged by the field it's part of (`FieldInfo::field`), as signing sets the field's `/V` and draws and locks its
 widgets: signing such a field, empty, was refused before, the kid's new drawing taken for a change to an unsigned
 field, and a signing that redraws the kid's own drawing in place was too; that drawing redrawn after signing, in place
-or replaced, is refused (`signs_a_field_whose_widget_is_a_kid`, `signing_redraws_a_widget_kids_own_drawing`). A
+or replaced, is refused (`signs_a_field_whose_widget_is_a_kid`, `signing_redraws_a_widget_kids_own_drawing`).
+Signing a field may also write its `/Lock`, in the field or as its lock's own object written again, as Acrobat's
+"Lock document after signing" writes `/Action /All /P 1` as it signs (#429): that is part of signing when the field
+wasn't signed before and is now, and the new lock is no looser than the old (`lock_tightened`, `no_looser`: every
+field, an Include list grown or an Exclude list shrunk, and a `/P` no higher); anything else is a change to the
+field (`a_lock_made_no_looser_while_signing_its_field_is_part_of_signing`). A signature's lock is its FieldMDP's
+with the stricter `/P` of it and its field's `/Lock` (`sig_verify::joined_lock`), as pyHanko reads a document lock
+from the field (`a_document_lock_on_the_field_signed_counts`). A
 field signed before and moved into a new signature
 field isn't taken for that field's signing: an untitled one listed first around a document timestamp was reported as
 the timestamp's signing, its adding not at all, and after a certification allowing no changes was allowed until
@@ -2791,7 +2805,14 @@ signature object (where that section says it is), patches the byte range, makes 
 by hand, so the pre-release `cms` crate isn't needed) and fills it in, and checks the result with
 `verify_signatures` before returning it. When the edits would make an earlier signature report a change it
 doesn't allow, it returns a `DisallowedChanges` error naming each signer and change, so the app can ask before
-signing again with `accept_disallowed`. See [Digital signatures in depth](../signatures-in-depth.md#what-signing-does).
+signing again with `accept_disallowed`. What signing locks (#429) is read from the document as edited, not the
+file as opened, so a lock chosen and not yet saved is the one signed: `sign_locks` gives the field's lock and an
+other signature field still empty (`sig_verify::empty_signature_fields`, which the checker's report uses too), and
+the app's signing window asks it before offering **Lock the document after signing**. `SignRequest::lock_document`
+is refused with `certify` and while that other field is empty; it writes `FieldLock::document()` (every field,
+`/P` 1) in the FieldMDP and, as Acrobat does, in a new lock object the field's `/Lock` names
+(`FieldLock::field_dict`, which making forms writes too), and the self-check requires the new signature to read as
+locking the document. See [Digital signatures in depth](../signatures-in-depth.md#what-signing-does).
 
 Saving a signed document (`sig_save.rs`, `append_edits`) uses the same writer without a signature: nothing is
 appended when no object changed; otherwise every signature is checked before and after, each must check as it did
