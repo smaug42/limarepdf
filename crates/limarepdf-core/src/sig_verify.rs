@@ -859,13 +859,11 @@ fn check_into(
     let dict_time = text(b"M").and_then(|m| parse_pdf_date(&m));
     let (kind, locks) = references(signed, dict);
     s.kind = kind;
-    // A signature should repeat its field's lock; if it doesn't, the field's counts.
-    s.locks = locks.or_else(|| {
-        nodes.iter().find_map(|&n| {
-            let l = signed.doc.get_dictionary(n).ok()?.get(b"Lock").ok()?;
-            field_lock(signed, l)
-        })
+    let field = nodes.iter().find_map(|&n| {
+        let l = signed.doc.get_dictionary(n).ok()?.get(b"Lock").ok()?;
+        field_lock(signed, l)
     });
+    s.locks = joined_lock(locks, field);
     if name(signed, dict, b"Type").as_deref() == Some("DocTimeStamp")
         || s.sub_filter == "ETSI.RFC3161"
     {
@@ -1383,9 +1381,9 @@ fn references(pdf: &Pdf, d: &Dictionary) -> (SigKind, Option<FieldLock>) {
 }
 
 impl Pdf {
-    /// The locks of the signed signature fields among `all`, each with the field's name: the
-    /// signature's own (FieldMDP), or its field's (`/Lock`) when the signature repeats none.
-    /// Read from the file as it is, as a change is about to be made (#232).
+    /// The locks of the signed signature fields among `all`, each with the field's name, as
+    /// [`joined_lock`] joins the signature's and its field's. Read from the file as it is, as
+    /// a change is about to be made (#232).
     pub(crate) fn signed_locks(&self, all: &[(crate::Field, Node)]) -> Vec<(String, FieldLock)> {
         let mut out = Vec::new();
         for (field, node) in all {
@@ -1401,13 +1399,27 @@ impl Pdf {
             let Some(sig) = sig else {
                 continue;
             };
-            let own = || d.get(b"Lock").ok().and_then(|l| field_lock(self, l));
-            if let Some(lock) = references(self, sig).1.or_else(own) {
+            let own = d.get(b"Lock").ok().and_then(|l| field_lock(self, l));
+            if let Some(lock) = joined_lock(references(self, sig).1, own) {
                 out.push((field.name.clone(), lock));
             }
         }
         out
     }
+}
+
+/// What a signature locks, from its own lock (`signature`, its FieldMDP) and its field's
+/// (`field`, `/Lock`): the fields the signature's names, or its field's when the signature
+/// repeats none; what the document allows afterwards (`/P`) the stricter of the two, as
+/// Acrobat writes it in both and other checkers (pyHanko) read the field's.
+fn joined_lock(signature: Option<FieldLock>, field: Option<FieldLock>) -> Option<FieldLock> {
+    let Some(mut lock) = signature else {
+        return field;
+    };
+    if let Some(p) = field.and_then(|f| f.permissions) {
+        lock.permissions = Some(lock.permissions.map_or(p, |q| q.min(p)));
+    }
+    Some(lock)
 }
 
 /// A field lock from a `/Lock` dictionary (or FieldMDP parameters, which have the same
@@ -1416,7 +1428,8 @@ fn field_lock(pdf: &Pdf, o: &Object) -> Option<FieldLock> {
     lock_from(pdf, pdf.doc.dereference(o).ok()?.1.as_dict().ok()?)
 }
 
-fn lock_from(pdf: &Pdf, d: &Dictionary) -> Option<FieldLock> {
+/// A field lock from the lock dictionary or FieldMDP parameters `d`.
+pub(crate) fn lock_from(pdf: &Pdf, d: &Dictionary) -> Option<FieldLock> {
     let action = match name(pdf, d, b"Action")?.as_str() {
         "All" => LockAction::All,
         "Include" => LockAction::Include,

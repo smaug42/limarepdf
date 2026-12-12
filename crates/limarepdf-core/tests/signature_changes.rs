@@ -3085,6 +3085,40 @@ fn field_locks() {
     );
 }
 
+/// A signature field lock dictionary (`/SigFieldLock`), with a `/P` when given.
+fn field_lock(action: &str, fields: &[&str], p: Option<i64>) -> Dictionary {
+    let mut d = dictionary! { "Type" => "SigFieldLock", "Action" => Object::Name(action.into()) };
+    if !fields.is_empty() {
+        let names: Vec<Object> = fields.iter().map(|f| Object::string_literal(*f)).collect();
+        d.set("Fields", names);
+    }
+    if let Some(p) = p {
+        d.set("P", p);
+    }
+    d
+}
+
+/// A document lock (`/P`, Acrobat's "Lock document after signing") in the lock of the field
+/// signed counts though the signature's FieldMDP repeats none, and the stricter one counts
+/// when both say: a later comment is refused. The signature's FieldMDP was taken whole, and
+/// the comment allowed.
+#[test]
+fn a_document_lock_on_the_field_signed_counts() {
+    for repeated in [None, Some(3)] {
+        let f = Field {
+            reference: Some(lock("All", &[], repeated)),
+            widget: dictionary! { "Lock" => field_lock("All", &[], Some(1)) },
+            ..Field::default()
+        };
+        let b = sign(&base_pdf(), &id("rsa3072"), &f, &Cms::default());
+        assert_eq!(
+            changes(&comment(&b, Dictionary::new())),
+            [(ChangeKind::CommentAdded, Some(Refusal::Locked))],
+            "the signature's /P {repeated:?}"
+        );
+    }
+}
+
 #[test]
 fn document_information_may_change() {
     let b = approve(&base_pdf());
