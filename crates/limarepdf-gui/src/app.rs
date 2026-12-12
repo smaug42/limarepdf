@@ -29,9 +29,9 @@ use eframe::egui::{self, AtomExt as _, Key};
 use limarepdf_core::disk::{self, OnDisk};
 use limarepdf_core::render::{image_names, Bitmap, ImageFormat};
 use limarepdf_core::{
-    parse_page_range, part_file_name, print, short_list, EditableFonts, ImageImport, LanguageFiles,
-    LinkTarget, Ocr, OcrLanguage, OcrResult, OpenPanel, Pdf, PictureFormat, Query, ScanResult,
-    SplitBy, Tilt, TrustEntry, TrustRole,
+    parse_page_range, part_file_name, print, short_list, signing_refused, EditableFonts,
+    ImageImport, LanguageFiles, LinkTarget, Ocr, OcrLanguage, OcrResult, OpenPanel, Pdf,
+    PictureFormat, Query, ScanResult, SplitBy, Tilt, TrustEntry, TrustRole,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -2241,9 +2241,11 @@ impl App {
             .sign
             .list(limarepdf_core::SignRole::Signature)
             .is_empty();
-        self.sign_window = Some(SignWindow::new(
-            t.id, t.revision, place, where_text, certify, has_saved,
-        ));
+        // As signing reads them, from the document as edited (#429). A form too complex to
+        // read fully says so when signed.
+        let locks = limarepdf_core::sign_locks(&t.pdf, &place).unwrap_or_default();
+        let w = SignWindow::new(t.id, t.revision, place, where_text, certify, has_saved);
+        self.sign_window = Some(w.with_locks(locks));
     }
 
     /// The signing window and the Digital IDs window, while open. The IDs window, opened from
@@ -2434,8 +2436,13 @@ impl App {
         });
         let page = replace.map(|i| self.tabs[i].current);
         let what = if s.certified { "Certified" } else { "Signed" };
+        let locked = if s.locked {
+            ", locking the document,"
+        } else {
+            ""
+        };
         let mut text = format!(
-            "{what} as \"{}\" in the field \"{}\", and saved to {}.",
+            "{what} as \"{}\" in the field \"{}\"{locked} and saved to {}.",
             s.signer,
             limarepdf_core::display_line(&s.field, 60),
             s.path.display()
@@ -4826,6 +4833,10 @@ impl App {
                          with digital ID instead."
                             .into(),
                     );
+                } else if let Some(why) = t.sig_report().and_then(|c| signing_refused(&c.report)) {
+                    // Said before the signing window opens, not after the password and a
+                    // file name (#429); while the check runs, signing still refuses it.
+                    self.dialog = Dialog::Message(title.into(), digital::refused_sentence(&why));
                 } else if t.recovered.is_some() && t.signed {
                     self.dialog = Dialog::ConfirmSignRecovered(Asked::of(t));
                 } else {
@@ -6327,7 +6338,7 @@ impl App {
         };
         let signature = ids.iter().any(|&id| {
             (t.pdf.field_properties(id))
-                .is_ok_and(|p| p.kind == limarepdf_core::KindProperties::Signature)
+                .is_ok_and(|p| matches!(p.kind, limarepdf_core::KindProperties::Signature { .. }))
         });
         let copy = dlg::CopyFields {
             page,
@@ -18397,6 +18408,7 @@ mod tests {
             signer: "Tester".into(),
             self_issued: false,
             certified: false,
+            locked: false,
             confirmed: true,
             default_unsaved: None,
         }
@@ -18435,6 +18447,58 @@ mod tests {
         assert_eq!(w.error, Some(why));
         assert!(!w.busy());
         assert!(app.tabs[0].encryption.is_some());
+    }
+
+    /// A document a signature locked (#429), once its signatures are checked, is refused
+    /// when Sign with digital ID is chosen, why said, not after the password and a file name
+    /// in the signing window.
+    #[test]
+    fn signing_a_locked_document_is_refused_before_its_window() {
+        let ctx = egui::Context::default();
+        let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+        let dir = test_dir("locked-document");
+        let store = limarepdf_core::IdStore::new(dir.join("ids"));
+        let new = limarepdf_core::NewId {
+            name: "Jane Example".into(),
+            ..Default::default()
+        };
+        let password = password_seam::made_up();
+        let id = store.create(&new, &password).unwrap().id;
+        let unlocked = store.unlock(&id, &password).unwrap();
+        let mut doc = Pdf::from_text("Hello", (612.0, 792.0)).unwrap();
+        let request = limarepdf_core::SignRequest {
+            id: &unlocked,
+            place: SignPlace::NewBox {
+                page: 0,
+                rect: [72.0, 72.0, 272.0, 132.0],
+            },
+            reason: None,
+            location: None,
+            certify: None,
+            lock_document: true,
+            art: None,
+            accept_disallowed: false,
+        };
+        let signed = limarepdf_core::sign_document(&doc.to_bytes().unwrap(), None, &request);
+        let path = dir.join("locked.pdf");
+        std::fs::write(&path, signed.unwrap().bytes).unwrap();
+        open_and_wait(&mut app, &ctx, &path, 1);
+        for _ in 0..500 {
+            app.poll_loads(&ctx);
+            if app.tabs[0].sig_report().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(app.tabs[0].sig_report().is_some(), "not checked");
+
+        app.act(&ctx, Act::SignDigital);
+        let (title, why) = message(&app);
+        assert_eq!(title, "Sign with digital ID");
+        let locked = "locked the document when signing, so it can't be signed again.";
+        assert!(why.starts_with('"') && why.ends_with(locked), "{why}");
+        assert!(app.tabs[0].ed.tool != Tool::DigitalSign);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

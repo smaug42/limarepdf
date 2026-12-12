@@ -1,5 +1,6 @@
 //! `sign --image` with `--crop`: only the part of the picture given is used (PB-21), such as
-//! the signature on a photo of a whole sheet, in the picture's pixels as it is shown.
+//! the signature on a photo of a whole sheet, in the picture's pixels as it is shown. And
+//! `sign --lock-document` (#429).
 
 use limarepdf_core::render::{encode, Bitmap, ImageFormat};
 use limarepdf_core::Pdf;
@@ -71,11 +72,15 @@ fn setup(name: &str) -> PathBuf {
     dir
 }
 
-fn sign(dir: &Path, more: &[&str]) -> Output {
+/// Signing `in.pdf` into `out.pdf` in a new box with the sheet's picture.
+fn sign_args() -> Vec<&'static str> {
     let base = "sign in.pdf -o out.pdf --id 1 --page 1 --rect 20,20,200,60 --image sheet.png \
                 --password-file pw --id-folder ids";
-    let base: Vec<&str> = base.split_whitespace().collect();
-    run(dir, &[&base[..], more].concat())
+    base.split_whitespace().collect()
+}
+
+fn sign(dir: &Path, more: &[&str]) -> Output {
+    run(dir, &[&sign_args()[..], more].concat())
 }
 
 /// That signing worked, or what it said.
@@ -109,6 +114,33 @@ fn only_the_part_given_of_the_picture_is_used() {
     signed(&sign(&dir, &["--crop", "110,20,190,80"]));
     let part = widest_picture(&dir);
     assert!((40..80).contains(&part), "{part}");
+}
+
+/// `--lock-document` locks the document as Acrobat does (#429): signing says so, `verify`
+/// says the signature locked it, and signing again is refused. Not with `--certify`.
+#[test]
+fn lock_document_locks_it_against_signing_again() {
+    let dir = setup("lock");
+    let said = ok(&dir, &[&sign_args()[..], &["--lock-document"]].concat());
+    assert!(said.contains(", locking the document;"), "{said}");
+    let shown = ok(&dir, &["verify", "out.pdf"]);
+    let line = "Locked:      the whole document: no changes allowed afterwards";
+    assert!(shown.contains(line), "{shown}");
+
+    let again = "sign out.pdf -o again.pdf --id 1 --page 1 --rect 20,100,200,60 \
+                 --password-file pw --id-folder ids";
+    let res = run(&dir, &again.split(' ').collect::<Vec<_>>());
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(!res.status.success(), "{err}");
+    assert!(err.contains("locked the document when signing"), "{err}");
+    assert!(!dir.join("again.pdf").exists());
+
+    std::fs::remove_file(dir.join("out.pdf")).unwrap();
+    let res = sign(&dir, &["--lock-document", "--certify", "forms"]);
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(!res.status.success(), "{err}");
+    assert!(err.contains("--certify"), "{err}");
+    assert!(!dir.join("out.pdf").exists());
 }
 
 #[test]

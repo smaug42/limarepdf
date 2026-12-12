@@ -14,8 +14,8 @@ use crate::signing::Saved;
 use crate::theme;
 use eframe::egui::{self, Context, RichText, Ui};
 use limarepdf_core::{
-    display_line, DigitalId, DisallowedChanges, IdList, IdStore, NewId, Pdf, Permissions,
-    SignPlace, SignRequest, WrongPassword,
+    display_line, DigitalId, DisallowedChanges, FieldLock, IdList, IdStore, LockAction, NewId, Pdf,
+    Permissions, SignLocks, SignPlace, SignRequest, WrongPassword,
 };
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -219,6 +219,12 @@ fn optional(ui: &mut Ui, text: &mut String) -> egui::Response {
 fn form_error(ui: &mut Ui, error: &Option<(Field, String)>) {
     let e = error.as_ref().filter(|(f, _)| *f == Field::Form);
     self::error(ui, &e.map(|(_, e)| e.clone()));
+}
+
+/// Why a document can't be signed at all ([`limarepdf_core::signing_refused`]), as a
+/// sentence.
+pub(crate) fn refused_sentence(why: &str) -> String {
+    format!("{}.", capital(why))
 }
 
 /// `e` as a sentence.
@@ -1141,6 +1147,8 @@ pub struct Signed {
     pub signer: String,
     pub self_issued: bool,
     pub certified: bool,
+    /// The signature locked the document (#429).
+    pub locked: bool,
     /// Whether the signed file was confirmed on disk (decision D7).
     pub confirmed: bool,
     /// Why the ID used couldn't be kept as the default for signing next time, if it
@@ -1170,6 +1178,11 @@ pub struct SignWindow {
     where_text: String,
     pub certify: bool,
     permissions: Permissions,
+    /// What signing at the place locks, as signing reads it from the document as edited
+    /// (#429).
+    locks: SignLocks,
+    /// Lock the document after signing: off each time the window opens.
+    lock_document: bool,
     store: Result<IdStore, String>,
     list: IdList,
     pick: usize,
@@ -1212,6 +1225,8 @@ impl SignWindow {
             where_text,
             certify,
             permissions: Permissions::FormFilling,
+            locks: SignLocks::default(),
+            lock_document: false,
             store,
             list,
             pick: 0,
@@ -1230,6 +1245,20 @@ impl SignWindow {
         };
         w.pick_default();
         w
+    }
+
+    /// What signing at the place locks, from [`limarepdf_core::sign_locks`].
+    pub fn with_locks(mut self, locks: SignLocks) -> Self {
+        self.locks = locks;
+        self
+    }
+
+    /// Whether the window offers to lock the document (#429): not when certifying, nor when
+    /// the field's own lock locks it already, nor while another signature field is empty,
+    /// as signing would refuse.
+    pub(crate) fn offers_document_lock(&self) -> bool {
+        let field_locks_it = (self.locks.field.as_ref()).is_some_and(FieldLock::locks_document);
+        !self.certify && !field_locks_it && self.locks.empty_field.is_none()
     }
 
     /// The default ID if it can sign, else the first that can.
@@ -1301,6 +1330,7 @@ impl SignWindow {
         let opt = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
         let (reason, location) = (opt(&self.reason), opt(&self.location));
         let certify = self.certify.then_some(self.permissions);
+        let lock_document = self.lock_document && self.offers_document_lock();
         let place = self.place.clone();
         let accept_disallowed = self.accept_disallowed;
         let art = if self.use_saved { input.art } else { None };
@@ -1318,6 +1348,7 @@ impl SignWindow {
                     reason,
                     location,
                     certify,
+                    lock_document,
                     art: art.as_ref().map(|(s, b)| s.art(b)),
                     accept_disallowed,
                 },
@@ -1355,6 +1386,7 @@ impl SignWindow {
                 signer: label(&id),
                 self_issued: id.cert.self_issued,
                 certified: certify.is_some(),
+                locked: lock_document,
                 confirmed,
                 default_unsaved,
             })
@@ -1583,7 +1615,19 @@ impl SignWindow {
                     .response
             });
         }
+        // What signing locks (#429): the field's own lock, and the document's if chosen.
+        if let Some(words) = self.locks.field.as_ref().and_then(lock_words) {
+            ui.add_space(dialogs::FIELD_GAP);
+            ui.add(egui::Label::new(format!("Signing this field locks {words}.")).wrap());
+        }
         ui.add_space(dialogs::FIELD_GAP);
+        if self.offers_document_lock() {
+            ui.checkbox(&mut self.lock_document, "Lock the document after signing")
+                .on_hover_text(
+                    "Every field is locked and nothing may change after your signature, so \
+                     nobody can sign the document again",
+                );
+        }
         ui.add_enabled_ui(self.has_saved, |ui| {
             ui.checkbox(
                 &mut self.use_saved,
@@ -1606,6 +1650,38 @@ impl SignWindow {
             .wrap(),
         );
         error(ui, &self.error);
+    }
+}
+
+/// What a signature field's lock locks, in words (#429): none for a lock of no fields that
+/// says nothing of the document.
+fn lock_words(l: &FieldLock) -> Option<String> {
+    const SHOWN: usize = 5;
+    let mut names: Vec<String> = (l.fields.iter().take(SHOWN))
+        .map(|f| format!("\"{}\"", display_line(f, 40)))
+        .collect();
+    if l.fields.len() > SHOWN {
+        names.push(format!("{} more", l.fields.len() - SHOWN));
+    }
+    let names = names.join(", ");
+    let fields = match l.action {
+        LockAction::All => Some("every form field".to_string()),
+        LockAction::Include if l.fields.is_empty() => None,
+        LockAction::Include => Some(format!("the fields {names}")),
+        LockAction::Exclude if l.fields.is_empty() => Some("every form field".to_string()),
+        LockAction::Exclude => Some(format!("every form field except {names}")),
+    };
+    let document = "the whole document: nothing may change after your signature";
+    if l.locks_document() {
+        return Some(match fields {
+            Some(f) if l.action != LockAction::All => format!("{f}, and {document}"),
+            _ => document.into(),
+        });
+    }
+    match (fields, l.permissions) {
+        (Some(f), Some(p)) => Some(format!("{f}; after your signature, {p}")),
+        (None, Some(p)) => Some(format!("no fields; after your signature, {p}")),
+        (f, None) => f,
     }
 }
 
@@ -1911,6 +1987,63 @@ mod tests {
         assert_eq!(rep.signatures.len(), 1);
         assert_eq!(rep.signatures[0].status, limarepdf_core::SigStatus::Valid);
         assert!(rep.signatures[0].covers_whole_file);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #429: Lock the document after signing, off when the window opens, is offered only
+    /// where signing allows it: not when certifying, nor while another signature field is
+    /// empty, nor when the field's own lock locks the document already, as a line says.
+    /// Ticked, the signature locks the document, and the result says so.
+    #[test]
+    fn the_document_lock_is_offered_where_signing_allows_it() {
+        let (mut w, dir) = window("lock");
+        let offered = |w: &mut SignWindow| {
+            let (_, tree) = drawn(w);
+            tree.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::CheckBox
+                    && n.label() == Some("Lock the document after signing")
+            })
+        };
+        let says = |w: &mut SignWindow, text: &str| {
+            let (_, tree) = drawn(w);
+            let has = |n: &egui::accesskit::Node| n.value().is_some_and(|v| v == text);
+            tree.nodes.iter().any(|(_, n)| has(n))
+        };
+        assert!(offered(&mut w));
+        assert!(!w.lock_document);
+        w.certify = true;
+        assert!(!offered(&mut w), "certifying");
+        w.certify = false;
+        w.locks.empty_field = Some("Other".into());
+        assert!(!offered(&mut w), "another field empty");
+        w.locks.empty_field = None;
+        w.locks.field = Some(FieldLock::document());
+        assert!(!offered(&mut w), "locked by the field");
+        let document = "Signing this field locks the whole document: nothing may change after \
+                        your signature.";
+        assert!(says(&mut w, document));
+        w.locks.field = Some(FieldLock {
+            action: LockAction::Include,
+            fields: vec!["Name".into()],
+            permissions: None,
+        });
+        assert!(offered(&mut w));
+        let name = "Signing this field locks the fields \"Name\".";
+        assert!(says(&mut w, name));
+
+        // Ticked: signed, locking the document.
+        w.locks = SignLocks::default();
+        w.lock_document = true;
+        let mut doc = Pdf::from_text("Hello", (612.0, 792.0)).unwrap();
+        let base = doc.to_bytes().unwrap();
+        let out = dir.join("signed.pdf");
+        let SignOut::Done(s) = sign(&mut w, &base, None, &out) else {
+            panic!("not signed: {:?}", w.error);
+        };
+        assert!(s.locked);
+        let trust = limarepdf_core::TrustList::default();
+        let rep = limarepdf_core::verify_signatures(&s.bytes, None, &trust).unwrap();
+        assert_eq!(rep.signatures[0].locks, Some(FieldLock::document()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2314,15 +2447,24 @@ mod tests {
     }
 
     /// PB-10: Sign and Certify fit a 1200 × 800 window without scrolling, with a
-    /// self-issued ID's note: the last line is as far above the buttons as in Sign, which
+    /// self-issued ID's note, and Sign with a field's lock said and Lock the document
+    /// after signing (#429): the last line is as far above the buttons in each, as when it
     /// fits (squeezed into a scrolling area, it comes closer).
     #[test]
     fn sign_and_certify_fit_800_points_high() {
         use crate::dialogs::drawn_window;
         let (mut w, dir) = window("fit-800");
         let mut gaps = Vec::new();
-        for certify in [false, true] {
+        let name = |i| format!("Long field name number {i}");
+        let names: Vec<String> = (1..=8).map(name).collect();
+        let lock = FieldLock {
+            action: LockAction::Exclude,
+            fields: names,
+            permissions: Some(Permissions::FormFilling),
+        };
+        for (certify, lock) in [(false, None), (false, Some(lock)), (true, None)] {
             w.certify = certify;
+            w.locks.field = lock;
             let (tree, _) = drawn_window(egui::vec2(1200.0, 800.0), |ctx| {
                 w.ui(ctx);
             });
@@ -2342,7 +2484,9 @@ mod tests {
             let cancel = rect(&|n| n.label() == Some("Cancel"));
             gaps.push(cancel.top() - last.bottom());
         }
-        assert!(gaps[1] >= gaps[0] - 0.5, "Certify scrolls: {gaps:?}");
+        let most = gaps.iter().copied().fold(f32::MIN, f32::max);
+        let fit = gaps.iter().all(|&g| g >= most - 0.5);
+        assert!(fit, "one scrolls: {gaps:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

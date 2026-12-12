@@ -7,13 +7,14 @@
 //! value must sit inside that version's signature dictionary.
 
 use crate::cms_check::{self, oid, Cert, CertInfo, DigestAlg, Fail, SignedData};
+use crate::doc::encode_text;
 use crate::forms::{FieldKind, Node};
 use crate::sig_changes::{self, Change, Drawings};
 use crate::trust::{self, Purpose, Trust, TrustList};
 use crate::{Pdf, Result};
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use lopdf::xref::XrefEntry;
-use lopdf::{Dictionary, Object, ObjectId};
+use lopdf::{dictionary, Dictionary, Object, ObjectId, StringFormat};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -295,6 +296,17 @@ pub enum Permissions {
     FormFillingAndComments,
 }
 
+impl Permissions {
+    /// The DocMDP `/P` value it is.
+    pub(crate) fn number(self) -> i64 {
+        match self {
+            Self::NoChanges => 1,
+            Self::FormFilling => 2,
+            Self::FormFillingAndComments => 3,
+        }
+    }
+}
+
 /// The result of checking one signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SigStatus {
@@ -355,6 +367,50 @@ pub struct FieldLock {
 }
 
 impl FieldLock {
+    /// Its entries as a lock dictionary and FieldMDP parameters hold them: `/Action`, the
+    /// fields named (`/Fields`, text strings) unless it locks every field, and `/P` when it
+    /// says what the document allows after.
+    pub(crate) fn entries(&self) -> Dictionary {
+        let action = match self.action {
+            LockAction::All => "All",
+            LockAction::Include => "Include",
+            LockAction::Exclude => "Exclude",
+        };
+        let mut d = dictionary! { "Action" => action };
+        if self.action != LockAction::All {
+            let names = self.fields.iter();
+            let names = names.map(|f| Object::String(encode_text(f), StringFormat::Literal));
+            d.set("Fields", names.collect::<Vec<_>>());
+        }
+        if let Some(p) = self.permissions {
+            d.set("P", p.number());
+        }
+        d
+    }
+
+    /// As a signature field's lock dictionary, as Acrobat writes it: its entries and
+    /// `/Type /SigFieldLock`.
+    pub(crate) fn field_dict(&self) -> Dictionary {
+        let mut d = self.entries();
+        d.set("Type", "SigFieldLock");
+        d
+    }
+
+    /// The lock of Acrobat's "Lock document after signing": every field, and no changes to
+    /// the document after the signature (#429).
+    pub fn document() -> Self {
+        FieldLock {
+            action: LockAction::All,
+            fields: Vec::new(),
+            permissions: Some(Permissions::NoChanges),
+        }
+    }
+
+    /// Whether it is the document's lock: after it, the document allows no changes.
+    pub fn locks_document(&self) -> bool {
+        self.permissions == Some(Permissions::NoChanges)
+    }
+
     /// Whether the field with this fully qualified name is locked (a field named in the
     /// lock also covers the fields under it).
     pub fn locks(&self, field: &str) -> bool {
@@ -491,25 +547,14 @@ pub fn verify_signatures(
     let pdf = Pdf::from_bytes(bytes, password)?;
     let nodes = pdf.whole_form()?;
     let mut groups: Vec<(Place, Vec<(crate::Field, ObjectId)>)> = Vec::new();
-    let mut empty_fields = Vec::new();
+    let empty_fields = empty_signature_fields(&pdf, &nodes);
     for (field, node) in &nodes {
         if field.kind != FieldKind::Signature {
             continue;
         }
         let d = pdf.doc.get_dictionary(node.id).ok();
         let place = match d.and_then(|d| d.get(b"V").ok()) {
-            None | Some(Object::Null) => {
-                let w = field.widgets.first();
-                empty_fields.push(EmptySignatureField {
-                    lock: d
-                        .and_then(|d| d.get(b"Lock").ok())
-                        .and_then(|l| field_lock(&pdf, l)),
-                    page: w.map(|w| w.page),
-                    bbox: w.map(|w| w.bbox),
-                    name: field.name.clone(),
-                });
-                continue;
-            }
+            None | Some(Object::Null) => continue,
             Some(Object::Reference(id)) => Place::Indirect(*id),
             Some(Object::Dictionary(_)) => Place::Direct(node.id),
             Some(_) => Place::NotADictionary(node.id),
@@ -859,13 +904,11 @@ fn check_into(
     let dict_time = text(b"M").and_then(|m| parse_pdf_date(&m));
     let (kind, locks) = references(signed, dict);
     s.kind = kind;
-    // A signature should repeat its field's lock; if it doesn't, the field's counts.
-    s.locks = locks.or_else(|| {
-        nodes.iter().find_map(|&n| {
-            let l = signed.doc.get_dictionary(n).ok()?.get(b"Lock").ok()?;
-            field_lock(signed, l)
-        })
+    let field = nodes.iter().find_map(|&n| {
+        let l = signed.doc.get_dictionary(n).ok()?.get(b"Lock").ok()?;
+        field_lock(signed, l)
     });
+    s.locks = joined_lock(locks, field);
     if name(signed, dict, b"Type").as_deref() == Some("DocTimeStamp")
         || s.sub_filter == "ETSI.RFC3161"
     {
@@ -1383,9 +1426,9 @@ fn references(pdf: &Pdf, d: &Dictionary) -> (SigKind, Option<FieldLock>) {
 }
 
 impl Pdf {
-    /// The locks of the signed signature fields among `all`, each with the field's name: the
-    /// signature's own (FieldMDP), or its field's (`/Lock`) when the signature repeats none.
-    /// Read from the file as it is, as a change is about to be made (#232).
+    /// The locks of the signed signature fields among `all`, each with the field's name, as
+    /// [`joined_lock`] joins the signature's and its field's. Read from the file as it is, as
+    /// a change is about to be made (#232).
     pub(crate) fn signed_locks(&self, all: &[(crate::Field, Node)]) -> Vec<(String, FieldLock)> {
         let mut out = Vec::new();
         for (field, node) in all {
@@ -1401,8 +1444,8 @@ impl Pdf {
             let Some(sig) = sig else {
                 continue;
             };
-            let own = || d.get(b"Lock").ok().and_then(|l| field_lock(self, l));
-            if let Some(lock) = references(self, sig).1.or_else(own) {
+            let own = d.get(b"Lock").ok().and_then(|l| field_lock(self, l));
+            if let Some(lock) = joined_lock(references(self, sig).1, own) {
                 out.push((field.name.clone(), lock));
             }
         }
@@ -1410,13 +1453,54 @@ impl Pdf {
     }
 }
 
+/// What a signature locks, from its own lock (`signature`, its FieldMDP) and its field's
+/// (`field`, `/Lock`): the fields the signature's names, or its field's when the signature
+/// repeats none; what the document allows afterwards (`/P`) the stricter of the two, as
+/// Acrobat writes it in both and other checkers (pyHanko) read the field's.
+fn joined_lock(signature: Option<FieldLock>, field: Option<FieldLock>) -> Option<FieldLock> {
+    let Some(mut lock) = signature else {
+        return field;
+    };
+    if let Some(p) = field.and_then(|f| f.permissions) {
+        lock.permissions = Some(lock.permissions.map_or(p, |q| q.min(p)));
+    }
+    Some(lock)
+}
+
+/// The signature fields among `nodes` (`pdf`'s fields) that hold no signature, each with
+/// what signing it locks: as checking reports them, and as signing reads them from the
+/// document as edited.
+pub(crate) fn empty_signature_fields(
+    pdf: &Pdf,
+    nodes: &[(crate::Field, Node)],
+) -> Vec<EmptySignatureField> {
+    let mut out = Vec::new();
+    for (field, node) in nodes {
+        if field.kind != FieldKind::Signature {
+            continue;
+        }
+        let d = pdf.doc.get_dictionary(node.id).ok();
+        if let None | Some(Object::Null) = d.and_then(|d| d.get(b"V").ok()) {
+            let w = field.widgets.first();
+            out.push(EmptySignatureField {
+                lock: (d.and_then(|d| d.get(b"Lock").ok())).and_then(|l| field_lock(pdf, l)),
+                page: w.map(|w| w.page),
+                bbox: w.map(|w| w.bbox),
+                name: field.name.clone(),
+            });
+        }
+    }
+    out
+}
+
 /// A field lock from a `/Lock` dictionary (or FieldMDP parameters, which have the same
 /// `/Action` and `/Fields`).
-fn field_lock(pdf: &Pdf, o: &Object) -> Option<FieldLock> {
+pub(crate) fn field_lock(pdf: &Pdf, o: &Object) -> Option<FieldLock> {
     lock_from(pdf, pdf.doc.dereference(o).ok()?.1.as_dict().ok()?)
 }
 
-fn lock_from(pdf: &Pdf, d: &Dictionary) -> Option<FieldLock> {
+/// A field lock from the lock dictionary or FieldMDP parameters `d`.
+pub(crate) fn lock_from(pdf: &Pdf, d: &Dictionary) -> Option<FieldLock> {
     let action = match name(pdf, d, b"Action")?.as_str() {
         "All" => LockAction::All,
         "Include" => LockAction::Include,

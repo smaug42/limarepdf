@@ -530,6 +530,11 @@ enum Cmd {
         /// comment)
         #[arg(long, value_enum)]
         certify: Option<CertifyLevel>,
+        /// Lock the document after signing, as Acrobat's "Lock document after signing":
+        /// every form field locked and no changes allowed after, so nobody can sign it again.
+        /// Only the last signature can: refused while another signature field is empty
+        #[arg(long, conflicts_with = "certify")]
+        lock_document: bool,
         /// Show this PNG, JPEG or TIFF picture of your handwritten signature beside the
         /// text; default: your name in handwriting
         #[arg(long)]
@@ -3517,7 +3522,11 @@ fn lock_text(l: &FieldLock, clean: &dyn Fn(&str) -> String) -> String {
         LockAction::Include => format!("the fields {}", names()),
         LockAction::Exclude => format!("every form field except {}", names()),
     };
+    // The document's lock (#429), as Acrobat's "Lock document after signing" writes it.
+    let document = "the whole document: no changes allowed afterwards";
     match l.permissions {
+        Some(_) if l.locks_document() && l.action == LockAction::All => document.into(),
+        Some(_) if l.locks_document() => format!("{fields}, and {document}"),
         Some(p) => format!("{fields}; afterwards {p}"),
         None => fields,
     }
@@ -4525,6 +4534,7 @@ fn run(cmd: Cmd) -> Result<()> {
             reason,
             location,
             certify,
+            lock_document,
             image,
             crop,
             style,
@@ -4610,6 +4620,7 @@ fn run(cmd: Cmd) -> Result<()> {
                         CertifyLevel::Forms => Permissions::FormFilling,
                         CertifyLevel::Comments => Permissions::FormFillingAndComments,
                     }),
+                    lock_document,
                     art,
                     accept_disallowed: false,
                 },
@@ -4622,8 +4633,13 @@ fn run(cmd: Cmd) -> Result<()> {
             } else {
                 "Signed"
             };
+            let locked = if lock_document {
+                ", locking the document"
+            } else {
+                ""
+            };
             out!(
-                "{what} as \"{label}\" in the field \"{}\"; wrote {}.",
+                "{what} as \"{label}\" in the field \"{}\"{locked}; wrote {}.",
                 limarepdf_core::display_line(&signed.field, 80),
                 output.display()
             );

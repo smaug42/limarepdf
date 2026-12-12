@@ -20,7 +20,8 @@ use crate::budget;
 use crate::forms;
 use crate::linearized;
 use crate::sig_verify::{
-    is_delim, is_white, too_many_versions, FieldLock, Lexer, Permissions, Tok, Versions,
+    is_delim, is_white, lock_from, too_many_versions, FieldLock, Lexer, LockAction, Permissions,
+    Tok, Versions,
 };
 use crate::Pdf;
 use lopdf::xref::XrefEntry;
@@ -4202,6 +4203,34 @@ impl<'a> Judge<'a> {
         false
     }
 
+    /// Whether the signature field `field` was signed in this step and its lock made no looser
+    /// in it ([`no_looser`]): both versions' locks read, a lock that can't be read never
+    /// tightened.
+    fn lock_tightened(&self, field: ObjectId) -> bool {
+        if signed_field(self.or, field) || !signed_field(self.nr, field) {
+            return false;
+        }
+        // `None`: a lock there, but not one that can be read.
+        let lock = |v: &Version| -> Option<Option<FieldLock>> {
+            match v.dict_of(field)?.get(b"Lock") {
+                Err(_) => Some(None),
+                Ok(o) => Some(Some(lock_from(v.pdf, v.dict(o)?)?)),
+            }
+        };
+        match (lock(self.old), lock(self.new)) {
+            (Some(old), Some(Some(new))) => no_looser(old.as_ref(), &new),
+            _ => false,
+        }
+    }
+
+    /// Whether `id` is the object the field `field`'s lock is, in both versions.
+    fn is_lock_of(&self, field: ObjectId, id: ObjectId) -> bool {
+        let lock = |v: &Version| {
+            (v.dict_of(field).and_then(|d| d.get(b"Lock").ok())).and_then(|o| o.as_reference().ok())
+        };
+        lock(self.old) == Some(id) && lock(self.new) == Some(id)
+    }
+
     /// The top of the field tree `id` is in, in the newer version.
     fn field_root(&self, id: ObjectId) -> ObjectId {
         self.nr.fields.get(&id).map_or(id, |f| f.root)
@@ -4511,6 +4540,8 @@ impl<'a> Judge<'a> {
                         && dicts.is_some_and(|(a, b)| only_locked(a, b))
                     {
                         // Acrobat locks the widget it signs.
+                    } else if k == b"Lock" && self.lock_tightened(owner) {
+                        // Acrobat's "Lock document after signing", written as it signs.
                     } else if !SIGN_KEYS.contains(&k.as_slice()) && k != b"Kids" {
                         self.push_field(owner, FieldChange::Changed, page);
                     } else if !is_signed {
@@ -4532,6 +4563,8 @@ impl<'a> Judge<'a> {
             Kind::SigDict | Kind::SigPart => {
                 self.push_field(owner, FieldChange::SignatureChanged, page)
             }
+            // The lock's own object written again as the field is signed, as by its key.
+            Kind::FieldMeta if self.is_lock_of(owner, id) && self.lock_tightened(owner) => {}
             Kind::FieldMeta => self.push_field(owner, FieldChange::Changed, page),
             Kind::Action => self.push(never(ChangeKind::Actions, page)),
             Kind::Perms => match dicts {
@@ -4664,6 +4697,34 @@ impl<'a> Judge<'a> {
             }
         }
     }
+}
+
+/// Whether the lock `new` locks every field `old` did (none when `None`), by the same names,
+/// and lets the document change no more afterwards (`/P`): every field, or the same action
+/// over more fields (`Include`) or fewer left out (`Exclude`). A field below one named
+/// isn't counted, as a field named isn't taken for the fields below it.
+fn no_looser(old: Option<&FieldLock>, new: &FieldLock) -> bool {
+    let level = |l: &FieldLock| match l.permissions {
+        Some(Permissions::NoChanges) => 0,
+        Some(Permissions::FormFilling) => 1,
+        Some(Permissions::FormFillingAndComments) => 2,
+        // No `/P` allows the most.
+        None => 3,
+    };
+    let Some(old) = old else {
+        return true;
+    };
+    let fields = match (old.action, new.action) {
+        (_, LockAction::All) => true,
+        (LockAction::Include, LockAction::Include) => {
+            old.fields.iter().all(|f| new.fields.contains(f))
+        }
+        (LockAction::Exclude, LockAction::Exclude) => {
+            new.fields.iter().all(|f| old.fields.contains(f))
+        }
+        _ => false,
+    };
+    fields && level(new) <= level(old)
 }
 
 /// Whether the annotation flags only gained Locked (128) or LockedContents (512).

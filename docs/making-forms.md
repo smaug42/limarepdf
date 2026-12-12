@@ -105,8 +105,12 @@ properties there:
   its group takes when it is chosen; a drop-down list's or list box's **Options**, each a text shown and a value
   saved (while they are the same, the value follows the text as you type), added with **Add option** and moved or
   deleted with the buttons beside its value, then **Typing allowed** and **Check spelling** (a drop-down list; what
-  is typed in it) or **Several choices** (a list box); and a button's **Label** and **Actions**
-  ([Buttons](#buttons)). A new text field or drop-down list checks spelling and a new text field scrolls, as in
+  is typed in it) or **Several choices** (a list box); a button's **Label** and **Actions**
+  ([Buttons](#buttons)); and a signature field's **When signed, lock**, what signing it locks, as Acrobat's Signed
+  tab has it: **Nothing**, **Every field**, **Only the fields ticked** or **All but the fields ticked** (the field
+  itself isn't among them). A signature field it locks can't be signed after it, which the inspector says. A lock
+  set in another app that also limits what may change after signing is kept as you change the fields, and said;
+  Nothing takes it away. A new text field or drop-down list checks spelling and a new text field scrolls, as in
   Acrobat.
 - A text field's **Format**, **Calculate** and **Check** ([Formats, calculations and
   checks](#formats-calculations-and-checks)).

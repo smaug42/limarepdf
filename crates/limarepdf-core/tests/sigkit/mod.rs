@@ -804,6 +804,8 @@ pub struct Field {
     pub existing: bool,
     /// Entries added to the field signed (an action, say).
     pub widget: Dictionary,
+    /// Objects written again in the revision that signs (a field's lock, say).
+    pub objects: Vec<(lopdf::ObjectId, Object)>,
 }
 
 impl Default for Field {
@@ -823,6 +825,7 @@ impl Default for Field {
             invisible: false,
             existing: false,
             widget: Dictionary::new(),
+            objects: Vec::new(),
         }
     }
 }
@@ -879,15 +882,21 @@ pub fn sign_with(input: &[u8], f: &Field, make: impl FnOnce(&[&[u8]]) -> Vec<u8>
             .expect("no such field")
     });
     let new = &mut inc.new_document;
+    for (id, o) in &f.objects {
+        new.set_object(*id, o.clone());
+    }
     let sig_obj: Object = if f.direct {
         Object::Dictionary(sig)
     } else {
         new.add_object(sig).into()
     };
     if let Some((id, mut d)) = existing {
-        // Sign the empty field already in the document.
+        // Sign the empty field already in the document. Its entries are replaced, as lopdf's
+        // `extend` would keep both values of a key in an array.
         d.set("V", sig_obj);
-        d.extend(&f.widget);
+        for (k, v) in f.widget.iter() {
+            d.set(k.clone(), v.clone());
+        }
         new.set_object(id, Object::Dictionary(d));
         let mut out = Vec::new();
         inc.save_to(&mut out).unwrap();

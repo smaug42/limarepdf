@@ -8,8 +8,8 @@ use super::align::{click_item, listed};
 use super::*;
 use limarepdf_core::{
     Align, BorderStyle, ButtonAction, ButtonMark, ButtonStep, CalcKind, CalcSetting, FieldFont,
-    FieldProperties, FieldValue, Format, KindProperties, NewField, NumberFormat, ResetFields,
-    Setting, ShowHide, Shown, Validate,
+    FieldLock, FieldProperties, FieldValue, Format, KindProperties, LockAction, NewField,
+    NumberFormat, ResetFields, Setting, ShowHide, Shown, Validate,
 };
 
 pub(super) type Id = (u32, u16);
@@ -403,6 +403,81 @@ fn ticks_and_lists_in_the_inspector_change_the_field_at_once() {
     choose(&mut app, &ctx, "Font", "Courier");
     assert_eq!(props(&app, id).look.font, FieldFont::Courier);
     assert_eq!(steps(&app), before + 3);
+}
+
+/// Whether the inspector shows a line holding `text`.
+fn inspector_says(tree: &egui::accesskit::TreeUpdate, text: &str) -> bool {
+    inspector_nodes(tree).into_iter().any(|n| {
+        let has = |s: Option<&str>| s.is_some_and(|s| s.contains(text));
+        has(n.label()) || has(n.value())
+    })
+}
+
+/// A signature field's When signed, lock (#429): chosen in its inspector, the fields ticked
+/// (the field itself not among them), each change one undo step and undone as one; a line
+/// when another signature field is locked with them, as it can't be signed after.
+#[test]
+fn what_signing_a_field_locks_is_chosen_in_its_inspector() {
+    let (ctx, _) = paragraphs::new_app();
+    let mut app = app_with(&ctx, 1);
+    field(&mut app, &ctx, 0, NewField::Text, (100.0, 100.0));
+    let sig = field(&mut app, &ctx, 0, NewField::Signature, (100.0, 200.0));
+    field(&mut app, &ctx, 0, NewField::Signature, (100.0, 300.0));
+    select(&mut app, &ctx, 0, sig);
+    let lock = |app: &App| match props(app, sig).kind {
+        KindProperties::Signature { lock } => lock,
+        k => panic!("{k:?}"),
+    };
+    let some = |action, fields: &[&str]| {
+        Some(FieldLock {
+            action,
+            fields: fields.iter().map(|f| f.to_string()).collect(),
+            permissions: None,
+        })
+    };
+    let locked = "can't be signed after it";
+    let menu = "When signed, lock";
+    let both = ["Text1", "Signature2"];
+    assert_eq!(lock(&app), None);
+    // Under its name, its list takes the panel's width, as Shown's does: beside its name, it
+    // was left too narrow to show its choice ("Nothing" cut to "…").
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let width = |name: &str| {
+        use egui::accesskit::{Node, Role};
+        let list = |n: &&Node| n.role() == Role::ComboBox && n.label() == Some(name);
+        let n = inspector_nodes(&tree).into_iter().find(list);
+        let b = n.and_then(|n| n.bounds());
+        b.map_or(0.0, |b| b.x1 - b.x0)
+    };
+    let (ours, shown) = (width(menu), width("Shown"));
+    let wide = shown > 100.0 && ours > shown - 1.0;
+    assert!(wide, "{ours} beside Shown's {shown}");
+    let before = steps(&app);
+
+    choose(&mut app, &ctx, menu, "Only the fields ticked");
+    assert_eq!(lock(&app), some(LockAction::Include, &[]));
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    assert!(in_inspector(&tree, "Text1").is_some());
+    let itself = in_inspector(&tree, "Signature1");
+    assert!(itself.is_none(), "itself offered");
+    assert!(!inspector_says(&tree, locked));
+    click_in(&mut app, &ctx, "Text1");
+    click_in(&mut app, &ctx, "Signature2");
+    assert_eq!(lock(&app), some(LockAction::Include, &both));
+    assert!(inspector_says(&settled_at(&mut app, &ctx, 1400.0), locked));
+    assert_eq!(steps(&app), before + 3);
+
+    choose(&mut app, &ctx, menu, "All but the fields ticked");
+    assert_eq!(lock(&app), some(LockAction::Exclude, &both));
+    assert!(!inspector_says(&settled_at(&mut app, &ctx, 1400.0), locked));
+    choose(&mut app, &ctx, menu, "Every field");
+    assert_eq!(lock(&app), some(LockAction::All, &[]));
+    assert!(inspector_says(&settled_at(&mut app, &ctx, 1400.0), locked));
+    run(&mut app, &ctx, Act::Undo);
+    assert_eq!(lock(&app), some(LockAction::Exclude, &both));
+    choose(&mut app, &ctx, menu, "Nothing");
+    assert_eq!(lock(&app), None);
+    assert_eq!(steps(&app), before + 5);
 }
 
 /// Typed in the inspector, a description is kept on leaving its box (here by a click on the

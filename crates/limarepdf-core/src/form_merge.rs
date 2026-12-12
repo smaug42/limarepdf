@@ -13,7 +13,7 @@
 
 use crate::doc::{decode_text, encode_text};
 use crate::form_write::rename_da;
-use crate::forms::MAX_DEPTH;
+use crate::forms::{FieldKind, MAX_DEPTH};
 use crate::merge::free_name;
 use crate::{Pdf, Result};
 use anyhow::bail;
@@ -109,7 +109,7 @@ impl Pdf {
         }
         j.renamed = self.name_apart(into)?;
         if !j.renamed.is_empty() {
-            self.follow_names(&j.renamed);
+            self.follow_names(&j.renamed, &HashSet::new());
         }
         let form = self.acro_form().cloned().unwrap_or_default();
         let dict = |o: Option<&Object>| -> Dictionary {
@@ -299,23 +299,83 @@ impl Pdf {
     /// What names a field renamed (`renamed`, old to new) in this file's scripts and actions
     /// named by its new name: a script's quoted names (`"name"`, `'name.part'`) and the
     /// simplified field notation of its calculation, the fields a reset, a submit or a field
-    /// lock lists and those a hide action hides.
-    fn follow_names(&mut self, renamed: &[(String, String)]) {
+    /// lock lists and those a hide action hides. The objects in `kept` are left as they are.
+    fn follow_names(&mut self, renamed: &[(String, String)], kept: &HashSet<ObjectId>) {
         let mut scripts = Vec::new();
         let mut lists = Vec::new();
-        for o in self.doc.objects.values_mut() {
-            follow(o, renamed, (&mut scripts, &mut lists), 0);
+        for (id, o) in self.doc.objects.iter_mut() {
+            if !kept.contains(id) {
+                follow(o, renamed, (&mut scripts, &mut lists), 0);
+            }
         }
-        for id in scripts {
+        for id in scripts.into_iter().filter(|id| !kept.contains(id)) {
             if let Some(o) = self.doc.objects.get_mut(&id) {
                 rename_in_script(o, renamed);
             }
         }
-        for id in lists {
+        for id in lists.into_iter().filter(|id| !kept.contains(id)) {
             if let Some(o) = self.doc.objects.get_mut(&id) {
                 rename_names(o, renamed);
             }
         }
+    }
+
+    /// The field `old` renamed `new` in this document (#434): what names it follows, as
+    /// [`Pdf::follow_names`] has it, but for what a signature covers ([`Pdf::signed_parts`]).
+    pub(crate) fn follow_rename(&mut self, old: &str, new: &str) -> Result<()> {
+        let kept = self.signed_parts()?;
+        self.follow_names(&[(old.to_string(), new.to_string())], &kept);
+        Ok(())
+    }
+
+    /// What the document's signatures cover of its form: each signed signature field and its
+    /// widgets, and the objects its signature and lock are, with all they refer to but what
+    /// a signature's lock says it covers (`/Data`, the whole document).
+    fn signed_parts(&self) -> Result<HashSet<ObjectId>> {
+        let mut out = HashSet::new();
+        let mut todo = Vec::new();
+        for (field, node) in self.whole_form()? {
+            let Ok(d) = self.doc.get_dictionary(node.id) else {
+                continue;
+            };
+            if field.kind != FieldKind::Signature || !d.has(b"V") {
+                continue;
+            }
+            out.insert(node.id);
+            out.extend(node.widgets.iter().copied());
+            for k in [&b"V"[..], b"Lock"] {
+                if let Ok(o) = d.get(k) {
+                    refs_in(o, &mut todo, 0);
+                }
+            }
+        }
+        while let Some(id) = todo.pop() {
+            if out.insert(id) {
+                if let Ok(o) = self.doc.get_object(id) {
+                    refs_in(o, &mut todo, 0);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The objects `o` refers to, but by a `/Data` entry, added to `out`.
+fn refs_in(o: &Object, out: &mut Vec<ObjectId>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let entries = |d: &Dictionary, out: &mut Vec<ObjectId>| {
+        for (_, v) in d.iter().filter(|(k, _)| k.as_slice() != b"Data") {
+            refs_in(v, out, depth + 1);
+        }
+    };
+    match o {
+        Object::Reference(id) => out.push(*id),
+        Object::Array(a) => a.iter().for_each(|v| refs_in(v, out, depth + 1)),
+        Object::Dictionary(d) => entries(d, out),
+        Object::Stream(s) => entries(&s.dict, out),
+        _ => {}
     }
 }
 

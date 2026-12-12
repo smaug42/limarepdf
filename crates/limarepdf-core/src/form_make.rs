@@ -15,7 +15,8 @@ use crate::forms::{
     MULTI_SELECT, NO_TOGGLE_TO_OFF, PASSWORD, PUSH_BUTTON, RADIO, READ_ONLY, REQUIRED,
 };
 use crate::matrix as mx;
-use crate::{Align, Field, FieldKind, FieldValue, Pdf, Result};
+use crate::sig_verify::field_lock;
+use crate::{Align, Field, FieldKind, FieldLock, FieldValue, Pdf, Result};
 use anyhow::{anyhow, bail};
 use lopdf::content::Operation;
 use lopdf::{dictionary, Dictionary, Object, ObjectId, StringFormat};
@@ -275,7 +276,12 @@ pub enum KindProperties {
         /// Whether more than one option can be chosen.
         multi: bool,
     },
-    Signature,
+    Signature {
+        /// What signing it locks (#429), its `/Lock`, as Acrobat's Signed tab sets it: every
+        /// field, only some or all but some; `None` for nothing. A `/P` (what the whole
+        /// document allows after, PDF 2.0) another app wrote is kept as it is.
+        lock: Option<FieldLock>,
+    },
     /// A push button (#401): its label, drawn on it (`/MK /CA`), and what a click on it does,
     /// in order. One showing a picture keeps its look and label as they are.
     Button {
@@ -1003,7 +1009,11 @@ impl Pdf {
                 options: node.opt.clone(),
                 multi,
             },
-            FieldKind::Signature => KindProperties::Signature,
+            FieldKind::Signature => KindProperties::Signature {
+                lock: (self.doc.get_dictionary(node.id).ok())
+                    .and_then(|d| d.get(b"Lock").ok())
+                    .and_then(|l| field_lock(self, l)),
+            },
             FieldKind::Button => KindProperties::Button {
                 label: self.button_label(widget),
                 actions: self.click_steps(widget),
@@ -1080,6 +1090,7 @@ impl Pdf {
                 KindProperties::Checkbox { .. }
                     | KindProperties::Radio { .. }
                     | KindProperties::Button { .. }
+                    | KindProperties::Signature { .. }
             );
         let mut redraw = new.look != old.look;
         match (&new.kind, &old.kind) {
@@ -1186,6 +1197,11 @@ impl Pdf {
                 if actions != did || did.iter().any(|s| !s.in_file()) {
                     self.put_click_steps(widget, actions)?;
                 }
+            }
+            (KindProperties::Signature { lock }, KindProperties::Signature { lock: was })
+                if lock != was =>
+            {
+                self.put_lock(id, lock.as_ref())?;
             }
             _ => {}
         }
@@ -1329,6 +1345,19 @@ impl Pdf {
             self.add_dr_font(name.as_bytes(), id)?;
         }
         Ok(name.into_bytes())
+    }
+
+    /// Give the signature field node `id` the lock `lock` (#429), as Acrobat writes it: an
+    /// object of its own, as PDF asks; `None` takes it away.
+    fn put_lock(&mut self, id: ObjectId, lock: Option<&FieldLock>) -> Result<()> {
+        match lock {
+            None => _ = self.doc.get_dictionary_mut(id)?.remove(b"Lock"),
+            Some(l) => {
+                let l = self.doc.add_object(l.field_dict());
+                self.doc.get_dictionary_mut(id)?.set("Lock", l);
+            }
+        }
+        Ok(())
     }
 
     /// A choice's options (`/Opt`): each its text alone when its value is the same, else
@@ -1479,7 +1508,8 @@ impl Pdf {
 
     /// Give the field node `id`, named `old`, the name `new`: its own part (`/T`), and when
     /// the names before it differ, a place below the field `new` names before it, made for
-    /// it when there is none; a field it leaves holding nothing goes.
+    /// it when there is none; a field it leaves holding nothing goes. What names it in the
+    /// form follows (#434).
     fn place(&mut self, id: ObjectId, old: &str, new: &str) -> Result<()> {
         if !self.doc.get_dictionary(id)?.has(b"T") {
             bail!("this field's name is the field's above it, so it can't be renamed alone");
@@ -1496,7 +1526,7 @@ impl Pdf {
         }
         let last = new.rsplit('.').next().unwrap_or(new);
         self.doc.get_dictionary_mut(id)?.set("T", text(last));
-        Ok(())
+        self.follow_rename(old, new)
     }
 
     /// What the field node `id` inherits, kept on it before it moves to another parent, and

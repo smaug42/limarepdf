@@ -3085,6 +3085,162 @@ fn field_locks() {
     );
 }
 
+/// A signature field lock dictionary (`/SigFieldLock`), with a `/P` when given.
+fn field_lock(action: &str, fields: &[&str], p: Option<i64>) -> Dictionary {
+    let mut d = dictionary! { "Type" => "SigFieldLock", "Action" => Object::Name(action.into()) };
+    if !fields.is_empty() {
+        let names: Vec<Object> = fields.iter().map(|f| Object::string_literal(*f)).collect();
+        d.set("Fields", names);
+    }
+    if let Some(p) = p {
+        d.set("P", p);
+    }
+    d
+}
+
+/// A document lock (`/P`, Acrobat's "Lock document after signing") in the lock of the field
+/// signed counts though the signature's FieldMDP repeats none, and the stricter one counts
+/// when both say: a later comment is refused. The signature's FieldMDP was taken whole, and
+/// the comment allowed.
+#[test]
+fn a_document_lock_on_the_field_signed_counts() {
+    for repeated in [None, Some(3)] {
+        let f = Field {
+            reference: Some(lock("All", &[], repeated)),
+            widget: dictionary! { "Lock" => field_lock("All", &[], Some(1)) },
+            ..Field::default()
+        };
+        let b = sign(&base_pdf(), &id("rsa3072"), &f, &Cms::default());
+        assert_eq!(
+            changes(&comment(&b, Dictionary::new())),
+            [(ChangeKind::CommentAdded, Some(Refusal::Locked))],
+            "the signature's /P {repeated:?}"
+        );
+    }
+}
+
+/// A form with the text fields "Name" and "Date" and an empty signature field "Extra" with
+/// `lock` as its lock (an object of its own), signed in a new field, Signature1.
+fn signed_before_extra(lock: Option<Dictionary>) -> Vec<u8> {
+    let with = extra_field(&form(&["Name", "Date"]), false, |new| match lock {
+        Some(l) => dictionary! { "Lock" => new.add_object(l) },
+        None => Dictionary::new(),
+    });
+    approve(&with)
+}
+
+/// `b` with "Extra" signed, its FieldMDP locking the document, `widget` added to the field
+/// and `objects` written again, all in the revision that signs.
+fn sign_extra(b: &[u8], widget: Dictionary, objects: Vec<(ObjectId, Object)>) -> Vec<u8> {
+    let f = Field {
+        name: "Extra",
+        existing: true,
+        reference: Some(lock("All", &[], Some(1))),
+        widget,
+        objects,
+        ..Field::default()
+    };
+    sign(b, &id("p256"), &f, &Cms::default())
+}
+
+/// The object the field "Extra"'s lock is.
+fn extra_lock(b: &[u8]) -> ObjectId {
+    let d = Document::load_mem(b).unwrap();
+    let f = dict(&d, titled(&d, "Extra"));
+    f.get(b"Lock").unwrap().as_reference().unwrap()
+}
+
+/// The last to sign locks the document (Acrobat's "Lock document after signing"): the field
+/// signed gains a lock no looser than it had, in the revision that signs it, written in the
+/// field or as its lock's object written again. The earlier signature takes it as part of
+/// that signing. A lock loosened while signing, one changed without signing, and a seed
+/// value changed beside it are still refused. A lock written while signing was taken for a
+/// field changed beyond its value.
+#[test]
+fn a_lock_made_no_looser_while_signing_its_field_is_part_of_signing() {
+    let signed = [(ChangeKind::Signed("Extra".into()), None)];
+    let changed = ChangeKind::FieldChanged("Extra".into());
+    let document = || field_lock("All", &[], Some(1));
+    let in_field = |l: Dictionary| dictionary! { "Lock" => l };
+    let locked = |b: &[u8], l: Dictionary| changes(&sign_extra(b, in_field(l), vec![]));
+
+    // No lock before.
+    let b = signed_before_extra(None);
+    assert_eq!(locked(&b, document()), signed);
+    let none_level_two = field_lock("Include", &[], Some(2));
+    let why = "no fields and form filling: stricter than no lock";
+    assert_eq!(locked(&b, none_level_two), signed, "{why}");
+
+    // A lock of some fields before: made the document's, in the field or in its object.
+    let b = signed_before_extra(Some(field_lock("Include", &["Name"], None)));
+    let at = extra_lock(&b);
+    assert_eq!(locked(&b, document()), signed);
+    let rewritten = sign_extra(&b, Dictionary::new(), vec![(at, document().into())]);
+    assert_eq!(changes(&rewritten), signed);
+    let more = field_lock("Include", &["Name", "Date"], Some(2));
+    assert_eq!(locked(&b, more), signed);
+    for (looser, why) in [
+        (field_lock("Include", &["Date"], None), "another field"),
+        (field_lock("Exclude", &["Date"], None), "another action"),
+    ] {
+        refused_first(&sign_extra(&b, in_field(looser), vec![]), &changed, why);
+    }
+
+    // The document's lock before: anything else is looser.
+    let b = signed_before_extra(Some(document()));
+    let at = extra_lock(&b);
+    for (looser, why) in [
+        (field_lock("All", &[], Some(2)), "a lower level"),
+        (field_lock("All", &[], None), "no level"),
+        (field_lock("Include", &["Name"], Some(1)), "some fields"),
+    ] {
+        let in_its_field = sign_extra(&b, in_field(looser.clone()), vec![]);
+        refused_first(&in_its_field, &changed, why);
+        let rewritten = sign_extra(&b, Dictionary::new(), vec![(at, looser.into())]);
+        refused_first(&rewritten, &changed, why);
+    }
+    // Taken away.
+    let gone = sign_extra(&b, Dictionary::new(), vec![(at, Object::Null)]);
+    refused_first(&gone, &changed, "no lock");
+
+    // Changed without signing the field.
+    let b = signed_before_extra(None);
+    let unsigned = edit(&b, |prev, new| {
+        let id = titled(prev, "Extra");
+        let mut d = dict(prev, id);
+        d.set("Lock", document());
+        new.set_object(id, Object::Dictionary(d));
+    });
+    assert_refused(&unsigned, &changed);
+
+    // A seed value changed in the same revision: its own change, refused.
+    let with_seed = extra_field(&form(&["Name", "Date"]), false, |new| {
+        dictionary! { "SV" => new.add_object(dictionary! { "Type" => "SV", "Ff" => 0 }) }
+    });
+    let b = approve(&with_seed);
+    let seed = {
+        let d = Document::load_mem(&b).unwrap();
+        let field = dict(&d, titled(&d, "Extra"));
+        field.get(b"SV").unwrap().as_reference().unwrap()
+    };
+    let reseeded = sign_extra(
+        &b,
+        in_field(document()),
+        vec![(seed, dictionary! { "Type" => "SV", "Ff" => 1 }.into())],
+    );
+    refused_first(&reseeded, &changed, "a seed value changed");
+}
+
+/// The earlier signature, Signature1, refuses `want` in `b`.
+#[track_caller]
+fn refused_first(b: &[u8], want: &ChangeKind, why: &str) {
+    let got = changes(b);
+    assert!(
+        got.iter().any(|(k, r)| k == want && r.is_some()),
+        "{why}: expected {want:?} refused, got {got:#?}"
+    );
+}
+
 #[test]
 fn document_information_may_change() {
     let b = approve(&base_pdf());

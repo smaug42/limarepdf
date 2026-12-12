@@ -11,11 +11,12 @@ use crate::common::tool;
 use crate::sigkit;
 
 use limarepdf_core::{
-    append_edits, sign_document, verify_signatures, AnnotKind, AppendedEdits, ChangeKind, Cipher,
-    DataValue, DisallowedChanges, Encryption, FieldValue, FormData, IdStore, Info, InkColor,
-    LockAction, NewField, NewId, Pdf, Permissions, Restrictions, SigKind, SigStatus, SignArt,
-    SignPlace, SignRequest, SignRole, SignStyle, SignatureReport, SignedDocument, Stamp,
-    StampPlace, Trust, TrustList, TrustRole, UnlockedId,
+    append_edits, sign_document, sign_locks, signing_refused, verify_signatures, AnnotKind,
+    AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges, Encryption, FieldLock,
+    FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField, NewId, Pdf, Permissions,
+    Restrictions, SigKind, SigStatus, SignArt, SignLocks, SignPlace, SignRequest, SignRole,
+    SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust, TrustList, TrustRole,
+    UnlockedId,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
 use sigkit::*;
@@ -83,6 +84,7 @@ fn req(id: &UnlockedId, place: SignPlace) -> SignRequest<'_> {
         reason: None,
         location: None,
         certify: None,
+        lock_document: false,
         art: None,
         accept_disallowed: false,
     }
@@ -714,6 +716,10 @@ fn a_certification_allows_only_what_it_says() {
         sign_document(&none, None, &req(p256(), field("Approver"))),
         "allowing no changes",
     );
+    // Said before signing, as the app asks; signing in a field is allowed with forms.
+    let why = signing_refused(&report(&none));
+    assert!(why.is_some_and(|why| why.contains("allowing no changes")));
+    assert_eq!(signing_refused(&report(&forms)), None);
     // Certification comes first or not at all.
     let signed = sign(&doc, &req(rsa(), field("Approver"))).bytes;
     let mut r = req(p256(), new_box(2));
@@ -775,6 +781,175 @@ fn fields_locked_by_a_signer_cant_be_signed() {
         sign_document(&s.bytes, None, &req(p256(), new_box(2))),
         "don't allow",
     );
+}
+
+/// A form with a text field Name, Approver locking Name when signed, and Other, Other
+/// signed: Approver is the last signature field left.
+fn one_field_left() -> Vec<u8> {
+    let lock = Some(lock("Include", &["Name"]));
+    let doc = form_doc(&[("Approver", lock), ("Other", None)], false);
+    sign(&doc, &req(p256(), field("Other"))).bytes
+}
+
+/// `id` signing at `place` and locking the document.
+fn locking(id: &UnlockedId, place: SignPlace) -> SignRequest<'_> {
+    let mut r = req(id, place);
+    r.lock_document = true;
+    r
+}
+
+/// The dictionary `o` refers to in `bytes`.
+fn object_in(bytes: &[u8], o: &Object) -> Dictionary {
+    let p = Pdf::from_bytes(bytes, None).unwrap();
+    let id = o.as_reference().expect("an object of its own");
+    p.doc.get_dictionary(id).unwrap().clone()
+}
+
+/// Locking the document while signing (#429), as Acrobat's "Lock document after signing":
+/// the field's lock written as Acrobat writes it (an object of its own, every field, no
+/// changes after) and the signature's FieldMDP the same. Every field is read-only, the
+/// earlier signature takes it all as part of signing, and the document can't be signed
+/// again; a change after shows to the locking signature as one it doesn't allow.
+#[test]
+fn locking_the_document_locks_every_field_and_keeps_earlier_signatures_valid() {
+    let s = sign(&one_field_left(), &locking(rsa(), field("Approver"))).bytes;
+    let rep = newest_is_good(&s, rsa());
+    let approver = rep.signatures.iter().find(|s| s.fields == ["Approver"]);
+    assert_eq!(approver.unwrap().locks, Some(FieldLock::document()));
+    let other = &rep.signatures[0];
+    assert!(other.changes_allowed(), "{:?}", other.changes);
+
+    let w = widget(&s, "Approver");
+    let l = object_in(&s, w.get(b"Lock").unwrap());
+    let name = |d: &Dictionary, k: &[u8]| d.get(k).unwrap().as_name().unwrap().to_vec();
+    assert_eq!(name(&l, b"Type"), b"SigFieldLock");
+    assert_eq!(name(&l, b"Action"), b"All");
+    assert_eq!(l.get(b"P").unwrap().as_i64().unwrap(), 1);
+    assert!(!l.has(b"Fields"));
+    let v = object_in(&s, w.get(b"V").unwrap());
+    let r = &v.get(b"Reference").unwrap().as_array().unwrap()[0];
+    let params = r.as_dict().unwrap().get(b"TransformParams").unwrap();
+    let params = params.as_dict().unwrap();
+    assert_eq!(name(params, b"Action"), b"All");
+    assert_eq!(params.get(b"P").unwrap().as_i64().unwrap(), 1);
+    let p = Pdf::from_bytes(&s, None).unwrap();
+    let fields = p.form_fields();
+    let name_field = fields.iter().find(|f| f.name == "Name").unwrap();
+    assert!(name_field.read_only);
+
+    let locked = "locked the document when signing";
+    refused(sign_document(&s, None, &req(p256(), new_box(2))), locked);
+    // Said before signing, as the app asks; not before the lock.
+    assert!(signing_refused(&rep).is_some_and(|why| why.contains(locked)));
+    assert_eq!(signing_refused(&report(&one_field_left())), None);
+    let later = report(&save(&s, note).bytes);
+    let approver = later.signatures.iter().find(|s| s.fields == ["Approver"]);
+    assert!(!approver.unwrap().changes_allowed());
+}
+
+/// The document is locked only by its last signature (#429): while another signature field
+/// is empty, also one added since the file was opened, signing refuses to lock it, as
+/// [`sign_locks`] says before; a new box locks it when no field is left. Certifying can't
+/// lock it too.
+#[test]
+fn the_document_is_locked_only_by_its_last_signature() {
+    let lock = Some(lock("Include", &["Name"]));
+    let doc = form_doc(&[("Approver", lock), ("Other", None)], false);
+    let p = Pdf::from_bytes(&doc, None).unwrap();
+    let include = |f: &str| FieldLock {
+        action: LockAction::Include,
+        fields: vec![f.into()],
+        permissions: None,
+    };
+    let want = SignLocks {
+        field: Some(include("Name")),
+        empty_field: Some("Other".into()),
+    };
+    assert_eq!(sign_locks(&p, &field("Approver")).unwrap(), want);
+    let in_field = sign_document(&doc, None, &locking(rsa(), field("Approver")));
+    refused(in_field, "the signature field \"Other\" is still empty");
+    let boxed = sign_document(&doc, None, &locking(rsa(), new_box(2)));
+    refused(boxed, "the signature field \"Approver\" is still empty");
+
+    // The last one left: allowed, and by a new box when none is left.
+    let s = one_field_left();
+    let p = Pdf::from_bytes(&s, None).unwrap();
+    let locks = sign_locks(&p, &field("Approver")).unwrap();
+    assert_eq!(locks.empty_field, None);
+    let mut certify = locking(rsa(), field("Approver"));
+    certify.certify = Some(Permissions::FormFilling);
+    let certified = sign_document(&doc, None, &certify);
+    refused(certified, "can't also lock the document");
+    let s = sign(&s, &req(rsa(), field("Approver"))).bytes;
+    let boxed = sign(&s, &locking(issued(), new_box(2))).bytes;
+    let rep = newest_is_good(&boxed, issued());
+    assert_eq!(rep.signatures[2].locks, Some(FieldLock::document()));
+    let w = rep.signatures[2].fields[0].clone();
+    let l = object_in(&boxed, widget(&boxed, &w).get(b"Lock").unwrap());
+    assert_eq!(l.get(b"P").unwrap().as_i64().unwrap(), 1);
+
+    // A signature field added since opening counts.
+    let mut edited = Pdf::from_bytes(&one_field_left(), None).unwrap();
+    let (rect, kind) = ([220.0, 20.0, 290.0, 60.0], NewField::Signature);
+    edited.add_form_field(0, kind, rect, None).unwrap();
+    let added = sign_document(
+        &one_field_left(),
+        Some(&edited),
+        &locking(rsa(), field("Approver")),
+    );
+    refused(added, "is still empty");
+}
+
+/// Locking the document in a field that has a lock already gives the field a new lock
+/// object (#429) and leaves the old one as it was, for another field may share it; the
+/// earlier signature takes the new lock as part of signing.
+#[test]
+fn locking_the_document_gives_a_locked_field_a_new_lock() {
+    for shared in [false, true] {
+        let doc = form_doc(&[("Approver", None), ("Other", None)], false);
+        let mut p = Pdf::from_bytes(&doc, None).unwrap();
+        let l = p.doc.add_object(lock("Include", &["Name"]));
+        for name in ["Approver", "Other"].iter().take(1 + usize::from(shared)) {
+            let id = named(&p, name);
+            p.doc.get_dictionary_mut(id).unwrap().set("Lock", l);
+        }
+        let doc = p.snapshot().unwrap();
+        let s = sign(&doc, &req(p256(), field("Other"))).bytes;
+        let locked = sign(&s, &locking(rsa(), field("Approver"))).bytes;
+        let rep = newest_is_good(&locked, rsa());
+        let first = &rep.signatures[0];
+        assert!(first.changes_allowed(), "{:?}", first.changes);
+        let approver = widget(&locked, "Approver");
+        let now = approver.get(b"Lock").unwrap().as_reference().unwrap();
+        assert_ne!(now, l, "shared: {shared}");
+        let written = object_in(&locked, &Object::Reference(now));
+        assert_eq!(written.get(b"P").unwrap().as_i64().unwrap(), 1);
+        let kept = object_in(&locked, &Object::Reference(l));
+        assert!(!kept.has(b"P") && kept.get(b"Action").unwrap().as_name().unwrap() == b"Include");
+        let other = widget(&locked, "Other");
+        let other = other.get(b"Lock").and_then(Object::as_reference).ok();
+        assert_eq!(other == Some(l), shared, "shared: {shared}");
+    }
+}
+
+/// A field's lock is read from the document as edited (#429): one chosen since the file
+/// was opened is the one signed, and the earlier signature takes it as part of signing.
+#[test]
+fn a_lock_chosen_since_opening_is_the_one_signed() {
+    let doc = form_doc(&[("Approver", None), ("Other", None)], false);
+    let s = sign(&doc, &req(p256(), field("Other"))).bytes;
+    let mut edited = Pdf::from_bytes(&s, None).unwrap();
+    let approver = named(&edited, "Approver");
+    let l = edited.doc.add_object(lock("Include", &["Name"]));
+    let d = edited.doc.get_dictionary_mut(approver).unwrap();
+    d.set("Lock", l);
+    let signed = sign_document(&s, Some(&edited), &req(rsa(), field("Approver")));
+    let rep = newest_is_good(&signed.unwrap().bytes, rsa());
+    let locks = rep.signatures[1].locks.as_ref().unwrap();
+    assert_eq!(locks.action, LockAction::Include);
+    assert_eq!(locks.fields, ["Name"]);
+    let other = &rep.signatures[0];
+    assert!(other.changes_allowed(), "{:?}", other.changes);
 }
 
 // ------------------------------------------------------------------ past the fields listed
@@ -1852,6 +2027,12 @@ fn cross_check_with_pdfsig_and_openssl() {
         (
             "certified-then-signed.pdf",
             sign(&cert, &req(rsa(), field("Approver"))).bytes,
+            2,
+        ),
+        // The last signature locking the document (#429).
+        (
+            "locked.pdf",
+            sign(&one_field_left(), &locking(rsa(), field("Approver"))).bytes,
             2,
         ),
     ];
