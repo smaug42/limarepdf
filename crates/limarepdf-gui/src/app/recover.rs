@@ -98,7 +98,7 @@ fn stopped(n: NotConfirmed, done: &str, ours: bool) -> Dialog {
         ""
     };
     match n {
-        NotConfirmed::Kept { file, why } => Dialog::RecoveryFile {
+        NotConfirmed::Kept { file, why } => Dialog::FileMessage {
             title,
             text: format!(
                 "LimarePDF couldn't remove an earlier recovery copy of this document ({}), so \
@@ -109,7 +109,7 @@ fn stopped(n: NotConfirmed, done: &str, ours: bool) -> Dialog {
             ),
             file,
         },
-        NotConfirmed::SyncFailed { folder, why } => Dialog::RecoveryFile {
+        NotConfirmed::SyncFailed { folder, why } => Dialog::FileMessage {
             title,
             text: format!(
                 "LimarePDF removed the earlier recovery copies of this document, but the disk \
@@ -417,7 +417,7 @@ impl App {
         kept.dedup();
         if let Some(first) = kept.first().cloned() {
             let list: Vec<String> = kept.iter().map(|p| p.display().to_string()).collect();
-            self.dialog = Dialog::RecoveryFile {
+            self.dialog = Dialog::FileMessage {
                 title: "Recovery copy not removed".into(),
                 text: format!(
                     "Recovery copies are off, and no new ones will be made. But LimarePDF \
@@ -904,7 +904,7 @@ mod tests {
         f.fail(Kind::Rename, "t1.txt");
         merge(&mut app, &[plain.clone(), locked.clone()]);
         assert_eq!(app.tabs[0].page_count(), 3);
-        assert!(matches!(&app.dialog, Dialog::RecoveryFile { .. }));
+        assert!(matches!(&app.dialog, Dialog::FileMessage { .. }));
         f.clear();
         app.dialog = Dialog::None;
 
@@ -1229,7 +1229,7 @@ mod tests {
                 assert!(t.redo_removes() && !t.scrubbed);
                 assert_eq!(t.pdf.redaction_marks().unwrap().len(), 1);
                 match &app.dialog {
-                    Dialog::RecoveryFile { text, .. } => {
+                    Dialog::FileMessage { text, .. } => {
                         assert!(text.contains("hasn't redone the change"), "{text}")
                     }
                     _ => panic!("no message"),
@@ -1262,7 +1262,7 @@ mod tests {
             assert!(t.state() == state, "try {n}: the tab changed");
             assert!(t.pdf.doc.objects == objects, "try {n}: the content changed");
             match &app.dialog {
-                Dialog::RecoveryFile { text, file, .. } => {
+                Dialog::FileMessage { text, file, .. } => {
                     assert_eq!(*file, session);
                     assert!(text.contains("hasn't applied the redactions"), "{text}");
                 }
@@ -1353,7 +1353,7 @@ mod tests {
             );
             assert_eq!(app.tabs[0].pdf.redaction_marks().unwrap().len(), 1);
             match &app.dialog {
-                Dialog::RecoveryFile { text, file, .. } => {
+                Dialog::FileMessage { text, file, .. } => {
                     assert!(text.contains(&file.display().to_string()), "{text}");
                     assert!(text.contains(&format!("hasn't {done}")), "{text}");
                     let named = if sync { "session-" } else { "t1.txt" };
@@ -1428,7 +1428,7 @@ mod tests {
         app.act(&ctx, Act::ToggleRecovery);
         assert!(!app.settings.recovery && !queue(&app).store().is_on());
         match &app.dialog {
-            Dialog::RecoveryFile { file, .. } => assert!(file.ends_with("t1.txt")),
+            Dialog::FileMessage { file, .. } => assert!(file.ends_with("t1.txt")),
             _ => panic!("the copy left isn't reported"),
         }
         f.clear();
@@ -1566,7 +1566,7 @@ mod tests {
                 if stuck {
                     assert!(app.tabs[0].state() == state, "{done}: the document changed");
                     match &app.dialog {
-                        Dialog::RecoveryFile { text, file, .. } => {
+                        Dialog::FileMessage { text, file, .. } => {
                             assert_eq!(*file, desc, "{done}");
                             assert!(text.contains(&format!("hasn't {done}")), "{text}");
                             // Turning recovery off doesn't remove a crashed session's copy.

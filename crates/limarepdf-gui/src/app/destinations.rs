@@ -9,7 +9,8 @@
 //! The claims compare names without case, as a disk that ignores case does; another tab's
 //! open file is told exactly, by its path or its file's own number (the inode on Unix, the
 //! file ID on Windows). The Digital IDs window's exports are checked from no tab
-//! ([`App::export_conflict`]) (PB-167). No writer writes in the folder of digital IDs, by
+//! ([`App::export_conflict`]) (PB-167), and so is Gather form data's sheet, which it claims
+//! as a background job (#428). No writer writes in the folder of digital IDs, by
 //! any path or link to it (PB-170). Not covered: the recovery store's private folder, and
 //! other apps.
 //!

@@ -5,6 +5,7 @@
 //! drawings, changes to fields' flags and options, pages made from templates, files inside it)
 //! is counted in [`DataLeftOut`], so the app and the command line can say it was left out, and
 //! is never applied. A data file names the PDF it was made from; that file is never opened.
+//! Values in a sheet (CSV, tab-delimited text) are form_sheet.rs's (#428).
 
 use crate::budget::Work;
 use crate::doc::{decode_text, encode_text};
@@ -37,6 +38,11 @@ const XFDF_NS: &str = "http://ns.adobe.com/xfdf/";
 pub enum DataFormat {
     Fdf,
     Xfdf,
+    /// A sheet of comma-separated values (#428): a row of field names, then rows of values
+    /// ([`crate::Sheet`]).
+    Csv,
+    /// A sheet of tab-delimited text, as Acrobat exports and imports text data (#428).
+    Text,
 }
 
 impl DataFormat {
@@ -45,6 +51,8 @@ impl DataFormat {
         match self {
             DataFormat::Fdf => "fdf",
             DataFormat::Xfdf => "xfdf",
+            DataFormat::Csv => "csv",
+            DataFormat::Text => "txt",
         }
     }
 
@@ -53,6 +61,8 @@ impl DataFormat {
         match ext.to_ascii_lowercase().as_str() {
             "fdf" => Some(DataFormat::Fdf),
             "xfdf" => Some(DataFormat::Xfdf),
+            "csv" => Some(DataFormat::Csv),
+            "txt" => Some(DataFormat::Text),
             _ => None,
         }
     }
@@ -62,12 +72,20 @@ impl DataFormat {
         match self {
             DataFormat::Fdf => "FDF",
             DataFormat::Xfdf => "XFDF",
+            DataFormat::Csv => "CSV",
+            DataFormat::Text => "tab-delimited text",
         }
+    }
+
+    /// Whether it is a sheet (CSV or tab-delimited text), read with [`crate::read_sheet`]:
+    /// told by its file's name, as what it holds can't tell it from other text.
+    pub fn is_sheet(self) -> bool {
+        matches!(self, DataFormat::Csv | DataFormat::Text)
     }
 
     /// The format `bytes` seem to be in, as [`read_form_data`] tells them apart: FDF with
     /// `%FDF-` in its first 1,024 bytes, XFDF beginning as XML does (a byte order mark, or `<`
-    /// after any spaces); `None` for anything else, a PDF document among them.
+    /// after any spaces); `None` for anything else, a PDF document and a sheet among them.
     pub fn of(bytes: &[u8]) -> Option<DataFormat> {
         if fdf_at(bytes).is_some() {
             Some(DataFormat::Fdf)
@@ -201,7 +219,7 @@ pub fn read_form_data(bytes: &[u8]) -> Result<(DataFormat, FormData)> {
     if let Some(at) = fdf_at(bytes) {
         return Ok((DataFormat::Fdf, read_fdf(bytes, at)?));
     }
-    if find(head(bytes), b"%PDF-").is_some() {
+    if is_pdf(bytes) {
         bail!("this is a PDF document, not a form data file (FDF or XFDF)");
     }
     if is_xml(bytes) {
@@ -215,34 +233,69 @@ fn head(bytes: &[u8]) -> &[u8] {
     &bytes[..bytes.len().min(HEADER_WITHIN)]
 }
 
+/// Whether `bytes` are a PDF document's: its header (`%PDF-`) within their first bytes, as
+/// PDF readers look for it.
+pub(crate) fn is_pdf(bytes: &[u8]) -> bool {
+    find(head(bytes), b"%PDF-").is_some()
+}
+
 /// Where an FDF file's header (`%FDF-`) is, within its first bytes.
 fn fdf_at(bytes: &[u8]) -> Option<usize> {
     find(head(bytes), b"%FDF-")
 }
 
-/// Whether `bytes` begin as XML does: a byte order mark, or `<` after any spaces.
+/// Whether `bytes` begin as XML does: `<` after any spaces, in UTF-8 or after a byte order
+/// mark in UTF-16. A byte order mark alone isn't XML: a sheet (#428) begins with one too.
 fn is_xml(bytes: &[u8]) -> bool {
-    let start = (head(bytes).iter())
-        .position(|b| !b" \t\r\n".contains(b))
-        .map(|i| &bytes[i..]);
-    bytes.starts_with(&[0xEF, 0xBB, 0xBF])
-        || bytes.starts_with(&[0xFF, 0xFE])
-        || bytes.starts_with(&[0xFE, 0xFF])
-        || start.is_some_and(|s| s.starts_with(b"<"))
+    let first = |mut chars: Box<dyn Iterator<Item = u32> + '_>| {
+        let space = |c: &u32| matches!(c, 0x20 | 0x09 | 0x0D | 0x0A);
+        chars.find(|c| !space(c)) == Some(u32::from(b'<'))
+    };
+    for (mark, big_endian) in [([0xFF, 0xFE], false), ([0xFE, 0xFF], true)] {
+        if let Some(rest) = bytes.strip_prefix(&mark) {
+            let units = utf16_units(head(rest), big_endian);
+            return first(Box::new(units.into_iter().map(u32::from)));
+        }
+    }
+    let rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    first(Box::new(head(rest).iter().map(|&b| u32::from(b))))
 }
 
 /// Write `data`'s values, file name and identifier as a data file in `format`. Fields are
 /// nested by their names' parts, as Acrobat writes them. XFDF can't hold some control
-/// characters; a value with one, or a field whose name has one, is left out and listed.
+/// characters; a value with one, or a field whose name has one, is left out and listed. A
+/// sheet (CSV, tab-delimited text) holds the values alone, a column for each field
+/// ([`crate::write_sheet`]).
 pub fn write_form_data(data: &FormData, format: DataFormat) -> Result<WrittenData> {
     let mut left_out = Vec::new();
-    let tree = name_tree(&data.values, &mut left_out);
     let bytes = match format {
-        DataFormat::Fdf => write_fdf(data, &tree)?,
-        DataFormat::Xfdf => write_xfdf(data, &tree, &mut left_out),
+        DataFormat::Fdf => {
+            let tree = name_tree(&data.values, &mut left_out);
+            write_fdf(data, &tree)?
+        }
+        DataFormat::Xfdf => {
+            let tree = name_tree(&data.values, &mut left_out);
+            write_xfdf(data, &tree, &mut left_out)
+        }
+        DataFormat::Csv | DataFormat::Text => {
+            let sheet = crate::form_sheet::of_values(&data.values, format, &mut left_out);
+            crate::write_sheet(&sheet)
+        }
     };
     Ok(WrittenData { bytes, left_out })
 }
+
+/// The text a value is written as where only text is held (a sheet's cell): text and a
+/// state's name as they are, a list's choices joined by `|`, as `form fill --set` takes them.
+pub(crate) fn value_text(v: &DataValue) -> String {
+    match v {
+        DataValue::Text(t) | DataValue::State(t) => t.clone(),
+        DataValue::Choices(c) => c.join("|"),
+    }
+}
+
+/// The second value given for a name, left out of a file: why.
+pub(crate) const SAME_NAME: &str = "another field has the same name, and its value was written";
 
 impl Pdf {
     /// The form's values, as a data file holds them: every field that has a value, empty ones
@@ -713,23 +766,19 @@ fn plain_text(node: roxmltree::Node) -> String {
 
 // ---------------------------------------------------------------- reading XFDF
 
+/// The UTF-16 code units of `b` (after its byte order mark), in the byte order given; an odd
+/// byte at the end is left out.
+pub(crate) fn utf16_units(b: &[u8], big_endian: bool) -> Vec<u16> {
+    let unit = |c: &[u8; 2]| match big_endian {
+        true => u16::from_be_bytes(*c),
+        false => u16::from_le_bytes(*c),
+    };
+    b.as_chunks::<2>().0.iter().map(unit).collect()
+}
+
 /// An XFDF file's text: UTF-8, or UTF-16 with its byte order mark.
 fn xml_text(bytes: &[u8]) -> Result<String> {
-    let utf16 = |b: &[u8], be: bool| {
-        let units: Vec<u16> = b
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| {
-                if be {
-                    u16::from_be_bytes(*c)
-                } else {
-                    u16::from_le_bytes(*c)
-                }
-            })
-            .collect();
-        String::from_utf16(&units).ok()
-    };
+    let utf16 = |b: &[u8], be: bool| String::from_utf16(&utf16_units(b, be)).ok();
     let text = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         String::from_utf8(rest.to_vec()).ok()
     } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
@@ -906,10 +955,7 @@ fn name_tree(values: &[(String, DataValue)], left_out: &mut Vec<(String, String)
             node = node.kid(part);
         }
         if node.value.is_some() {
-            left_out.push((
-                name.clone(),
-                "another field has the same name, and its value was written".to_string(),
-            ));
+            left_out.push((name.clone(), SAME_NAME.to_string()));
         } else {
             node.value = Some(v.clone());
         }

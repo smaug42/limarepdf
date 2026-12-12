@@ -561,6 +561,11 @@ fn formats_go_by_their_file_name_endings_and_what_files_hold() {
     assert_eq!(DataFormat::from_extension("xfdf"), Some(DataFormat::Xfdf));
     assert_eq!(DataFormat::from_extension("xml"), None);
     assert_eq!(DataFormat::Xfdf.extension(), "xfdf");
+    // Sheets (#428) go by their names alone: what they hold can't tell them from other text.
+    assert_eq!(DataFormat::from_extension("CSV"), Some(DataFormat::Csv));
+    assert_eq!(DataFormat::from_extension("txt"), Some(DataFormat::Text));
+    assert_eq!(DataFormat::Text.extension(), "txt");
+    assert!(DataFormat::Csv.is_sheet() && !DataFormat::Fdf.is_sheet());
     // By what they hold, as reading tells them apart.
     assert_eq!(DataFormat::of(b"\n%FDF-1.2\n"), Some(DataFormat::Fdf));
     let xml = b" \n<?xml version=\"1.0\"?><xfdf/>";
@@ -569,10 +574,22 @@ fn formats_go_by_their_file_name_endings_and_what_files_hold() {
         DataFormat::of(b"\xEF\xBB\xBF<xfdf/>"),
         Some(DataFormat::Xfdf)
     );
+    let mut utf16 = vec![0xFF, 0xFE];
+    for u in " <xfdf/>".encode_utf16() {
+        utf16.extend(u.to_le_bytes());
+    }
+    assert_eq!(DataFormat::of(&utf16), Some(DataFormat::Xfdf));
+    // A byte order mark alone isn't XML: sheets begin with one (#428).
+    let mut sheet16 = vec![0xFF, 0xFE];
+    for u in "Name\tTown\r\n".encode_utf16() {
+        sheet16.extend(u.to_le_bytes());
+    }
     for other in [
         &b"%PDF-1.7\n"[..],
         b"{\"name\": \"Ada\"}",
         b"name,value\n",
+        b"\xEF\xBB\xBFName,Town\r\n",
+        &sheet16,
         b"",
     ] {
         assert_eq!(DataFormat::of(other), None, "{other:?}");
@@ -581,15 +598,15 @@ fn formats_go_by_their_file_name_endings_and_what_files_hold() {
 
 // ---------------------------------------------------------------- a form's data
 
-type Id = (u32, u16);
+pub(crate) type Id = (u32, u16);
 
-fn change(p: &mut Pdf, id: Id, f: impl FnOnce(&mut FieldProperties)) {
+pub(crate) fn change(p: &mut Pdf, id: Id, f: impl FnOnce(&mut FieldProperties)) {
     let mut props = p.field_properties(id).unwrap();
     f(&mut props);
     p.set_field_properties(id, &props).unwrap();
 }
 
-fn add(p: &mut Pdf, kind: NewField, y: f32, name: &str) -> Id {
+pub(crate) fn add(p: &mut Pdf, kind: NewField, y: f32, name: &str) -> Id {
     let id = p
         .add_form_field(0, kind, [10.0, y, 150.0, y + 18.0], None)
         .unwrap();
@@ -597,15 +614,16 @@ fn add(p: &mut Pdf, kind: NewField, y: f32, name: &str) -> Id {
     id
 }
 
-fn options(o: &[(&str, &str)]) -> Vec<(String, String)> {
+pub(crate) fn options(o: &[(&str, &str)]) -> Vec<(String, String)> {
     o.iter()
         .map(|(e, t)| (e.to_string(), t.to_string()))
         .collect()
 }
 
 /// A blank form with a field of every kind, nested names, a character limit, a read-only field
-/// holding a reference number, a password and a signature field.
-fn blank_form() -> Pdf {
+/// holding a reference number, a password and a signature field. Sheets' tests use it too
+/// (form_sheet.rs).
+pub(crate) fn blank_form() -> Pdf {
     let mut p = Pdf::new();
     p.insert_blank(0, 400.0, 400.0).unwrap();
     add(&mut p, NewField::Text, 10.0, "applicant.name");
@@ -690,13 +708,13 @@ fn blank_form() -> Pdf {
     p
 }
 
-fn value(p: &Pdf, name: &str) -> FieldValue {
+pub(crate) fn value(p: &Pdf, name: &str) -> FieldValue {
     p.form_field(name).unwrap().value
 }
 
 /// The blank form, filled in by hand. The Greek isn't in PDFDocEncoding, so the value is
 /// kept as UTF-16; the bundled Liberation Sans draws it, so no installed font is needed.
-fn filled_form() -> Pdf {
+pub(crate) fn filled_form() -> Pdf {
     let mut p = blank_form();
     let t = |s: &str| FieldValue::Text(s.into());
     let choice = |c: &[&str]| FieldValue::Choice(c.iter().map(|s| s.to_string()).collect());
@@ -717,7 +735,7 @@ fn filled_form() -> Pdf {
 }
 
 /// Every field's value but the password's, which the file never keeps.
-fn kept_values(p: &Pdf) -> Vec<(String, FieldValue)> {
+pub(crate) fn kept_values(p: &Pdf) -> Vec<(String, FieldValue)> {
     (p.form_fields().into_iter())
         .filter(|f| f.name != "secret")
         .map(|f| (f.name, f.value))

@@ -5,7 +5,8 @@
 //! and filled around with `--partial` (#233). A field's standard format and checks are done
 //! for `--set` (#232). A hybrid form keeps its XFA part, unless a value can't be kept in it,
 //! which a note says; an XFA-only form's answers are listed and exported as JSON, read only
-//! (#236).
+//! (#236). `form export` writes sheets (CSV, tab-delimited text) too, `form gather` puts many
+//! forms into one, and `form fill --values` takes a sheet's row (#428).
 
 use limarepdf_core::{FieldValue, Pdf};
 use std::path::{Path, PathBuf};
@@ -596,9 +597,32 @@ fn exported_values_fill_the_form_back_in_each_format() {
     for (args, file, starts) in [
         (&["-o", "data.fdf"][..], "data.fdf", "%FDF-1.2"),
         (&["-o", "data.xfdf"], "data.xfdf", "<?xml"),
+        // What a file holds goes before its name.
         (&["-o", "data.txt", "--format", "xfdf"], "data.txt", "<?xml"),
         (&["-o", "data.json"], "data.json", "{"),
         (&["-o", "data.out", "--format", "json"], "data.out", "{"),
+        // Sheets (#428): a row of names, then one of values.
+        (
+            &["-o", "data.csv"],
+            "data.csv",
+            "\u{FEFF}Reference,Name\r\n",
+        ),
+        (
+            &["-o", "tabs.txt"],
+            "tabs.txt",
+            "\u{FEFF}Reference\tName\r\n",
+        ),
+        // Read back by the delimiter its first row has, whatever its name.
+        (
+            &["-o", "tabs.csv", "--format", "text"],
+            "tabs.csv",
+            "\u{FEFF}Reference\tName\r\n",
+        ),
+        (
+            &["-o", "commas.txt", "--format", "csv"],
+            "commas.txt",
+            "\u{FEFF}Reference,Name\r\n",
+        ),
     ] {
         let res = run(&dir, &[&["form", "export", "bert.pdf"], args].concat());
         let (code, out, err) = said(&res);
@@ -606,10 +630,10 @@ fn exported_values_fill_the_form_back_in_each_format() {
         assert!(out.starts_with("exported 2 field value(s) as "), "{out}");
         let bytes = std::fs::read(dir.join(file)).unwrap();
         assert!(bytes.starts_with(starts.as_bytes()), "{file}");
-        // Form data names the PDF its values are for; JSON is values alone.
+        // Form data names the PDF its values are for; JSON and sheets are values alone.
         assert_eq!(
             String::from_utf8_lossy(&bytes).contains("bert.pdf"),
-            starts != "{",
+            starts.starts_with(['%', '<']),
             "{file}"
         );
         let filled = format!("from-{file}.pdf");
@@ -630,7 +654,10 @@ fn exported_values_fill_the_form_back_in_each_format() {
     let res = run(&dir, &["form", "export", "bert.pdf", "-o", "data.dat"]);
     let (code, _, err) = said(&res);
     assert_eq!(code, Some(1));
-    assert!(err.contains("give --format fdf, xfdf or json"), "{err}");
+    assert!(
+        err.contains("give --format fdf, xfdf, csv, text or json"),
+        "{err}"
+    );
     assert!(!dir.join("data.dat").exists());
 
     let objects = vec![
@@ -720,9 +747,9 @@ fn values_that_dont_fit_are_listed_and_partial_fills_the_rest() {
 fn other_files_and_documents_without_a_form_are_refused() {
     let dir = folder("refused");
     make_read_only(&dir);
-    std::fs::write(dir.join("values.csv"), "Name,Bert\n").unwrap();
+    std::fs::write(dir.join("values.dat"), "Name,Bert\n").unwrap();
     std::fs::copy(dir.join("in.pdf"), dir.join("other.pdf")).unwrap();
-    for values in ["values.csv", "other.pdf"] {
+    for values in ["values.dat", "other.pdf"] {
         let res = run(
             &dir,
             &[
@@ -738,6 +765,14 @@ fn other_files_and_documents_without_a_form_are_refused() {
         );
         assert!(!dir.join("out.pdf").exists(), "{values}");
     }
+    // A sheet named so, but a row of names alone (#428).
+    std::fs::write(dir.join("values.csv"), "Name,Bert\n").unwrap();
+    let args = ["form", "fill", "in.pdf", "--values", "values.csv"];
+    let res = run(&dir, &[&args[..], &["-o", "out.pdf"]].concat());
+    let (code, _, err) = said(&res);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("values.csv holds no values"), "{err}");
+    assert!(!dir.join("out.pdf").exists());
     write_pdf(
         &dir,
         &[
@@ -751,4 +786,125 @@ fn other_files_and_documents_without_a_form_are_refused() {
     assert_eq!(code, Some(1));
     assert!(err.contains("has no form fields"), "{err}");
     assert!(!dir.join("data.fdf").exists());
+}
+
+/// `form gather` puts filled-in forms' values into one sheet, a row each, the files that
+/// aren't forms listed and left out, and adds to a sheet with `--append`; `form fill --values`
+/// takes a sheet's row, `--row` choosing among several, which are listed to choose from when
+/// none is chosen (#428).
+#[test]
+fn gathered_forms_make_a_sheet_whose_rows_fill_the_form_in() {
+    let dir = folder("gather");
+    make_read_only(&dir);
+    for name in ["Bert", "Cy"] {
+        let set = format!("Name={name}");
+        let out = format!("{}.pdf", name.to_lowercase());
+        let res = run(&dir, &["form", "fill", "in.pdf", "--set", &set, "-o", &out]);
+        assert_eq!(res.status.code(), Some(0), "{}", said(&res).2);
+    }
+    std::fs::write(dir.join("notes.pdf"), "not a document").unwrap();
+    let gather = |args: &[&str]| said(&run(&dir, &[&["form", "gather"], args].concat()));
+
+    let (code, out, err) = gather(&["bert.pdf", "notes.pdf", "cy.pdf", "-o", "answers.csv"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        out,
+        "gathered 2 form(s) into answers.csv, which holds 2 row(s)\n"
+    );
+    assert!(
+        err.starts_with("warning: notes.pdf was left out: it isn't a PDF"),
+        "{err}"
+    );
+    let sheet = std::fs::read_to_string(dir.join("answers.csv")).unwrap();
+    assert_eq!(
+        sheet,
+        "\u{FEFF}File,Reference,Name\r\nbert.pdf,A-100,Bert\r\ncy.pdf,A-100,Cy\r\n"
+    );
+
+    let fill = |args: &[&str]| {
+        let args = [&["form", "fill", "in.pdf", "--values", "answers.csv"], args].concat();
+        said(&run(&dir, &args))
+    };
+    let (code, _, err) = fill(&["-o", "out.pdf"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains(
+            "answers.csv has 2 rows of values: choose one with --row N\n  1: bert.pdf, A-100, \
+             Bert\n  2: cy.pdf, A-100, Cy"
+        ),
+        "{err}"
+    );
+    let (code, _, err) = fill(&["--row", "3", "-o", "out.pdf"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("--row takes 1 to 2, not 3"), "{err}");
+    assert!(!dir.join("out.pdf").exists());
+    let (code, out, err) = fill(&["--row", "2", "-o", "out.pdf"]);
+    assert_eq!(code, Some(0), "{err}");
+    // The File column names the file the row came from: not a field, so nothing to say.
+    assert_eq!(err, "");
+    assert!(
+        out.starts_with("filled 1 field(s); left 1 read-only field(s) as they were; wrote "),
+        "{out}"
+    );
+    let pdf = Pdf::open(dir.join("out.pdf"), None).unwrap();
+    assert_eq!(
+        pdf.form_field("Name").unwrap().value,
+        FieldValue::Text("Cy".into())
+    );
+    // --row is for sheets.
+    let res = run(&dir, &["form", "export", "bert.pdf", "-o", "bert.fdf"]);
+    assert_eq!(res.status.code(), Some(0));
+    let res = run(
+        &dir,
+        &[
+            "form", "fill", "in.pdf", "--values", "bert.fdf", "--row", "1", "-o", "x.pdf",
+        ],
+    );
+    let (code, _, err) = said(&res);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("--row chooses a row of a sheet"), "{err}");
+
+    // Added to: its rows first; a new sheet when there is none, tab-delimited by its name.
+    let (code, out, err) = gather(&["in.pdf", "-o", "answers.csv", "--append"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        out,
+        "gathered 1 form(s) into answers.csv, which holds 3 row(s)\n"
+    );
+    let sheet = std::fs::read_to_string(dir.join("answers.csv")).unwrap();
+    assert!(
+        sheet.ends_with("cy.pdf,A-100,Cy\r\nin.pdf,A-100,Ann\r\n"),
+        "{sheet:?}"
+    );
+    let (code, _, err) = gather(&["in.pdf", "-o", "new.txt", "--append"]);
+    assert_eq!(code, Some(0), "{err}");
+    let sheet = std::fs::read_to_string(dir.join("new.txt")).unwrap();
+    assert_eq!(
+        sheet,
+        "\u{FEFF}File\tReference\tName\r\nin.pdf\tA-100\tAnn\r\n"
+    );
+
+    // Nothing gathered: nothing written. A sheet is named .csv or .txt.
+    let (code, _, err) = gather(&["notes.pdf", "-o", "none.csv"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("warning: notes.pdf was left out"), "{err}");
+    assert!(
+        err.contains("no form's values were gathered, so none.csv wasn't written"),
+        "{err}"
+    );
+    assert!(!dir.join("none.csv").exists());
+    let (code, _, err) = gather(&["bert.pdf", "-o", "sheet.pdf"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("a sheet is written as CSV (a name ending in .csv)"),
+        "{err}"
+    );
+    assert!(!dir.join("sheet.pdf").exists());
+    // Nor is it one of the forms gathered.
+    std::fs::copy(dir.join("answers.csv"), dir.join("copy.csv")).unwrap();
+    let before = std::fs::read(dir.join("copy.csv")).unwrap();
+    let (code, _, err) = gather(&["bert.pdf", "copy.csv", "-o", "./copy.csv"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("must be saved to another file"), "{err}");
+    assert_eq!(std::fs::read(dir.join("copy.csv")).unwrap(), before);
 }

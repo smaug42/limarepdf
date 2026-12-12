@@ -269,9 +269,13 @@ pub enum Act {
     /// Empty the form field with the keyboard.
     ClearField,
     ResetForm,
-    /// Fill the form in from a form data file (FDF, XFDF), or save its values as one (#233).
+    /// Fill the form in from a form data file (FDF, XFDF; a sheet, #428), or save its values
+    /// as one (#233).
     ImportFormData,
     ExportFormData,
+    /// Put filled-in forms' values into one sheet, a row each (#428): with or without a
+    /// document.
+    GatherFormData,
     FlattenForm,
     Theme(ThemePreference),
     /// How pages are coloured on screen (display only).
@@ -413,6 +417,7 @@ impl Act {
             | Act::PrevDocument
             | Act::ToggleRecovery
             | Act::ShowRecoveryFile
+            | Act::GatherFormData
             | Act::Quit
             | Act::OpenLink
             | Act::CopyLinkAddress
@@ -513,6 +518,8 @@ pub struct Ctx {
     pub file: bool,
     /// A background job (OCR, optimising, exporting, printing) is running.
     pub busy: bool,
+    /// Form data is being gathered into a sheet (#428), with or without a document.
+    pub gathering: bool,
     /// The active tab's save is being written.
     pub saving: bool,
     /// The document is digitally signed (`Tab::signed`): its saves add the changes after
@@ -2379,7 +2386,8 @@ pub static ACTIONS: &[Action] = &[
         label: "Import form data…",
         enabled: |c| c.form && !c.busy,
         hint: "Fill the form in from a form data file (FDF or XFDF) saved by LimarePDF or \
-               another PDF app. Only its values are taken. Can be undone.",
+               another PDF app, or from a row of a spreadsheet (CSV or tab-delimited text). \
+               Only its values are taken. Can be undone.",
         ..BASE
     },
     Action {
@@ -2387,7 +2395,16 @@ pub static ACTIONS: &[Action] = &[
         label: "Export form data…",
         enabled: |c| c.form && !c.busy,
         hint: "Save the form's values as a form data file (FDF or XFDF), to fill in another \
-               copy of the form here or in another PDF app.",
+               copy of the form here or in another PDF app, or as a spreadsheet (CSV or \
+               tab-delimited text).",
+        ..BASE
+    },
+    Action {
+        act: Act::GatherFormData,
+        label: "Gather form data…",
+        enabled: |c| !c.gathering,
+        hint: "Put the values of many filled-in forms (PDFs, or FDF and XFDF files) into one \
+               spreadsheet (CSV or tab-delimited text), a row for each.",
         ..BASE
     },
     Action {
@@ -2884,6 +2901,11 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     // The one command the interface greys, with or without a document (ENH-45).
     if a.act == Act::ToggleCompact && c.minimal {
         return FULL_ONLY;
+    }
+    // With or without a document, one at a time (#428).
+    if a.act == Act::GatherFormData {
+        return "Form data is being gathered: wait for it to finish, or cancel it in the status \
+                bar.";
     }
     if !c.doc {
         return "Open a document first.";
