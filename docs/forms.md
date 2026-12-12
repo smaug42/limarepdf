@@ -148,16 +148,19 @@ flattening, printing, exporting pages as images, removing form values, signing, 
 
 A form data file holds a form's values without the document: to fill in another copy of the form, to keep the
 answers apart from it, or to pass them to another PDF app. LimarePDF reads and writes the two kinds Acrobat and
-other apps use, FDF and XFDF (the same values written as XML).
+other apps use, FDF and XFDF (the same values written as XML), and spreadsheets: CSV and tab-delimited text (see
+[Spreadsheets](#spreadsheets)).
 
 - **Export form data…** (in **Forms and sign > Fill fields ▾**, the inspector's Form section, ☰ > Forms and sign
   and the command search) saves the value of every field that has one, empty ones too, so that importing the file
   puts the form back as it is now. Push buttons and signature fields hold no value, and a password field's is
   never written. Checkboxes and radio buttons are saved by the names of their "on" states, as other apps read
-  them. The file is FDF unless its name ends in `.xfdf`; the next time, the format you last saved in is offered
-  first. It names the document by its file name, without its folder, as other apps expect.
-- **Import form data…** fills the form in from an FDF or XFDF file, saved by LimarePDF or another app; you can also
-  drop a `.fdf` or `.xfdf` file on the window. Each value goes to the field of the same full name, and checkboxes
+  them. The file is FDF unless its name ends in `.xfdf`, `.csv` or `.txt`; the next time, the format you last
+  saved in is offered first. An FDF or XFDF file names the document by its file name, without its folder, as other
+  apps expect.
+- **Import form data…** fills the form in from an FDF or XFDF file or a spreadsheet, saved by LimarePDF or another
+  app; you can also drop a `.fdf`, `.xfdf`, `.csv` or `.txt` file on the window. Each value goes to the field of
+  the same full name, and checkboxes
   and radio buttons take the names of their states or their export values. The values that fit are filled in,
   and a message names each one that didn't and why: no field has its name, it isn't one of the field's choices,
   it is too long, the field is read-only (and keeps its own value), or it is a signature field, which a data file
@@ -176,6 +179,55 @@ forms), whose fields only Adobe software reaches; their answers are listed in th
 [Forms made only for Adobe Reader](#forms-made-only-for-adobe-reader)). From the command line, `limarepdf-cli form
 export` and `limarepdf-cli form fill --values` do the same, and `form export` writes a form's values as JSON too,
 those of a form made only for Adobe Reader among them (see [Forms](cli.md#forms)).
+
+### Spreadsheets
+
+A spreadsheet holds forms' values as a table, to open in Excel, LibreOffice Calc or Google Sheets, or to fill
+forms in from a list. Its first row names the fields, and each row below it holds one form's values. LimarePDF
+writes two kinds, chosen by the file name's ending:
+
+- **CSV** (`.csv`): values separated by commas.
+- **Tab-delimited text** (`.txt`): values separated by tabs.
+
+**Export form data…** writes a form's values as one row under the field names. Checkboxes and radio buttons
+hold the names of their states (`Yes`, `Off`), and a list's choices are separated by `|`. The file is written as
+Excel reads it, accents and all. A value a spreadsheet would run as a formula, one that starts with `=`, `+`,
+`-` or `@`, is written with an apostrophe first, so the spreadsheet shows it as text and runs nothing; a number
+such as `-5` stays a number. LimarePDF takes the apostrophe off again when it imports the file.
+
+**Import form data…** reads a spreadsheet saved by LimarePDF, a spreadsheet app or another program. Each column
+fills in the field it names, and an empty cell empties its field. A column the form has no field for is named in
+the message, unless its cells are empty. A sheet of one row of values fills the form in at once. For a sheet of
+several rows, LimarePDF lists them, each shown by its values, and asks which one to fill the form in with: click
+one or move with the arrow keys, then **Import** or Enter.
+
+LimarePDF reads spreadsheets saved in Unicode (UTF-8 or UTF-16) or in Windows' Western encoding, as older apps
+save them. A sheet's values may be separated by commas, semicolons (as Excel saves CSV where the decimal
+separator is a comma) or tabs, whatever its name ends in; LimarePDF tells which from the first row. Rows with no
+values at the end are left out. It reads sheets of up to 64 MB, with up to 100,000 rows and 10,001 columns.
+
+### Gather form data
+
+**Gather form data…** (in **Forms and sign > Fill fields ▾**, ☰ > Forms and sign and the command search) puts
+the values of many filled-in forms into one spreadsheet, a row for each, to count or sort the answers. It works
+with no document open.
+
+1. Choose the filled-in forms: PDFs, or FDF and XFDF files.
+2. Choose **New sheet…** and name the sheet, CSV (`.csv`) or tab-delimited text (`.txt`); or choose **Add to a
+   sheet…** and pick one gathered before, to add the new forms' rows under its own.
+
+The first column, **File**, names each form's file. A column for each field follows, in the order of the first
+form's fields; a field another form has besides is added after them, and the rows above it are left empty
+there. Push buttons, signature fields and password fields hold no values to gather.
+
+The forms are read in the background: the status bar counts them and has **Cancel**. The sheet is written once
+they have all been read, so cancelling writes nothing. A message then counts the forms gathered and the sheet's
+rows, with **Show file** to see it in its folder, and names each file that was left out and why: it isn't a PDF or a
+form data file, it can't be read, or it has no form fields. When no form's values were gathered, no sheet is
+written. A sheet changed by another app while the forms are read isn't written over: gather them again.
+
+Importing a gathered sheet into a form takes no notice of its File column, unless the form has a field named
+File.
 
 ## Signature fields
 
