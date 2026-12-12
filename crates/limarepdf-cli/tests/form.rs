@@ -4,7 +4,8 @@
 //! or XFDF), which `form fill --values` takes back; values that don't fit are each listed,
 //! and filled around with `--partial` (#233). A field's standard format and checks are done
 //! for `--set` (#232). A hybrid form keeps its XFA part, unless a value can't be kept in it,
-//! which a note says (#236).
+//! which a note says; an XFA-only form's answers are listed and exported as JSON, read only
+//! (#236).
 
 use limarepdf_core::{FieldValue, Pdf};
 use std::path::{Path, PathBuf};
@@ -448,6 +449,121 @@ fn a_hybrid_form_keeps_its_xfa_part_unless_a_value_cant_be_kept() {
     );
 }
 
+/// A one-page form at `dir/in.pdf` made for Adobe Reader alone (an XFA form, #236): no
+/// fields of its own, its XFA part's template, data and what Adobe Reader saved of its state
+/// (the `form` packet), as Adobe's form designer and Reader write them.
+fn make_xfa_only(dir: &Path) -> PathBuf {
+    let template = "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\">\
+        <subform name=\"form1\"><subform name=\"Applicant\">\
+        <field name=\"Name\"><ui><textEdit/></ui><caption><value><text>Your name</text>\
+        </value></caption></field>\
+        <field name=\"Pin\"><ui><passwordEdit/></ui></field>\
+        <field name=\"Agree\"><ui><checkButton/></ui><items><text>1</text><text>0</text>\
+        </items><assist><toolTip>I agree</toolTip></assist></field>\
+        <exclGroup name=\"Size\"><field><ui><checkButton shape=\"round\"/></ui><items>\
+        <text>S</text></items><caption><value><text>Small</text></value></caption></field>\
+        <field><ui><checkButton shape=\"round\"/></ui><items><text>L</text></items><caption>\
+        <value><text>Large</text></value></caption></field></exclGroup>\
+        <field name=\"Note\"><ui><textEdit/></ui><bind match=\"none\"/></field></subform>\
+        <subform name=\"Kids\"><subform name=\"Kid\"><occur min=\"1\" max=\"-1\"/>\
+        <field name=\"First\"><ui><textEdit/></ui></field></subform></subform>\
+        </subform></template>";
+    let data = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>\
+        <form1><Applicant><Name>Ada</Name><Pin>1234</Pin><Agree>1</Agree><Size>L</Size>\
+        </Applicant><Kids><Kid><First>Bo</First></Kid><Kid><First>Cy</First></Kid></Kids>\
+        </form1></xfa:data></xfa:datasets>";
+    let state = "<form xmlns=\"http://www.xfa.org/schema/xfa-form/2.8/\"><subform name=\"form1\">\
+        <subform name=\"Applicant\"><field name=\"Note\"><value><text>kept aside</text></value>\
+        </field></subform></subform></form>";
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /NeedsRendering true >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".into(),
+        "<< /Fields [] /XFA [(preamble) 5 0 R (template) 6 0 R (datasets) 7 0 R (form) 8 0 R \
+         (postamble) 9 0 R] >>"
+            .into(),
+        stream("", "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\">"),
+        stream("", template),
+        stream("", data),
+        stream("", state),
+        stream("", "</xdp:xdp>"),
+    ];
+    write_pdf(dir, &objects)
+}
+
+/// #236: an XFA-only form's answers are listed read only, the question each asks beside it,
+/// and exported as JSON, the password's left out, as a data file leaves them; FDF and XFDF,
+/// which fill fields LimarePDF can't, are refused, as filling it in is. `form list` listed
+/// no fields.
+#[test]
+fn an_xfa_only_form_s_answers_are_listed_and_exported_read_only() {
+    let dir = folder("xfa-only");
+    make_xfa_only(&dir);
+    let (code, out, err) = said(&run(&dir, &["form", "list", "in.pdf"]));
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        out,
+        "form1[0].Applicant[0].Name[0] [text] = \"Ada\" (\"Your name\")\n\
+         form1[0].Applicant[0].Pin[0] [password] = \"1234\" (\"Pin\")\n\
+         form1[0].Applicant[0].Agree[0] [checkbox] = on (\"I agree\")\n\
+         form1[0].Applicant[0].Size[0] [radio] = \"Large\" (\"Size\")\n\
+         form1[0].Applicant[0].Note[0] [text] = \"kept aside\" (\"Note\", kept by Adobe Reader \
+         outside the form's data)\n\
+         form1[0].Kids[0].Kid[0].First[0] [text] = \"Bo\" (\"First\")\n\
+         form1[0].Kids[0].Kid[1].First[0] [text] = \"Cy\" (\"First\")\n"
+    );
+    let note = "note: this form was made for Adobe Reader (an XFA form): its answers are listed \
+                from its data, read only";
+    assert!(err.contains(note), "{err}");
+
+    let (code, out, err) = said(&run(&dir, &["form", "list", "in.pdf", "--json"]));
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let want = serde_json::json!({
+        "form1[0].Applicant[0].Name[0]": "Ada",
+        "form1[0].Applicant[0].Pin[0]": "1234",
+        "form1[0].Applicant[0].Agree[0]": true,
+        "form1[0].Applicant[0].Size[0]": "L",
+        "form1[0].Applicant[0].Note[0]": "kept aside",
+        "form1[0].Kids[0].Kid[0].First[0]": "Bo",
+        "form1[0].Kids[0].Kid[1].First[0]": "Cy",
+    });
+    assert_eq!(listed, want);
+
+    for (args, file) in [
+        (&["-o", "answers.json"][..], "answers.json"),
+        (&["-o", "answers.txt", "--format", "json"], "answers.txt"),
+    ] {
+        let res = run(&dir, &[&["form", "export", "in.pdf"], args].concat());
+        let (code, out, err) = said(&res);
+        assert_eq!(code, Some(0), "{file}: {err}");
+        assert_eq!(out, format!("exported 6 answer(s) as JSON to {file}\n"));
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let mut without = want.clone();
+        let pin = "form1[0].Applicant[0].Pin[0]";
+        without.as_object_mut().unwrap().remove(pin);
+        let got: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(got, without);
+    }
+
+    for (args, says) in [
+        (
+            &["form", "export", "in.pdf", "-o", "data.fdf"][..],
+            "its answers can be exported only as JSON",
+        ),
+        (
+            &["form", "fill", "in.pdf", "--set", "x=y", "-o", "out.pdf"],
+            "LimarePDF can't fill them in or change them; `form list` lists its answers, read only",
+        ),
+    ] {
+        let (code, out, err) = said(&run(&dir, args));
+        assert_eq!((code, out.as_str()), (Some(1), ""), "{args:?}");
+        assert!(err.contains(says), "{args:?}: {err}");
+    }
+    assert!(!dir.join("data.fdf").exists());
+    assert!(!dir.join("out.pdf").exists());
+}
+
 /// `res`'s exit code, standard output and standard error.
 fn said(res: &Output) -> (Option<i32>, String, String) {
     let out = String::from_utf8_lossy(&res.stdout).into_owned();
@@ -455,12 +571,13 @@ fn said(res: &Output) -> (Option<i32>, String, String) {
     (res.status.code(), out, err)
 }
 
-/// `form export` writes the form's values as FDF or XFDF, by the output's ending or
-/// `--format`, naming the PDF by its name alone, and `form fill --values` takes either back,
-/// told apart by what it holds; the read-only field given the value it holds is left, as
-/// with JSON (#233). An ending that names no format, without `--format`, is refused.
+/// `form export` writes the form's values as FDF or XFDF, naming the PDF by its name alone,
+/// or as JSON (#236), by the output's ending or `--format`, and `form fill --values` takes
+/// each back, told apart by what it holds; the read-only field given the value it holds is
+/// left (#233). JSON leaves a password field out, as a data file does. An ending that names
+/// no format, without `--format`, is refused.
 #[test]
-fn exported_values_fill_the_form_back_in_both_formats() {
+fn exported_values_fill_the_form_back_in_each_format() {
     let dir = folder("export");
     make_read_only(&dir);
     let res = run(
@@ -480,6 +597,8 @@ fn exported_values_fill_the_form_back_in_both_formats() {
         (&["-o", "data.fdf"][..], "data.fdf", "%FDF-1.2"),
         (&["-o", "data.xfdf"], "data.xfdf", "<?xml"),
         (&["-o", "data.txt", "--format", "xfdf"], "data.txt", "<?xml"),
+        (&["-o", "data.json"], "data.json", "{"),
+        (&["-o", "data.out", "--format", "json"], "data.out", "{"),
     ] {
         let res = run(&dir, &[&["form", "export", "bert.pdf"], args].concat());
         let (code, out, err) = said(&res);
@@ -487,8 +606,10 @@ fn exported_values_fill_the_form_back_in_both_formats() {
         assert!(out.starts_with("exported 2 field value(s) as "), "{out}");
         let bytes = std::fs::read(dir.join(file)).unwrap();
         assert!(bytes.starts_with(starts.as_bytes()), "{file}");
-        assert!(
+        // Form data names the PDF its values are for; JSON is values alone.
+        assert_eq!(
             String::from_utf8_lossy(&bytes).contains("bert.pdf"),
+            starts != "{",
             "{file}"
         );
         let filled = format!("from-{file}.pdf");
@@ -509,8 +630,27 @@ fn exported_values_fill_the_form_back_in_both_formats() {
     let res = run(&dir, &["form", "export", "bert.pdf", "-o", "data.dat"]);
     let (code, _, err) = said(&res);
     assert_eq!(code, Some(1));
-    assert!(err.contains("give --format fdf or --format xfdf"), "{err}");
+    assert!(err.contains("give --format fdf, xfdf or json"), "{err}");
     assert!(!dir.join("data.dat").exists());
+
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (User) /V (ada) /F 4 \
+         /Rect [25 100 170 120] /P 3 0 R >>"
+            .into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Secret) /Ff 8192 /V (pw) /F 4 \
+         /Rect [25 70 170 90] /P 3 0 R >>"
+            .into(),
+    ];
+    write_pdf(&dir, &objects);
+    let res = run(&dir, &["form", "export", "in.pdf", "-o", "secret.json"]);
+    let (code, out, err) = said(&res);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out, "exported 1 field value(s) as JSON to secret.json\n");
+    let text = std::fs::read_to_string(dir.join("secret.json")).unwrap();
+    assert_eq!(text, "{\n  \"User\": \"ada\"\n}");
 }
 
 /// Values that don't fit are each listed and nothing is written, unless `--partial`, which

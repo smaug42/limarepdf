@@ -17,7 +17,8 @@ use limarepdf_core::{
     Stamp, StampColor, StampKind, StampPlace, Tilt, ViewPrefs, Watermark,
 };
 use limarepdf_core::{
-    read_form_data, write_form_data, DataFormat, FillRefused, FillReport, FormData,
+    read_form_data, write_form_data, DataFormat, FillRefused, FillReport, FormData, XfaAnswer,
+    XfaAnswers, XfaKind,
 };
 use limarepdf_core::{short_list, EditableFonts, LanguageFiles, OcrLanguage};
 use limarepdf_core::{sign_label, InkColor, SignArt, SignRole, SignStyle};
@@ -740,6 +741,9 @@ enum DataFormatArg {
     Fdf,
     /// XML Forms Data Format, the same values as XML
     Xfdf,
+    /// A JSON object of the values by field name, as `form list --json` prints them; the only
+    /// one for a form made for Adobe Reader (XFA), whose answers it gives
+    Json,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -1506,10 +1510,11 @@ fn value_from_json(f: &Field, v: &serde_json::Value) -> Result<FieldValue> {
     })
 }
 
-/// Why an XFA-only form can't be listed or filled.
+/// Why an XFA-only form can't be filled in or changed.
 const XFA_ONLY: &str =
     "this form was made for Adobe Reader (an XFA form): its fields are built by \
-                        Adobe software, so LimarePDF can't list or fill them";
+                        Adobe software, so LimarePDF can't fill them in or change them; `form \
+                        list` lists its answers, read only";
 
 /// The values in a `--values` file.
 enum Values {
@@ -1685,32 +1690,75 @@ fn form_export(
     password: &Option<String>,
 ) -> Result<()> {
     not_an_input(&[input], output)?;
-    let by_name =
-        (output.extension().and_then(|e| e.to_str())).and_then(DataFormat::from_extension);
+    let by_name = (output.extension().and_then(|e| e.to_str())).and_then(|e| {
+        match e.eq_ignore_ascii_case("json") {
+            true => Some(None),
+            false => DataFormat::from_extension(e).map(Some),
+        }
+    });
+    // `None`: JSON.
     let format = match (format, by_name) {
-        (Some(DataFormatArg::Fdf), _) => DataFormat::Fdf,
-        (Some(DataFormatArg::Xfdf), _) => DataFormat::Xfdf,
+        (Some(DataFormatArg::Fdf), _) => Some(DataFormat::Fdf),
+        (Some(DataFormatArg::Xfdf), _) => Some(DataFormat::Xfdf),
+        (Some(DataFormatArg::Json), _) => None,
         (None, Some(f)) => f,
         (None, None) => bail!(
-            "give --format fdf or --format xfdf, or an output file name ending in .fdf or .xfdf"
+            "give --format fdf, xfdf or json, or an output file name ending in .fdf, .xfdf or \
+             .json"
         ),
     };
     let pdf = open(input, password)?;
-    if !pdf.xfa_only() && pdf.form_fields().is_empty() {
+    let written = |bytes: &[u8]| {
+        saved(
+            limarepdf_core::write_file(output, bytes)
+                .with_context(|| format!("writing {}", output.display())),
+        )
+    };
+    if pdf.xfa_only() {
+        if format.is_some() {
+            bail!(
+                "this form was made for Adobe Reader (an XFA form): its answers can be exported \
+                 only as JSON (--format json, or an output file name ending in .json)"
+            );
+        }
+        // As a data file holds them: no password's.
+        let got = xfa_answers(&pdf)?;
+        let rows: Vec<_> = (got.answers.iter())
+            .filter(|a| a.kind != XfaKind::Password)
+            .map(|a| (a.name.clone(), xfa_json(a)))
+            .collect();
+        let n = rows.len();
+        written(json_object(rows).as_bytes())?;
+        out!("exported {n} answer(s) as JSON to {}", output.display());
+        return Ok(());
+    }
+    if pdf.form_fields().is_empty() {
         bail!(
             "{} has no form fields",
             display_line(&input.display().to_string(), 300)
         );
     }
+    let Some(format) = format else {
+        // As a data file holds them: no password field's.
+        let fields = pdf.form_fields();
+        let rows = (fields.iter())
+            .filter(|f| !matches!(f.kind, FieldKind::Text { password: true, .. }))
+            .filter_map(|f| Some((f.name.clone(), json_value(f)?)));
+        let rows: Vec<_> = rows.collect();
+        let n = rows.len();
+        written(json_object(rows).as_bytes())?;
+        out!(
+            "exported {n} field value(s) as JSON to {}",
+            output.display()
+        );
+        return Ok(());
+    };
     // The file's name alone, as other apps look for it beside the data.
     let name = input.file_name().map(|n| n.to_string_lossy().into_owned());
     let data = pdf.form_data(name.as_deref())?;
-    let written = write_form_data(&data, format)?;
-    saved(
-        limarepdf_core::write_file(output, &written.bytes)
-            .with_context(|| format!("writing {}", output.display())),
-    )?;
-    for (name, why) in &written.left_out {
+    let data_file = write_form_data(&data, format)?;
+    written(&data_file.bytes)?;
+    for (name, why) in &data_file.left_out {
         eprintln!(
             "warning: \"{}\" was left out: {why}",
             display_line(name, 300)
@@ -1718,7 +1766,7 @@ fn form_export(
     }
     out!(
         "exported {} field value(s) as {} to {}",
-        data.values.len() - written.left_out.len(),
+        data.values.len() - data_file.left_out.len(),
         format.name(),
         output.display()
     );
@@ -1788,15 +1836,93 @@ fn json_value(f: &Field) -> Option<serde_json::Value> {
     })
 }
 
+/// Values by name as a JSON object, in the order given: written by hand to keep it, as
+/// serde_json's map would sort the names.
+fn json_object(rows: impl IntoIterator<Item = (String, serde_json::Value)>) -> String {
+    let rows: Vec<String> = (rows.into_iter())
+        .map(|(name, v)| format!("  {}: {v}", serde_json::Value::from(name)))
+        .collect();
+    if rows.is_empty() {
+        "{}".into()
+    } else {
+        format!("{{\n{}\n}}", rows.join(",\n"))
+    }
+}
+
+/// An XFA-only form's answer as JSON, as an ordinary field's ([`json_value`]): a string for
+/// text, numbers and dates as the form's data holds them, true or false for a checkbox, a
+/// string or null for a choice.
+fn xfa_json(a: &XfaAnswer) -> serde_json::Value {
+    use serde_json::Value;
+    match &a.value {
+        FieldValue::Text(t) => Value::String(t.clone()),
+        FieldValue::Check(on) => Value::Bool(*on),
+        FieldValue::Choice(c) => c.first().cloned().map_or(Value::Null, Value::String),
+        FieldValue::None => Value::Null,
+    }
+}
+
+/// An XFA-only form's answers, saying on stderr when some were left out.
+fn xfa_answers(pdf: &Pdf) -> Result<XfaAnswers> {
+    let got = pdf.xfa_answers().map_err(|why| {
+        anyhow!(
+            "this form was made for Adobe Reader (an XFA form), and its answers can't be read: \
+             {why}"
+        )
+    })?;
+    if got.cut {
+        eprintln!(
+            "note: the form holds more answers than LimarePDF lists; only the first {} are given",
+            got.answers.len()
+        );
+    }
+    Ok(got)
+}
+
+/// An XFA-only form's answers, listed as `form list` lists fields: the name, the kind, the
+/// value as the form shows it, and the question.
+fn xfa_list(pdf: &Pdf, json: bool) -> Result<()> {
+    let got = xfa_answers(pdf)?;
+    if json {
+        let rows = (got.answers.iter()).map(|a| (a.name.clone(), xfa_json(a)));
+        out!("{}", json_object(rows));
+        return Ok(());
+    }
+    eprintln!(
+        "note: this form was made for Adobe Reader (an XFA form): its answers are listed from \
+         its data, read only; only Adobe software can show it or fill it in"
+    );
+    if got.answers.is_empty() {
+        out!("no answers");
+    }
+    for a in &got.answers {
+        let value = match (&a.value, a.kind) {
+            (FieldValue::Check(on), _) => if *on { "on" } else { "off" }.into(),
+            (FieldValue::Choice(c), _) if c.is_empty() => "-".into(),
+            _ => format!("{:?}", a.shown),
+        };
+        let mut notes = vec![format!("{:?}", a.question)];
+        if a.calculated {
+            notes.push("worked out by the form".into());
+        }
+        if a.unbound {
+            notes.push("kept by Adobe Reader outside the form's data".into());
+        }
+        out!(
+            "{} [{}] = {} ({})",
+            shown(&a.name),
+            a.kind.name(),
+            value,
+            notes.join(", ")
+        );
+    }
+    Ok(())
+}
+
 fn form_list(input: &Path, json: bool, password: &Option<String>) -> Result<()> {
     let pdf = open(input, password)?;
     if pdf.xfa_only() {
-        // An empty object for scripts; the reason on stderr.
-        if json {
-            out!("{{}}");
-        }
-        eprintln!("{XFA_ONLY}");
-        return Ok(());
+        return xfa_list(&pdf, json);
     }
     let fields = pdf.form_fields();
     if !json && pdf.has_xfa() {
@@ -1806,23 +1932,8 @@ fn form_list(input: &Path, json: bool, password: &Option<String>) -> Result<()> 
         );
     }
     if json {
-        // Written by hand to keep the form's order; serde_json's map would sort the names.
-        let rows: Vec<String> = fields
-            .iter()
-            .filter_map(|f| {
-                let v = json_value(f)?;
-                Some(format!(
-                    "  {}: {}",
-                    serde_json::Value::from(f.name.clone()),
-                    v
-                ))
-            })
-            .collect();
-        if rows.is_empty() {
-            out!("{{}}");
-        } else {
-            out!("{{\n{}\n}}", rows.join(",\n"));
-        }
+        let rows = (fields.iter()).filter_map(|f| Some((f.name.clone(), json_value(f)?)));
+        out!("{}", json_object(rows));
         return Ok(());
     }
     if fields.is_empty() {
