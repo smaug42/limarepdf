@@ -278,7 +278,7 @@ fn dropped_form_data_fills_the_form_in_or_says_why_not() {
         (
             &xfa,
             "This form was made for Adobe Reader (an XFA form): only Adobe software can fill \
-             it in or export its values.",
+             it in or export its values. The Form fields view shows its answers, read only.",
         ),
     ] {
         let tabs = app.tabs.len() + 1;

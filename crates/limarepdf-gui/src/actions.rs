@@ -1786,7 +1786,7 @@ pub static ACTIONS: &[Action] = &[
         label: "Form fields",
         icon: icon::TEXTBOX,
         hint: "List the form's fields by page in the order Tab goes through them, to select \
-               them and change that order.",
+               them and change that order; a form made for Adobe Reader, its answers.",
         ..BASE
     },
     Action {
@@ -2891,7 +2891,8 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     // An XFA-only form's fields are out of reach: said as that, not as no fields (#233).
     if matches!(a.act, Act::ImportFormData | Act::ExportFormData) && c.xfa_only {
         return "This form was made for Adobe Reader (an XFA form): only Adobe software can \
-                fill it in or export its values.";
+                fill it in or export its values. The Form fields view shows its answers, read \
+                only.";
     }
     // A button with the keyboard has no value to clear (#401).
     if a.act == Act::ClearField && c.field_button {

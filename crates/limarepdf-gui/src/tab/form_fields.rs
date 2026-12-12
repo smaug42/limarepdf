@@ -3,7 +3,8 @@
 //! click selects a field with the arrow and goes to its page; a drag puts it before or after
 //! another of its page, one undo step; Order by rows and Order by columns order every page's
 //! fields where they are, one undo step for all. While the view is open the fields are
-//! outlined and numbered on the pages ([`crate::editor::Editor::numbering`]).
+//! outlined and numbered on the pages ([`crate::editor::Editor::numbering`]). A form made for
+//! Adobe Reader alone (XFA) has its answers listed instead, read only (#236).
 
 use super::Tab;
 use crate::editor::Tool;
@@ -12,7 +13,7 @@ use crate::icon;
 use crate::selection::Selection;
 use crate::theme;
 use eframe::egui::{self, Pos2, Rect, Sense, Vec2};
-use limarepdf_core::{display_line, FieldKind, TabOrder};
+use limarepdf_core::{display_line, FieldKind, TabOrder, XfaKind};
 use std::collections::HashSet;
 
 /// The space between rows, and the room kept clear of the scroll bar on the right.
@@ -49,9 +50,20 @@ enum Asked {
     Order(TabOrder),
 }
 
+/// A row of an XFA-only form's answers (#236): a section's name, or an answer by its place.
+enum AnswerRow {
+    Section(String),
+    Answer(usize),
+}
+
 impl Tab {
     /// The Form fields side tab.
     pub fn show_form_fields(&mut self, ui: &mut egui::Ui) {
+        self.ed.form.load(&self.pdf);
+        if self.ed.form.xfa_only() {
+            self.show_xfa_answers(ui);
+            return;
+        }
         let ctx = ui.ctx().clone();
         let pages = self.ed.form.tab_pages(&self.pdf).clone();
         let mut asked = Vec::new();
@@ -287,6 +299,163 @@ impl Tab {
                 }
             }
         }
+    }
+
+    /// The view of a form made for Adobe Reader alone (#236): its answers, read only, under
+    /// their sections (its subforms; a table's rows numbered from 1), each its question and
+    /// what the form shows for it; the whole of both on hover, and Copy answer on right-click.
+    /// A password is shown as its box shows one, and isn't copied. Only Adobe software fills
+    /// the form in: what is listed isn't on the pages.
+    fn show_xfa_answers(&mut self, ui: &mut egui::Ui) {
+        let said = |ui: &mut egui::Ui, text: &str| {
+            ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
+        };
+        said(
+            ui,
+            "This form was made for Adobe Reader (an XFA form). Its answers are shown read \
+             only: only Adobe software can fill it in.",
+        );
+        let got = match self.ed.form.xfa_answers(&self.pdf) {
+            Ok(got) => got,
+            Err(why) => {
+                said(
+                    ui,
+                    &format!("Its answers can't be read: {}.", display_line(why, 300)),
+                );
+                return;
+            }
+        };
+        if got.cut {
+            let n = got.answers.len();
+            let text = format!(
+                "The form holds more answers than LimarePDF lists: the first {n} are shown."
+            );
+            said(ui, &text);
+        }
+        if got.answers.is_empty() {
+            said(ui, "This form holds no answers.");
+            return;
+        }
+        ui.add_space(4.0);
+        // Each section named where its answers start; the form's own, first, needs none.
+        let mut rows = Vec::new();
+        let mut last: Option<&[String]> = None;
+        for (k, a) in got.answers.iter().enumerate() {
+            if last != Some(a.section.as_slice()) {
+                if last.is_some() || !a.section.is_empty() {
+                    let name = match a.section.is_empty() {
+                        true => "Not in a section".to_string(),
+                        false => a.section.join(" › "),
+                    };
+                    rows.push(AnswerRow::Section(display_line(&name, 200)));
+                }
+                last = Some(&a.section);
+            }
+            rows.push(AnswerRow::Answer(k));
+        }
+        let small = ui.text_style_height(&egui::TextStyle::Small);
+        let line = ui.text_style_height(&egui::TextStyle::Body);
+        let height = |r: &AnswerRow| match r {
+            AnswerRow::Section(_) => line + 4.0,
+            AnswerRow::Answer(_) => small + line + 6.0,
+        };
+        let mut tops = Vec::with_capacity(rows.len());
+        let mut total = 0.0;
+        for r in &rows {
+            tops.push(total);
+            total += height(r) + GAP;
+        }
+        let dark = ui.visuals().dark_mode;
+        let tab = self.id;
+        egui::ScrollArea::vertical()
+            .id_salt(("xfa answers", tab))
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, view| {
+                ui.set_min_height(total);
+                let (origin, w) = (ui.min_rect().min, ui.available_width());
+                let first = tops.partition_point(|&t| t <= view.min.y).saturating_sub(1);
+                for (k, row) in rows.iter().enumerate().skip(first) {
+                    if tops[k] > view.max.y {
+                        break;
+                    }
+                    let top = Pos2::new(origin.x, origin.y + tops[k]);
+                    let size = Vec2::new((w - BAR).max(40.0), height(row));
+                    let rect = Rect::from_min_size(top, size);
+                    let i = match row {
+                        AnswerRow::Section(name) => {
+                            let muted = theme::muted(dark);
+                            let text = egui::RichText::new(name).size(12.0).color(muted);
+                            ui.put(rect, egui::Label::new(text).truncate());
+                            continue;
+                        }
+                        AnswerRow::Answer(i) => *i,
+                    };
+                    let a = &got.answers[i];
+                    let question = display_line(&a.question, 300);
+                    // A password shown as its box shows one, and not copied.
+                    let secret = a.kind == XfaKind::Password;
+                    let answer = match (a.shown.is_empty(), secret) {
+                        (true, _) => "No answer".to_string(),
+                        (false, true) => "•".repeat(a.shown.chars().count().min(40)),
+                        (false, false) => display_line(&a.shown, 300),
+                    };
+                    let rid = egui::Id::unique(("xfa answer", tab, i));
+                    let resp = ui.interact(rect, rid, Sense::click());
+                    let named = format!("{question}: {answer}");
+                    let role = egui::Role::ListItem;
+                    resp.widget_info(|| egui::WidgetInfo::labeled(role, true, &named));
+                    let p = ui.painter();
+                    if resp.hovered() {
+                        p.rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                    }
+                    let inner = rect.shrink2(Vec2::new(4.0, 2.0));
+                    let galley = |text: &str, style| {
+                        egui::WidgetText::from(text).into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Truncate),
+                            inner.width(),
+                            style,
+                        )
+                    };
+                    let asked = galley(&question, egui::TextStyle::Small);
+                    let told = galley(&answer, egui::TextStyle::Body);
+                    let weak = ui.visuals().weak_text_color();
+                    let color = match a.shown.is_empty() {
+                        true => weak,
+                        false => ui.visuals().text_color(),
+                    };
+                    let below = Pos2::new(inner.min.x, inner.min.y + asked.size().y + 2.0);
+                    let p = ui.painter();
+                    p.galley(inner.min, asked, weak);
+                    p.galley(below, told, color);
+                    resp.context_menu(|ui| {
+                        let copy = ui.add_enabled(!secret, egui::Button::new("Copy answer"));
+                        if copy.clicked() {
+                            ui.ctx().copy_text(a.shown.clone());
+                            ui.close();
+                        }
+                    });
+                    // The whole of each, its lines kept; what else is known of it; its name,
+                    // as `limarepdf-cli form list` gives it.
+                    let whole = |s: &str| {
+                        let lines: Vec<String> = s.lines().map(|l| display_line(l, 2000)).collect();
+                        lines.join("\n")
+                    };
+                    let told = match secret || a.shown.is_empty() {
+                        true => answer.clone(),
+                        false => whole(&a.shown),
+                    };
+                    let mut tip = format!("{}\n\n{told}", whole(&a.question));
+                    if a.calculated {
+                        tip.push_str("\n\nWorked out by the form.");
+                    }
+                    if a.unbound {
+                        tip.push_str("\n\nKept by Adobe Reader outside the form's data.");
+                    }
+                    tip.push_str(&format!("\n\n{}", display_line(&a.name, 300)));
+                    resp.on_hover_text(tip);
+                }
+            });
     }
 
     /// Give each page of `pages` the tab order `order` gives it, as one undo step. Only the
