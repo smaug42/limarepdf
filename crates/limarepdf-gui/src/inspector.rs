@@ -999,7 +999,8 @@ fn split_ui(ui: &mut Ui, f: &mut Forms, busy: bool) -> bool {
 
 /// What the document is: its pages and their paper, how it is protected (as it will be
 /// saved), and its form fields and digital signatures when it has them; a hybrid form's
-/// XFA part, kept for Adobe Reader or removed and why (#236).
+/// XFA part, kept for Adobe Reader or removed and why; a form made for Adobe Reader alone,
+/// its answers (#236).
 pub fn document_facts(t: &Tab) -> Vec<(&'static str, String)> {
     let security = match &t.encryption {
         Some(e) if !e.user_password.is_empty() => "Open password",
@@ -1022,6 +1023,15 @@ pub fn document_facts(t: &Tab) -> Vec<(&'static str, String)> {
         } else if let Some(why) = t.pdf.xfa_removed() {
             rows.push(("XFA part", format!("Removed, as {why}")));
         }
+    }
+    if t.ed.form.xfa_only() {
+        rows.push(("Form", "For Adobe Reader alone (XFA)".into()));
+        let answers = match t.ed.form.xfa_answers(&t.pdf) {
+            Ok(a) if a.cut => format!("More than {}, read only", a.answers.len()),
+            Ok(a) => format!("{}, read only", a.answers.len()),
+            Err(_) => "Can't be read".into(),
+        };
+        rows.push(("Answers", answers));
     }
     if let Some(s) = &t.sigs {
         let said = match &s.check {

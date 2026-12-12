@@ -348,6 +348,29 @@ takes Reader usage rights (`/Perms /UR3`, `/UR`, and their signatures) out of a 
 after by `put_rights`), as Acrobat does. The inspector's `document_facts` says whether the part is kept or why it
 went, and `limarepdf-cli`'s `save_edited` notes why. The `xfa` fuzz target reaches it through `fuzz_fill`.
 
+A template prototype (Designer's style sheets: `use="#id"`, `usehref=".#som($template…)"` or `"#id"`) gives a
+field without a `<bind>` of its own its prototype's (`Prototypes::bind`, at most `MAX_PROTOS` deep, ids and SOM
+paths found once each; a prototype in another file is `Bind::Unknown`). Each container keeps its question
+(`question_of`: the `<assist>`'s `speak`, else its `toolTip`, else the caption, the one `speak`'s `priority` names
+first, on one line), a radio group the question its buttons all ask when its own is missing. An XFA-only form's answers (`Pdf::xfa_answers`, #236's stage
+3) are read, never written: `Template::merge` merges the data packet into the template as Adobe Reader does, a
+`Merge` taking each data node once (`used`), a group's nodes indexed by name once (`groups`). Its `Scope` is where
+a container takes its data: `In` a data group, `New` (a named subform with no group of its own, given an empty one
+as the specification says, so its once-bound fields find nothing but a global one finds the data around it), or
+`Nothing` (master pages, or no data). A subform that repeats (`occur_of`: max defaults to min, -1 unbounded) is
+made once for each data group of its name, at least `min` times, or `initial` times without data. `answers` walks
+the result depth first: each field people fill in (not buttons, signatures, barcodes, pictures, master pages') with
+its full name (`full_names` over a `MadeTree`, a row numbered among its name), its section (the named subforms
+around it, a row as `Kid, row 2`), its value, as shown (`Format::shown` for date and number pictures, a choice's
+label), whether it is worked out, and, for one bound to no data and open to people, its value from the `form`
+packet (what Adobe Reader saved of the form's state, read as a template), at most `MAX_FIELDS` (`cut`). The `xfa`
+fuzz target reads answers in `fuzz_fill`, and `readers` for an XFA-only input. In the app, `FormUi::xfa_answers` keeps
+them (a `OnceCell`, reset with the fields) for `Tab::show_xfa_answers` (`tab/form_fields.rs`): rows under
+their sections, only those in view drawn (`tops`), each a `ListItem` named "question: answer" with a hover and
+Copy answer; the XFA notice's Show answers opens it (`Act::FormFieldsView`), and `document_facts` counts them. In
+the CLI, `form list` (`xfa_list`) prints them, and `form export` writes them as JSON (`xfa_json`, no password's);
+FDF and XFDF are refused.
+
 In the app, fields are made in `crates/limarepdf-gui/src/editor/making.rs` (#231's stage 2). `Tool::Field(NewField)`
 is a tool for each kind (`actions::FIELD_TOOLS`, Forms and sign > Create fields), and `Selection::Fields` the
 widgets selected on one page with a field tool or the arrow (#402), in the order selected, the last framed with

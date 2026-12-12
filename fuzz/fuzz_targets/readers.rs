@@ -3,7 +3,8 @@
 //! (#401), the first ones' properties written back with their label and actions changed
 //! (#401's stage 2), the fields worked out from others and a change to the first one read
 //! (#232's stage 2), the first text field given a format, a sum of another field and a range,
-//! written back (#232's stage 3), bookmarks, and the first pages' text.
+//! written back (#232's stage 3), bookmarks, the first pages' text, and a form made for
+//! Adobe Reader alone, its answers (#236's stage 3).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -50,6 +51,9 @@ fuzz_target!(|data: &[u8]| {
     let _ = pdf.outline();
     for i in 0..pdf.page_count().min(3) {
         let _ = pdf.page_text(i);
+    }
+    if pdf.xfa_only() {
+        let _ = pdf.xfa_answers();
     }
 });
 

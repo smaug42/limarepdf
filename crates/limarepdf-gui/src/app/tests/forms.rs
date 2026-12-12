@@ -837,6 +837,117 @@ fn the_inspector_says_what_became_of_a_hybrid_form_s_xfa_part() {
     assert_eq!(xfa(&app), kept);
 }
 
+/// A one-page form made for Adobe Reader alone (#236), as Adobe's form designer and Reader
+/// write them: no fields of its own, its XFA part's template, data and saved state (the
+/// `form` packet). An applicant's name, PIN (a password), agreement, size and a note kept
+/// outside the data; a table of two children.
+fn xfa_only_form() -> Pdf {
+    let mut p = Pdf::new();
+    p.insert_blank(0, 612.0, 792.0).unwrap();
+    let template = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1"><subform name="Applicant">
+<field name="Name"><ui><textEdit/></ui><caption><value><text>Your name</text></value></caption></field>
+<field name="Pin"><ui><passwordEdit/></ui></field>
+<field name="Agree"><ui><checkButton/></ui><items><text>1</text><text>0</text></items><assist><toolTip>I agree</toolTip></assist></field>
+<exclGroup name="Size"><field><ui><checkButton shape="round"/></ui><items><text>S</text></items><caption><value><text>Small</text></value></caption></field><field><ui><checkButton shape="round"/></ui><items><text>L</text></items><caption><value><text>Large</text></value></caption></field></exclGroup>
+<field name="Note"><ui><textEdit/></ui><bind match="none"/></field>
+</subform><subform name="Kids"><subform name="Kid"><occur min="1" max="-1"/><field name="First"><ui><textEdit/></ui></field></subform></subform>
+</subform></template>"#;
+    let data = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<form1><Applicant><Name>Ada</Name><Pin>1234</Pin><Agree>1</Agree><Size>L</Size></Applicant>
+<Kids><Kid><First>Bo</First></Kid><Kid><First>Cy</First></Kid></Kids></form1></xfa:data></xfa:datasets>"#;
+    let state = r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form1">
+<subform name="Applicant"><field name="Note"><value><text>kept aside</text></value></field></subform></subform></form>"#;
+    let mut xfa = Vec::new();
+    for (name, body) in [("template", template), ("datasets", data), ("form", state)] {
+        let s = lopdf::Stream::new(dictionary! {}, body.as_bytes().to_vec());
+        xfa.push(Object::string_literal(name));
+        xfa.push(p.doc.add_object(s).into());
+    }
+    let form = dictionary! { "Fields" => Vec::<Object>::new(), "XFA" => xfa };
+    p.doc.catalog_mut().unwrap().set("AcroForm", form);
+    p
+}
+
+/// #236: a form made for Adobe Reader alone has its answers listed, read only, in the Form
+/// fields view its notice's Show answers opens: under their sections, a table's rows numbered
+/// from 1, each its question and answer, a password hidden; right-click Copy answer copies
+/// one. The inspector counts them; Import and Export form data stay greyed, pointing at the
+/// view, which has no order buttons.
+#[test]
+fn an_xfa_only_form_s_answers_are_shown_read_only() {
+    let ctx = test_ctx();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    assert!(app.add_tab(&ctx, xfa_only_form(), None, None, false));
+    settle(&mut app, &ctx);
+    click_named(&mut app, &ctx, "Show answers");
+    let tree = settle(&mut app, &ctx);
+    assert_eq!(app.tabs[0].side, Side::FormFields);
+    let rows = [
+        "Applicant",
+        "Your name: Ada",
+        "Pin: ••••",
+        "I agree: Ticked",
+        "Size: Large",
+        "Note: kept aside",
+        "Kids › Kid, row 1",
+        "First: Bo",
+        "Kids › Kid, row 2",
+        "First: Cy",
+    ];
+    // A heading is a label, its words its value; an answer is named.
+    let y = |name: &str| {
+        use egui::accesskit::{Node, Role};
+        let is =
+            |n: &Node| n.role() != Role::TextRun && [n.label(), n.value()].contains(&Some(name));
+        let found = tree.nodes.iter().find(|(_, n)| is(n));
+        let bounds = found.and_then(|(_, n)| n.bounds());
+        bounds.unwrap_or_else(|| panic!("no {name}")).y0
+    };
+    for pair in rows.windows(2) {
+        assert!(y(pair[0]) < y(pair[1]), "{pair:?}");
+    }
+    assert!(node(&tree, "Order by rows").is_none());
+
+    // Right-click an answer: Copy answer copies it; the password's can't be.
+    let menu = |app: &mut App, name: &str| {
+        let p = middle(&settle(app, &ctx), name);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let events = vec![egui::Event::PointerMoved(p), button(true), button(false)];
+        window(app, &ctx, 1400.0, events);
+        settle(app, &ctx)
+    };
+    let tree = menu(&mut app, "Your name: Ada");
+    let p = middle(&tree, "Copy answer");
+    window(&mut app, &ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
+    let copied = copied_by(&mut app, &ctx, vec![press(p, true), press(p, false)]);
+    assert_eq!(copied, ["Ada"]);
+    settle(&mut app, &ctx);
+    window(&mut app, &ctx, 1400.0, vec![key_with(Key::Escape, NONE)]);
+    let tree = menu(&mut app, "Pin: ••••");
+    let p = middle(&tree, "Copy answer");
+    window(&mut app, &ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
+    let copied = copied_by(&mut app, &ctx, vec![press(p, true), press(p, false)]);
+    assert!(copied.is_empty(), "{copied:?}");
+
+    let facts = inspector::document_facts(&app.tabs[0]);
+    let fact = |k: &str| (facts.iter().find(|r| r.0 == k)).map(|r| r.1.as_str());
+    assert_eq!(fact("Answers"), Some("7, read only"));
+    assert_eq!(fact("Form"), Some("For Adobe Reader alone (XFA)"));
+    let state = app.state(&ctx);
+    for act in [Act::ImportFormData, Act::ExportFormData] {
+        assert!(!(actions::get(act).enabled)(&state), "{act:?}");
+        let why = actions::why_not(&state, actions::get(act));
+        let pointed = why.contains("The Form fields view shows its answers");
+        assert!(pointed, "{why}");
+    }
+}
+
 /// #236: a hybrid form's button that resets the form through its XFA click script resets it
 /// when pressed, as Adobe Reader does, and the XFA part is kept, its data emptied with it.
 #[test]

@@ -130,7 +130,9 @@ them show as trusted.
 
 **Watermark.** Text or a picture shown on every page, such as DRAFT across the middle.
 
-**XFA form.** A kind of form made for Adobe Reader, which only Adobe software can show or fill in. Some forms have
+**XFA form.** A kind of form made for Adobe Reader, which only Adobe software can show or fill in; LimarePDF lists
+the answers it holds, read only ([Forms made only for Adobe
+Reader](forms.md#forms-made-only-for-adobe-reader)). Some forms have
 ordinary fields as well as an XFA part, which holds its own copy of the answers: LimarePDF fills in their ordinary
 fields and writes the answers into that part too ([Forms with a part for Adobe
 Reader](forms.md#forms-with-a-part-for-adobe-reader)).

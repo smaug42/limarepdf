@@ -6,7 +6,7 @@ use crate::editor::{Action, TextAlign};
 use eframe::egui::{self, Color32, CursorIcon, Key, Rect, Stroke, StrokeKind};
 use limarepdf_core::{
     display_line, quoted_list, BoxSetting, ButtonAction, Field, FieldKind, FieldValue, NotDone,
-    Pdf, ResetFields, Sending, Sent, Unfollowed, Widget,
+    Pdf, ResetFields, Sending, Sent, Unfollowed, Widget, XfaAnswers,
 };
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
@@ -75,6 +75,8 @@ pub struct FormUi {
     /// The form is XFA-only, so fields can't be made in it (#231): read with the fields,
     /// as finding out walks the form.
     xfa_only: bool,
+    /// An XFA-only form's answers (#236), read when first wanted after a change.
+    answers: OnceCell<Result<XfaAnswers, String>>,
     /// What each push button's widget does when pressed, read with the fields (#401).
     buttons: HashMap<(u32, u16), Vec<ButtonAction>>,
     /// The form had an XFA part, where buttons may work only through its scripts: kept once
@@ -101,6 +103,7 @@ impl Default for FormUi {
             scroll: false,
             scope: egui::Id::unique("form"),
             xfa_only: false,
+            answers: OnceCell::new(),
             buttons: HashMap::new(),
             xfa: false,
             xfa_kept: false,
@@ -114,6 +117,7 @@ impl FormUi {
     /// Forget the fields after a change to the document. The focus stays.
     pub fn invalidate(&mut self) {
         self.fields = None;
+        self.answers = OnceCell::new();
         self.order.clear();
         self.pages.clear();
         self.buttons.clear();
@@ -144,6 +148,12 @@ impl FormUi {
     /// Whether the form is XFA-only, as last read: no fields can be made in it.
     pub fn xfa_only(&self) -> bool {
         self.xfa_only
+    }
+
+    /// An XFA-only form's answers, read only (#236): read once after each change, as
+    /// reading them merges the form's data into its template.
+    pub fn xfa_answers(&self, pdf: &Pdf) -> &Result<XfaAnswers, String> {
+        self.answers.get_or_init(|| pdf.xfa_answers())
     }
 
     /// The pages of the fields the form works out from others (#232), as last read.

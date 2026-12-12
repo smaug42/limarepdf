@@ -234,6 +234,7 @@ pub use typefaces::{
     add_font_files, typeface, typefaces, typefaces_ready, FaceFile, FontSource, Typeface,
 };
 pub use viewprefs::{OpenLayout, OpenPanel, ViewPrefs};
+pub use xfa::{XfaAnswer, XfaAnswers, XfaKind};
 
 pub type Result<T> = anyhow::Result<T>;
 
@@ -289,7 +290,8 @@ pub mod fuzz_seam {
 
     /// Makes a hybrid form of an XFA part's `template` and `data` packets, with a field for
     /// each the template names, and fills it with `values` in turn, each written into the
-    /// data as the app writes it; then resets it, saves it and opens it again (#236).
+    /// data as the app writes it; then resets it, saves it and opens it again (#236). First
+    /// reads the answers of a form made for Adobe Reader alone of the same packets.
     pub fn xfa_fill(template: &str, data: &str, values: &[&str]) {
         crate::xfa::fuzz_fill(template, data, values);
     }

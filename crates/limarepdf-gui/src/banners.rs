@@ -116,7 +116,9 @@ impl Banner {
             Kind::Repaired | Kind::Recovered | Kind::OtherApps => &[("Save as…", Act::SaveAs)],
             Kind::NoCopies => &[("Save", Act::Save)],
             Kind::LeftoverCopy => &[("Show file", Act::ShowRecoveryFile)],
-            Kind::Xfa | Kind::ManyAnnotations | Kind::Missing | Kind::Fonts | Kind::Large => &[],
+            // Its answers, read only, in the Form fields view (#236).
+            Kind::Xfa => &[("Show answers", Act::FormFieldsView)],
+            Kind::ManyAnnotations | Kind::Missing | Kind::Fonts | Kind::Large => &[],
         }
     }
 }
@@ -279,7 +281,8 @@ pub fn detect(pdf: &Pdf, bytes: Option<u64>) -> Vec<Banner> {
         v.push(Banner::plain(
             Kind::Xfa,
             "This form was made for Adobe Reader (an XFA form). Only Adobe software can show \
-             or fill it in; what you see is the placeholder page the file contains.",
+             or fill it in; what you see is the placeholder page the file contains. Its answers \
+             can be read here.",
         ));
     }
     let crowded: Vec<String> = pdf
