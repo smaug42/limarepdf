@@ -7,13 +7,14 @@
 //! value must sit inside that version's signature dictionary.
 
 use crate::cms_check::{self, oid, Cert, CertInfo, DigestAlg, Fail, SignedData};
+use crate::doc::encode_text;
 use crate::forms::{FieldKind, Node};
 use crate::sig_changes::{self, Change, Drawings};
 use crate::trust::{self, Purpose, Trust, TrustList};
 use crate::{Pdf, Result};
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use lopdf::xref::XrefEntry;
-use lopdf::{Dictionary, Object, ObjectId};
+use lopdf::{dictionary, Dictionary, Object, ObjectId, StringFormat};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -295,6 +296,17 @@ pub enum Permissions {
     FormFillingAndComments,
 }
 
+impl Permissions {
+    /// The DocMDP `/P` value it is.
+    pub(crate) fn number(self) -> i64 {
+        match self {
+            Self::NoChanges => 1,
+            Self::FormFilling => 2,
+            Self::FormFillingAndComments => 3,
+        }
+    }
+}
+
 /// The result of checking one signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SigStatus {
@@ -355,6 +367,27 @@ pub struct FieldLock {
 }
 
 impl FieldLock {
+    /// Its entries as a lock dictionary and FieldMDP parameters hold them: `/Action`, the
+    /// fields named (`/Fields`, text strings) unless it locks every field, and `/P` when it
+    /// says what the document allows after.
+    pub(crate) fn entries(&self) -> Dictionary {
+        let action = match self.action {
+            LockAction::All => "All",
+            LockAction::Include => "Include",
+            LockAction::Exclude => "Exclude",
+        };
+        let mut d = dictionary! { "Action" => action };
+        if self.action != LockAction::All {
+            let names = self.fields.iter();
+            let names = names.map(|f| Object::String(encode_text(f), StringFormat::Literal));
+            d.set("Fields", names.collect::<Vec<_>>());
+        }
+        if let Some(p) = self.permissions {
+            d.set("P", p.number());
+        }
+        d
+    }
+
     /// Whether the field with this fully qualified name is locked (a field named in the
     /// lock also covers the fields under it).
     pub fn locks(&self, field: &str) -> bool {
@@ -1424,7 +1457,7 @@ fn joined_lock(signature: Option<FieldLock>, field: Option<FieldLock>) -> Option
 
 /// A field lock from a `/Lock` dictionary (or FieldMDP parameters, which have the same
 /// `/Action` and `/Fields`).
-fn field_lock(pdf: &Pdf, o: &Object) -> Option<FieldLock> {
+pub(crate) fn field_lock(pdf: &Pdf, o: &Object) -> Option<FieldLock> {
     lock_from(pdf, pdf.doc.dereference(o).ok()?.1.as_dict().ok()?)
 }
 

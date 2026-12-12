@@ -7,8 +7,9 @@ use crate::common;
 
 use common::saved::{tools, Saved};
 use limarepdf_core::{
-    Align, BorderStyle, ButtonMark, Field, FieldFont, FieldKind, FieldLook, FieldProperties,
-    FieldValue, Hidden, KindProperties, NewField, Pdf, Shown, TabOrder,
+    verify_signatures, Align, BorderStyle, ButtonMark, Field, FieldFont, FieldKind, FieldLock,
+    FieldLook, FieldProperties, FieldValue, Hidden, KindProperties, LockAction, NewField, Pdf,
+    Permissions, Shown, TabOrder, TrustList,
 };
 use lopdf::content::Content;
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
@@ -482,7 +483,7 @@ fn each_kinds_properties_are_set_and_read_back() {
             shown: Shown::Everywhere,
             default: FieldValue::None,
             look: look(FieldFont::Helvetica, Align::Left, BorderStyle::Solid),
-            kind: KindProperties::Signature,
+            kind: KindProperties::Signature { lock: None },
         },
     ];
     for (id, props) in ids.iter().zip(&set) {
@@ -529,6 +530,93 @@ fn each_kinds_properties_are_set_and_read_back() {
         spelling: true,
     };
     assert_eq!(fruit.kind, multi);
+}
+
+/// The lock dictionary of the field `name` in the saved file, as lopdf reads it from there.
+fn saved_lock(saved: &Saved, name: &str) -> Option<Dictionary> {
+    let d = &saved.doc;
+    let mut dicts = d.objects.values().filter_map(|o| o.as_dict().ok());
+    fn named(f: &Dictionary) -> Option<&[u8]> {
+        f.get(b"T").ok()?.as_str().ok()
+    }
+    let field = dicts.find(|f| named(f) == Some(name.as_bytes()))?;
+    let l = field.get(b"Lock").ok()?;
+    let id = l.as_reference().expect("a lock is an object of its own");
+    Some(d.get_dictionary(id).unwrap().clone())
+}
+
+/// A signature field's lock (#429), what signing it locks: read from its `/Lock`, and
+/// written as Acrobat writes it (an object of its own, `/Type /SigFieldLock`, `/Action`, the
+/// fields' names as text strings); another app's `/P` kept as the fields change; Nothing
+/// takes it away. Each saved and read again, by lopdf and as signing reads the empty field.
+#[test]
+fn a_signature_fields_lock_is_read_and_written_as_acrobat_writes_it() {
+    let mut p = page();
+    add(&mut p, NewField::Text, [10.0, 10.0, 110.0, 30.0]);
+    add(&mut p, NewField::Text, [10.0, 40.0, 110.0, 60.0]);
+    let sig = add(&mut p, NewField::Signature, [150.0, 10.0, 290.0, 60.0]);
+    let lock_of = |p: &Pdf| match p.field_properties(sig).unwrap().kind {
+        KindProperties::Signature { lock } => lock,
+        k => panic!("{k:?}"),
+    };
+    assert_eq!(lock_of(&p), None);
+    let lock = |action, fields: &[&str]| FieldLock {
+        action,
+        fields: fields.iter().map(|f| f.to_string()).collect(),
+        permissions: None,
+    };
+    let names = |d: &Dictionary| -> Option<Vec<String>> {
+        let a = d.get(b"Fields").ok()?.as_array().unwrap();
+        let name = |n: &Object| String::from_utf8_lossy(n.as_str().unwrap()).into();
+        Some(a.iter().map(name).collect())
+    };
+    for (want, action) in [
+        (lock(LockAction::All, &[]), "All"),
+        (lock(LockAction::Include, &["Text1"]), "Include"),
+        (lock(LockAction::Exclude, &["Text1", "Text2"]), "Exclude"),
+    ] {
+        let set = KindProperties::Signature {
+            lock: Some(want.clone()),
+        };
+        change(&mut p, sig, |f| f.kind = set).unwrap();
+        assert_eq!(lock_of(&p), Some(want.clone()));
+        let saved = Saved::of(&mut p);
+        let d = saved_lock(&saved, "Signature1").expect("written");
+        assert_eq!(d.get(b"Type").unwrap().as_name().unwrap(), b"SigFieldLock");
+        let written = d.get(b"Action").unwrap().as_name().unwrap();
+        assert_eq!(written, action.as_bytes());
+        let listed = (want.action != LockAction::All).then(|| want.fields.clone());
+        assert_eq!(names(&d), listed, "{action}");
+        assert!(!d.has(b"P"));
+        let report = verify_signatures(&saved.bytes, None, &TrustList::default()).unwrap();
+        assert_eq!(report.empty_fields[0].lock, Some(want.clone()));
+        assert_eq!(lock_of(&reopened(&mut p)), Some(want));
+    }
+
+    // Another app's lock of the document after signing stays as the fields change.
+    let mut d = p.doc.get_dictionary(sig).unwrap().clone();
+    let mut l = dictionary! { "Type" => "SigFieldLock", "Action" => "All", "P" => 1 };
+    d.set("Lock", p.doc.add_object(std::mem::take(&mut l)));
+    p.doc.objects.insert(sig, Object::Dictionary(d));
+    let mut kept = lock(LockAction::All, &[]);
+    kept.permissions = Some(Permissions::NoChanges);
+    assert_eq!(lock_of(&p), Some(kept.clone()));
+    kept.action = LockAction::Include;
+    kept.fields = vec!["Text2".into()];
+    let set = KindProperties::Signature {
+        lock: Some(kept.clone()),
+    };
+    change(&mut p, sig, |f| f.kind = set).unwrap();
+    let saved = Saved::of(&mut p);
+    let written = saved_lock(&saved, "Signature1").unwrap();
+    assert_eq!(written.get(b"P").unwrap().as_i64().unwrap(), 1);
+    assert_eq!(lock_of(&p), Some(kept));
+
+    // Nothing.
+    let set = KindProperties::Signature { lock: None };
+    change(&mut p, sig, |f| f.kind = set).unwrap();
+    assert_eq!(lock_of(&p), None);
+    assert_eq!(saved_lock(&Saved::of(&mut p), "Signature1"), None);
 }
 
 /// Acrobat's Check spelling and Scroll long text (#427): read from the field's flags
@@ -670,6 +758,11 @@ fn names_in(p: &Pdf, o: &Object) -> Vec<String> {
     a.iter().map(|n| text_of(p, n)).collect()
 }
 
+/// The dictionary `o` is or refers to.
+fn dict_in<'a>(p: &'a Pdf, o: &'a Object) -> &'a Dictionary {
+    p.doc.dereference(o).unwrap().1.as_dict().unwrap()
+}
+
 /// A field renamed is named by its new name where the form names it: a calculation (quoted,
 /// and in its simplified field notation), reset and hide actions, an empty signature field's
 /// lock, and below it a field named under it; a name only beginning alike is left, and so is
@@ -696,7 +789,8 @@ fn a_renamed_field_is_named_by_its_new_name_where_the_form_names_it() {
     };
     p.doc.get_dictionary_mut(total).unwrap().set("AA", aa);
     let lock_id = p.doc.add_object(lock());
-    p.doc.get_dictionary_mut(empty).unwrap().set("Lock", lock_id);
+    let e = p.doc.get_dictionary_mut(empty).unwrap();
+    e.set("Lock", lock_id);
     // Signed: its lock and its signature's FieldMDP name the field.
     let params = dictionary! {
         "Type" => "TransformParams", "Action" => "Include", "Fields" => price_named(),
@@ -718,18 +812,18 @@ fn a_renamed_field_is_named_by_its_new_name_where_the_form_names_it() {
     let mut p = reopened(&mut p);
     let aa = dict(&p, widget_of(&p, "Text2")).get(b"AA").unwrap().clone();
     let aa = aa.as_dict().unwrap();
-    let action = |k: &[u8]| p.doc.dereference(aa.get(k).unwrap()).unwrap().1.as_dict().unwrap();
+    let action = |k: &[u8]| dict_in(&p, aa.get(k).unwrap());
     assert_eq!(text_of(&p, action(b"C").get(b"JS").unwrap()), want);
     assert_eq!(names_in(&p, action(b"U").get(b"Fields").unwrap()), ["cost"]);
     assert_eq!(text_of(&p, action(b"D").get(b"T").unwrap()), "cost");
     let lock_of = |p: &Pdf, name: &str| {
         let l = dict(p, widget_of(p, name)).get(b"Lock").unwrap();
-        names_in(p, p.doc.dereference(l).unwrap().1.as_dict().unwrap().get(b"Fields").unwrap())
+        names_in(p, dict_in(p, l).get(b"Fields").unwrap())
     };
     assert_eq!(lock_of(&p, "Signature1"), ["cost"]);
     assert_eq!(lock_of(&p, "Signature2"), ["price"]);
-    let sig = dict(&p, widget_of(&p, "Signature2")).get(b"V").unwrap().clone();
-    let reference = p.doc.dereference(&sig).unwrap().1.as_dict().unwrap().get(b"Reference");
+    let sig = dict(&p, widget_of(&p, "Signature2")).get(b"V").unwrap();
+    let reference = dict_in(&p, sig).get(b"Reference");
     let params = reference.unwrap().as_array().unwrap()[0].as_dict().unwrap();
     let params = params.get(b"TransformParams").unwrap().as_dict().unwrap();
     assert_eq!(names_in(&p, params.get(b"Fields").unwrap()), ["price"]);
@@ -737,7 +831,8 @@ fn a_renamed_field_is_named_by_its_new_name_where_the_form_names_it() {
     // A field below the one renamed: its name in a lock follows too.
     let empty = widget_of(&p, "Signature1");
     let below = vec![Object::string_literal("cost.part")];
-    let l = dict(&p, empty).get(b"Lock").unwrap().as_reference().unwrap();
+    let l = dict(&p, empty).get(b"Lock").unwrap();
+    let l = l.as_reference().unwrap();
     p.doc.get_dictionary_mut(l).unwrap().set("Fields", below);
     let cost = widget_of(&p, "cost");
     change(&mut p, cost, |f| f.name = "amount".into()).unwrap();
@@ -861,7 +956,8 @@ fn what_cant_be_changed_is_refused_with_nothing_changed() {
         }
     };
     let before = state(&p);
-    assert!(change(&mut p, t, |f| f.kind = KindProperties::Signature).is_err());
+    let signature = KindProperties::Signature { lock: None };
+    assert!(change(&mut p, t, |f| f.kind = signature).is_err());
     assert!(change(&mut p, t, |f| text(f, None, true)).is_err());
     assert!(change(&mut p, t, |f| text(f, Some(0), false)).is_err());
     assert!(change(&mut p, t, |f| f.look.align = Align::Justified).is_err());

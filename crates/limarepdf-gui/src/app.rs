@@ -6327,7 +6327,7 @@ impl App {
         };
         let signature = ids.iter().any(|&id| {
             (t.pdf.field_properties(id))
-                .is_ok_and(|p| p.kind == limarepdf_core::KindProperties::Signature)
+                .is_ok_and(|p| matches!(p.kind, limarepdf_core::KindProperties::Signature { .. }))
         });
         let copy = dlg::CopyFields {
             page,

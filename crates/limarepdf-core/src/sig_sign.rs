@@ -23,8 +23,8 @@ use crate::matrix as mx;
 use crate::sig_verify::{Lexer, Tok};
 use crate::sign::{signature_art, typed_signature};
 use crate::{
-    verify_signatures, FontChoice, InkColor, LockAction, Pdf, Permissions, Result, SigKind,
-    SigStatus, SignArt, SignRole, SignStyle, SignatureReport, TrustList,
+    verify_signatures, FontChoice, InkColor, Pdf, Permissions, Result, SigKind, SigStatus, SignArt,
+    SignRole, SignStyle, SignatureReport, TrustList,
 };
 use anyhow::{anyhow, bail, Context};
 use chrono::{DateTime, FixedOffset, Utc};
@@ -321,7 +321,7 @@ fn place_signature(
                 "TransformMethod" => "DocMDP",
                 "TransformParams" => dictionary! {
                     "Type" => "TransformParams",
-                    "P" => permission_number(p),
+                    "P" => p.number(),
                     "V" => Object::Name(b"1.2".to_vec()),
                 },
             }
@@ -339,26 +339,9 @@ fn place_signature(
         .find(|f| f.name == name)
         .and_then(|f| f.lock.clone())
     {
-        let mut params = dictionary! {
-            "Type" => "TransformParams",
-            "Action" => match lock.action {
-                LockAction::All => "All",
-                LockAction::Include => "Include",
-                LockAction::Exclude => "Exclude",
-            },
-            "V" => Object::Name(b"1.2".to_vec()),
-        };
-        if lock.action != LockAction::All {
-            let fields: Vec<Object> = lock
-                .fields
-                .iter()
-                .map(|f| Object::String(encode_text(f), StringFormat::Literal))
-                .collect();
-            params.set("Fields", fields);
-        }
-        if let Some(p) = lock.permissions {
-            params.set("P", permission_number(p));
-        }
+        let mut params = lock.entries();
+        params.set("Type", "TransformParams");
+        params.set("V", Object::Name(b"1.2".to_vec()));
         refs.push(
             dictionary! {
                 "Type" => "SigRef",
@@ -492,14 +475,6 @@ fn place_signature(
         set_perms(pdf, root, sig_id)?;
     }
     Ok((name, sig_id))
-}
-
-fn permission_number(p: Permissions) -> i64 {
-    match p {
-        Permissions::NoChanges => 1,
-        Permissions::FormFilling => 2,
-        Permissions::FormFillingAndComments => 3,
-    }
 }
 
 /// A text string: plain when it is ASCII, UTF-16 otherwise.

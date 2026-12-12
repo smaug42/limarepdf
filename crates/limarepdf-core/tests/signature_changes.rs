@@ -3162,26 +3162,23 @@ fn a_lock_made_no_looser_while_signing_its_field_is_part_of_signing() {
     let changed = ChangeKind::FieldChanged("Extra".into());
     let document = || field_lock("All", &[], Some(1));
     let in_field = |l: Dictionary| dictionary! { "Lock" => l };
+    let locked = |b: &[u8], l: Dictionary| changes(&sign_extra(b, in_field(l), vec![]));
 
     // No lock before.
     let b = signed_before_extra(None);
-    assert_eq!(changes(&sign_extra(&b, in_field(document()), vec![])), signed);
-    assert_eq!(
-        changes(&sign_extra(&b, in_field(field_lock("Include", &[], Some(2))), vec![])),
-        signed,
-        "no fields and form filling: stricter than no lock"
-    );
+    assert_eq!(locked(&b, document()), signed);
+    let none_level_two = field_lock("Include", &[], Some(2));
+    let why = "no fields and form filling: stricter than no lock";
+    assert_eq!(locked(&b, none_level_two), signed, "{why}");
 
     // A lock of some fields before: made the document's, in the field or in its object.
     let b = signed_before_extra(Some(field_lock("Include", &["Name"], None)));
     let at = extra_lock(&b);
-    assert_eq!(changes(&sign_extra(&b, in_field(document()), vec![])), signed);
-    assert_eq!(
-        changes(&sign_extra(&b, Dictionary::new(), vec![(at, document().into())])),
-        signed
-    );
+    assert_eq!(locked(&b, document()), signed);
+    let rewritten = sign_extra(&b, Dictionary::new(), vec![(at, document().into())]);
+    assert_eq!(changes(&rewritten), signed);
     let more = field_lock("Include", &["Name", "Date"], Some(2));
-    assert_eq!(changes(&sign_extra(&b, in_field(more), vec![])), signed);
+    assert_eq!(locked(&b, more), signed);
     for (looser, why) in [
         (field_lock("Include", &["Date"], None), "another field"),
         (field_lock("Exclude", &["Date"], None), "another action"),
@@ -3197,7 +3194,8 @@ fn a_lock_made_no_looser_while_signing_its_field_is_part_of_signing() {
         (field_lock("All", &[], None), "no level"),
         (field_lock("Include", &["Name"], Some(1)), "some fields"),
     ] {
-        refused_first(&sign_extra(&b, in_field(looser.clone()), vec![]), &changed, why);
+        let in_its_field = sign_extra(&b, in_field(looser.clone()), vec![]);
+        refused_first(&in_its_field, &changed, why);
         let rewritten = sign_extra(&b, Dictionary::new(), vec![(at, looser.into())]);
         refused_first(&rewritten, &changed, why);
     }
@@ -3222,7 +3220,8 @@ fn a_lock_made_no_looser_while_signing_its_field_is_part_of_signing() {
     let b = approve(&with_seed);
     let seed = {
         let d = Document::load_mem(&b).unwrap();
-        dict(&d, titled(&d, "Extra")).get(b"SV").unwrap().as_reference().unwrap()
+        let field = dict(&d, titled(&d, "Extra"));
+        field.get(b"SV").unwrap().as_reference().unwrap()
     };
     let reseeded = sign_extra(
         &b,

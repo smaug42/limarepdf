@@ -19,9 +19,10 @@ use crate::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use limarepdf_core::{
     formula_fields, is_time, notation_name, Align, BorderStyle, ButtonAction, ButtonMark,
-    ButtonStep, CalcKind, CalcSetting, FieldFont, FieldKind, FieldProperties, FieldScripts,
-    FieldValue, Format, KindProperties, NewField, NumberFormat, Pdf, ResetFields, Setting,
-    ShowHide, Shown, Special, TextScripts, Validate, DATE_CHOICES, TIME_CHOICES,
+    ButtonStep, CalcKind, CalcSetting, FieldFont, FieldKind, FieldLock, FieldProperties,
+    FieldScripts, FieldValue, Format, KindProperties, LockAction, NewField, NumberFormat, Pdf,
+    ResetFields, Setting, ShowHide, Shown, Special, TextScripts, Validate, DATE_CHOICES,
+    TIME_CHOICES,
 };
 
 /// The size (points across and down) of the field a click puts down, as Acrobat's: a line
@@ -109,7 +110,7 @@ fn look_parts(k: &KindProperties) -> (bool, bool, bool, bool) {
     match k {
         K::Button { picture: true, .. } => (false, false, false, false),
         K::Checkbox { .. } | K::Radio { .. } => (true, false, false, true),
-        K::Signature | K::Button { .. } => (true, true, false, false),
+        K::Signature { .. } | K::Button { .. } => (true, true, false, false),
         K::Text { .. } | K::Dropdown { .. } | K::List { .. } => (true, true, true, false),
     }
 }
@@ -282,7 +283,7 @@ pub fn new_kind(kind: &KindProperties) -> Option<NewField> {
         KindProperties::Radio { .. } => Some(NewField::Radio),
         KindProperties::Dropdown { .. } => Some(NewField::Dropdown),
         KindProperties::List { .. } => Some(NewField::List),
-        KindProperties::Signature => Some(NewField::Signature),
+        KindProperties::Signature { .. } => Some(NewField::Signature),
         KindProperties::Button { picture: true, .. } => None,
         KindProperties::Button { .. } => Some(NewField::Button),
     }
@@ -1394,7 +1395,7 @@ fn default_ui(ui: &mut egui::Ui, p: &mut FieldProperties) -> bool {
                 p.default = FieldValue::Choice(c);
             }
         }
-        KindProperties::Signature | KindProperties::Button { .. } => {}
+        KindProperties::Signature { .. } | KindProperties::Button { .. } => {}
     }
     left
 }
@@ -1746,9 +1747,69 @@ fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &FormCtx) -> bool {
             ui.separator();
             left |= actions_ui(ui, actions, doc);
         }
-        KindProperties::Signature => {}
+        KindProperties::Signature { lock } => {
+            ui.separator();
+            lock_ui(ui, lock, doc, &own);
+        }
     }
     left
+}
+
+/// A signature field's **When signed, lock** (#429), as Acrobat's Signed tab has it: nothing,
+/// every field, or the fields ticked, only those or all but them (the field itself not
+/// among them). A line says when other signature fields are locked with them, as they can't
+/// be signed after, and what the document allows after when another app's lock says.
+fn lock_ui(ui: &mut egui::Ui, lock: &mut Option<FieldLock>, doc: &FormCtx, own: &str) {
+    let all = [
+        "Nothing",
+        "Every field",
+        "Only the fields ticked",
+        "All but the fields ticked",
+    ];
+    let (mut how, mut names) = match lock {
+        None => (0, Vec::new()),
+        Some(l) => match l.action {
+            LockAction::All => (1, Vec::new()),
+            LockAction::Include => (2, l.fields.clone()),
+            LockAction::Exclude => (3, l.fields.clone()),
+        },
+    };
+    ui.horizontal(|ui| {
+        ui.label("When signed, lock");
+        pick(ui, "When signed, lock", &mut how, &[0, 1, 2, 3], |&i| {
+            all[i].into()
+        });
+    });
+    if how >= 2 {
+        let others = doc.names().into_iter().filter(|n| n != own).collect();
+        fields_ticked(ui, &mut names, others, "signature-lock-fields");
+    }
+    let permissions = lock.as_ref().and_then(|l| l.permissions);
+    let action = match how {
+        0 => None,
+        1 => Some(LockAction::All),
+        2 => Some(LockAction::Include),
+        _ => Some(LockAction::Exclude),
+    };
+    if action == Some(LockAction::All) {
+        names.clear();
+    }
+    *lock = action.map(|action| FieldLock {
+        action,
+        fields: names,
+        permissions,
+    });
+    let Some(l) = lock.as_ref() else {
+        return;
+    };
+    let signatures = doc.signature_fields(own);
+    if signatures.iter().any(|n| l.locks(n)) {
+        ui.weak("Signature fields it locks can't be signed after it.");
+    }
+    if let Some(p) = l.permissions {
+        let after = format!("After it, the whole document: {p} (set in another app).");
+        ui.weak(after);
+    }
 }
 
 /// What a text field's format is, as the inspector offers it (#232).
@@ -2265,6 +2326,14 @@ impl FormCtx<'_> {
     /// The form's fields' names, in its order.
     fn names(&self) -> Vec<String> {
         self.form.fields().iter().map(|f| f.name.clone()).collect()
+    }
+
+    /// The names of the form's signature fields but the one named `own`.
+    fn signature_fields(&self, own: &str) -> Vec<String> {
+        let other = |f: &&limarepdf_core::Field| f.kind == FieldKind::Signature && f.name != own;
+        (self.form.fields().iter().filter(other))
+            .map(|f| f.name.clone())
+            .collect()
     }
 
     /// The names of the fields holding a value, which a calculation can be worked out from,

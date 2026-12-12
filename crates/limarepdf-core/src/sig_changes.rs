@@ -20,7 +20,7 @@ use crate::budget;
 use crate::forms;
 use crate::linearized;
 use crate::sig_verify::{
-    is_delim, is_white, lock_from, too_many_versions, FieldLock, LockAction, Lexer, Permissions,
+    is_delim, is_white, lock_from, too_many_versions, FieldLock, Lexer, LockAction, Permissions,
     Tok, Versions,
 };
 use crate::Pdf;
@@ -4226,8 +4226,7 @@ impl<'a> Judge<'a> {
     /// Whether `id` is the object the field `field`'s lock is, in both versions.
     fn is_lock_of(&self, field: ObjectId, id: ObjectId) -> bool {
         let lock = |v: &Version| {
-            (v.dict_of(field).and_then(|d| d.get(b"Lock").ok()))
-                .and_then(|o| o.as_reference().ok())
+            (v.dict_of(field).and_then(|d| d.get(b"Lock").ok())).and_then(|o| o.as_reference().ok())
         };
         lock(self.old) == Some(id) && lock(self.new) == Some(id)
     }
