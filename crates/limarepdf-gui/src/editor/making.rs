@@ -73,13 +73,16 @@ pub(super) struct FieldInsp {
 /// them for all at once: each `None` where they differ ("Mixed"). The look is that of those
 /// with one to change (not buttons showing a picture); the font of those holding text, the
 /// alignment of text fields and lists, the mark of checkboxes and radio buttons; the
-/// border's and the background's colour that of those having one.
+/// border's and the background's colour that of those having one. Check spelling is that of
+/// the text fields and drop-downs, Scroll long text that of the text fields (#427).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shared {
     pub required: Option<bool>,
     pub read_only: Option<bool>,
     pub locked: Option<bool>,
     pub shown: Option<Shown>,
+    pub spelling: Option<bool>,
+    pub scrolls: Option<bool>,
     pub font: Option<FieldFont>,
     pub align: Option<Align>,
     pub mark: Option<ButtonMark>,
@@ -118,6 +121,18 @@ fn put<T>(to: &mut T, v: Option<T>) {
     }
 }
 
+/// Whether fields of kind `k` are spell-checked and whether they scroll long text, where
+/// their kind has those (#427): text fields both, drop-downs the first.
+fn kind_options(k: &KindProperties) -> (Option<bool>, Option<bool>) {
+    match *k {
+        KindProperties::Text {
+            spelling, scrolls, ..
+        } => (Some(spelling), Some(scrolls)),
+        KindProperties::Dropdown { spelling, .. } => (Some(spelling), None),
+        _ => (None, None),
+    }
+}
+
 impl Shared {
     /// What the fields of properties `props` share.
     pub fn of(props: &[&FieldProperties]) -> Self {
@@ -132,11 +147,14 @@ impl Shared {
             }
             _ => None,
         });
+        let options = || all().map(|p| kind_options(&p.kind));
         Shared {
             required: same(all().map(|p| p.required)),
             read_only: same(all().map(|p| p.read_only)),
             locked: same(all().map(|p| p.locked)),
             shown: same(all().map(|p| p.shown)),
+            spelling: same(options().filter_map(|o| o.0)),
+            scrolls: same(options().filter_map(|o| o.1)),
             font: same(all().filter(has(|l| l.1)).map(|p| p.look.font.clone())),
             align: same(all().filter(has(|l| l.2)).map(|p| p.look.align)),
             mark: same(marks),
@@ -161,6 +179,8 @@ impl Shared {
             read_only: new(&self.read_only, &was.read_only),
             locked: new(&self.locked, &was.locked),
             shown: new(&self.shown, &was.shown),
+            spelling: new(&self.spelling, &was.spelling),
+            scrolls: new(&self.scrolls, &was.scrolls),
             font: new(&self.font, &was.font),
             align: new(&self.align, &was.align),
             mark: new(&self.mark, &was.mark),
@@ -181,6 +201,16 @@ impl Shared {
         put(&mut p.read_only, self.read_only);
         put(&mut p.locked, self.locked);
         put(&mut p.shown, self.shown);
+        match &mut p.kind {
+            KindProperties::Text {
+                spelling, scrolls, ..
+            } => {
+                put(spelling, self.spelling);
+                put(scrolls, self.scrolls);
+            }
+            KindProperties::Dropdown { spelling, .. } => put(spelling, self.spelling),
+            _ => {}
+        }
         let (look, font, align, marked) = look_parts(&p.kind);
         if !look {
             return;
@@ -1195,9 +1225,12 @@ impl Editor {
                 .fold((false, false, false, false), |a, l| {
                     (a.0 || l.0, a.1 || l.1, a.2 || l.2, a.3 || l.3)
                 });
-            (Shared::of(&props), parts)
+            let kinds: Vec<_> = props.iter().map(|p| kind_options(&p.kind)).collect();
+            let spells = kinds.iter().any(|k| k.0.is_some());
+            let scrolls = kinds.iter().any(|k| k.1.is_some());
+            (Shared::of(&props), parts, (spells, scrolls))
         });
-        if let Some((read, parts)) = shared {
+        if let Some((read, parts, (spells, scrolls))) = shared {
             if self.fields_insp.as_ref().is_none_or(|i| i.keys != keys) {
                 let was = read.clone();
                 self.fields_insp = Some(FieldsInsp {
@@ -1216,6 +1249,19 @@ impl Editor {
                     let lock = "They can't be moved, changed or deleted until they are unlocked";
                     tick_mixed(ui, unlocks, &mut s.locked, "Locked", lock);
                 });
+                // Those of the text fields and drop-downs among them (#427).
+                if spells || scrolls {
+                    ui.horizontal_wrapped(|ui| {
+                        if spells {
+                            let tip = "Words spelt wrongly are marked as they are typed";
+                            tick_mixed(ui, editable, &mut s.spelling, "Check spelling", tip);
+                        }
+                        if scrolls {
+                            let tip = "More can be typed than they show";
+                            tick_mixed(ui, editable, &mut s.scrolls, "Scroll long text", tip);
+                        }
+                    });
+                }
                 ui.add_enabled_ui(editable, |ui| {
                     ui.label("Shown");
                     let all = [
@@ -1597,11 +1643,11 @@ fn shared_look_ui(ui: &mut egui::Ui, s: &mut Shared, parts: (bool, bool, bool, b
     }
 }
 
-/// What a field's kind has of its own: a text field's lines, password, character limit and
-/// character boxes; a checkbox's value when ticked; a radio button's choice; a list's
-/// options and whether one may type or choose several; a button's label and actions. A
-/// chosen default follows a value changed or deleted. Returns whether a box let go of the
-/// keyboard.
+/// What a field's kind has of its own: a text field's lines, password, spelling, scrolling,
+/// character limit and character boxes; a checkbox's value when ticked; a radio button's
+/// choice; a list's options and whether one may type, have it spell-checked or choose
+/// several; a button's label and actions. A chosen default follows a value changed or
+/// deleted. Returns whether a box let go of the keyboard.
 fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &FormCtx) -> bool {
     let mut left = false;
     let own = p.name.clone();
@@ -1611,6 +1657,8 @@ fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &FormCtx) -> bool {
             password,
             max_len,
             comb,
+            spelling,
+            scrolls,
             scripts,
         } => {
             ui.separator();
@@ -1618,6 +1666,14 @@ fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &FormCtx) -> bool {
             ui.horizontal_wrapped(|ui| {
                 changed |= ui.checkbox(multiline, "Several lines").changed();
                 changed |= ui.checkbox(password, "Password").changed();
+            });
+            // A password's dots aren't checked, whatever the field says (#427).
+            ui.horizontal_wrapped(|ui| {
+                let tick = egui::Checkbox::new(spelling, "Check spelling");
+                ui.add_enabled(!*password, tick)
+                    .on_hover_text("Words spelt wrongly are marked as they are typed");
+                ui.checkbox(scrolls, "Scroll long text")
+                    .on_hover_text("More can be typed than the field shows");
             });
             let mut limited = max_len.is_some();
             if ui.checkbox(&mut limited, "Character limit").changed() {
@@ -1656,13 +1712,21 @@ fn own_ui(ui: &mut egui::Ui, p: &mut FieldProperties, doc: &FormCtx) -> bool {
                 p.default = FieldValue::Choice(vec![choice.clone()]);
             }
         }
-        KindProperties::Dropdown { options, editable } => {
+        KindProperties::Dropdown {
+            options,
+            editable,
+            spelling,
+        } => {
             ui.separator();
             let was = options.clone();
             left = options_ui(ui, options);
             follow_options(&was, options, &mut p.default);
             ui.checkbox(editable, "Typing allowed")
                 .on_hover_text("A value of one's own can be typed");
+            // What is typed is checked (#427): nothing is when nothing can be.
+            let tick = egui::Checkbox::new(spelling, "Check spelling");
+            ui.add_enabled(*editable, tick)
+                .on_hover_text("Words spelt wrongly are marked as they are typed");
         }
         KindProperties::List { options, multi } => {
             ui.separator();
@@ -2497,6 +2561,8 @@ mod tests {
             password: false,
             max_len: None,
             comb: false,
+            spelling: true,
+            scrolls: false,
             scripts: TextScripts::default(),
         });
         let mut check = field(KindProperties::Checkbox {
@@ -2516,6 +2582,8 @@ mod tests {
         assert_eq!((s.required, s.read_only), (None, Some(false)));
         assert_eq!(s.font, Some(FieldFont::Helvetica));
         assert_eq!((s.mark, s.border), (Some(ButtonMark::Cross), Some(false)));
+        // The text field's alone: the others have neither.
+        assert_eq!((s.spelling, s.scrolls), (Some(true), Some(false)));
 
         let change = Shared {
             required: Some(true),
@@ -2523,6 +2591,8 @@ mod tests {
             align: Some(Align::Right),
             mark: Some(ButtonMark::Star),
             border: Some(true),
+            spelling: Some(false),
+            scrolls: Some(true),
             ..Default::default()
         };
         let (mut t, mut c) = (text.clone(), check.clone());
@@ -2533,6 +2603,13 @@ mod tests {
         }
         assert_eq!(t.look.font, FieldFont::Courier);
         assert_eq!(t.look.align, Align::Right);
+        let KindProperties::Text {
+            spelling, scrolls, ..
+        } = t.kind
+        else {
+            panic!("not a text field");
+        };
+        assert_eq!((spelling, scrolls), (false, true));
         assert_eq!(t.look.border_color, Some([0.0; 3]));
         assert_eq!(c.look.font, check.look.font);
         assert_eq!(c.look.align, Align::Left);

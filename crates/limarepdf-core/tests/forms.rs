@@ -198,6 +198,8 @@ fn reads_every_kind_of_field() {
             password: false,
             comb: false,
             max_len: Some(40),
+            spelling: true,
+            scrolls: true,
         }
     );
     assert_eq!(f.value, FieldValue::Text("Ann".into()));

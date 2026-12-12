@@ -617,6 +617,8 @@ fn blank_form() -> Pdf {
             password: false,
             max_len: None,
             comb: false,
+            spelling: true,
+            scrolls: true,
             scripts: Default::default(),
         }
     });
@@ -627,6 +629,8 @@ fn blank_form() -> Pdf {
             password: false,
             max_len: Some(5),
             comb: false,
+            spelling: true,
+            scrolls: true,
             scripts: Default::default(),
         }
     });
@@ -637,6 +641,8 @@ fn blank_form() -> Pdf {
             password: true,
             max_len: None,
             comb: false,
+            spelling: true,
+            scrolls: true,
             scripts: Default::default(),
         }
     });
@@ -669,6 +675,7 @@ fn blank_form() -> Pdf {
         f.kind = KindProperties::Dropdown {
             options: options(&[("ca", "Canada"), ("us", "United States")]),
             editable: false,
+            spelling: true,
         }
     });
     let toppings = add(&mut p, NewField::List, 210.0, "toppings");

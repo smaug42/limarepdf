@@ -129,11 +129,14 @@ fn makes_each_kind_of_field_with_its_usual_name_and_look() {
         password: false,
         comb: false,
         max_len: None,
+        spelling: true,
+        scrolls: true,
     };
     let choice = |combo| FieldKind::Choice {
         combo,
         editable: false,
         multi: false,
+        spelling: true,
     };
     let kinds = [
         text,
@@ -270,6 +273,7 @@ fn fields_made_are_filled_in_after_reopening() {
         f.kind = KindProperties::Dropdown {
             options: countries.clone(),
             editable: false,
+            spelling: true,
         }
     })
     .unwrap();
@@ -407,6 +411,8 @@ fn each_kinds_properties_are_set_and_read_back() {
                 password: false,
                 max_len: Some(8),
                 comb: true,
+                spelling: false,
+                scrolls: true,
                 scripts: Default::default(),
             },
         },
@@ -450,6 +456,7 @@ fn each_kinds_properties_are_set_and_read_back() {
             kind: KindProperties::Dropdown {
                 options: pairs(&[("ca", "Canada"), ("us", "United States")]),
                 editable: true,
+                spelling: false,
             },
         },
         FieldProperties {
@@ -498,6 +505,8 @@ fn each_kinds_properties_are_set_and_read_back() {
         password: false,
         comb: true,
         max_len: Some(8),
+        spelling: false,
+        scrolls: true,
     };
     assert_eq!(s.kind, comb);
     assert!(s.widgets[0].on_screen() && !s.widgets[0].prints());
@@ -517,8 +526,97 @@ fn each_kinds_properties_are_set_and_read_back() {
         combo: false,
         editable: false,
         multi: true,
+        spelling: true,
     };
     assert_eq!(fruit.kind, multi);
+}
+
+/// Acrobat's Check spelling and Scroll long text (#427): read from the field's flags
+/// (`/Ff` bits 23 and 24, set to turn them off), on in a new field as in Acrobat's, and
+/// written as Acrobat writes them, the field's other flags kept.
+#[test]
+fn check_spelling_and_scroll_long_text_are_read_and_written_as_acrobat_writes_them() {
+    const NO_SPELLING: i64 = 1 << 22;
+    const NO_SCROLLING: i64 = 1 << 23;
+    const MULTILINE: i64 = 1 << 12;
+    let ff = |p: &Pdf, id: Id| dict(p, id).get(b"Ff").ok().and_then(|o| o.as_i64().ok());
+    let text_options = |p: &Pdf, id: Id| match p.field_properties(id).unwrap().kind {
+        KindProperties::Text {
+            spelling, scrolls, ..
+        } => (spelling, scrolls),
+        k => panic!("not a text field: {k:?}"),
+    };
+    let mut p = page();
+    let t = add(&mut p, NewField::Text, [10.0, 10.0, 110.0, 30.0]);
+    let d = add(&mut p, NewField::Dropdown, [10.0, 60.0, 110.0, 80.0]);
+    assert_eq!(text_options(&p, t), (true, true));
+    assert_eq!(ff(&p, t).unwrap_or(0) & (NO_SPELLING | NO_SCROLLING), 0);
+
+    // Turned off: their bits set, the others kept.
+    change(&mut p, t, |f| {
+        let KindProperties::Text {
+            multiline,
+            spelling,
+            scrolls,
+            ..
+        } = &mut f.kind
+        else {
+            unreachable!()
+        };
+        *multiline = true;
+        *spelling = false;
+        *scrolls = false;
+    })
+    .unwrap();
+    assert_eq!(ff(&p, t), Some(MULTILINE | NO_SPELLING | NO_SCROLLING));
+    change(&mut p, d, |f| {
+        let KindProperties::Dropdown {
+            editable, spelling, ..
+        } = &mut f.kind
+        else {
+            unreachable!()
+        };
+        *editable = true;
+        *spelling = false;
+    })
+    .unwrap();
+    assert_eq!(ff(&p, d).unwrap() & NO_SPELLING, NO_SPELLING);
+
+    let back = reopened(&mut p);
+    let text = FieldKind::Text {
+        multiline: true,
+        password: false,
+        comb: false,
+        max_len: None,
+        spelling: false,
+        scrolls: false,
+    };
+    assert_eq!(field(&back, "Text1").kind, text);
+    let dropdown = FieldKind::Choice {
+        combo: true,
+        editable: true,
+        multi: false,
+        spelling: false,
+    };
+    assert_eq!(field(&back, "Dropdown1").kind, dropdown);
+    let t = widget_of(&back, "Text1");
+    assert_eq!(text_options(&back, t), (false, false));
+
+    // Turned on again: their bits cleared.
+    let mut back = back;
+    change(&mut back, t, |f| {
+        let KindProperties::Text {
+            spelling, scrolls, ..
+        } = &mut f.kind
+        else {
+            unreachable!()
+        };
+        *spelling = true;
+        *scrolls = true;
+    })
+    .unwrap();
+    assert_eq!(ff(&back, t), Some(MULTILINE));
+    assert_eq!(text_options(&back, t), (true, true));
 }
 
 #[test]
@@ -658,6 +756,8 @@ fn what_cant_be_changed_is_refused_with_nothing_changed() {
             password: false,
             max_len: limit,
             comb,
+            spelling: true,
+            scrolls: true,
             scripts: Default::default(),
         }
     };
@@ -671,6 +771,7 @@ fn what_cant_be_changed_is_refused_with_nothing_changed() {
         f.kind = KindProperties::Dropdown {
             options: o.iter().map(|&e| (e.into(), e.into())).collect(),
             editable: false,
+            spelling: true,
         }
     };
     let before = state(&p);
@@ -872,6 +973,7 @@ fn cross_check_made_fields_with_qpdf() {
         f.kind = KindProperties::Dropdown {
             options: options.map(|(e, t)| (e.into(), t.into())).to_vec(),
             editable: false,
+            spelling: true,
         }
     })
     .unwrap();

@@ -292,6 +292,67 @@ fn review_spelling_changes_every_word_alike_as_one_step() {
     );
 }
 
+/// #427: a field its form says not to check (Acrobat's Check spelling unticked) marks no
+/// words as they are typed, and Review > Spelling passes it by; a drop-down that takes typing
+/// marks the words typed in it as a text field does, unless it says not to. Failed first on
+/// the old code, which checked every field but passwords and no drop-down.
+#[test]
+fn fields_the_form_says_not_to_check_are_passed_by() {
+    use lopdf::{dictionary, Object};
+    const DO_NOT_SPELL_CHECK: i64 = 1 << 22;
+    const TYPING: i64 = (1 << 17) | (1 << 18);
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = canadian_app(None);
+    let mut pdf = super::forms::mixed_form();
+    let teh = || Object::string_literal("teh");
+    let set_on = super::forms::set_on;
+    let town = dictionary! { "Ff" => DO_NOT_SPELL_CHECK, "V" => teh() };
+    set_on(&mut pdf, "Town", town);
+    set_on(&mut pdf, "Street", dictionary! { "V" => teh() });
+    set_on(&mut pdf, "Colour", dictionary! { "Ff" => TYPING });
+    let pets = dictionary! { "Ff" => TYPING | DO_NOT_SPELL_CHECK };
+    set_on(&mut pdf, "Pets", pets);
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    ty.pause(&mut app);
+
+    // Review > Spelling: Street's word, not Town's.
+    press_spelling(&mut app, &ty);
+    let mut tree = ty.pause(&mut app);
+    for _ in 0..400 {
+        if node(&tree, "Change all").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        tree = ty.frame(&mut app, vec![]);
+    }
+    assert!(shows(&tree, "1 word to check"), "not one to check");
+
+    // As they are typed: in Street and Colour, not in Town or Pets.
+    let typed = |app: &mut App, name: &str| {
+        ty.click_field(app, name, 0);
+        ty.pause(app);
+        let id = ctx.memory(|m| m.focused());
+        ty.frame(app, vec![key_with(Key::End, egui::Modifiers::NONE)]);
+        ty.text(app, " teh ");
+        id.expect("no box has the keyboard")
+    };
+    for (name, marked) in [("Street", 2), ("Town", 0), ("Colour", 1), ("Pets", 0)] {
+        let id = typed(&mut app, name);
+        if marked > 0 {
+            assert_eq!(marks_of(&mut app, &ty, id).len(), marked, "{name}");
+        } else {
+            for _ in 0..5 {
+                ty.pause(&mut app);
+            }
+            let marks = crate::spell::marked(&ctx, id).unwrap_or_default();
+            assert!(marks.is_empty(), "{name}: {marks:?}");
+        }
+        ty.key(&mut app, Key::Escape, egui::Modifiers::NONE);
+        ty.pause(&mut app);
+    }
+}
+
 /// Spelling's key from text being typed opens Spelling, the text still being typed, as in
 /// Word.
 #[test]

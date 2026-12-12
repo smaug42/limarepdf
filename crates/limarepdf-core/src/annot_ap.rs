@@ -868,7 +868,7 @@ impl Pdf {
             width: look.w,
             height: look.h,
             upright,
-            set: BoxSetting::field(look, None, FontChoice::default()),
+            set: BoxSetting::field(look, None, FontChoice::default(), false),
         })
     }
 

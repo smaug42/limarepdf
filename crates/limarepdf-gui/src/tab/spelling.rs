@@ -65,7 +65,7 @@ struct Written {
 }
 
 /// What was written in `pdf`: its comments, replies and text boxes that can be changed, then
-/// its text fields that can be typed in, by page.
+/// its text fields that can be typed in and are to be checked (not passwords), by page.
 fn written(pdf: &Pdf) -> Vec<Written> {
     let mut out: Vec<Written> = Vec::new();
     for a in pdf.annotations() {
@@ -90,10 +90,12 @@ fn written(pdf: &Pdf) -> Vec<Written> {
         let (FieldKind::Text { password, .. }, FieldValue::Text(text)) = (&f.kind, &f.value) else {
             continue;
         };
+        let spelling = matches!(f.kind, FieldKind::Text { spelling: true, .. });
         let Some(w) = f.widgets.first() else {
             continue;
         };
-        if *password || f.read_only || text.trim().is_empty() {
+        // Nor one its form says not to check (#427).
+        if *password || !spelling || f.read_only || text.trim().is_empty() {
             continue;
         }
         out.push(Written {

@@ -1305,7 +1305,8 @@ impl Pdf {
     }
 
     /// How the text field `name`'s value is set in its widget `widget` ([`Widget::id`]), to
-    /// lay text out while it is typed as it will be written ([`BoxSetting::lines`]): in the
+    /// lay text out while it is typed as it will be written ([`BoxSetting::lines`]) and tell
+    /// whether it fits ([`BoxSetting::fits`]): in the
     /// font its `/DA` names when that takes the text, as [`Pdf::set_field`] writes it; `None`
     /// when it isn't a text field among those [`Pdf::form_fields`] lists or has no such
     /// widget.
@@ -1313,7 +1314,10 @@ impl Pdf {
     /// [`Widget::id`]: crate::Widget::id
     pub fn field_setting(&self, name: &str, widget: (u32, u16)) -> Option<BoxSetting> {
         let (field, node) = (self.listed_nodes().into_iter()).find(|(f, _)| f.name == name)?;
-        if !matches!(field.kind, FieldKind::Text { .. }) || !node.widgets.contains(&widget) {
+        let FieldKind::Text { multiline, .. } = field.kind else {
+            return None;
+        };
+        if !node.widgets.contains(&widget) {
             return None;
         }
         let (font, size, _) = parse_da(&self.widget_da(widget, &node));
@@ -1328,7 +1332,8 @@ impl Pdf {
             }
             None => (None, String::from("Helvetica")),
         };
-        Some(BoxSetting::field(look, own, FontChoice::from_name(&base)))
+        let font = FontChoice::from_name(&base);
+        Some(BoxSetting::field(look, own, font, !multiline))
     }
 
     /// The widget's own `/DA`, else the field's (inherited, or the form's).
@@ -1643,6 +1648,7 @@ pub(crate) fn check_value(field: &Field, value: FieldValue) -> Result<FieldValue
                 combo,
                 editable,
                 multi,
+                ..
             },
             FieldValue::Choice(c),
         ) => {
