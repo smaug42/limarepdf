@@ -12,9 +12,15 @@
 //! What is read of the template is what Adobe's form designer writes for a hybrid ("static")
 //! form: fields matched to the ordinary fields by name (`form1[0].Page1[0].Name[0]`), bound
 //! to the data by name in their subforms' data groups, the same names in order, or globally,
-//! or by a simple reference (`$.Group.Name`). Fields in subforms that repeat or may be left
-//! out, on master pages, or made from prototypes aren't followed: their values can't be
-//! written, so a change to one takes the XFA part away.
+//! or by a simple reference (`$.Group.Name`). A field made from a prototype in the template
+//! (Designer's style sheets) binds as its own `<bind>` says, else as its prototype's. Fields
+//! in subforms that repeat or may be left out, on master pages, or made from a prototype in
+//! another file aren't followed: their values can't be written, so a change to one takes the
+//! XFA part away.
+//!
+//! An XFA-only form's answers are read, never written ([`Pdf::xfa_answers`]): its data merged
+//! into its template as Adobe Reader merges it, tables' rows too, and what Adobe Reader saved
+//! of the form's state for fields bound to no data.
 //!
 //! A hybrid form's buttons have no action of their own: Adobe Reader runs their XFA click
 //! scripts. One whose script is one call LimarePDF knows (open a web page, print, save as a
@@ -102,7 +108,7 @@ enum Bind {
     Global,
     /// To the data a reference names.
     Ref(String),
-    /// Some other way, or one LimarePDF doesn't follow (a prototype's).
+    /// Some other way, or one LimarePDF doesn't follow (a prototype's in another file).
     Unknown,
 }
 
@@ -118,6 +124,16 @@ pub(crate) enum Ui {
     Other,
 }
 
+/// How many times a subform appears (`<occur>`): a table's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Occur {
+    min: usize,
+    /// `None`: as many as the data holds.
+    max: Option<usize>,
+    /// How many there are with no data for them.
+    initial: usize,
+}
+
 /// A container of the template.
 #[derive(Clone, Debug)]
 pub(crate) struct Container {
@@ -126,13 +142,25 @@ pub(crate) struct Container {
     bind: Bind,
     /// The containers in it, by their places in [`Template::nodes`].
     kids: Vec<usize>,
-    /// Inside a subform that repeats or may be left out: its data isn't followed.
-    repeats: bool,
+    /// A subform's own `<occur>`, when it repeats or may be left out: a hybrid form's values
+    /// aren't written in it ([`Made::in_row`]).
+    occur: Option<Occur>,
     /// A field's.
     pub(crate) ui: Ui,
+    /// A password field's (`passwordEdit`).
+    password: bool,
     /// A checkbox's values on and off; a list's values saved; a radio group's buttons'
     /// values on.
     items: Vec<String>,
+    /// What a list shows for each of its `items`; a radio group's buttons' questions.
+    labels: Vec<String>,
+    /// A field's or radio group's question, as a screen reader reads it ([`question_of`]).
+    question: Option<String>,
+    /// A field's or radio group's value (`<value>`), as its data holds one: what it starts
+    /// with in a template, what Adobe Reader saved in its `form` packet.
+    value: Option<String>,
+    /// Open to people filling the form in (its `access`) and shown (its `presence`).
+    open: bool,
     /// How a field shows its value, how it takes it while typed, and how its data holds it
     /// (picture clauses, such as `date{YYYY-MM-DD}`).
     format: Option<String>,
@@ -159,6 +187,68 @@ pub(crate) enum Click {
     /// Go to a page, counted from 0 (`xfa.host.currentPage = 2`): a hybrid form's pages are
     /// those of its layout.
     Page(usize),
+}
+
+/// What kind of field an answer of a form made for Adobe Reader alone is ([`XfaAnswer`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XfaKind {
+    Text,
+    Password,
+    Number,
+    Date,
+    Check,
+    Radio,
+    List,
+}
+
+impl XfaKind {
+    /// Its name, as `limarepdf-cli form list` gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            XfaKind::Text => "text",
+            XfaKind::Password => "password",
+            XfaKind::Number => "number",
+            XfaKind::Date => "date",
+            XfaKind::Check => "checkbox",
+            XfaKind::Radio => "radio",
+            XfaKind::List => "list",
+        }
+    }
+}
+
+/// An answer of a form made for Adobe Reader alone (an XFA-only form, #236): one of its fields
+/// as its data fills it in, read only ([`Pdf::xfa_answers`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct XfaAnswer {
+    /// Its full name, as Adobe names a form's fields (`form1[0].Page1[0].Name[0]`), a table's
+    /// row numbered among those of its name (`Row[2]`).
+    pub name: String,
+    /// The named parts of the form it is in, the outermost first, but the form's own; a table's
+    /// row with its number, from 1 (`Child, row 2`).
+    pub section: Vec<String>,
+    /// What it asks, as a screen reader reads it: its spoken text, its tooltip or its caption,
+    /// on one line; its name when it has none.
+    pub question: String,
+    pub kind: XfaKind,
+    /// Its value as the form's data holds it: text (a number or a date as XFA writes them,
+    /// `1234.5`, `2026-12-11`), a box ticked or not, a choice (none when nothing is chosen).
+    pub value: FieldValue,
+    /// Its value as the form shows it: a date or a number in its pattern, when LimarePDF reads
+    /// that pattern; `Ticked` or `Not ticked`; a list's or a radio button's words for its
+    /// choice.
+    pub shown: String,
+    /// Worked out by the form's scripts: as Adobe Reader last worked it out.
+    pub calculated: bool,
+    /// Bound to no data: its answer is what Adobe Reader saved of the form's state.
+    pub unbound: bool,
+}
+
+/// An XFA-only form's answers ([`Pdf::xfa_answers`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct XfaAnswers {
+    pub answers: Vec<XfaAnswer>,
+    /// Some were left out: past the first 10,000, or past what LimarePDF makes of a form.
+    pub cut: bool,
 }
 
 /// An XFA template, as far as LimarePDF reads it: its fields, and how they bind to the data.
@@ -235,6 +325,144 @@ fn bind_of(e: XNode) -> Bind {
     }
 }
 
+/// The most prototypes followed from one container: more than any real form chains, and a
+/// prototype naming itself ends.
+const MAX_PROTOS: usize = 16;
+
+/// The prototypes a template's containers name (`use`, `usehref`), found in the template: a
+/// container's properties are its own, else its prototype's (Designer's style sheets).
+struct Prototypes<'a, 'i> {
+    template: XNode<'a, 'i>,
+    /// The template's elements by `id`, read when first wanted.
+    ids: Option<HashMap<&'a str, XNode<'a, 'i>>>,
+    /// Each reference from `$template` looked for, and what it found: a style sheet's few are
+    /// named by many fields, each looked for once.
+    soms: HashMap<String, Option<XNode<'a, 'i>>>,
+}
+
+impl<'a, 'i> Prototypes<'a, 'i> {
+    fn new(template: XNode<'a, 'i>) -> Self {
+        Prototypes {
+            template,
+            ids: None,
+            soms: HashMap::new(),
+        }
+    }
+
+    /// How a container `e` binds: as its own `<bind>` says, else its prototype's, followed
+    /// while they are found in this template; [`Bind::Unknown`] when one isn't.
+    fn bind(&mut self, e: XNode<'a, 'i>) -> Bind {
+        let mut at = e;
+        for _ in 0..MAX_PROTOS {
+            if child(at, "bind").is_some() {
+                return bind_of(at);
+            }
+            let next = match (at.attribute("usehref"), at.attribute("use")) {
+                (Some(href), _) => self.href(href),
+                (None, Some(used)) => self.used(used),
+                (None, None) => return Bind::Once,
+            };
+            match next {
+                Some(p) => at = p,
+                None => return Bind::Unknown,
+            }
+        }
+        Bind::Unknown
+    }
+
+    /// A `usehref`'s prototype: `#id` or `#som(…)` in this file (`.` or nothing before the
+    /// `#`), not in another.
+    fn href(&mut self, href: &str) -> Option<XNode<'a, 'i>> {
+        let (file, at) = href.trim().split_once('#')?;
+        if !matches!(file.trim(), "" | ".") {
+            return None;
+        }
+        match at.strip_prefix("som(").and_then(|s| s.strip_suffix(')')) {
+            Some(som) => self.som(som),
+            None => self.id(at),
+        }
+    }
+
+    /// A `use`'s prototype: `#id`, or a reference from `$template`.
+    fn used(&mut self, used: &str) -> Option<XNode<'a, 'i>> {
+        let used = used.trim();
+        match used.strip_prefix('#') {
+            Some(id) => self.id(id),
+            None => self.som(used),
+        }
+    }
+
+    fn id(&mut self, id: &str) -> Option<XNode<'a, 'i>> {
+        let template = self.template;
+        let ids = self.ids.get_or_insert_with(|| {
+            let mut ids = HashMap::new();
+            for d in template.descendants().filter(XNode::is_element) {
+                if let Some(id) = d.attribute("id") {
+                    ids.entry(id).or_insert(d);
+                }
+            }
+            ids
+        });
+        ids.get(id.trim()).copied()
+    }
+
+    /// The element a reference from `$template` names: names (`Name`, `Name[1]`) or kinds
+    /// (`#subform`), each looked for among the elements in the last, through prototypes
+    /// (`<proto>`) and containers with no name, as Adobe looks for them.
+    fn som(&mut self, som: &str) -> Option<XNode<'a, 'i>> {
+        if let Some(&found) = self.soms.get(som) {
+            return found;
+        }
+        let found = self.find(som);
+        self.soms.insert(som.to_string(), found);
+        found
+    }
+
+    fn find(&self, som: &str) -> Option<XNode<'a, 'i>> {
+        let mut steps = som.split('.').map(str::trim);
+        if steps.next()? != "$template" {
+            return None;
+        }
+        let mut at = self.template;
+        for step in steps {
+            let (name, place): (&str, usize) = match step.split_once('[') {
+                Some((n, rest)) => (n.trim(), rest.strip_suffix(']')?.trim().parse().ok()?),
+                None => (step, 0),
+            };
+            let wanted = |e: XNode| match name.strip_prefix('#') {
+                Some(kind) => e.tag_name().name() == kind,
+                None => e.attribute("name") == Some(name),
+            };
+            at = som_kids(at).filter(|&e| wanted(e)).nth(place)?;
+        }
+        Some(at)
+    }
+}
+
+/// The elements a reference's step looks among in `e`: its own, and those in its prototypes
+/// and in its containers with no name, in the file's order.
+fn som_kids<'a, 'i>(e: XNode<'a, 'i>) -> impl Iterator<Item = XNode<'a, 'i>> {
+    let mut todo: Vec<(XNode<'a, 'i>, usize)> = e
+        .children()
+        .filter(XNode::is_element)
+        .map(|c| (c, 0))
+        .collect();
+    todo.reverse();
+    std::iter::from_fn(move || {
+        let (e, depth) = todo.pop()?;
+        let through = e.tag_name().name() == "proto"
+            || (matches!(e.tag_name().name(), "subform" | "subformSet" | "area")
+                && e.attribute("name").is_none_or(str::is_empty));
+        if through && depth < MAX_DEPTH {
+            let at = todo.len();
+            let kids = e.children().filter(XNode::is_element);
+            todo.extend(kids.map(|c| (c, depth + 1)));
+            todo[at..].reverse();
+        }
+        Some(e)
+    })
+}
+
 /// Whether a subform repeats or may be left out (`<occur>` other than once).
 fn repeating(e: XNode) -> bool {
     child(e, "occur").is_some_and(|o| {
@@ -285,6 +513,116 @@ fn items_of(e: XNode, ui: Ui) -> Vec<String> {
             .map(text_of)
             .collect()
     })
+}
+
+/// What a list shows for its items: the items it doesn't save (`<items>` without `save="1"`),
+/// else those it does; for a checkbox or radio button, nothing.
+fn labels_of(e: XNode, ui: Ui) -> Vec<String> {
+    if ui != Ui::Choice {
+        return Vec::new();
+    }
+    let all: Vec<XNode> = e
+        .children()
+        .filter(|c| c.is_element() && c.tag_name().name() == "items")
+        .collect();
+    let pick = (all.iter().find(|i| i.attribute("save") != Some("1"))).or(all.first());
+    pick.map_or_else(Vec::new, |i| {
+        i.children()
+            .filter(XNode::is_element)
+            .map(text_of)
+            .collect()
+    })
+}
+
+/// A subform's `<occur>`, when it repeats or may be left out, read as Adobe reads it: at least
+/// `min` (1 when not said or below nothing), at most `max` (`min` when not said, -1 any number),
+/// `initial` with no data (`min` when not said).
+fn occur_of(e: XNode) -> Option<Occur> {
+    if !repeating(e) {
+        return None;
+    }
+    let o = child(e, "occur")?;
+    let number = |k: &str| o.attribute(k).map(|v| v.trim().parse::<i64>().ok());
+    let min = match number("min") {
+        Some(Some(n)) => usize::try_from(n).unwrap_or(1),
+        _ => 1,
+    };
+    let max = match number("max") {
+        Some(Some(-1)) => None,
+        Some(Some(n)) => Some(usize::try_from(n).unwrap_or(0).max(min)),
+        _ => Some(min),
+    };
+    let initial = match number("initial") {
+        Some(Some(n)) => usize::try_from(n).unwrap_or(0),
+        _ => min,
+    };
+    let initial = initial.max(min).min(max.unwrap_or(usize::MAX));
+    Some(Occur { min, max, initial })
+}
+
+/// Rich text's words, as a field shows them: a line break between paragraphs and at each
+/// `<br/>`; plain text as it is.
+fn rich_text(e: XNode) -> String {
+    let mut out = String::new();
+    for d in e.descendants().skip(1) {
+        if d.is_text() {
+            out.push_str(d.text().unwrap_or_default());
+        } else if d.is_element() {
+            match d.tag_name().name() {
+                "br" => out.push('\n'),
+                "p" | "div" | "li" if !out.is_empty() && !out.ends_with('\n') => out.push('\n'),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// `s` on one line: its runs of spaces and line breaks one space, none at either end.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What a field or radio group asks, as a screen reader reads it: its spoken text (`<assist>`'s
+/// `<speak>`), its tooltip, its caption, the one its spoken text names (`priority`) first, each
+/// on one line; `None` when it has none of them.
+fn question_of(e: XNode) -> Option<String> {
+    let assist = child(e, "assist");
+    let speak = assist.and_then(|a| child(a, "speak"));
+    let tip = assist.and_then(|a| child(a, "toolTip"));
+    let caption = child(e, "caption").and_then(|c| child(c, "value"));
+    let mut order = [("custom", speak), ("toolTip", tip), ("caption", caption)];
+    match speak.and_then(|s| s.attribute("priority")) {
+        // Its name first: it says nothing else.
+        Some("name") => return None,
+        Some(first) => order.sort_by_key(|(name, _)| *name != first),
+        None => {}
+    }
+    order
+        .into_iter()
+        .filter_map(|(_, e)| e.map(|e| one_line(&rich_text(e))))
+        .find(|q| !q.is_empty())
+}
+
+/// A field's caption, on one line, when it has one.
+fn caption_of(e: XNode) -> Option<String> {
+    let v = child(child(e, "caption")?, "value")?;
+    Some(one_line(&rich_text(v))).filter(|c| !c.is_empty())
+}
+
+/// A field's value (`<value>`), as its data would hold it: its one element's text (`<text>`,
+/// `<integer>`, `<date>`, rich text in `<exData>`).
+fn value_of(e: XNode) -> Option<String> {
+    let v = child(e, "value")?;
+    let inner = v.children().find(XNode::is_element)?;
+    Some(rich_text(inner))
+}
+
+/// Whether people filling the form in can reach a container: open (`access`) and shown
+/// (`presence`).
+fn open(e: XNode) -> bool {
+    matches!(e.attribute("access"), None | Some("open"))
+        && matches!(e.attribute("presence"), None | Some("visible"))
 }
 
 /// The picture clause in `e` (`<format>`, `<ui>`, `<bind>`), if any.
@@ -612,15 +950,111 @@ fn every_page(args: &[Piece]) -> bool {
     flag(ui) && first && last && rest.len() == 5 && rest.iter().all(|a| flag(a))
 }
 
+/// Containers in a tree, named as Adobe names them ([`full_names`]): a template's, or those
+/// of a form made of it and its data, a table's rows each its own ([`Made`]).
+trait Tree {
+    fn tag(&self, i: usize) -> Tag;
+    fn name(&self, i: usize) -> Option<&str>;
+    fn kids(&self, i: usize) -> &[usize];
+}
+
+impl Tree for Template {
+    fn tag(&self, i: usize) -> Tag {
+        self.nodes[i].tag
+    }
+    fn name(&self, i: usize) -> Option<&str> {
+        self.nodes[i].name.as_deref()
+    }
+    fn kids(&self, i: usize) -> &[usize] {
+        &self.nodes[i].kids
+    }
+}
+
+/// Whether a SOM expression looks through a container to what it holds, as through an
+/// unnamed subform or any area: what it holds is counted with its own neighbours.
+fn transparent(tag: Tag, name: Option<&str>) -> bool {
+    tag == Tag::Area || name.is_none() && matches!(tag, Tag::Subform | Tag::SubformSet)
+}
+
+/// Each field's and radio group's full name in `tree` from `roots`, given to `field`, as
+/// Adobe's form designer gives its ordinary field: each step a container's name and its place
+/// among those called the same, drawings too (`Name[1]`), or, with no name, its kind's and its
+/// place among those of its kind, named or not (`#subform[5]`), counted in order in the
+/// container a SOM expression stops at, through the transparent ones; a dot in a name escaped
+/// (`2\.5`). And each master page the only one of its name in its page set, its full name but
+/// its number, given to `area`.
+fn full_names(
+    tree: &impl Tree,
+    roots: &[usize],
+    mut field: impl FnMut(usize, &str),
+    mut area: impl FnMut(&str),
+) {
+    let mut scopes: Vec<(String, Vec<usize>)> = vec![(String::new(), roots.to_vec())];
+    while let Some((path, kids)) = scopes.pop() {
+        let mut named: HashMap<&str, usize> = HashMap::new();
+        let mut kinds: HashMap<Tag, usize> = HashMap::new();
+        // The named master pages here: each one's full name but its number, and its name.
+        let mut areas: Vec<(String, &str)> = Vec::new();
+        // In order, depth first: each container with its parent's full name.
+        let mut todo: Vec<(usize, String)> =
+            (kids.iter().rev()).map(|&k| (k, path.clone())).collect();
+        while let Some((k, at)) = todo.pop() {
+            let (tag, name) = (tree.tag(k), tree.name(k));
+            let of_kind = kinds.entry(tag).or_insert(0);
+            let step = match name {
+                Some(name) => {
+                    let count = named.entry(name).or_insert(0);
+                    let step = format!("{}[{count}]", name.replace('.', "\\."));
+                    *count += 1;
+                    step
+                }
+                None => format!("{}[{of_kind}]", tag.unnamed()),
+            };
+            *of_kind += 1;
+            let full = if at.is_empty() {
+                step
+            } else {
+                format!("{at}.{step}")
+            };
+            match tag {
+                Tag::Field | Tag::ExclGroup => field(k, &full),
+                Tag::Draw => {}
+                _ if transparent(tag, name) => {
+                    todo.extend(tree.kids(k).iter().rev().map(|&c| (c, full.clone())));
+                }
+                _ => {
+                    if let (Tag::PageArea, Some(name), Some(at)) = (tag, name, full.rfind('[')) {
+                        areas.push((full[..at].to_string(), name));
+                    }
+                    scopes.push((full, tree.kids(k).to_vec()));
+                }
+            }
+        }
+        for (a, name) in areas {
+            if named.get(name) == Some(&1) {
+                area(&a);
+            }
+        }
+    }
+}
+
 impl Template {
     /// The template in the packet `text` (a template packet, or a whole XDP).
     pub(crate) fn read(text: &str) -> Result<Template, String> {
+        Template::read_packet(text, "template")
+    }
+
+    /// The containers of the packet `local` in `text` (that packet, or a whole XDP), read as
+    /// a template is: a `template`, or the `form` Adobe Reader saves its state in, which holds
+    /// the same containers, each with its value.
+    fn read_packet(text: &str, local: &str) -> Result<Template, String> {
         let (doc, _) = parse(text)?;
-        let t = packet(&doc, "template", None).ok_or_else(unreadable)?;
+        let t = packet(&doc, local, None).ok_or_else(unreadable)?;
         let mut out = Template::default();
+        let mut protos = Prototypes::new(t);
         for c in t.children() {
             if c.is_element() && c.tag_name().name() == "subform" {
-                let i = out.container(c, false, 0)?;
+                let i = out.container(c, 0, &mut protos)?;
                 out.roots.push(i);
             }
         }
@@ -628,13 +1062,17 @@ impl Template {
         Ok(out)
     }
 
-    fn container(&mut self, e: XNode, repeats: bool, depth: usize) -> Result<usize, String> {
+    fn container<'a, 'i>(
+        &mut self,
+        e: XNode<'a, 'i>,
+        depth: usize,
+        protos: &mut Prototypes<'a, 'i>,
+    ) -> Result<usize, String> {
         if depth > MAX_DEPTH {
             return Err(unreadable());
         }
         let tag = Tag::of(e.tag_name().name()).ok_or_else(unreadable)?;
         let proto = e.has_attribute("use") || e.has_attribute("usehref");
-        let repeats = repeats || tag == Tag::Subform && repeating(e);
         let ui = if tag == Tag::Field {
             ui_of(e)
         } else {
@@ -660,6 +1098,36 @@ impl Template {
             Tag::Field => picture(child(e, name)),
             _ => None,
         };
+        let buttons = || {
+            e.children()
+                .filter(|c| c.is_element() && c.tag_name().name() == "field")
+        };
+        // Radio buttons that all ask one question ask the group's (a form converted to XFA
+        // gives each the group's tooltip): it isn't their choices' words.
+        let asked: Vec<Option<String>> = match tag {
+            Tag::ExclGroup => buttons().map(question_of).collect(),
+            _ => Vec::new(),
+        };
+        let shared = (asked.first().cloned().flatten())
+            .filter(|q| asked.iter().all(|a| a.as_deref() == Some(q.as_str())));
+        let (labels, value) = match tag {
+            Tag::Field => (labels_of(e, ui), value_of(e)),
+            // A radio group's value: the on value of the button that starts on.
+            Tag::ExclGroup => (
+                buttons()
+                    .zip(&asked)
+                    .map(|(b, a)| {
+                        let own = a.clone().filter(|_| shared.is_none());
+                        caption_of(b).or(own).unwrap_or_default()
+                    })
+                    .collect(),
+                buttons().find_map(|b| {
+                    let on = items_of(b, Ui::Check).into_iter().next()?;
+                    (value_of(b).as_deref() == Some(on.as_str())).then_some(on)
+                }),
+            ),
+            _ => (Vec::new(), None),
+        };
         let at = self.nodes.len();
         self.nodes.push(Container {
             tag,
@@ -667,11 +1135,16 @@ impl Template {
                 .attribute("name")
                 .filter(|n| !n.is_empty())
                 .map(str::to_string),
-            bind: if proto { Bind::Unknown } else { bind_of(e) },
+            bind: protos.bind(e),
             kids: Vec::new(),
-            repeats,
+            occur: (tag == Tag::Subform).then(|| occur_of(e)).flatten(),
             ui,
+            password: tag == Tag::Field && ui_kind(e) == Some("passwordEdit"),
             items,
+            labels,
+            question: field.then(|| question_of(e).or(shared)).flatten(),
+            value,
+            open: open(e),
             format: pictured("format"),
             edit: pictured("ui"),
             data_picture: pictured("bind"),
@@ -686,7 +1159,7 @@ impl Template {
         if !field && tag != Tag::Draw {
             for c in e.children() {
                 if c.is_element() && Tag::of(c.tag_name().name()).is_some() {
-                    let k = self.container(c, repeats, depth + 1)?;
+                    let k = self.container(c, depth + 1, protos)?;
                     self.nodes[at].kids.push(k);
                 }
             }
@@ -694,69 +1167,21 @@ impl Template {
         Ok(at)
     }
 
-    /// Whether a SOM expression looks through a container to what it holds, as through an
-    /// unnamed subform or any area: what it holds is counted with its own neighbours.
-    fn transparent(&self, i: usize) -> bool {
-        let n = &self.nodes[i];
-        n.tag == Tag::Area || n.name.is_none() && matches!(n.tag, Tag::Subform | Tag::SubformSet)
-    }
-
-    /// Each field's full name, as Adobe's form designer gives its ordinary field: each step
-    /// a container's name and its place among those called the same, drawings too
-    /// (`Name[1]`), or, with no name, its kind's and its place among those of its kind, named
-    /// or not (`#subform[5]`), counted in order in the container a SOM expression stops at,
-    /// through the transparent ones; a dot in a name escaped (`2\.5`). And the master pages
-    /// whose copies the designer numbers ([`Template::copies`]).
+    /// Each field's full name, and the master pages whose copies the designer numbers
+    /// ([`Template::copies`]).
     fn name_fields(&mut self) {
-        let mut scopes: Vec<(String, Vec<usize>)> = vec![(String::new(), self.roots.clone())];
-        while let Some((path, kids)) = scopes.pop() {
-            let mut named: HashMap<&str, usize> = HashMap::new();
-            let mut kinds: HashMap<Tag, usize> = HashMap::new();
-            // The named master pages here: each one's full name but its number, and its name.
-            let mut areas: Vec<(String, &str)> = Vec::new();
-            // In order, depth first: each container with its parent's full name.
-            let mut todo: Vec<(usize, String)> =
-                (kids.iter().rev()).map(|&k| (k, path.clone())).collect();
-            while let Some((k, at)) = todo.pop() {
-                let n = &self.nodes[k];
-                let of_kind = kinds.entry(n.tag).or_insert(0);
-                let step = match n.name.as_deref() {
-                    Some(name) => {
-                        let count = named.entry(name).or_insert(0);
-                        let step = format!("{}[{count}]", name.replace('.', "\\."));
-                        *count += 1;
-                        step
-                    }
-                    None => format!("{}[{of_kind}]", n.tag.unnamed()),
-                };
-                *of_kind += 1;
-                let full = if at.is_empty() {
-                    step
-                } else {
-                    format!("{at}.{step}")
-                };
-                match n.tag {
-                    Tag::Field | Tag::ExclGroup => _ = self.by_name.entry(full).or_insert(k),
-                    Tag::Draw => {}
-                    _ if self.transparent(k) => {
-                        todo.extend(n.kids.iter().rev().map(|&c| (c, full.clone())));
-                    }
-                    _ => {
-                        if let (Tag::PageArea, Some(name), Some(at)) =
-                            (n.tag, n.name.as_deref(), full.rfind('['))
-                        {
-                            areas.push((full[..at].to_string(), name));
-                        }
-                        scopes.push((full, n.kids.clone()));
-                    }
-                }
-            }
-            for (area, name) in areas {
-                if named.get(name) == Some(&1) {
-                    self.copies.insert(area);
-                }
-            }
+        let mut fields = Vec::new();
+        let mut copies = Vec::new();
+        full_names(
+            &*self,
+            &self.roots,
+            |k, full| fields.push((full.to_string(), k)),
+            |area| copies.push(area.to_string()),
+        );
+        for (full, k) in fields {
+            self.by_name.entry(full).or_insert(k);
         }
+        self.copies.extend(copies);
     }
 
     /// The field or radio group whose ordinary field is named `name` (in full): by its name,
@@ -789,59 +1214,134 @@ impl Template {
         self.by_name.get(&first).copied()
     }
 
-    /// Where each field binds in the data `data` (the `xfa:data` element), by its place in
-    /// `nodes`, as Adobe Reader merges data into a form its designer made: a named subform
-    /// takes the next data group of its name in its parent's, a field the next value of its
-    /// name; a subform with no name, or bound to no data, takes its parent's; a global field
-    /// takes a value of its name in its data group or the nearest around it, which other
-    /// global fields of the name share; a reference is followed when it is a simple one.
+    /// Where each field outside a table's rows binds in the data `data` (the `xfa:data`
+    /// element), by its place in `nodes` ([`Template::merge`]).
     fn bindings<'a, 'i>(&self, data: XNode<'a, 'i>) -> HashMap<usize, XNode<'a, 'i>> {
+        let form = self.merge(Some(data));
+        (form.made.iter())
+            .filter(|m| !m.in_row && matches!(self.nodes[m.node].tag, Tag::Field | Tag::ExclGroup))
+            .filter_map(|m| Some((m.node, m.data?)))
+            .collect()
+    }
+
+    /// The form Adobe Reader makes of the template and the data `data` (the `xfa:data`
+    /// element; none when the file holds none), as it merges data into a form its designer
+    /// made: a named subform takes the next data group of its name in its parent's, or a new
+    /// empty one when there is none ([`Scope::New`]), a field the next value of its name; a
+    /// subform with no name, or bound to no data, takes its parent's; a global field takes a
+    /// value of its name in its data group or the nearest around it, which other global fields
+    /// of the name share; a reference is followed when it is a simple one. A subform that
+    /// repeats (a table's row) is made once for each data group of its name, at least its
+    /// `min` times and at most its `max`, or its `initial` times when there is no data at all.
+    /// Master pages take no data. Past [`MAX_MADE`] containers, nothing more is made.
+    fn merge<'a, 'i>(&self, data: Option<XNode<'a, 'i>>) -> Form<'a, 'i> {
         let mut m = Merge {
             data,
             used: HashSet::new(),
-            out: HashMap::new(),
+            groups: HashMap::new(),
+            made: Vec::new(),
+            cut: false,
         };
-        let mut stack: Vec<(usize, Option<XNode>)> =
-            self.roots.iter().rev().map(|&r| (r, Some(data))).collect();
-        while let Some((i, scope)) = stack.pop() {
-            let n = &self.nodes[i];
-            let inner = match n.tag {
-                Tag::Subform if n.repeats => None,
-                Tag::Subform => match (&n.bind, &n.name) {
-                    (Bind::None, _) | (Bind::Once, None) => scope,
-                    (Bind::Once, Some(name)) => scope.and_then(|s| m.take(s, name, true)),
-                    (Bind::Ref(r), _) => scope.and_then(|s| m.follow(r, s)),
-                    _ => None,
-                },
-                Tag::SubformSet | Tag::Area => scope,
-                Tag::PageSet | Tag::PageArea | Tag::Draw => None,
-                Tag::Field | Tag::ExclGroup => {
-                    let found = match (&n.bind, &n.name) {
-                        _ if n.repeats => None,
-                        (Bind::Once, Some(name)) => scope.and_then(|s| m.take(s, name, false)),
-                        (Bind::Global, Some(name)) => scope.and_then(|s| m.global(s, name)),
-                        (Bind::Ref(r), _) => scope.and_then(|s| m.follow(r, s)),
-                        _ => None,
-                    };
-                    if let Some(d) = found {
-                        m.out.insert(i, d);
-                    }
-                    continue;
-                }
-            };
-            // In the template's order: the same names take the data in turn.
-            stack.extend(n.kids.iter().rev().map(|&k| (k, inner)));
+        let scope = data.map_or(Scope::Nothing, Scope::In);
+        let roots = (self.roots.iter())
+            .flat_map(|&r| m.make(self, r, scope, false))
+            .collect();
+        Form {
+            made: m.made,
+            roots,
+            cut: m.cut,
         }
-        m.out
     }
 }
 
-/// A merge of the data into the template's fields ([`Template::bindings`]).
+/// The most containers made of a template and its data ([`Template::merge`]): more than any
+/// real form has, its tables' rows too.
+const MAX_MADE: usize = 1 << 19;
+
+/// A container of a form made of a template and its data ([`Template::merge`]): a table's
+/// row once for each.
+#[derive(Clone, Debug)]
+struct Made<'a, 'i> {
+    /// Its container in the template, by its place in [`Template::nodes`].
+    node: usize,
+    /// Its containers, by their places in [`Form::made`].
+    kids: Vec<usize>,
+    /// A field's value in the data, when it is bound to one.
+    data: Option<XNode<'a, 'i>>,
+    /// A table's row: its number, from 0.
+    row: Option<usize>,
+    /// In a table's row.
+    in_row: bool,
+}
+
+/// A form made of a template and its data ([`Template::merge`]).
+struct Form<'a, 'i> {
+    made: Vec<Made<'a, 'i>>,
+    /// The top containers' places in `made`.
+    roots: Vec<usize>,
+    /// Some were left out, past [`MAX_MADE`].
+    cut: bool,
+}
+
+/// A merge of the data into the template's fields ([`Template::merge`]).
 struct Merge<'a, 'i> {
-    data: XNode<'a, 'i>,
+    data: Option<XNode<'a, 'i>>,
     /// The data nodes taken.
     used: HashSet<NodeId>,
-    out: HashMap<usize, XNode<'a, 'i>>,
+    /// Each data group looked in, its nodes by name: read once, so that finding the next of a
+    /// name doesn't look through those before it again.
+    groups: HashMap<NodeId, HashMap<&'i str, Named<'a, 'i>>>,
+    made: Vec<Made<'a, 'i>>,
+    cut: bool,
+}
+
+/// Where a container of a form being made takes its data ([`Merge::make`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scope<'a, 'i> {
+    /// No data at all: the form as it starts.
+    Nothing,
+    /// A data group.
+    In(XNode<'a, 'i>),
+    /// A data group with nothing in it, which Adobe makes in this one for a subform that finds
+    /// no data of its own there: its fields take nothing by name, but a reference from the
+    /// record or the data, or a global name, still finds the data around it.
+    New(XNode<'a, 'i>),
+}
+
+impl<'a, 'i> Scope<'a, 'i> {
+    /// The scope of a subform in this one that finds no data of its own.
+    fn emptied(self) -> Self {
+        match self {
+            Scope::In(s) | Scope::New(s) => Scope::New(s),
+            Scope::Nothing => Scope::Nothing,
+        }
+    }
+
+    /// The data group, when it holds data.
+    fn group(self) -> Option<XNode<'a, 'i>> {
+        match self {
+            Scope::In(s) => Some(s),
+            Scope::New(_) | Scope::Nothing => None,
+        }
+    }
+
+    /// The nearest data group that holds data: this one, or the one a new one is made in.
+    fn around(self) -> Option<XNode<'a, 'i>> {
+        match self {
+            Scope::In(s) | Scope::New(s) => Some(s),
+            Scope::Nothing => None,
+        }
+    }
+}
+
+/// A data group's nodes of one name, in order, and how far taking groups and values has come
+/// through them.
+struct Named<'a, 'i> {
+    all: Vec<XNode<'a, 'i>>,
+    groups: usize,
+    values: usize,
+    /// The first that is a value, for a global field.
+    value: Option<XNode<'a, 'i>>,
 }
 
 /// XHTML's namespace: a data value holding rich text holds its `<body>`.
@@ -855,14 +1355,11 @@ fn is_group(d: XNode) -> bool {
             .any(|c| c.is_element() && c.tag_name().namespace() != Some(XHTML_NS))
 }
 
-/// A data value's text: its rich text's, when it holds some, read as a field shows it.
+/// A data value's text: its rich text's, when it holds some, read as a field shows it
+/// ([`rich_text`]).
 fn value_text(d: XNode) -> String {
     if d.children().any(|c| c.is_element()) {
-        return d
-            .descendants()
-            .filter(XNode::is_text)
-            .filter_map(|t| t.text())
-            .collect();
+        return rich_text(d);
     }
     text_of(d)
 }
@@ -874,25 +1371,170 @@ fn data_kids<'a, 'i>(scope: XNode<'a, 'i>) -> impl Iterator<Item = XNode<'a, 'i>
         .filter(|c| c.is_element() && c.tag_name().namespace() != Some(DATA_NS))
 }
 
+/// `scope`'s data nodes named `name`, its nodes read by name the first time it is looked in
+/// ([`Merge::groups`]).
+fn named<'m, 'a, 'i>(
+    groups: &'m mut HashMap<NodeId, HashMap<&'i str, Named<'a, 'i>>>,
+    scope: XNode<'a, 'i>,
+    name: &str,
+) -> Option<&'m mut Named<'a, 'i>> {
+    let by_name = groups.entry(scope.id()).or_insert_with(|| {
+        let mut m: HashMap<&'i str, Named<'a, 'i>> = HashMap::new();
+        for c in data_kids(scope) {
+            let n = m.entry(c.tag_name().name()).or_insert_with(|| Named {
+                all: Vec::new(),
+                groups: 0,
+                values: 0,
+                value: None,
+            });
+            if n.value.is_none() && !is_group(c) {
+                n.value = Some(c);
+            }
+            n.all.push(c);
+        }
+        m
+    });
+    by_name.get_mut(name)
+}
+
 impl<'a, 'i> Merge<'a, 'i> {
-    /// The first data node named `name` in `scope` not taken yet, a group or a value.
-    fn take(&mut self, scope: XNode<'a, 'i>, name: &str, group: bool) -> Option<XNode<'a, 'i>> {
-        let found = data_kids(scope).find(|c| {
-            c.tag_name().name() == name && is_group(*c) == group && !self.used.contains(&c.id())
-        })?;
-        self.used.insert(found.id());
-        Some(found)
+    /// Make the template's container `i`, in the data group `scope`, and those in it, in the
+    /// template's order (the same names take the data in turn): its places in `made`, one for
+    /// each row of a table's, none past [`MAX_MADE`]. `in_row`: in a table's row.
+    fn make(&mut self, t: &Template, i: usize, scope: Scope<'a, 'i>, in_row: bool) -> Vec<usize> {
+        let n = &t.nodes[i];
+        if let (Tag::Subform, Some(occur)) = (n.tag, n.occur) {
+            return self.rows(t, i, occur, scope);
+        }
+        let (inner, data) = match n.tag {
+            Tag::Subform => (self.group(n, scope), None),
+            Tag::SubformSet | Tag::Area => (scope, None),
+            Tag::PageSet | Tag::PageArea | Tag::Draw => (Scope::Nothing, None),
+            Tag::Field | Tag::ExclGroup => (Scope::Nothing, self.value(n, scope)),
+        };
+        self.one(t, i, inner, data, None, in_row)
+            .into_iter()
+            .collect()
     }
 
+    /// Make the container `i` once, its data `data`, those in it in the data group `inner`.
+    fn one(
+        &mut self,
+        t: &Template,
+        i: usize,
+        inner: Scope<'a, 'i>,
+        data: Option<XNode<'a, 'i>>,
+        row: Option<usize>,
+        in_row: bool,
+    ) -> Option<usize> {
+        if self.made.len() >= MAX_MADE {
+            self.cut = true;
+            return None;
+        }
+        let at = self.made.len();
+        self.made.push(Made {
+            node: i,
+            kids: Vec::new(),
+            data,
+            row,
+            in_row,
+        });
+        let mut kids = Vec::new();
+        for &k in &t.nodes[i].kids {
+            kids.extend(self.make(t, k, inner, in_row));
+        }
+        self.made[at].kids = kids;
+        Some(at)
+    }
+
+    /// A subform that repeats or may be left out, made once for each data group of its name
+    /// in `scope` when it takes data so, at least `min` times, at most `max`; `initial` times
+    /// when there is no data at all, or it takes none of its own. A table's rows are numbered;
+    /// a subform that may only be left out isn't.
+    fn rows(&mut self, t: &Template, i: usize, occur: Occur, scope: Scope<'a, 'i>) -> Vec<usize> {
+        let n = &t.nodes[i];
+        let own = matches!((&n.bind, &n.name), (Bind::Once, Some(_)));
+        let mut found = Vec::new();
+        if let (Bind::Once, Some(name), Some(s)) = (&n.bind, &n.name, scope.group()) {
+            while occur.max.is_none_or(|m| found.len() < m) {
+                match self.take(s, name, true) {
+                    Some(g) => found.push(g),
+                    None => break,
+                }
+            }
+        }
+        let count = match scope {
+            Scope::In(_) | Scope::New(_) if own => found.len().max(occur.min),
+            _ => occur.initial,
+        };
+        let count = count.min(occur.max.unwrap_or(usize::MAX));
+        let table = occur.max != Some(1);
+        let mut out = Vec::new();
+        for r in 0..count {
+            let inner = match (&n.bind, &n.name) {
+                (Bind::Once, Some(_)) => found.get(r).map_or(scope.emptied(), |&g| Scope::In(g)),
+                (Bind::None, _) | (Bind::Once, None) => scope,
+                _ => scope.emptied(),
+            };
+            match self.one(t, i, inner, None, table.then_some(r), true) {
+                Some(at) => out.push(at),
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// The data group a subform `n` takes in `scope`: its own, by its name or a reference, or a
+    /// new one when it finds none; `scope` when it has no name or takes none.
+    fn group(&mut self, n: &Container, scope: Scope<'a, 'i>) -> Scope<'a, 'i> {
+        let found = match (&n.bind, &n.name) {
+            (Bind::None, _) | (Bind::Once, None) => return scope,
+            (Bind::Once, Some(name)) => scope.group().and_then(|s| self.take(s, name, true)),
+            (Bind::Ref(r), _) => self.follow(r, scope),
+            _ => None,
+        };
+        found.map_or(scope.emptied(), Scope::In)
+    }
+
+    /// The data value a field or radio group `n` takes in `scope`.
+    fn value(&mut self, n: &Container, scope: Scope<'a, 'i>) -> Option<XNode<'a, 'i>> {
+        match (&n.bind, &n.name) {
+            (Bind::Once, Some(name)) => self.take(scope.group()?, name, false),
+            (Bind::Global, Some(name)) => self.global(scope.around()?, name),
+            (Bind::Ref(r), _) => self.follow(r, scope),
+            _ => None,
+        }
+    }
+
+    /// The next data node named `name` in `scope` not taken yet, a group or a value.
+    fn take(&mut self, scope: XNode<'a, 'i>, name: &str, group: bool) -> Option<XNode<'a, 'i>> {
+        let Named {
+            all,
+            groups,
+            values,
+            ..
+        } = named(&mut self.groups, scope, name)?;
+        let next = if group { groups } else { values };
+        while let Some(&c) = all.get(*next) {
+            *next += 1;
+            if is_group(c) == group && self.used.insert(c.id()) {
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    /// A value named `name` in `scope`, or in the nearest data group around it that holds one
+    /// (looking out at most [`MAX_DEPTH`] groups), taken or not.
     fn global(&mut self, scope: XNode<'a, 'i>, name: &str) -> Option<XNode<'a, 'i>> {
         let mut at = Some(scope);
-        while let Some(s) = at {
-            if let Some(found) = data_kids(s).find(|c| c.tag_name().name() == name && !is_group(*c))
-            {
+        for _ in 0..=MAX_DEPTH {
+            let s = at?;
+            if let Some(found) = named(&mut self.groups, s, name).and_then(|n| n.value) {
                 self.used.insert(found.id());
                 return Some(found);
             }
-            if s == self.data {
+            if Some(s) == self.data {
                 return None;
             }
             at = s.parent_element();
@@ -900,31 +1542,205 @@ impl<'a, 'i> Merge<'a, 'i> {
         None
     }
 
-    /// The data a reference names from `scope`: `$` (the scope), `$record` (the record) or
-    /// `$data` (the data), then names, each with a place among those called the same
-    /// (`Name[1]`).
-    fn follow(&mut self, r: &str, scope: XNode<'a, 'i>) -> Option<XNode<'a, 'i>> {
+    /// The data a reference names from `scope`: `$` (the scope; nothing in a new one), `$record`
+    /// (the record) or `$data` (the data), then names, each with a place among those called
+    /// the same (`Name[1]`).
+    fn follow(&mut self, r: &str, scope: Scope<'a, 'i>) -> Option<XNode<'a, 'i>> {
+        let data = self.data?;
         let mut steps = r.split('.').map(str::trim);
         let mut at = match steps.next()? {
-            "$" => scope,
-            "$record" => data_kids(self.data).next()?,
-            "$data" => self.data,
+            "$" => scope.group()?,
+            "$record" => data_kids(data).next()?,
+            "$data" => data,
             _ => return None,
         };
         for step in steps {
-            let (name, place) = match step.split_once('[') {
+            let (name, place): (&str, usize) = match step.split_once('[') {
                 Some((n, rest)) => (n.trim(), rest.strip_suffix(']')?.trim().parse().ok()?),
                 None => (step, 0),
             };
             if name.is_empty() || name.contains(['#', '$', '*', '!', '"', '(']) {
                 return None;
             }
-            at = data_kids(at)
-                .filter(|c| c.tag_name().name() == name)
-                .nth(place)?;
+            at = *named(&mut self.groups, at, name)?.all.get(place)?;
         }
         self.used.insert(at.id());
         Some(at)
+    }
+}
+
+/// A form made of a template ([`Template::merge`]), its containers named as the template's are
+/// ([`full_names`]).
+struct MadeTree<'t, 'a, 'i>(&'t Template, &'t Form<'a, 'i>);
+
+impl Tree for MadeTree<'_, '_, '_> {
+    fn tag(&self, i: usize) -> Tag {
+        self.0.nodes[self.1.made[i].node].tag
+    }
+    fn name(&self, i: usize) -> Option<&str> {
+        self.0.nodes[self.1.made[i].node].name.as_deref()
+    }
+    fn kids(&self, i: usize) -> &[usize] {
+        &self.1.made[i].kids
+    }
+}
+
+impl Template {
+    /// The answers of the form made of this template and the data `data` ([`Template::merge`]),
+    /// in the template's order, those of a field bound to no data from `state` (what Adobe
+    /// Reader saved of the form's state, its `form` packet, read as a template): the fields
+    /// people fill in, not buttons, signatures, barcodes or pictures, nor master pages' (page
+    /// numbers, footers); one bound to no data only when people can reach it. The first
+    /// [`MAX_FIELDS`](crate::forms::MAX_FIELDS).
+    fn answers(&self, data: Option<XNode>, state: Option<&Template>) -> XfaAnswers {
+        let form = self.merge(data);
+        let mut names: Vec<Option<String>> = vec![None; form.made.len()];
+        full_names(
+            &MadeTree(self, &form),
+            &form.roots,
+            |i, full| names[i] = Some(full.to_string()),
+            |_| {},
+        );
+        let mut out = XfaAnswers {
+            answers: Vec::new(),
+            cut: form.cut,
+        };
+        // Depth first, each with the section it is in; the form's own (`None`) isn't one.
+        let mut todo: Vec<(usize, Option<Vec<String>>)> =
+            form.roots.iter().rev().map(|&r| (r, None)).collect();
+        while let Some((i, section)) = todo.pop() {
+            let m = &form.made[i];
+            let n = &self.nodes[m.node];
+            match n.tag {
+                Tag::PageSet | Tag::PageArea | Tag::Draw => {}
+                Tag::Field | Tag::ExclGroup => {
+                    let Some(name) = names[i].take() else {
+                        continue;
+                    };
+                    let section = section.unwrap_or_default();
+                    let Some(a) = self.answer(m, name, section, state) else {
+                        continue;
+                    };
+                    if out.answers.len() == crate::forms::MAX_FIELDS {
+                        out.cut = true;
+                        break;
+                    }
+                    out.answers.push(a);
+                }
+                _ => {
+                    let inner = match section {
+                        None => Vec::new(),
+                        Some(mut s) => {
+                            let step = match (n.tag, &n.name, m.row) {
+                                (Tag::Subform, Some(name), None) => Some(name.clone()),
+                                (Tag::Subform, Some(name), Some(r)) => {
+                                    Some(format!("{name}, row {}", r + 1))
+                                }
+                                (Tag::Subform, None, Some(r)) => Some(format!("Row {}", r + 1)),
+                                _ => None,
+                            };
+                            s.extend(step);
+                            s
+                        }
+                    };
+                    todo.extend(m.kids.iter().rev().map(|&k| (k, Some(inner.clone()))));
+                }
+            }
+        }
+        out
+    }
+
+    /// The answer of the field or radio group `m`, named `name` in full; `None` when it isn't
+    /// one people fill in ([`Template::answers`]).
+    fn answer(
+        &self,
+        m: &Made,
+        name: String,
+        section: Vec<String>,
+        state: Option<&Template>,
+    ) -> Option<XfaAnswer> {
+        let n = &self.nodes[m.node];
+        let kind = match (n.tag, n.ui) {
+            (Tag::ExclGroup, _) => XfaKind::Radio,
+            (_, Ui::Text) if n.password => XfaKind::Password,
+            (_, Ui::Text) => XfaKind::Text,
+            (_, Ui::Number) => XfaKind::Number,
+            (_, Ui::Date) => XfaKind::Date,
+            (_, Ui::Check) => XfaKind::Check,
+            (_, Ui::Choice) => XfaKind::List,
+            (_, Ui::Other) => return None,
+        };
+        let unbound = n.bind == Bind::None;
+        let raw = if unbound {
+            if !n.open {
+                return None;
+            }
+            state.and_then(|s| s.nodes[*s.by_name.get(&name)?].value.clone())
+        } else {
+            match m.data {
+                Some(d) if is_group(d) => None,
+                Some(d) => Some(value_text(d)),
+                // No data for it: what it starts with.
+                None => n.value.clone(),
+            }
+        };
+        let raw = raw.unwrap_or_default();
+        let (value, shown) = match kind {
+            XfaKind::Check => {
+                let ticked = raw == n.items.first().map_or("1", String::as_str);
+                let shown = if ticked { "Ticked" } else { "Not ticked" };
+                (FieldValue::Check(ticked), shown.to_string())
+            }
+            XfaKind::Radio | XfaKind::List => {
+                let words = (n.items.iter().position(|i| *i == raw))
+                    .and_then(|k| n.labels.get(k))
+                    .filter(|l| !l.is_empty());
+                let shown = words.unwrap_or(&raw).clone();
+                let chosen = if raw.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![raw]
+                };
+                (FieldValue::Choice(chosen), shown)
+            }
+            XfaKind::Number | XfaKind::Date => {
+                let shown = match n.scripts().format {
+                    Some(f) => f.shown(&raw).text,
+                    None if kind == XfaKind::Number => plain_number(&raw),
+                    None => raw.clone(),
+                };
+                (FieldValue::Text(raw), shown)
+            }
+            XfaKind::Text | XfaKind::Password => (FieldValue::Text(raw.clone()), raw),
+        };
+        let question = (n.question.clone())
+            .or_else(|| n.name.clone())
+            .unwrap_or_else(|| n.tag.unnamed().into());
+        Some(XfaAnswer {
+            name,
+            section,
+            question,
+            kind,
+            value,
+            shown,
+            calculated: n.calculated,
+            unbound,
+        })
+    }
+}
+
+/// A number as the data holds it, as a number field of no pattern shows it: no zeros at the
+/// end of its decimals (`3.00000000` as `3`); anything else as it is.
+fn plain_number(raw: &str) -> String {
+    match number(raw) {
+        Some(n) if n.contains('.') => {
+            let n = n.trim_end_matches('0').trim_end_matches('.');
+            match n {
+                "" | "-" => "0".into(),
+                n => n.into(),
+            }
+        }
+        _ => raw.to_string(),
     }
 }
 
@@ -973,6 +1789,28 @@ impl Container {
     fn dates_canonical(&self) -> bool {
         (self.data_picture.as_deref())
             .is_none_or(|p| date_format(p).as_deref() == Some("yyyy-mm-dd"))
+    }
+
+    /// What a date or number field's XFA pictures say, as a field's format and the check of
+    /// what is typed (#232's): what is typed checked as Adobe Reader checks it, the value shown
+    /// as it shows it. Nothing for another field.
+    fn scripts(&self) -> FieldScripts {
+        let mut s = FieldScripts::default();
+        match self.ui {
+            Ui::Date => {
+                let shown = self.format.as_deref().and_then(date_format);
+                let typed = self.edit.as_deref().and_then(date_format);
+                s.keystroke = typed.or_else(|| shown.clone()).map(Keystroke::Date);
+                s.format = shown.map(Format::Date);
+            }
+            Ui::Number => {
+                s.keystroke = Some(Keystroke::Number { comma: false });
+                let shown = self.format.as_deref().and_then(number_format);
+                s.format = shown.map(Format::Number);
+            }
+            _ => {}
+        }
+        s
     }
 }
 
@@ -1236,12 +2074,13 @@ type Read = Result<Arc<Template>, String>;
 /// How many are kept.
 const KEPT: usize = 4;
 
-/// Where an XFA part's template and data are: the streams of its `template` and `datasets`
-/// packets, or its one stream holding both.
+/// Where an XFA part's template, data and saved state are: the streams of its `template`,
+/// `datasets` and `form` packets, or its one stream holding them all.
 #[derive(Clone, Copy, Debug)]
 struct Packets {
     template: ObjectId,
-    data: ObjectId,
+    data: Option<ObjectId>,
+    form: Option<ObjectId>,
 }
 
 impl Pdf {
@@ -1250,7 +2089,7 @@ impl Pdf {
         let (id, o) = self.doc.dereference(x).ok()?;
         match o {
             Object::Array(a) => {
-                let (mut template, mut data) = (None, None);
+                let (mut template, mut data, mut form) = (None, None, None);
                 for pair in a.chunks(2) {
                     let [name, stream] = pair else {
                         break;
@@ -1265,19 +2104,22 @@ impl Pdf {
                     match name.trim_ascii() {
                         b"template" => template = template.or(Some(s)),
                         b"datasets" => data = data.or(Some(s)),
+                        b"form" => form = form.or(Some(s)),
                         _ => {}
                     }
                 }
                 Some(Packets {
                     template: template?,
-                    data: data?,
+                    data,
+                    form,
                 })
             }
             Object::Stream(_) => {
                 let id = id?;
                 Some(Packets {
                     template: id,
-                    data: id,
+                    data: Some(id),
+                    form: Some(id),
                 })
             }
             _ => None,
@@ -1344,6 +2186,7 @@ impl Pdf {
         changed: &[usize],
     ) -> Result<(), String> {
         let p = self.xfa_packets().ok_or_else(unreadable)?;
+        let data = p.data.ok_or_else(unreadable)?;
         let t = self.xfa_template()?;
         let (fields, _) = self.field_nodes(crate::forms::Reach::Every);
         let now: HashMap<&str, &Field> = fields.iter().map(|(f, _)| (f.name.as_str(), f)).collect();
@@ -1414,11 +2257,11 @@ impl Pdf {
                 _ => Held::Bound(node, field.name.clone()),
             });
         }
-        let text = self.packet_text(p.data)?;
+        let text = self.packet_text(data)?;
         let Some(out) = written(&t, &text, &writes, &held)? else {
             return Ok(());
         };
-        let s = (self.doc.get_object_mut(p.data).ok())
+        let s = (self.doc.get_object_mut(data).ok())
             .and_then(|o| o.as_stream_mut().ok())
             .ok_or_else(unreadable)?;
         s.set_plain_content(out.into_bytes());
@@ -1444,19 +2287,10 @@ impl Pdf {
                 continue;
             };
             let n = &t.nodes[i];
-            match n.ui {
-                Ui::Date => {
-                    let shown = n.format.as_deref().and_then(date_format);
-                    let typed = n.edit.as_deref().and_then(date_format);
-                    f.scripts.keystroke = typed.or_else(|| shown.clone()).map(Keystroke::Date);
-                    f.scripts.format = shown.map(Format::Date);
-                }
-                Ui::Number => {
-                    f.scripts.keystroke = Some(Keystroke::Number { comma: false });
-                    let shown = n.format.as_deref().and_then(number_format);
-                    f.scripts.format = shown.map(Format::Number);
-                }
-                _ => {}
+            if matches!(n.ui, Ui::Date | Ui::Number) {
+                let s = n.scripts();
+                f.scripts.keystroke = s.keystroke;
+                f.scripts.format = s.format;
             }
         }
     }
@@ -1474,6 +2308,23 @@ impl Pdf {
             .filter(|(_, (f, _))| t.node(&f.name).is_some_and(|n| t.nodes[n].calculated))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// The answers of a form made for Adobe Reader alone (#236): its fields as its XFA data
+    /// fills them in, read only, those bound to no data as Adobe Reader saved them
+    /// ([`XfaAnswer`]). Why not, for people, when its XFA part can't be read.
+    pub fn xfa_answers(&self) -> Result<XfaAnswers, String> {
+        let p = self.xfa_packets().ok_or_else(unreadable)?;
+        let t = self.xfa_template()?;
+        let text = p.data.map(|id| self.packet_text(id)).transpose()?;
+        let doc = text.as_deref().map(parse).transpose()?;
+        let data = (doc.as_ref())
+            .and_then(|(d, _)| packet(d, "datasets", Some(DATA_NS)))
+            .and_then(|d| data_kids_xfa(d, "data"));
+        let state = (p.form)
+            .and_then(|id| self.packet_text(id).ok())
+            .and_then(|text| Template::read_packet(&text, "form").ok());
+        Ok(t.answers(data, state.as_ref()))
     }
 
     /// What a click on the button named `name` (in full) does through the form's XFA part,
@@ -1501,11 +2352,32 @@ impl Pdf {
 /// turn, one field after another, its buttons pressed, then reset, saved and opened again:
 /// for the fuzz target ([`crate::fuzz_seam`]). Data changed by a fill reads as XML; an XFA
 /// part taken away stays away; a button does at most one thing; and the form saved opens with
-/// its XFA part, or without it, as it was. `template` is read as a click script too.
+/// its XFA part, or without it, as it was. `template` is read as a click script too. First
+/// the packets make a form made for Adobe Reader alone, the first value what Adobe Reader
+/// saved of its state (its `form` packet): its answers are read, at most as many as are
+/// listed, each name once.
 #[cfg(fuzzing)]
 pub(crate) fn fuzz_fill(template: &str, data: &str, values: &[&str]) {
     use lopdf::{dictionary, Stream, StringFormat};
     let _ = click_call(template);
+    let mut only = Pdf::new();
+    only.insert_blank(0, 612.0, 792.0).expect("a page is added");
+    let state = values.first().copied().unwrap_or_default();
+    let mut xfa = Vec::new();
+    for (name, body) in [("template", template), ("datasets", data), ("form", state)] {
+        let s = Stream::new(dictionary! {}, body.as_bytes().to_vec());
+        xfa.push(Object::string_literal(name));
+        xfa.push(only.doc.add_object(s).into());
+    }
+    let form = dictionary! { "Fields" => Vec::<Object>::new(), "XFA" => xfa };
+    (only.doc.catalog_mut().expect("the catalog")).set("AcroForm", form);
+    if let Ok(got) = only.xfa_answers() {
+        assert!(got.answers.len() <= crate::forms::MAX_FIELDS);
+        let mut names = HashSet::new();
+        for a in &got.answers {
+            assert!(names.insert(a.name.as_str()), "{} given twice", a.name);
+        }
+    }
     let Ok(t) = Template::read(template) else {
         return;
     };
@@ -1578,7 +2450,8 @@ pub(crate) fn fuzz_fill(template: &str, data: &str, values: &[&str]) {
         }
         assert!(!gone, "the XFA part came back");
         let packets = p.xfa_packets().expect("the XFA part kept has its packets");
-        let now = p.packet_text(packets.data).expect("the data kept reads");
+        let data_id = packets.data.expect("the XFA part kept has its data");
+        let now = p.packet_text(data_id).expect("the data kept reads");
         if now != data {
             parse(&now).expect("the data written is XML");
         }

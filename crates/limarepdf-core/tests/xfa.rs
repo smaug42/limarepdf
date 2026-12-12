@@ -1,14 +1,16 @@
 //! A hybrid form's XFA part (#236): kept when the form's values change, each changed value
 //! written into its data as Adobe Reader binds it, every other byte as it was; taken away, as
 //! before, when a value can't be written there or the fields themselves change. Its buttons
-//! whose click script is one call LimarePDF knows do what the call does.
+//! whose click script is one call LimarePDF knows do what the call does. A form made for Adobe
+//! Reader alone (XFA-only) has its answers read from its data, read only.
 
 use crate::form_fill::{acro_form, form, page, rect, text, value};
 use limarepdf_core::{
     ButtonAction, Calculated, FieldScripts, FieldValue, Format, Keystroke, KindProperties, NotDone,
-    Pdf, ResetFields, Unfollowed,
+    Pdf, ResetFields, Unfollowed, XfaAnswer, XfaKind,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
+use std::time::{Duration, Instant};
 
 const TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 <subform name="form1" layout="tb">
@@ -840,4 +842,620 @@ fn a_button_s_xfa_click_becomes_its_own_action_when_its_properties_change() {
     // Saved and opened again, as another reader would.
     let again = Pdf::from_bytes(&p.to_bytes().unwrap(), None).unwrap();
     assert_eq!(clicked(&again, "Web").len(), 1);
+}
+
+/// A form made for Adobe Reader alone, as Adobe's form designer writes one: fields of every
+/// kind, each asking its question its own way (a caption, a tooltip, spoken text, rich text,
+/// nothing), bound by name, globally, by a reference and to nothing; tables of rows.
+const ONLY_TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+<pageSet><pageArea name="Page1"><field name="PageNo"><ui><numericEdit/></ui><bind match="none"/></field></pageArea></pageSet>
+<subform name="Applicant" layout="tb">
+<field name="Family"><ui><textEdit/></ui><caption><value><text>Family name</text></value></caption></field>
+<field name="Given"><ui><textEdit/></ui><caption><value><text>Given</text></value></caption><assist><speak>Applicant's  given
+ names</speak><toolTip>Given names</toolTip></assist></field>
+<field name="Nick"><ui><textEdit/></ui><caption><value><text>Nickname</text></value></caption><assist><speak priority="caption">Never read</speak><toolTip>Nor this</toolTip></assist></field>
+<field name="Born"><ui><dateTimeEdit/></ui><format><picture>date{D MMMM YYYY}</picture></format><assist><toolTip>Date of birth</toolTip></assist></field>
+<field name="Income"><ui><numericEdit/></ui><format><picture>num{$z,zzz,zz9.99}</picture></format><caption><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>Yearly</p><p><span>in</span>come</p></body></exData></value></caption></field>
+<field name="Count"><ui><numericEdit/></ui></field>
+<draw name="Agree"><value><text>Read this first.</text></value></draw>
+<field name="Agree"><ui><checkButton/></ui><items><integer>1</integer><integer>0</integer></items><caption><value><text>I agree</text></value></caption></field>
+<exclGroup name="Size"><assist><toolTip>Size</toolTip></assist>
+<field name="S"><ui><checkButton shape="round"/></ui><items><text>small</text></items><caption><value><text>Small</text></value></caption></field>
+<field name="L"><ui><checkButton shape="round"/></ui><items><text>large</text></items><caption><value><text>Large</text></value></caption></field>
+</exclGroup>
+<field name="Prov"><ui><choiceList/></ui><caption><value><text>Province</text></value></caption><items><text>Alberta</text><text>British Columbia</text></items><items save="1"><text>AB</text><text>BC</text></items></field>
+<field name="Note"><ui><textEdit multiLine="1"/></ui></field>
+<field name="Pin"><ui><passwordEdit/></ui></field>
+<field name="Sin"><ui><textEdit/></ui><bind match="global"/></field>
+<field name="Total" access="readOnly"><ui><numericEdit/></ui><bind match="dataRef" ref="$record.Sums.Total"/><calculate><script contentType="application/x-javascript">this.rawValue = Count.rawValue * 2;</script></calculate></field>
+<field name="Lang"><ui><textEdit/></ui><value><text>English</text></value></field>
+<field name="Secret" presence="hidden"><ui><textEdit/></ui></field>
+<field name="Parent"><ui><textEdit/></ui><bind match="none"/><caption><value><text>Parent's name</text></value></caption></field>
+<field name="Spouse"><ui><textEdit/></ui><bind match="none"/></field>
+<field name="Office" access="readOnly"><ui><textEdit/></ui><bind match="none"/></field>
+<field name="Shown" presence="hidden"><ui><textEdit/></ui><bind match="none"/></field>
+<field name="Go"><ui><button/></ui></field>
+<field name="Sign"><ui><signature/></ui></field>
+<subform><field name="City"><ui><textEdit/></ui></field></subform>
+</subform>
+<subform name="Children" layout="tb">
+<subform name="Child" layout="row"><occur min="2" max="-1"/><field name="Name"><ui><textEdit/></ui><caption><value><text>Child's name</text></value></caption></field></subform>
+</subform>
+<subform name="Jobs" layout="tb">
+<subform name="Job" layout="row"><occur min="3" max="-1"/><field name="Title"><ui><textEdit/></ui></field></subform>
+</subform>
+<subform name="Pets" layout="tb">
+<subform name="Pet" layout="row"><occur max="3"/><field name="Kind"><ui><textEdit/></ui></field></subform>
+</subform>
+<subform name="Spare" layout="tb">
+<subform layout="row"><occur min="0" max="-1" initial="2"/><field name="Item"><ui><textEdit/></ui></field></subform>
+</subform>
+</subform>
+</template>"#;
+
+/// [`ONLY_TEMPLATE`]'s data, as Adobe writes it: rich text in one value, more pets than the table
+/// takes, one job of the three rows the table always has, no spare rows.
+const ONLY_DATA: &str = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"\
+><xfa:data><form1><Applicant><Family>Tremblay</Family><Given>Marie Anne</Given><Nick/>\
+<Born>1990-04-01</Born><Income>52000.5</Income><Count>3.00000000</Count><Agree>1</Agree>\
+<Size>large</Size><Prov>BC</Prov><Note xfa:contentType=\"text/html\"><body \
+xmlns=\"http://www.w3.org/1999/xhtml\"><p>Two</p><p>lines<br/>and a <b>half</b></p></body></Note>\
+<Pin>1234</Pin><Secret>hidden answer</Secret><City>Nanaimo</City></Applicant>\
+<Sin>123 456 789</Sin><Sums><Total>6</Total></Sums>\
+<Children><Child><Name>L\u{e9}a</Name></Child><Child><Name>No\u{e9}</Name></Child>\
+<Child><Name>Zo\u{e9}</Name></Child></Children><Jobs><Job><Title>Baker</Title></Job></Jobs>\
+<Pets><Pet><Kind>cat</Kind></Pet><Pet><Kind>dog</Kind></Pet><Pet><Kind>fish</Kind></Pet>\
+<Pet><Kind>bird</Kind></Pet></Pets></form1></xfa:data></xfa:datasets>";
+
+/// What Adobe Reader saved of [`ONLY_TEMPLATE`]'s state (its `form` packet): the values of the
+/// fields bound to no data, among the others' places.
+const ONLY_STATE: &str = "<form checksum=\"x\" xmlns=\"http://www.xfa.org/schema/xfa-form/2.8/\">\
+<subform name=\"form1\"><instanceManager name=\"_Applicant\"/><subform name=\"Applicant\">\
+<field name=\"Family\"/><draw name=\"Agree\"/><field name=\"Agree\"/>\
+<field name=\"Parent\"><value><text>Pat Tremblay</text></value></field><field name=\"Spouse\"/>\
+<field name=\"Office\"><value><text>Received</text></value></field>\
+<field name=\"Shown\"><value><text>helper</text></value></field></subform></subform></form>";
+
+/// A made-up form made for Adobe Reader alone, as Adobe's form designer writes one: a page and
+/// no ordinary fields, the XFA part `packets` (each a name and a body; one named `xdp`, the
+/// whole part in one stream), and `NeedsRendering`.
+fn xfa_only(packets: &[(&str, &str)]) -> Pdf {
+    let mut p = page();
+    form(&mut p, Vec::new());
+    let xfa: Object = match packets {
+        [("xdp", whole)] => stream(&mut p, whole).into(),
+        _ => {
+            let mut xfa = Vec::new();
+            for (name, body) in packets {
+                xfa.push(text(name));
+                xfa.push(stream(&mut p, body).into());
+            }
+            xfa.into()
+        }
+    };
+    let f = acro_form(&p);
+    (p.doc.get_dictionary_mut(f).unwrap()).set("XFA", xfa);
+    p.doc.catalog_mut().unwrap().set("NeedsRendering", true);
+    assert!(p.xfa_only());
+    p
+}
+
+/// An answer, put in a line to compare: its name, its section, its question, its kind, its
+/// value, how it is shown.
+type Row = (String, String, String, XfaKind, FieldValue, String);
+
+fn row(a: &XfaAnswer) -> Row {
+    (
+        a.name.clone(),
+        a.section.join(" > "),
+        a.question.clone(),
+        a.kind,
+        a.value.clone(),
+        a.shown.clone(),
+    )
+}
+
+fn want(name: &str, section: &str, question: &str, kind: XfaKind, value: FieldValue) -> Row {
+    let shown = match &value {
+        FieldValue::Text(t) => t.clone(),
+        _ => String::new(),
+    };
+    (
+        format!("form1[0].{name}"),
+        section.into(),
+        question.into(),
+        kind,
+        value,
+        shown,
+    )
+}
+
+fn t(s: &str) -> FieldValue {
+    FieldValue::Text(s.into())
+}
+
+fn chose(s: &[&str]) -> FieldValue {
+    FieldValue::Choice(s.iter().map(|s| s.to_string()).collect())
+}
+
+#[test]
+fn an_xfa_only_form_s_answers_are_read_from_its_data() {
+    let mut p = xfa_only(&[
+        ("preamble", PREAMBLE),
+        ("template", ONLY_TEMPLATE),
+        ("datasets", ONLY_DATA),
+        ("form", ONLY_STATE),
+        ("postamble", POSTAMBLE),
+    ]);
+    crate::common::seeds::pdf(&p);
+    // Its packets as the xfa target reads them, the saved state first of the values.
+    let seed = format!("{ONLY_TEMPLATE}\0{ONLY_DATA}\0{ONLY_STATE}");
+    crate::common::seeds::seed("xfa", seed.as_bytes());
+    let got = p.xfa_answers().unwrap();
+    assert!(!got.cut);
+    let rows: Vec<Row> = got.answers.iter().map(row).collect();
+    use XfaKind::*;
+    let a = "Applicant";
+    let mut expected = vec![
+        want(
+            "Applicant[0].Family[0]",
+            a,
+            "Family name",
+            Text,
+            t("Tremblay"),
+        ),
+        // Spoken text first, its spaces run together; then a tooltip, then a caption, unless
+        // the spoken text says which comes first.
+        want(
+            "Applicant[0].Given[0]",
+            a,
+            "Applicant's given names",
+            Text,
+            t("Marie Anne"),
+        ),
+        want("Applicant[0].Nick[0]", a, "Nickname", Text, t("")),
+        want(
+            "Applicant[0].Born[0]",
+            a,
+            "Date of birth",
+            Date,
+            t("1990-04-01"),
+        ),
+        want(
+            "Applicant[0].Income[0]",
+            a,
+            "Yearly income",
+            Number,
+            t("52000.5"),
+        ),
+        // Nothing to ask: its name.
+        want("Applicant[0].Count[0]", a, "Count", Number, t("3.00000000")),
+        // After a drawing of its name, as the designer counts them.
+        want(
+            "Applicant[0].Agree[1]",
+            a,
+            "I agree",
+            Check,
+            FieldValue::Check(true),
+        ),
+        want("Applicant[0].Size[0]", a, "Size", Radio, chose(&["large"])),
+        want("Applicant[0].Prov[0]", a, "Province", List, chose(&["BC"])),
+        want(
+            "Applicant[0].Note[0]",
+            a,
+            "Note",
+            Text,
+            t("Two\nlines\nand a half"),
+        ),
+        want("Applicant[0].Pin[0]", a, "Pin", Password, t("1234")),
+        // Its data at the top of the record, where it is found.
+        want("Applicant[0].Sin[0]", a, "Sin", Text, t("123 456 789")),
+        want("Applicant[0].Total[0]", a, "Total", Number, t("6")),
+        // No data for it: its default.
+        want("Applicant[0].Lang[0]", a, "Lang", Text, t("English")),
+        // Hidden, but holding an answer: which parts show is up to the form's scripts.
+        want(
+            "Applicant[0].Secret[0]",
+            a,
+            "Secret",
+            Text,
+            t("hidden answer"),
+        ),
+        // Bound to no data: what Adobe Reader saved, when people fill it in.
+        want(
+            "Applicant[0].Parent[0]",
+            a,
+            "Parent's name",
+            Text,
+            t("Pat Tremblay"),
+        ),
+        want("Applicant[0].Spouse[0]", a, "Spouse", Text, t("")),
+        // Through a subform of no name.
+        want(
+            "Applicant[0].#subform[0].City[0]",
+            a,
+            "City",
+            Text,
+            t("Nanaimo"),
+        ),
+    ];
+    // A row for each of the table's in the data, at least its minimum, at most its maximum;
+    // with no data, as many as it starts with.
+    for (i, name) in ["L\u{e9}a", "No\u{e9}", "Zo\u{e9}"].iter().enumerate() {
+        expected.push(want(
+            &format!("Children[0].Child[{i}].Name[0]"),
+            &format!("Children > Child, row {}", i + 1),
+            "Child's name",
+            Text,
+            t(name),
+        ));
+    }
+    for (i, title) in ["Baker", "", ""].iter().enumerate() {
+        expected.push(want(
+            &format!("Jobs[0].Job[{i}].Title[0]"),
+            &format!("Jobs > Job, row {}", i + 1),
+            "Title",
+            Text,
+            t(title),
+        ));
+    }
+    for (i, kind) in ["cat", "dog", "fish"].iter().enumerate() {
+        expected.push(want(
+            &format!("Pets[0].Pet[{i}].Kind[0]"),
+            &format!("Pets > Pet, row {}", i + 1),
+            "Kind",
+            Text,
+            t(kind),
+        ));
+    }
+    // Rows of no name: their fields numbered through them, as the designer numbers them.
+    for i in 0..2 {
+        expected.push(want(
+            &format!("Spare[0].#subform[{i}].Item[{i}]"),
+            &format!("Spare > Row {}", i + 1),
+            "Item",
+            Text,
+            t(""),
+        ));
+    }
+    // As the form shows them: a date and a number in their patterns, a number of none as a
+    // number is written, a box ticked, a choice's words.
+    for (name, shown) in [
+        ("Born", "1 April 1990"),
+        ("Income", "$52,000.50"),
+        ("Count", "3"),
+        ("Agree", "Ticked"),
+        ("Size", "Large"),
+        ("Prov", "British Columbia"),
+    ] {
+        let at = (expected.iter())
+            .position(|r| r.0.contains(&format!(".{name}[")))
+            .unwrap();
+        expected[at].5 = shown.into();
+    }
+    assert_eq!(rows.len(), expected.len(), "{rows:#?}");
+    for (got, want) in rows.iter().zip(&expected) {
+        assert_eq!(got, want);
+    }
+    let flagged = |f: fn(&XfaAnswer) -> bool| -> Vec<&str> {
+        (got.answers.iter().filter(|a| f(a)))
+            .map(|a| a.name.as_str())
+            .collect()
+    };
+    assert_eq!(
+        flagged(|a| a.calculated),
+        ["form1[0].Applicant[0].Total[0]"]
+    );
+    assert_eq!(
+        flagged(|a| a.unbound),
+        [
+            "form1[0].Applicant[0].Parent[0]",
+            "form1[0].Applicant[0].Spouse[0]"
+        ]
+    );
+
+    // Read only: nothing fills it in, and it has no other fields.
+    assert!(p.form_fields().is_empty());
+    let fill = p.fill_fields(&texts(&[("form1[0].Applicant[0].Family[0]", "x")]), false);
+    assert!(fill.is_err());
+    assert_eq!(p.xfa_answers().unwrap(), got);
+}
+
+#[test]
+fn a_box_not_ticked_and_nothing_chosen() {
+    let data = ONLY_DATA
+        .replace("<Agree>1</Agree>", "<Agree>0</Agree>")
+        .replace("<Size>large</Size>", "<Size/>")
+        .replace("<Prov>BC</Prov>", "<Prov>ON</Prov>");
+    let p = xfa_only(&[("template", ONLY_TEMPLATE), ("datasets", &data)]);
+    let got = p.xfa_answers().unwrap();
+    let find = |n: &str| {
+        let a = (got.answers.iter()).find(|a| a.name.contains(&format!(".{n}[")));
+        (a.unwrap().value.clone(), a.unwrap().shown.clone())
+    };
+    assert_eq!(
+        find("Agree"),
+        (FieldValue::Check(false), "Not ticked".into())
+    );
+    assert_eq!(find("Size"), (chose(&[]), String::new()));
+    // A choice the list doesn't hold: as the data holds it.
+    assert_eq!(find("Prov"), (chose(&["ON"]), "ON".into()));
+    // No saved state: the fields bound to no data have no answer.
+    assert_eq!(find("Parent"), (t(""), String::new()));
+}
+
+#[test]
+fn a_form_with_no_data_shows_what_it_starts_with() {
+    let whole = format!("{PREAMBLE}{ONLY_TEMPLATE}{POSTAMBLE}");
+    for p in [
+        xfa_only(&[("template", ONLY_TEMPLATE)]),
+        xfa_only(&[("xdp", &whole)]),
+    ] {
+        let got = p.xfa_answers().unwrap();
+        let answered: Vec<(&str, &FieldValue)> = (got.answers.iter())
+            .filter(|a| !matches!(&a.value, FieldValue::Text(s) if s.is_empty()))
+            .filter(|a| !matches!(&a.value, FieldValue::Choice(c) if c.is_empty()))
+            .filter(|a| a.value != FieldValue::Check(false))
+            .map(|a| (a.name.as_str(), &a.value))
+            .collect();
+        assert_eq!(answered, [("form1[0].Applicant[0].Lang[0]", &t("English"))]);
+        // Each table's rows as it starts: its minimum, or as many as it says.
+        let rows = |table: &str| {
+            (got.answers.iter())
+                .filter(|a| a.name.starts_with(&format!("form1[0].{table}[0].")))
+                .count()
+        };
+        assert_eq!(
+            [rows("Children"), rows("Jobs"), rows("Pets"), rows("Spare")],
+            [2, 3, 1, 2]
+        );
+    }
+}
+
+/// A table's `<occur>` read as Adobe reads it: a maximum not given is the minimum, so
+/// `min="3"` alone is a table of three, the data's rows past them left out, and `min="0"`
+/// alone a table of none; a minimum below nothing is one.
+#[test]
+fn a_table_with_no_maximum_has_as_many_rows_as_its_minimum() {
+    let template = "<template><subform name=\"form1\">\
+        <subform name=\"T\"><occur min=\"3\"/><field name=\"A\"><ui><textEdit/></ui></field>\
+        </subform><subform name=\"N\"><occur min=\"0\"/><field name=\"B\"><ui><textEdit/></ui>\
+        </field></subform><subform name=\"M\"><occur min=\"-2\" max=\"5\"/><field name=\"C\">\
+        <ui><textEdit/></ui></field></subform></subform></template>";
+    let data = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>\
+        <form1><T><A>1</A></T><T><A>2</A></T><T><A>3</A></T><T><A>4</A></T><T><A>5</A></T>\
+        <N><B>x</B></N></form1></xfa:data></xfa:datasets>";
+    let got = xfa_only(&[("template", template), ("datasets", data)])
+        .xfa_answers()
+        .unwrap();
+    let got: Vec<(&str, &FieldValue)> = (got.answers.iter())
+        .map(|a| (a.name.as_str(), &a.value))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("form1[0].T[0].A[0]", &t("1")),
+            ("form1[0].T[1].A[0]", &t("2")),
+            ("form1[0].T[2].A[0]", &t("3")),
+            ("form1[0].M[0].C[0]", &t("")),
+        ]
+    );
+}
+
+/// A subform with no data of its name, `Born` here, as Adobe merges one: a new data group
+/// with nothing in it is made for it, so its fields take nothing by name, but a reference
+/// from the record or the data, or a global name, finds the data around it.
+const NO_GROUP_TEMPLATE: &str = "<template><subform name=\"form1\"><subform name=\"Applicant\">\
+    <subform name=\"Born\">\
+    <field name=\"Age\"><ui><textEdit/></ui><bind match=\"dataRef\" ref=\"$record.Applicant.Age\"/>\
+    </field><field name=\"Home\"><ui><textEdit/></ui><bind match=\"global\"/></field>\
+    <field name=\"Note\"><ui><textEdit/></ui></field>\
+    <field name=\"Here\"><ui><textEdit/></ui><bind match=\"dataRef\" ref=\"$.Here\"/></field>\
+    <subform name=\"Kid\"><occur min=\"2\" max=\"-1\"/><field name=\"Family\"><ui><textEdit/></ui>\
+    <bind match=\"dataRef\" ref=\"$data.form1.Family\"/></field></subform>\
+    </subform></subform></subform></template>";
+const NO_GROUP_DATA: &str = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">\
+    <xfa:data><form1><Applicant><Age>41</Age><Note>not hers</Note><Here>not hers</Here>\
+    </Applicant><Home>Lima</Home><Family>Doe</Family></form1></xfa:data></xfa:datasets>";
+
+#[test]
+fn a_subform_with_no_data_of_its_own_still_finds_the_data_around_it() {
+    let got = xfa_only(&[("template", NO_GROUP_TEMPLATE), ("datasets", NO_GROUP_DATA)])
+        .xfa_answers()
+        .unwrap();
+    let got: Vec<(&str, &FieldValue)> = (got.answers.iter())
+        .map(|a| (a.name.as_str(), &a.value))
+        .collect();
+    let at = |n: &str| format!("form1[0].Applicant[0].Born[0].{n}");
+    let want = [
+        (at("Age[0]"), t("41")),
+        (at("Home[0]"), t("Lima")),
+        (at("Note[0]"), t("")),
+        (at("Here[0]"), t("")),
+        // A table with no data of its own has its minimum rows, as the merge has data.
+        (at("Kid[0].Family[0]"), t("Doe")),
+        (at("Kid[1].Family[0]"), t("Doe")),
+    ];
+    let want: Vec<(&str, &FieldValue)> = want.iter().map(|(n, v)| (n.as_str(), v)).collect();
+    assert_eq!(got, want);
+}
+
+/// Filling a hybrid's field bound so writes its value where its reference points.
+#[test]
+fn a_field_with_no_data_group_of_its_own_is_written_where_its_reference_points() {
+    let age = "form1[0].Applicant[0].Born[0].Age[0]";
+    let mut p = page();
+    let field =
+        dictionary! { "FT" => "Tx", "T" => text(age), "Rect" => rect(10.0, 10.0, 90.0, 12.0) };
+    form(&mut p, vec![field]);
+    let f = acro_form(&p);
+    let mut xfa = Vec::new();
+    for (name, body) in [("template", NO_GROUP_TEMPLATE), ("datasets", NO_GROUP_DATA)] {
+        xfa.push(text(name));
+        xfa.push(stream(&mut p, body).into());
+    }
+    (p.doc.get_dictionary_mut(f).unwrap()).set("XFA", xfa);
+    p.set_field(age, t("42")).unwrap();
+    assert!(p.has_xfa(), "{:?}", p.xfa_removed());
+    assert!(data(&p).contains("<Applicant><Age>42</Age><Note>not hers</Note>"));
+}
+
+/// A field drawn as a prototype is (Designer's style sheets): its own `<bind>` says how it
+/// binds, else its prototype's, found in the template; one in another file isn't followed.
+#[test]
+fn a_field_with_a_prototype_binds_as_its_own_bind_or_its_prototype_says() {
+    let sheet = "usehref=\".#som($template.#subform.designer__stylesheet.Checkbox)\"";
+    let template = format!(
+        "<template><subform name=\"form1\"><proto><subform name=\"designer__stylesheet\">\
+         <field name=\"Checkbox\"><ui><checkButton/></ui></field></subform>\
+         <field id=\"P1\"><bind match=\"global\"/></field></proto><subform name=\"Pay\">\
+         <field name=\"Cheque\" {sheet}><ui><checkButton/></ui><items><text>1</text>\
+         <text>0</text></items><bind match=\"dataRef\" ref=\"$.Option\"/></field>\
+         <field name=\"Card\" {sheet}><ui><checkButton/></ui><items><text>2</text>\
+         <text>0</text></items><bind match=\"dataRef\" ref=\"$.Option\"/></field>\
+         <field name=\"Agree\" {sheet}><ui><checkButton/></ui></field>\
+         <field name=\"Home\" use=\"#P1\"><ui><textEdit/></ui></field>\
+         <field name=\"Far\" usehref=\"other.xdp#som($template.#subform.designer__stylesheet.\
+         Checkbox)\"><ui><textEdit/></ui></field></subform></subform></template>"
+    );
+    let data = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>\
+        <form1><Pay><Agree>1</Agree><Far>far</Far><Option>1</Option></Pay><Home>Lima</Home>\
+        </form1></xfa:data></xfa:datasets>";
+    let got = xfa_only(&[("template", &template), ("datasets", data)])
+        .xfa_answers()
+        .unwrap();
+    let got: Vec<(&str, &FieldValue)> = (got.answers.iter())
+        .map(|a| (a.name.as_str(), &a.value))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("form1[0].Pay[0].Cheque[0]", &FieldValue::Check(true)),
+            ("form1[0].Pay[0].Card[0]", &FieldValue::Check(false)),
+            ("form1[0].Pay[0].Agree[0]", &FieldValue::Check(true)),
+            ("form1[0].Pay[0].Home[0]", &t("Lima")),
+            ("form1[0].Pay[0].Far[0]", &t("")),
+        ]
+    );
+}
+
+/// Radio buttons with no caption that all ask one question (a form converted to XFA) ask
+/// the group's: their choices are their values. Buttons asking each their own name a choice.
+#[test]
+fn radio_buttons_asking_one_question_ask_the_group_s() {
+    let button = |tip: &str, on: &str| {
+        format!(
+            "<field><ui><checkButton shape=\"round\"/></ui><items><text>{on}</text></items>\
+             <assist><toolTip>{tip}</toolTip></assist></field>"
+        )
+    };
+    let template = format!(
+        "<template><subform name=\"form1\"><exclGroup name=\"Phone\">{}{}</exclGroup>\
+         <exclGroup name=\"Size\">{}{}</exclGroup></subform></template>",
+        button("Phone type", "Home"),
+        button("Phone type", "Cell"),
+        button("A small one", "S"),
+        button("A large one", "L"),
+    );
+    let data = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>\
+        <form1><Phone>Cell</Phone><Size>L</Size></form1></xfa:data></xfa:datasets>";
+    let got = xfa_only(&[("template", &template), ("datasets", data)])
+        .xfa_answers()
+        .unwrap();
+    let got: Vec<(&str, &str)> = (got.answers.iter())
+        .map(|a| (a.question.as_str(), a.shown.as_str()))
+        .collect();
+    assert_eq!(got, [("Phone type", "Cell"), ("Size", "A large one")]);
+}
+
+/// Each answer's name is its own, as `form list --json` lists them by it: a dot in a field's
+/// name is escaped, as Adobe's full names escape one, so it names no other.
+#[test]
+fn no_two_answers_have_one_name() {
+    let template = "<template><subform name=\"form1\">\
+        <field name=\"A[0].B\"><ui><textEdit/></ui></field>\
+        <subform name=\"A\"><field name=\"B\"><ui><textEdit/></ui></field></subform>\
+        </subform></template>";
+    let got = xfa_only(&[("template", template)]).xfa_answers().unwrap();
+    let names: Vec<&str> = got.answers.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["form1[0].A[0]\\.B[0]", "form1[0].A[0].B[0]"]);
+}
+
+#[test]
+fn an_xfa_part_it_cant_read_has_no_answers() {
+    for broken in [
+        "<template",
+        "<template><subform name=\"form1\"><bogus/>",
+        "<nothing/>",
+    ] {
+        let p = xfa_only(&[("template", broken), ("datasets", ONLY_DATA)]);
+        assert!(p.xfa_answers().is_err(), "{broken}");
+    }
+}
+
+/// `n` fields of one name in a subform, the data's values for them, and the name of the last.
+fn many(n: usize) -> (String, String, String) {
+    let template = format!(
+        "<template><subform name=\"form1\"><subform name=\"S\">{}</subform></subform></template>",
+        "<field name=\"A\"><ui><textEdit/></ui></field>".repeat(n)
+    );
+    let data = format!(
+        "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>\
+         <form1><S>{}</S></form1></xfa:data></xfa:datasets>",
+        "<A/>".repeat(n)
+    );
+    (template, data, format!("form1[0].S[0].A[{}]", n - 1))
+}
+
+/// Each field of a name takes the next value of its name in the data: found at once, not by
+/// looking through those taken before it, which took hours for a form of 200,000.
+#[test]
+fn fields_of_one_name_by_the_hundred_thousand_are_bound_at_once() {
+    let (template, values, last) = many(200_000);
+    let mut p = page();
+    let field =
+        dictionary! { "FT" => "Tx", "T" => text(&last), "Rect" => rect(10.0, 10.0, 90.0, 12.0) };
+    form(&mut p, vec![field]);
+    let f = acro_form(&p);
+    let mut xfa = Vec::new();
+    for (name, body) in [("template", &template), ("datasets", &values)] {
+        xfa.push(text(name));
+        xfa.push(stream(&mut p, body).into());
+    }
+    (p.doc.get_dictionary_mut(f).unwrap()).set("XFA", xfa);
+    let start = Instant::now();
+    p.set_field(&last, t("last")).unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(p.has_xfa(), "{:?}", p.xfa_removed());
+    assert!(data(&p).ends_with("<A/><A>last</A></S></form1></xfa:data></xfa:datasets>"));
+}
+
+/// A form listing more answers than LimarePDF lists, or a table of more rows than it makes,
+/// gives the first 10,000, saying some were left out, at once.
+#[test]
+fn answers_past_those_listed_are_left_out() {
+    let (template, data, _) = many(200_000);
+    let rows = "<template><subform name=\"form1\"><subform name=\"R\"><occur min=\"2000000000\" \
+                max=\"-1\"/><field name=\"A\"><ui><textEdit/></ui></field></subform></subform>\
+                </template>";
+    for packets in [
+        vec![("template", template.as_str()), ("datasets", data.as_str())],
+        vec![("template", rows)],
+    ] {
+        let p = xfa_only(&packets);
+        let start = Instant::now();
+        let got = p.xfa_answers().unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(got.cut);
+        assert_eq!(got.answers.len(), 10_000);
+    }
 }
