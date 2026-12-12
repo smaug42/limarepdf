@@ -11,11 +11,12 @@ use crate::common::tool;
 use crate::sigkit;
 
 use limarepdf_core::{
-    append_edits, sign_document, sign_locks, verify_signatures, AnnotKind, AppendedEdits,
-    ChangeKind, Cipher, DataValue, DisallowedChanges, Encryption, FieldLock, FieldValue, FormData,
-    IdStore, Info, InkColor, LockAction, NewField, NewId, Pdf, Permissions, Restrictions, SigKind,
-    SigStatus, SignArt, SignLocks, SignPlace, SignRequest, SignRole, SignStyle, SignatureReport,
-    SignedDocument, Stamp, StampPlace, Trust, TrustList, TrustRole, UnlockedId,
+    append_edits, sign_document, sign_locks, signing_refused, verify_signatures, AnnotKind,
+    AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges, Encryption, FieldLock,
+    FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField, NewId, Pdf, Permissions,
+    Restrictions, SigKind, SigStatus, SignArt, SignLocks, SignPlace, SignRequest, SignRole,
+    SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust, TrustList, TrustRole,
+    UnlockedId,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
 use sigkit::*;
@@ -715,6 +716,10 @@ fn a_certification_allows_only_what_it_says() {
         sign_document(&none, None, &req(p256(), field("Approver"))),
         "allowing no changes",
     );
+    // Said before signing, as the app asks; signing in a field is allowed with forms.
+    let why = signing_refused(&report(&none));
+    assert!(why.is_some_and(|why| why.contains("allowing no changes")));
+    assert_eq!(signing_refused(&report(&forms)), None);
     // Certification comes first or not at all.
     let signed = sign(&doc, &req(rsa(), field("Approver"))).bytes;
     let mut r = req(p256(), new_box(2));
@@ -832,10 +837,11 @@ fn locking_the_document_locks_every_field_and_keeps_earlier_signatures_valid() {
     let name_field = fields.iter().find(|f| f.name == "Name").unwrap();
     assert!(name_field.read_only);
 
-    refused(
-        sign_document(&s, None, &req(p256(), new_box(2))),
-        "locked the document when signing",
-    );
+    let locked = "locked the document when signing";
+    refused(sign_document(&s, None, &req(p256(), new_box(2))), locked);
+    // Said before signing, as the app asks; not before the lock.
+    assert!(signing_refused(&rep).is_some_and(|why| why.contains(locked)));
+    assert_eq!(signing_refused(&report(&one_field_left())), None);
     let later = report(&save(&s, note).bytes);
     let approver = later.signatures.iter().find(|s| s.fields == ["Approver"]);
     assert!(!approver.unwrap().changes_allowed());

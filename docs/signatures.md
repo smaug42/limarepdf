@@ -174,8 +174,9 @@ would be written without it).
    it empty for an imported ID that has none), and optionally a reason and a location. When the field locks other
    fields as it is signed ([set as it is made](making-forms.md#set-a-fields-properties)), a line says which.
    **Lock the document after signing**, off each time, locks every field and allows no change after your
-   signature, so nobody can sign the document again; it is offered only for the last signature, when no other
-   signature field is empty, and not when certifying. **Show my saved signature beside the text** uses the first
+   signature, so nobody can sign the document again (choosing **Sign with digital ID** on it says so at once, as
+   it does for a document certified allowing no changes); it is offered only for the last signature, when no
+   other signature field is empty, and not when certifying. **Show my saved signature beside the text** uses the first
    signature in your fill-and-sign list for the left part of the look; without one, your name is written in
    handwriting. **Digital IDs…** opens the Digital IDs window, to make or import one.
 4. **Sign…** (or **Certify…**) asks where to save the signed document, suggesting `NAME-signed.pdf` beside the

@@ -243,6 +243,23 @@ fn check_id(cert: &CertInfo, now: DateTime<Utc>) -> Result<()> {
 }
 
 /// Refuses what the document's signatures and certification don't allow, with why.
+/// Why the document `rep` checked can't be signed at all, as signing refuses it: its
+/// certification allows no changes, or a signature locked it (#429). `None` when it can be,
+/// in some place. The app asks before its signing window opens.
+pub fn signing_refused(rep: &SignatureReport) -> Option<String> {
+    let certified = rep.certification().map(|(_, p)| p);
+    if certified == Some(Permissions::NoChanges) {
+        let why = "the author certified this document allowing no changes, so it can't be signed";
+        return Some(why.into());
+    }
+    let s = rep
+        .signatures
+        .iter()
+        .find(|s| s.locks.as_ref().is_some_and(FieldLock::locks_document))?;
+    let why = "locked the document when signing, so it can't be signed again";
+    Some(format!("{} {why}", signer_name(s)))
+}
+
 fn check_rules(rep: &SignatureReport, pdf: &Pdf, req: &SignRequest) -> Result<()> {
     let signed = rep.signatures.len();
     if req.certify.is_some() && signed > 0 {
@@ -252,25 +269,13 @@ fn check_rules(rep: &SignatureReport, pdf: &Pdf, req: &SignRequest) -> Result<()
             if signed == 1 { "" } else { "s" }
         );
     }
-    if let Some((_, p)) = rep.certification() {
-        if p == Permissions::NoChanges {
-            bail!("the author certified this document allowing no changes, so it can't be signed");
-        }
-        if matches!(req.place, SignPlace::NewBox { .. }) {
-            bail!(
-                "the author certified this document, which allows signing only in the signature \
-                 fields it already has"
-            );
-        }
+    if let Some(why) = signing_refused(rep) {
+        bail!("{why}");
     }
-    let locked_all = rep
-        .signatures
-        .iter()
-        .find(|s| s.locks.as_ref().is_some_and(FieldLock::locks_document));
-    if let Some(s) = locked_all {
+    if rep.certification().is_some() && matches!(req.place, SignPlace::NewBox { .. }) {
         bail!(
-            "{} locked the document when signing, so it can't be signed again",
-            signer_name(s)
+            "the author certified this document, which allows signing only in the signature \
+             fields it already has"
         );
     }
     if req.lock_document && req.certify.is_some() {

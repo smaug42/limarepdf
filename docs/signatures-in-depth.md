@@ -355,7 +355,8 @@ The lock signed is the field's as it is in LimarePDF, also one chosen and not ye
 
 **Locking the document** (**Lock the document after signing** in the app, `--lock-document` on the command line,
 Acrobat's "Lock document after signing") locks every field and allows no change at all after your signature, so
-nobody can sign the document again. Only the last signature can lock it: while another signature field is still
+nobody can sign the document again: the app says so as soon as **Sign with digital ID** is chosen, once the
+document's signatures are checked, and the command line refuses. Only the last signature can lock it: while another signature field is still
 empty, the app doesn't offer it and the command line refuses, naming the field, as nobody could sign that field
 after. It isn't offered when certifying, as a certification says itself what may change. LimarePDF writes the lock
 as Acrobat does, in the signature and in the field's lock; earlier signatures take the field's lock written as part

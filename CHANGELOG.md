@@ -144,7 +144,8 @@
   locks (nothing, every field, or only or all but the fields ticked), written as Acrobat writes it. When you sign,
   **Lock the document after signing** locks every field and allows no change after your signature, so nobody can
   sign it again, as Acrobat's option does; it is offered for the last signature only, when no other signature field
-  is empty, and not when certifying. On the command line, `limarepdf-cli sign --lock-document`, and `verify` says
+  is empty, and not when certifying. **Sign with digital ID** on a locked document, or one certified allowing no
+  changes, says at once that it can't be signed, not after the password and a file name. On the command line, `limarepdf-cli sign --lock-document`, and `verify` says
   when a signature locked the document. The lock Acrobat writes in the field as it is signed is part of signing, for
   the signatures before it; pyHanko reports it as a change to them
   ([Making forms](docs/making-forms.md#set-a-fields-properties),

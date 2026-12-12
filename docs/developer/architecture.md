@@ -2812,7 +2812,10 @@ the app's signing window asks it before offering **Lock the document after signi
 is refused with `certify` and while that other field is empty; it writes `FieldLock::document()` (every field,
 `/P` 1) in the FieldMDP and, as Acrobat does, in a new lock object the field's `/Lock` names
 (`FieldLock::field_dict`, which making forms writes too), and the self-check requires the new signature to read as
-locking the document. See [Digital signatures in depth](../signatures-in-depth.md#what-signing-does).
+locking the document. `signing_refused` says why a document can't be signed anywhere (a certification allowing no
+changes, a signature that locked it); `check_rules` refuses with its words, and the app asks it of the tab's checked
+signatures when Sign with digital ID or Certify is chosen, before the signing window opens. See
+[Digital signatures in depth](../signatures-in-depth.md#what-signing-does).
 
 Saving a signed document (`sig_save.rs`, `append_edits`) uses the same writer without a signature: nothing is
 appended when no object changed; otherwise every signature is checked before and after, each must check as it did

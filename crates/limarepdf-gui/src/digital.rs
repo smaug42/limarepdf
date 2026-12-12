@@ -221,6 +221,12 @@ fn form_error(ui: &mut Ui, error: &Option<(Field, String)>) {
     self::error(ui, &e.map(|(_, e)| e.clone()));
 }
 
+/// Why a document can't be signed at all ([`limarepdf_core::signing_refused`]), as a
+/// sentence.
+pub(crate) fn refused_sentence(why: &str) -> String {
+    format!("{}.", capital(why))
+}
+
 /// `e` as a sentence.
 fn sentence(e: &anyhow::Error) -> String {
     format!("{}.", capital(format!("{e:#}").trim_end_matches('.')))
