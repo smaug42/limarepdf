@@ -145,8 +145,8 @@
   **Lock the document after signing** locks every field and allows no change after your signature, so nobody can
   sign it again, as Acrobat's option does; it is offered for the last signature only, when no other signature field
   is empty, and not when certifying. On the command line, `limarepdf-cli sign --lock-document`, and `verify` says
-  when a signature locked the document. Documents locked in Acrobat check as Acrobat and pyHanko check them: the
-  lock written in the field as it is signed is part of signing, for the signatures before it
+  when a signature locked the document. The lock Acrobat writes in the field as it is signed is part of signing, for
+  the signatures before it; pyHanko reports it as a change to them
   ([Making forms](docs/making-forms.md#set-a-fields-properties),
   [Signing in depth](docs/signatures-in-depth.md#what-signing-does)) (#429).
 

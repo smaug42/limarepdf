@@ -358,10 +358,10 @@ Acrobat's "Lock document after signing") locks every field and allows no change 
 nobody can sign the document again. Only the last signature can lock it: while another signature field is still
 empty, the app doesn't offer it and the command line refuses, naming the field, as nobody could sign that field
 after. It isn't offered when certifying, as a certification says itself what may change. LimarePDF writes the lock
-as Acrobat does, in the signature and in the field's lock, so Acrobat, pdfsig and pyHanko read it alike; earlier
-signatures take the field's lock written as part of signing (see the table in
-[Changes after signing](#changes-after-signing)). A field whose lock locks the document already (set in Acrobat)
-does so when signed; the signing window says so.
+as Acrobat does, in the signature and in the field's lock; earlier signatures take the field's lock written as part
+of signing (see the table in [Changes after signing](#changes-after-signing)), though pyHanko doesn't (see
+[Compatibility](#compatibility)). A field whose lock locks the document already (set in Acrobat) does so when
+signed; the signing window says so.
 
 **Fill-and-sign items** (your signature, initials, marks and text put down with them) are drawn into the page
 before signing, so they become part of what you sign. On a document someone already signed they are locked in
@@ -562,8 +562,8 @@ A **certification** is the author's signature, which also says what may change a
 forms and signing, or that plus comments. LimarePDF shows the level. A signature can also **lock** form fields: all of
 them, some, or all but some, and (PDF 2.0, Acrobat's "Lock document after signing") limit what may change in the
 whole document, like a certification does. Acrobat writes that limit in the signature and in the signed field's
-lock; LimarePDF takes the stricter of the two, as pyHanko does, and reports the signature as having locked the
-document.
+lock; LimarePDF takes the stricter of the two (pyHanko reads the field's alone) and reports the signature as having
+locked the document.
 
 ## Changes after signing
 
@@ -761,6 +761,12 @@ counts as an annotation that isn't a comment, so filling it in isn't allowed.
 - **Digital ID files** made by OpenSSL and Windows, in each form other apps write, can be imported, and OpenSSL
   reads the ones LimarePDF writes.
 - **Saving a signed document** with a comment added keeps every signature valid in LimarePDF and `pdfsig` alike.
+- **pyHanko** reads a document locked by its last signature as locked, but its change check reports the signatures
+  before it as changed beyond what they allow when the lock was written in the field as it was signed, as Acrobat
+  and LimarePDF write it: pyHanko takes no change to a field's lock as part of signing the field, only a lock the
+  field had from before ([pyHanko #55](https://github.com/MatthiasValvekens/pyHanko/issues/55)). A field whose lock
+  locked the document already when the form was made (pyHanko can make one) checks clean in pyHanko, signed in
+  LimarePDF too.
 - **Adobe Acrobat:** a document signed in LimarePDF with a self-signed ID shows in Acrobat Reader on Windows as
   signed with a self-signed certificate, with the signer's details in their places. The other round trips with
   Acrobat haven't been run yet, so where LimarePDF is stricter than Acrobat is still to be confirmed.

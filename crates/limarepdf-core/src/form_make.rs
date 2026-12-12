@@ -1347,7 +1347,6 @@ impl Pdf {
         Ok(name.into_bytes())
     }
 
-    /// A choice's options (`/Opt`): each its text alone when its value is the same, else
     /// Give the signature field node `id` the lock `lock` (#429), as Acrobat writes it: an
     /// object of its own, as PDF asks; `None` takes it away.
     fn put_lock(&mut self, id: ObjectId, lock: Option<&FieldLock>) -> Result<()> {
@@ -1361,6 +1360,7 @@ impl Pdf {
         Ok(())
     }
 
+    /// A choice's options (`/Opt`): each its text alone when its value is the same, else
     /// [value, text].
     fn put_options(&mut self, id: ObjectId, options: &[(String, String)]) -> Result<()> {
         let opt: Vec<Object> = (options.iter())

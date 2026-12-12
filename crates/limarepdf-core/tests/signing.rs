@@ -894,6 +894,38 @@ fn the_document_is_locked_only_by_its_last_signature() {
     refused(added, "is still empty");
 }
 
+/// Locking the document in a field that has a lock already gives the field a new lock
+/// object (#429) and leaves the old one as it was, for another field may share it; the
+/// earlier signature takes the new lock as part of signing.
+#[test]
+fn locking_the_document_gives_a_locked_field_a_new_lock() {
+    for shared in [false, true] {
+        let doc = form_doc(&[("Approver", None), ("Other", None)], false);
+        let mut p = Pdf::from_bytes(&doc, None).unwrap();
+        let l = p.doc.add_object(lock("Include", &["Name"]));
+        for name in ["Approver", "Other"].iter().take(1 + usize::from(shared)) {
+            let id = named(&p, name);
+            p.doc.get_dictionary_mut(id).unwrap().set("Lock", l);
+        }
+        let doc = p.snapshot().unwrap();
+        let s = sign(&doc, &req(p256(), field("Other"))).bytes;
+        let locked = sign(&s, &locking(rsa(), field("Approver"))).bytes;
+        let rep = newest_is_good(&locked, rsa());
+        let first = &rep.signatures[0];
+        assert!(first.changes_allowed(), "{:?}", first.changes);
+        let approver = widget(&locked, "Approver");
+        let now = approver.get(b"Lock").unwrap().as_reference().unwrap();
+        assert_ne!(now, l, "shared: {shared}");
+        let written = object_in(&locked, &Object::Reference(now));
+        assert_eq!(written.get(b"P").unwrap().as_i64().unwrap(), 1);
+        let kept = object_in(&locked, &Object::Reference(l));
+        assert!(!kept.has(b"P") && kept.get(b"Action").unwrap().as_name().unwrap() == b"Include");
+        let other = widget(&locked, "Other");
+        let other = other.get(b"Lock").and_then(Object::as_reference).ok();
+        assert_eq!(other == Some(l), shared, "shared: {shared}");
+    }
+}
+
 /// A field's lock is read from the document as edited (#429): one chosen since the file
 /// was opened is the one signed, and the earlier signature takes it as part of signing.
 #[test]
