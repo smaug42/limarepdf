@@ -95,7 +95,10 @@ corpus's dearest form takes 126,118 steps (`pdfjs/issue16081.pdf`, 240 fields; 1
 walks cut at the limit take at most 0.07 s in an optimised build (the `ci-test` profile).
 
 Fields are made and changed in `form_make.rs` (#231): new fields of each kind (`add_form_field`), moving, resizing and
-deleting them, their properties (`FieldProperties`, as the widget given shows them) and the pages' tab order. It is
+deleting them, their properties (`FieldProperties`, as the widget given shows them; a text field's and a drop-down's
+Check spelling and a text field's Scroll long text are `/Ff` bits 23 and 24, `DO_NOT_SPELL_CHECK` and
+`DO_NOT_SCROLL`, set when unticked as Acrobat sets them, and read into `FieldKind` too, #427) and the pages' tab
+order. It is
 the one owner of where a field is in the form's tree and what it is named: `free_field_name` and `add_to_fields`,
 which signing's new boxes use too, and `attach`, `detach` and `place`. A name with periods puts the field below the
 field the name before its last period names, made when there is none, and a field left holding nothing goes. Drawing
@@ -275,8 +278,10 @@ app, `making.rs`'s `scripts_ui` draws Format, Calculate and Check below the kind
 field itself or one the form lacks, or a range has no end in order, a note saying why. `Tab`'s `SetFieldProps`
 redraws the pages of the fields worked out (`FormUi::calc_pages`) with the field's.
 
-Push buttons' actions are read in `form_buttons.rs` (#401's stage 1). `Pdf::button_actions` reads a widget's mouse-down
-action (`/AA /D`), then its `/A`, or else its mouse-up (`/AA /U`), each followed through `/Next` (arrays and
+Push buttons' actions are read in `form_buttons.rs` (#401's stage 1). `Pdf::button_actions` reads, in the order a click
+runs them in Acrobat, a widget's focus action (`/AA /Fo`: a click gives the button the keyboard first, #426; Tab
+reaching it runs nothing in LimarePDF), its mouse-down action (`/AA /D`), then its `/A`, or else its mouse-up
+(`/AA /U`); a button's `/E`, `/X` and `/Bl` aren't a click's. Each is followed through `/Next` (arrays and
 dictionaries, each object once, at most `MAX_BUTTON_ACTIONS` (32) actions taken of 1,024 looked at, `MAX_DEPTH`
 deep), apart from the field walk, whose steps are counted. Each becomes a `ButtonAction`: `ResetForm` a `Reset` of
 `ResetFields` (all, the names given and those below them, or all but them, by `/Flags` bit 1), `Hide` a `ShowHide`
@@ -314,7 +319,7 @@ properties takes away (`form_changed`): an action read and unchanged is its own 
 and sends stay as they were, and a changed or new one is a standard action (`action_of`: `ResetForm` with `/Fields`
 and `/Flags`, `Hide` with names and annotations, `GoTo` to the page's top as links write it (`links.rs`'s
 `page_top`), `URI`, `Named` Print and SaveAs, `ImportData`), chained through `/Next` as new objects from `/A`; the
-mouse-down actions (`/AA /D`) go, and so does a mouse-up action that stood for the click. In the app, the
+focus and mouse-down actions (`/AA /Fo`, `/AA /D`) go, and so does a mouse-up action that stood for the click. In the app, the
 inspector's part is `making.rs`'s `actions_ui` and `action_ui` (`ButtonCtx`: the form's fields, its page count and
 the button's page); a web address being typed is kept only when its box is left (`address_wanted`).
 
@@ -977,7 +982,10 @@ galley widened by it would be centred in the field by `Ui::put`, moving every ro
 `BoxSetting::text_box` with `Writing::border` and `Writing::align` from the box's `TextStyle`, `aligned`) and
 `fields.rs`'s `text_box` (multi-line fields; the field's `BoxSetting` from `Pdf::field_setting`,
 which sets `/Q` as the writer does, `widget_q`, kept in `Edit::Text`'s `set`, a `OnceCell` read when the box is
-first drawn) use it; single-line fields and passwords lay out on one line, a single-line field (not a comb) placed
+first drawn, for every text field: one line is typed in its widget's size, `BoxSetting::size`, which may differ
+from the field's `text_size`; and for a field that doesn't scroll, `what_fits` cuts what was put in to the most that
+`BoxSetting::fits` takes, in grapheme clusters, a password measured in its stars, and the note says the field is
+full; values set otherwise are taken whole) use it; single-line fields and passwords lay out on one line, a single-line field (not a comb) placed
 by `TextEdit::align` from `Widget::align` (centred, or at the right less the 2-pixel margin, where the writer puts
 it less the border and padding). The caret and deletes go by grapheme cluster:
 `page_text::Clusters` is the `TextBuffer` of every typing box (Delete and Backspace take a cluster, Backspace only
@@ -1292,7 +1300,9 @@ excerpt starts no line after a final line break, and the signature's name shrink
 `BoxSetting` (`form_ap.rs`, public) lays a box out as `form_ap::draw` writes it, for the app to wrap typed text on
 the same lines: `lines(text, lang)` (the size, a field's auto size fitted as `draw` fits it, and each line's
 bytes; `draw`'s `Body::Lines` uses the same `wrapped`), `placed(text, lang)` (those lines, each with its start as
-`/Q` aligns it), `margin()` (border and `PAD`), `leading()` (1.15); made by
+`/Q` aligns it), `fits(text, lang)` (whether the text stays inside the box as `draw` writes it: one line's width,
+or several lines' height, an auto size measured at its smallest, 4 pt; for a field that doesn't scroll, #427),
+`margin()` (border and `PAD`), `leading()` (1.15); made by
 `BoxSetting::text_box(width, border, size)` (Helvetica; `.aligned(align)` sets its `/Q`) or
 `Pdf::field_setting(name, widget)` (read only: the
 field's own font as `pick_font` keeps it, its widths unkerned, else the standard font nearest; `OwnFont` and
@@ -1984,8 +1994,10 @@ the word ending at the caret while the box has the keyboard. A right-click on a 
 suggestions (`Pick`, worked out then, never while typing) for `spell::menu`: the typing menu (`Tab::typing_menu`)
 puts it first, and the boxes with no menu of their own (the inspector's comment and reply boxes, form fields) open
 one with it alone (`menu_on`). The form field's box is shown as `Ui::put` lays it out but through `TextEdit::show`,
-for its output. The Spelling view (`tab/spelling.rs`, `Side::Spelling`) lists what was written (`written`:
-comments, replies and text boxes not locked, text fields not read-only or passwords, by page) and its words spelt
+for its output, and so is an editable drop-down's typing box (`options`); neither is checked for a field its form
+says not to check (`FieldKind`'s `spelling`, from `DoNotSpellCheck`, #427), nor a password. The Spelling view
+(`tab/spelling.rs`, `Side::Spelling`) lists what was written (`written`: comments, replies and text boxes not
+locked, text fields not read-only, passwords or not to be checked, by page) and its words spelt
 wrongly for the document's and spelling's revisions; Change and Change all write through one `Tab::edit`
 (`set_annotation`, `set_field`), Change all every word alike in any capitals, each keeping its first letter's.
 F7 joins F3 among the keys that work from a text box (`App::shortcuts`).

@@ -98,13 +98,16 @@ properties there:
   cross, diamond, square or star); the size, or **Auto** to fit the field; the text, mark or label colour; a
   **Border**, its colour, width and style (solid, dashed, bevelled, inset or underline); a **Background** colour;
   and the alignment of text (a button's label is always centred).
-- What its kind has of its own: a text field's **Several lines**, **Password**, **Character limit** and
-  **Character boxes** (one character in each of as many boxes as the limit, for one line that isn't a password); a
-  checkbox's **Value when ticked**; a radio button's **Choice**, the value its group takes when it is chosen; a
-  drop-down list's or list box's **Options**, each a text shown and a value saved (while they are the same, the
-  value follows the text as you type), added with **Add option** and moved or deleted with the buttons beside its
-  value, then **Typing allowed** (a drop-down list) or **Several choices** (a list box); and a button's **Label**
-  and **Actions** ([Buttons](#buttons)).
+- What its kind has of its own: a text field's **Several lines**, **Password**, **Check spelling** (words spelt
+  wrongly marked as they are typed; never a password's), **Scroll long text** (unticked, the field takes no more
+  than it shows), **Character limit** and **Character boxes** (one character in each of as many boxes as the limit,
+  for one line that isn't a password); a checkbox's **Value when ticked**; a radio button's **Choice**, the value
+  its group takes when it is chosen; a drop-down list's or list box's **Options**, each a text shown and a value
+  saved (while they are the same, the value follows the text as you type), added with **Add option** and moved or
+  deleted with the buttons beside its value, then **Typing allowed** and **Check spelling** (a drop-down list; what
+  is typed in it) or **Several choices** (a list box); and a button's **Label** and **Actions**
+  ([Buttons](#buttons)). A new text field or drop-down list checks spelling and a new text field scrolls, as in
+  Acrobat.
 - A text field's **Format**, **Calculate** and **Check** ([Formats, calculations and
   checks](#formats-calculations-and-checks)).
 
@@ -227,14 +230,15 @@ the arrow keys, to move them together; Delete removes them all. Each change is o
 them for the menu for them all: that one then has the handles. The inspector is headed with how many there are,
 says what kinds they are, and has Delete.
 
-The inspector also shows what the selected fields share: **Required**, **Read only**, **Locked**, **Shown** and their
-look (the mark of checkboxes and radio buttons, the font of the fields holding text, the size, the colours, the
-border, the background and the alignment). Where they differ it says **Mixed**, and a tick is half ticked. A change
+The inspector also shows what the selected fields share: **Required**, **Read only**, **Locked**, **Check spelling**
+(that of the text fields and drop-down lists), **Scroll long text** (the text fields'), **Shown** and their look
+(the mark of checkboxes and radio buttons, the font of the fields holding text, the size, the colours, the border,
+the background and the alignment). Where they differ it says **Mixed**, and a tick is half ticked. A change
 there is made to all of them at once, in one undo step, each field keeping what it doesn't share: choosing a font
 changes the text fields, not the checkboxes. A name, a description, a default and what a kind has of its own are
 set one field at a time.
 
-<img src="images/making-forms-several.png" width="1000" alt="The site visit request with three fields selected: date clicked in the Form fields view, then visitors and the safety checkbox Shift+clicked on the page; the three are marked in the view and framed on the page, the checkbox with handles; the inspector headed 3 form fields, with Required, Read only and Locked unticked, Shown On screen and paper, then their look: Mark Check, Font Helvetica, Size with Auto half ticked and Mixed (the text fields are 11 pt, the checkbox sized to fit), a black Text colour, Border and Background unticked and Alignment Left; then Fields 2 text fields, 1 checkbox, Page 1 and Delete">
+<img src="images/making-forms-several.png" width="1000" alt="The site visit request with three fields selected: date clicked in the Form fields view, then visitors and the safety checkbox Shift+clicked on the page; the three are marked in the view and framed on the page, the checkbox with handles; the inspector headed 3 form fields, with Required, Read only and Locked unticked, Check spelling and Scroll long text ticked (the text fields'), Shown On screen and paper, then their look: Mark Check, Font Helvetica, Size with Auto half ticked and Mixed (the text fields are 11 pt, the checkbox sized to fit), a black Text colour, Border and Background unticked and Alignment Left; then Fields 2 text fields, 1 checkbox">
 
 If one of them is locked or digitally signed, none of them moves or is deleted: it shows its lock, and the
 inspector says which it is. Its controls are greyed but Locked, which unlocks them all; a signed field greys

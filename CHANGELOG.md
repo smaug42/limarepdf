@@ -122,9 +122,22 @@
   ([Forms made only for Adobe Reader](docs/forms.md#forms-made-only-for-adobe-reader)) (#236).
 - `limarepdf-cli form export` writes JSON too, the values `form list --json` prints, for an output ending in
   `.json` or with `--format json` ([Forms](docs/cli.md#forms)) (#236).
+- Form fields follow their form's **Check spelling** and **Scroll long text**, as set in Acrobat. A field the form
+  says not to check has no words marked as you type, and Review > Spelling passes it by. A field that doesn't scroll
+  takes no more than it shows: once it is full, typing and pasting stop there, and a note under the field says it
+  is full. Imported values are taken whole, as in Acrobat. Both are set in the inspector, for one field or several,
+  and new fields check spelling and scroll, as Acrobat's do. Before, every field but a password was checked, and
+  every field took any length of text ([Filling in forms](docs/forms.md#fill-in-a-form),
+  [Making forms](docs/making-forms.md#set-a-fields-properties)) (#427).
 
 ### Fixed
 
+- A form button made to act when it gets the keyboard, as some forms' Print and Save As buttons are, now does it
+  when clicked or pressed, as in Acrobat; before, it did nothing. Tab reaching it doesn't press it. Changing its
+  actions in the inspector writes them as its click, which every app follows (#426).
+- Typing in a one-line form field shows the text in the size it is written in. Before, a field whose own size
+  differs from its widget's, as on some of British Columbia's tax forms, showed it larger while typed, scrolling
+  out of the box, and smaller once kept (#427).
 - Tab and Shift+Tab move on from a checkbox or radio button you clicked in a form; before, the field stayed
   outlined and the key did nothing.
 - Reset form keeps the view where it is, as filling in a field does; before, it went back to the top of the page.
@@ -160,7 +173,6 @@
 - Saving the whole file takes out a form's Reader usage rights, which no longer hold once the file changes, as
   Acrobat does. Before, they were kept, and Adobe Reader said the document had been changed and turned off what
   they allowed (#236).
-
 ## [0.15.0] - 2026-12-06
 
 ### Added
