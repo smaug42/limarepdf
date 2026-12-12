@@ -439,6 +439,19 @@ fn what_signing_a_field_locks_is_chosen_in_its_inspector() {
     let menu = "When signed, lock";
     let both = ["Text1", "Signature2"];
     assert_eq!(lock(&app), None);
+    // Under its name, its list takes the panel's width, as Shown's does: beside its name, it
+    // was left too narrow to show its choice ("Nothing" cut to "…").
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let width = |name: &str| {
+        use egui::accesskit::{Node, Role};
+        let list = |n: &&Node| n.role() == Role::ComboBox && n.label() == Some(name);
+        let n = inspector_nodes(&tree).into_iter().find(list);
+        let b = n.and_then(|n| n.bounds());
+        b.map_or(0.0, |b| b.x1 - b.x0)
+    };
+    let (ours, shown) = (width(menu), width("Shown"));
+    let wide = shown > 100.0 && ours > shown - 1.0;
+    assert!(wide, "{ours} beside Shown's {shown}");
     let before = steps(&app);
 
     choose(&mut app, &ctx, menu, "Only the fields ticked");

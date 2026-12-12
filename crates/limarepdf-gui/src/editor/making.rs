@@ -1774,11 +1774,11 @@ fn lock_ui(ui: &mut egui::Ui, lock: &mut Option<FieldLock>, doc: &FormCtx, own: 
             LockAction::Exclude => (3, l.fields.clone()),
         },
     };
-    ui.horizontal(|ui| {
-        ui.label("When signed, lock");
-        pick(ui, "When signed, lock", &mut how, &[0, 1, 2, 3], |&i| {
-            all[i].into()
-        });
+    // Above its list, which takes the panel's width, as Shown's: beside it, the list had no
+    // room to show its choice.
+    ui.label("When signed, lock");
+    pick(ui, "When signed, lock", &mut how, &[0, 1, 2, 3], |&i| {
+        all[i].into()
     });
     if how >= 2 {
         let others = doc.names().into_iter().filter(|n| n != own).collect();
