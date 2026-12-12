@@ -259,6 +259,41 @@ fn a_click_runs_mouse_down_then_its_action_or_else_mouse_up() {
     assert_eq!(actions(&p, "b3"), [SaveAs]);
 }
 
+/// A click gives the button the keyboard first, so it runs what getting the keyboard runs
+/// (`/AA /Fo`) before the rest, as Acrobat does (#426): Nova Scotia's Forms FD 3 and FD 6
+/// put their Print and Save As buttons' actions there alone. Entering the button
+/// (`/AA /E`) and leaving it (`/AA /Bl`, `/AA /X`) aren't the click's.
+#[test]
+fn a_click_runs_what_getting_the_keyboard_runs_first() {
+    let mut p = form(&[]);
+    let mut ids = Vec::new();
+    for (i, aa) in [
+        dictionary! { "Fo" => named("Print") },
+        dictionary! { "Fo" => named("SaveAs"), "D" => named("Print") },
+        dictionary! { "Fo" => named("Print"), "U" => named("SaveAs") },
+        dictionary! { "E" => named("Print"), "X" => named("SaveAs"), "Bl" => named("Print") },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut d = button(&format!("b{i}"));
+        d.set("AA", aa);
+        ids.push(widget(&mut p, 0, 10.0 + 30.0 * i as f32, d));
+    }
+    let mut d = button("b4");
+    d.set("AA", dictionary! { "Fo" => named("SaveAs") });
+    d.set("A", reset(None, 0));
+    ids.push(widget(&mut p, 0, 130.0, d));
+    set_fields(&mut p, &ids);
+    use ButtonAction::{Print, SaveAs};
+    let reset = ButtonAction::Reset(ResetFields::All);
+    assert_eq!(actions(&p, "b0"), [Print]);
+    assert_eq!(actions(&p, "b1"), [SaveAs, Print]);
+    assert_eq!(actions(&p, "b2"), [Print, SaveAs]);
+    assert_eq!(actions(&p, "b3"), []);
+    assert_eq!(actions(&p, "b4"), [SaveAs, reset]);
+}
+
 /// The actions an action chains (`/Next`, one or a list) follow it, each before the next in
 /// the list; one reached again isn't run again, and a click runs at most
 /// [`MAX_BUTTON_ACTIONS`].

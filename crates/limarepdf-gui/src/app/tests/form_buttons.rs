@@ -214,6 +214,42 @@ fn print_web_and_page_buttons_do_as_the_app_does() {
     assert!(matches!(app.dialog, Dialog::None));
 }
 
+/// #426: Nova Scotia's Forms FD 3 and FD 6 put their Print and Save As buttons' actions on
+/// the button getting the keyboard (`/AA /Fo`) alone. A click does them, as in Acrobat,
+/// where a click gives the button the keyboard, and so does Space on one reached with Tab;
+/// Tab reaching it does nothing (Q2 A). Failed first on the old code: the click did nothing.
+#[test]
+fn a_button_acting_on_getting_the_keyboard_does_it_when_pressed() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut pdf = buttons_form();
+    let named = |t: &Object| t.as_str().ok() == Some(b"Print".as_slice());
+    let print = (pdf.doc.objects.iter())
+        .find(|(_, o)| (o.as_dict().ok()).is_some_and(|d| d.get(b"T").is_ok_and(named)))
+        .map(|(&id, _)| id)
+        .unwrap();
+    let d = pdf.doc.get_dictionary_mut(print).unwrap();
+    d.remove(b"A");
+    let print = dictionary! { "S" => "Named", "N" => "Print" };
+    d.set("AA", dictionary! { "Fo" => print });
+    let mut app = super::ocr_correct::opened(&ctx, pdf, false);
+    ty.click_field(&mut app, "Print", 0);
+    assert!(matches!(app.dialog, Dialog::Print(..)), "Print isn't open");
+    app.dialog = Dialog::None;
+    ty.click_field(&mut app, "Note", 0);
+    for _ in 0..3 {
+        ty.key(&mut app, Key::Tab, NONE);
+        ty.pause(&mut app);
+    }
+    let focused = app.tabs[0].ed.form.focused_field().map(|f| f.name.clone());
+    assert_eq!(focused.as_deref(), Some("Print"));
+    assert!(matches!(app.dialog, Dialog::None), "Tab printed");
+    ty.key(&mut app, Key::Space, NONE);
+    ty.pause(&mut app);
+    let printing = matches!(app.dialog, Dialog::Print(..));
+    assert!(printing, "Space didn't print");
+}
+
 /// An import button asks first, naming its file, then fills the form in from the file
 /// chosen, as Import form data… does.
 #[test]
