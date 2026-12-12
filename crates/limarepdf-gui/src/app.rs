@@ -18458,13 +18458,13 @@ mod tests {
         let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
         let dir = test_dir("locked-document");
         let store = limarepdf_core::IdStore::new(dir.join("ids"));
-        let p12 = std::fs::read(format!(
-            "{}/../limarepdf-core/tests/data/signatures/ids/empty-password.p12",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
-        let id = store.import(&p12, "", None).unwrap().id;
-        let unlocked = store.unlock(&id, "").unwrap();
+        let new = limarepdf_core::NewId {
+            name: "Jane Example".into(),
+            ..Default::default()
+        };
+        let password = password_seam::made_up();
+        let id = store.create(&new, &password).unwrap().id;
+        let unlocked = store.unlock(&id, &password).unwrap();
         let mut doc = Pdf::from_text("Hello", (612.0, 792.0)).unwrap();
         let request = limarepdf_core::SignRequest {
             id: &unlocked,
