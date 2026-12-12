@@ -658,6 +658,92 @@ fn a_name_taken_or_empty_is_refused_and_periods_nest_fields() {
     assert_eq!(in_file, ["Text3", "Name", "Phone"]);
 }
 
+/// A text string's text, of `o` or the object it refers to.
+fn text_of(p: &Pdf, o: &Object) -> String {
+    let o = p.doc.dereference(o).unwrap().1;
+    String::from_utf8_lossy(o.as_str().unwrap()).into_owned()
+}
+
+/// The names in `o`, a list of text strings.
+fn names_in(p: &Pdf, o: &Object) -> Vec<String> {
+    let a = p.doc.dereference(o).unwrap().1.as_array().unwrap();
+    a.iter().map(|n| text_of(p, n)).collect()
+}
+
+/// A field renamed is named by its new name where the form names it: a calculation (quoted,
+/// and in its simplified field notation), reset and hide actions, an empty signature field's
+/// lock, and below it a field named under it; a name only beginning alike is left, and so is
+/// what a signature covers (a signed field's lock, its signature's). They kept the old name,
+/// so they named no field.
+#[test]
+fn a_renamed_field_is_named_by_its_new_name_where_the_form_names_it() {
+    let mut p = page();
+    let price = add(&mut p, NewField::Text, [10.0, 10.0, 110.0, 30.0]);
+    let total = add(&mut p, NewField::Text, [10.0, 40.0, 110.0, 60.0]);
+    let empty = add(&mut p, NewField::Signature, [10.0, 70.0, 110.0, 90.0]);
+    let signed = add(&mut p, NewField::Signature, [150.0, 70.0, 250.0, 90.0]);
+    change(&mut p, price, |f| f.name = "price".into()).unwrap();
+    let price_named = || vec![Object::string_literal("price")];
+    let lock = || {
+        dictionary! { "Type" => "SigFieldLock", "Action" => "Include", "Fields" => price_named() }
+    };
+    let js = "/** BVCALC price * 2 EVCALC **/ event.value = getField(\"price\").value * 2; \
+              var b = this.getField('price.part'); app.alert(\"priceless\");";
+    let aa = dictionary! {
+        "C" => dictionary! { "S" => "JavaScript", "JS" => Object::string_literal(js) },
+        "U" => dictionary! { "S" => "ResetForm", "Fields" => price_named() },
+        "D" => dictionary! { "S" => "Hide", "T" => Object::string_literal("price") },
+    };
+    p.doc.get_dictionary_mut(total).unwrap().set("AA", aa);
+    let lock_id = p.doc.add_object(lock());
+    p.doc.get_dictionary_mut(empty).unwrap().set("Lock", lock_id);
+    // Signed: its lock and its signature's FieldMDP name the field.
+    let params = dictionary! {
+        "Type" => "TransformParams", "Action" => "Include", "Fields" => price_named(),
+        "V" => "1.2",
+    };
+    let fieldmdp = dictionary! {
+        "Type" => "SigRef", "TransformMethod" => "FieldMDP", "TransformParams" => params,
+    };
+    let sig = p.doc.add_object(dictionary! {
+        "Type" => "Sig", "Filter" => "Adobe.PPKLite", "Reference" => vec![Object::from(fieldmdp)],
+    });
+    let d = p.doc.get_dictionary_mut(signed).unwrap();
+    d.set("V", sig);
+    d.set("Lock", lock());
+
+    change(&mut p, price, |f| f.name = "cost".into()).unwrap();
+    let want = "/** BVCALC cost * 2 EVCALC **/ event.value = getField(\"cost\").value * 2; \
+                var b = this.getField('cost.part'); app.alert(\"priceless\");";
+    let mut p = reopened(&mut p);
+    let aa = dict(&p, widget_of(&p, "Text2")).get(b"AA").unwrap().clone();
+    let aa = aa.as_dict().unwrap();
+    let action = |k: &[u8]| p.doc.dereference(aa.get(k).unwrap()).unwrap().1.as_dict().unwrap();
+    assert_eq!(text_of(&p, action(b"C").get(b"JS").unwrap()), want);
+    assert_eq!(names_in(&p, action(b"U").get(b"Fields").unwrap()), ["cost"]);
+    assert_eq!(text_of(&p, action(b"D").get(b"T").unwrap()), "cost");
+    let lock_of = |p: &Pdf, name: &str| {
+        let l = dict(p, widget_of(p, name)).get(b"Lock").unwrap();
+        names_in(p, p.doc.dereference(l).unwrap().1.as_dict().unwrap().get(b"Fields").unwrap())
+    };
+    assert_eq!(lock_of(&p, "Signature1"), ["cost"]);
+    assert_eq!(lock_of(&p, "Signature2"), ["price"]);
+    let sig = dict(&p, widget_of(&p, "Signature2")).get(b"V").unwrap().clone();
+    let reference = p.doc.dereference(&sig).unwrap().1.as_dict().unwrap().get(b"Reference");
+    let params = reference.unwrap().as_array().unwrap()[0].as_dict().unwrap();
+    let params = params.get(b"TransformParams").unwrap().as_dict().unwrap();
+    assert_eq!(names_in(&p, params.get(b"Fields").unwrap()), ["price"]);
+
+    // A field below the one renamed: its name in a lock follows too.
+    let empty = widget_of(&p, "Signature1");
+    let below = vec![Object::string_literal("cost.part")];
+    let l = dict(&p, empty).get(b"Lock").unwrap().as_reference().unwrap();
+    p.doc.get_dictionary_mut(l).unwrap().set("Fields", below);
+    let cost = widget_of(&p, "cost");
+    change(&mut p, cost, |f| f.name = "amount".into()).unwrap();
+    assert_eq!(lock_of(&p, "Signature1"), ["amount.part"]);
+}
+
 #[test]
 fn a_radio_buttons_choice_and_group_are_changed() {
     let mut p = page();

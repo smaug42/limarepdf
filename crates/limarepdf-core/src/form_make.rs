@@ -1479,7 +1479,8 @@ impl Pdf {
 
     /// Give the field node `id`, named `old`, the name `new`: its own part (`/T`), and when
     /// the names before it differ, a place below the field `new` names before it, made for
-    /// it when there is none; a field it leaves holding nothing goes.
+    /// it when there is none; a field it leaves holding nothing goes. What names it in the
+    /// form follows (#434).
     fn place(&mut self, id: ObjectId, old: &str, new: &str) -> Result<()> {
         if !self.doc.get_dictionary(id)?.has(b"T") {
             bail!("this field's name is the field's above it, so it can't be renamed alone");
@@ -1496,7 +1497,7 @@ impl Pdf {
         }
         let last = new.rsplit('.').next().unwrap_or(new);
         self.doc.get_dictionary_mut(id)?.set("T", text(last));
-        Ok(())
+        self.follow_rename(old, new)
     }
 
     /// What the field node `id` inherits, kept on it before it moves to another parent, and
