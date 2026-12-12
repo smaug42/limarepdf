@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The made-up "Quarterly Field Report" the user guide's screenshots show (docs/images).
 
-    python3 -I tools/docshots/mkreport.py OUT [--plain | --review | --form | --flat | --picture SCAN]
+    python3 -I tools/docshots/mkreport.py OUT [--plain | --review | --form | --flat | --xfa | --picture SCAN]
 
 Three pages, each a heading, a paragraph or two and a bar chart. By default page 1 carries Pat Example's
 highlight, note, pen tick and text box with an arrow. --plain leaves them out. --review adds Alex Kim's
@@ -9,6 +9,9 @@ and Sam Lee's review: two notes, a highlight and an underline on page 1, a reply
 highlight, and a note on page 2 (12 comments in all). --form writes the same survey's one-page "Site visit
 request" instead, empty: text fields, a drop-down, three checkboxes and a multi-line Notes field.
 --flat writes that page as printed, its lines and boxes without fields, for Detect fields.
+--xfa writes the site visit request as a form made for Adobe Reader alone (an XFA form), filled in: a
+placeholder page, and the XFA part's template, data and saved state (its `form` packet), as Adobe's
+designer and Reader write them, its answers under sections, the visitors a table of three rows.
 --picture writes page 1 alone, without comments, a picture of text in its chart's place under a caption:
 SCAN, 1350 x 600 grey samples of a byte each (4.5 x 2 inches at 300 dpi), as ImageMagick's gray: writes.
 
@@ -216,6 +219,56 @@ def form_page():
     return c, {0: fields}
 
 
+def xfa_page():
+    """--xfa's placeholder page, as such a form's own pages are: a word to wait, for apps that can't
+    show it."""
+    c = text("F2", 20, 72, 700, "Please wait...", INK)
+    c += text("F3", 12, 72, 670, "This form was made for Adobe Reader. If this page stays, your PDF app", INK)
+    c += text("F3", 12, 72, 653, "can't show the form itself.", INK)
+    return c
+
+
+def xfa_packets():
+    """--xfa's XFA part: its template, its data and Adobe Reader's saved state, each a packet's text."""
+    def field(name, label, ui, rest=""):
+        return ("<field name=\"%s\"><ui>%s</ui><caption><value><text>%s</text></value></caption>%s</field>"
+                % (name, ui, label, rest))
+
+    def box(name, label):
+        return field(name, label, "<checkButton/>", "<items><text>1</text><text>0</text></items>")
+
+    stations = "".join("<text>%s</text>" % s for s in STATIONS)
+    template = (
+        "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\" layout=\"tb\">"
+        "<pageSet><pageArea name=\"Page1\"><contentArea w=\"8.5in\" h=\"11in\"/></pageArea></pageSet>"
+        "<subform name=\"Visitor\">" + field("name", "Your name", "<textEdit/>")
+        + field("organisation", "Organisation", "<textEdit/>") + field("email", "Email", "<textEdit/>")
+        + "</subform><subform name=\"Visit\">"
+        + field("station", "Station to visit", "<choiceList/>", "<items>%s</items>" % stations)
+        + field("date", "Visit date", "<dateTimeEdit/>", "<format><picture>date{YYYY-MM-DD}</picture></format>")
+        + field("visitors", "How many people", "<numericEdit/>")
+        + box("safety", "I have read the site safety notes") + box("parking", "We need a parking space")
+        + box("samples", "We will take water samples")
+        + "</subform><subform name=\"People\"><subform name=\"Person\"><occur min=\"1\" max=\"-1\"/>"
+        + field("fullName", "Name", "<textEdit/>") + field("role", "Role on the visit", "<textEdit/>")
+        + "</subform></subform><subform name=\"Office\">"
+        + field("received", "Received", "<textEdit/>", "<bind match=\"none\"/>")
+        + "</subform></subform></template>")
+    people = "".join("<Person><fullName>%s</fullName><role>%s</role></Person>" % p for p in [
+        ("Pat Example", "Leads the visit"), ("Sam Lee", "Takes the water samples"), ("Alex Kim", "Keeps the notes")])
+    data = (
+        "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form1>"
+        "<Visitor><name>Pat Example</name><organisation>Riverside Field Studies Centre</organisation>"
+        "<email>pat@example.org</email></Visitor><Visit><station>Station 7 (below the weir)</station>"
+        "<date>2026-11-12</date><visitors>3</visitors><safety>1</safety><parking>0</parking>"
+        "<samples>1</samples></Visit><People>" + people + "</People></form1></xfa:data></xfa:datasets>")
+    state = (
+        "<form checksum=\"made-up\" xmlns=\"http://www.xfa.org/schema/xfa-form/2.8/\"><subform name=\"form1\">"
+        "<subform name=\"Office\"><field name=\"received\"><value><text>2026-11-02</text></value></field>"
+        "</subform></subform></form>")
+    return [("template", template), ("datasets", data), ("form", state)]
+
+
 # Who and when: each comment's author and fixed date (no time zone: shown as written).
 PAT = ("Pat Example", "D:20261020093000")
 ALEX = ("Alex Kim", "D:20261028192900")
@@ -328,6 +381,8 @@ def build(mode, scan=None):
         looks["{OFF}"] = add(stream("", box))
     elif mode == "flat":
         contents, notes = [form_page()[0]], {}
+    elif mode == "xfa":
+        contents, notes = [xfa_page()], {}
     else:
         contents = [page_content(i + 1, *page) for i, page in enumerate(PAGES)]
         notes = comments(mode)
@@ -354,6 +409,11 @@ def build(mode, scan=None):
     elif mode == "flat":
         objs[catalog] = "<< /Type /Catalog /Pages %d 0 R >>" % pages
         info = add("<< /Title (Site visit request) /Author (Northern Water Survey) /CreationDate (D:20261020090000) >>")
+    elif mode == "xfa":
+        xfa = " ".join("(%s) %d 0 R" % (name, add(stream(body))) for name, body in xfa_packets())
+        objs[catalog] = "<< /Type /Catalog /Pages %d 0 R /NeedsRendering true /AcroForm << /Fields [] /XFA [%s] >> >>" % (
+            pages, xfa)
+        info = add("<< /Title (Site visit request) /Author (Northern Water Survey) /CreationDate (D:20261020090000) >>")
     else:
         objs[catalog] = "<< /Type /Catalog /Pages %d 0 R >>" % pages
         info = add("<< /Title (Quarterly Field Report) /Author (Pat Example) /CreationDate (D:20261020090000) >>")
@@ -378,7 +438,7 @@ def main(args):
     paths = [a for a in args if not a.startswith("--")]
     picture = flags == ["--picture"]
     if len(paths) != 1 + picture or len(flags) > 1 or not set(flags) <= {"--plain", "--review", "--form", "--flat",
-                                                                         "--picture"}:
+                                                                         "--xfa", "--picture"}:
         sys.exit(__doc__.strip().splitlines()[2].strip())
     mode = flags[0][2:] if flags else "comments"
     scan = pathlib.Path(paths[1]).read_bytes() if picture else None

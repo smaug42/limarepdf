@@ -115,7 +115,8 @@ the field. A cleared list stays empty, also one in a group of fields that has a 
 
 When you leave the field, the inspector shows the document again, and says how many form fields it has and, for a
 form with a part for Adobe Reader, whether that part is kept (see
-[Forms with a part for Adobe Reader](#forms-with-a-part-for-adobe-reader)). Both views
+[Forms with a part for Adobe Reader](#forms-with-a-part-for-adobe-reader)); for a form made only for Adobe Reader,
+how many answers it holds (see [Forms made only for Adobe Reader](#forms-made-only-for-adobe-reader)). Both views
 have a folded **Form** section with the commands for the whole form, which are in **Forms and sign > Fill fields ▾**
 too:
 
@@ -166,8 +167,10 @@ message says what was. An encrypted FDF file can't be read, and an XFDF file wit
 to 64 MB, with values for up to 10,000 fields, named up to 32 levels deep.
 
 Both commands are greyed while the document has no form fields, and for forms made only for Adobe Reader (XFA
-forms), whose fields only Adobe software reaches. From the command line, `limarepdf-cli form export` and
-`limarepdf-cli form fill --values` do the same (see [Forms](cli.md#forms)).
+forms), whose fields only Adobe software reaches; their answers are listed in the Form fields view (see
+[Forms made only for Adobe Reader](#forms-made-only-for-adobe-reader)). From the command line, `limarepdf-cli form
+export` and `limarepdf-cli form fill --values` do the same, and `form export` writes a form's values as JSON too,
+those of a form made only for Adobe Reader among them (see [Forms](cli.md#forms)).
 
 ## Signature fields
 
@@ -209,7 +212,8 @@ To make a button or change what one does, see [Making forms](making-forms.md#but
 - Read-only fields can't be changed, and buttons that only run scripts don't work (see [Buttons](#buttons)).
   Hovering over one says why.
 - Forms made only for Adobe Reader (XFA forms) can't be shown or filled in. A notice says so, and LimarePDF shows
-  the placeholder page the file contains, often "Please wait...". Forms with both kinds of field are filled in
+  the placeholder page the file contains, often "Please wait...", but lists the answers they hold (see
+  [Forms made only for Adobe Reader](#forms-made-only-for-adobe-reader)). Forms with both kinds of field are filled in
   through their ordinary fields, and their part for Adobe Reader gets the answers too (see
   [Forms with a part for Adobe Reader](#forms-with-a-part-for-adobe-reader)).
 - Form JavaScript doesn't run. Acrobat's standard formats and checks, totals and short formulas are done without
@@ -286,10 +290,35 @@ hold once it changes, and Adobe Reader would say the document had been changed a
 Acrobat does the same when it saves. A digitally signed document's changes, added after what was signed, leave them
 in place.
 
+## Forms made only for Adobe Reader
+
+Some forms are made for Adobe Reader alone (XFA forms): Adobe software builds their pages and fields from a part of
+the file only it reads, and the file's own pages are a placeholder, often saying "Please wait...". LimarePDF can't
+show such a form or fill it in, and a notice says so. The notice's **Show answers** opens the Form fields view
+(**Forms and sign > Form fields**) with the answers the form holds, read only:
+
+<img src="images/xfa-answers.png" width="1000" alt="A site visit request made for Adobe Reader alone, its placeholder page saying Please wait, and the notice saying so with Show answers. The Form fields view beside it says the form was made for Adobe Reader and its answers are shown read only, then lists them, each question small above its answer, under their sections: Visitor (Your name, Pat Example; Organisation, Riverside Field Studies Ce... cut short; Email, pat@example.org) and Visit (Station to visit, Station 7 below the weir; Visit date, 2026-11-12; How many people, 3; I have read the site safety notes, Ticked; We need a parking space, Not ticked; and more below). The inspector says Form, For Adobe Reader alone (XFA), and Answers, 16, read only">
+
+- Each answer is under the part of the form it is in, a table's rows numbered from 1. Above it is its question, as a
+  screen reader reads it out in Adobe Reader (the form's spoken words for it, its tooltip or its caption; else its
+  name), and below it the answer as the form shows it: a choice's words, **Ticked** or **Not ticked** for a
+  checkbox, a date or number in the form's format, dots for a password.
+- Hovering over an answer shows the whole question and answer, whether the form works it out, and its name, as
+  `limarepdf-cli form list` gives it. Right-click it and choose **Copy answer** to copy it (not a password).
+- Answers the form keeps outside its data, which Adobe Reader saves with the form, are listed too, and so are those
+  in parts of the form that are hidden: which parts show is up to the form's scripts, which only Adobe software
+  runs.
+- The inspector, while it shows the document, says how many answers there are. Up to 10,000 are listed, and the
+  view says when the form holds more.
+
+The answers can't be changed: the Create fields tools, Import form data and Export form data are greyed. From the
+command line, `limarepdf-cli form list` lists them and `limarepdf-cli form export` writes them as JSON (see
+[Forms](cli.md#forms)).
+
 ## From the command line
 
 `limarepdf-cli form` lists a form's fields, fills them in (one by one, from a JSON file or from form data), exports
-their values as form data, resets them and flattens them: see [Forms](cli.md#forms).
+their values as form data or JSON, resets them and flattens them: see [Forms](cli.md#forms).
 
 ---
 

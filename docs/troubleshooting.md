@@ -66,7 +66,8 @@ per run. [More](rendering.md#fonts-that-arent-embedded).
 ### The page says "Please wait..."
 
 It is a form made for Adobe Reader (an XFA form), which only Adobe software can show or fill in. A notice says so;
-what you see is the placeholder page the file contains.
+what you see is the placeholder page the file contains. The notice's **Show answers** lists the answers the form
+holds, read only ([Forms made only for Adobe Reader](forms.md#forms-made-only-for-adobe-reader)).
 
 ### It asks for a password
 

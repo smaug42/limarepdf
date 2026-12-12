@@ -7,7 +7,7 @@
 # Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb,
 # xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
 # Liberation Serif and Liberation Sans fonts. The made-up report and form (mkreport.py; the form also as
-# printed, without fields, for Detect fields), the field notes
+# printed, without fields, for Detect fields, and as made for Adobe Reader alone, filled in), the field notes
 # scanned for the Recognised text and Editable text pictures, and the report page with a gauge log pictured
 # in it for the Picture text one, go into OUT/fix.
 # Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
@@ -48,6 +48,7 @@ python3 -I "$HERE/mkreport.py" "$OUT/fix/plain.pdf" --plain
 python3 -I "$HERE/mkreport.py" "$OUT/fix/review.pdf" --review
 python3 -I "$HERE/mkreport.py" "$OUT/fix/form.pdf" --form
 python3 -I "$HERE/mkreport.py" "$OUT/fix/form-flat.pdf" --flat
+python3 -I "$HERE/mkreport.py" "$OUT/fix/form-xfa.pdf" --xfa
 # organise.pdf: 12 pages, the plain report, the one with comments, then the plain one twice. form-filled.pdf:
 # the site visit request filled in but for Notes. form-pages.pdf: the site visit request with a blank page after
 # it, for Copy fields to other pages.
@@ -391,6 +392,11 @@ take() {
       SETTINGS=$OUT/signed-cfg shot "$OUT/raw/signatures-panel.png" "$OUT/fix/field-report-signed.pdf" p:2 \
         c:1368,348 p:1
       crop signatures-panel 1480x840+0+282 ;;
+    # The site visit request made for Adobe Reader alone, filled in; the notice's Show answers: the Form
+    # fields view listing its answers by section, beside the placeholder page, the inspector counting them.
+    xfa-answers)
+      shot "$OUT/raw/xfa-answers.png" "$OUT/fix/form-xfa.pdf" p:2.5 c:1345,343 p:1.2 h:1000,40 p:0.6
+      crop xfa-answers 2000x974+0+282 ;;
     # The report as it opens, numbered: the commands, the thumbnails, the page, the inspector, the bottom bar.
     window-tour)
       shot "$OUT/raw/window-tour.png" "$OUT/fix/field-report.pdf" p:1.5 h:1000,40 p:0.5
@@ -402,7 +408,7 @@ take() {
 
 ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
   making-forms-copy-pages making-forms-detect making-forms-order making-forms-properties making-forms-several minimal organise
-  picture-text recognised-text redaction signatures-panel window-tour"
+  picture-text recognised-text redaction signatures-panel window-tour xfa-answers"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"

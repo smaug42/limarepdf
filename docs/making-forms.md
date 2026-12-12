@@ -322,7 +322,8 @@ stays put the same way, its properties all greyed, as changing it would break th
 **Forms and sign > Form fields** (also in ☰ > Forms and sign, the command search and the strip at the left) opens
 the Form fields view in the side panel: the form's fields under their pages, each page's in the order Tab goes
 through them while the form is filled in. While the view is open, the fields are outlined and numbered on the pages
-in that order.
+in that order. For a form made for Adobe Reader alone it lists the form's answers instead, read only ([Forms made
+only for Adobe Reader](forms.md#forms-made-only-for-adobe-reader)).
 
 - **Click** a field to select it and go to its page. The fields selected are marked.
 - **Drag** a field up or down to change its place in its page's order.

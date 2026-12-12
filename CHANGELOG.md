@@ -113,6 +113,15 @@
   page tilted 2° or more is named with how to straighten it. On real forms, as they are and printed as scans, it
   found most of the places their makers put fields: check what it made
   ([Detect fields](docs/making-forms.md#detect-fields)) (#234).
+- Read the answers of a form made for Adobe Reader alone (an XFA form, as many government forms are), which
+  LimarePDF can't show or fill in. The notice's **Show answers** opens the Form fields view with them, read only:
+  each under the part of the form it is in, a table's rows numbered, with its question as a screen reader reads
+  it in Adobe Reader and the answer as the form shows it. Hover over one for the whole answer, or right-click it to
+  copy it. The inspector counts them, `limarepdf-cli form list` lists them (`--json` as JSON) and
+  `limarepdf-cli form export` writes them as JSON. Before, the form's answers couldn't be seen at all
+  ([Forms made only for Adobe Reader](docs/forms.md#forms-made-only-for-adobe-reader)) (#236).
+- `limarepdf-cli form export` writes JSON too, the values `form list --json` prints, for an output ending in
+  `.json` or with `--format json` ([Forms](docs/cli.md#forms)) (#236).
 
 ### Fixed
 
