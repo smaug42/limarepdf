@@ -133,6 +133,18 @@ pub(crate) fn code(c: char) -> Option<usize> {
     }
 }
 
+/// The character Windows-1252 code `b` stands for; a code it leaves unused (0x81, 0x8D, 0x8F,
+/// 0x90, 0x9D) as the control character of that number, as Windows reads it.
+pub(crate) fn cp1252_char(b: u8) -> char {
+    match b {
+        0x80..=0x9F => match CP1252_HIGH[(b - 0x80) as usize] {
+            '\0' => b as char,
+            c => c,
+        },
+        b => b as char,
+    }
+}
+
 // ---------------------------------------------------------------- generated tables
 
 /// Windows-1252 codes 128..=159, as characters; NUL where the code has none.

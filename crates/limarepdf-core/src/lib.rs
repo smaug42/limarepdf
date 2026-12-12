@@ -37,6 +37,7 @@ mod form_make;
 mod form_merge;
 mod form_scripts;
 mod form_settings;
+mod form_sheet;
 mod form_write;
 mod forms;
 mod glyph_ink;
@@ -163,6 +164,10 @@ pub use form_scripts::{
 pub use form_settings::{
     formula_fields, is_time, notation_name, CalcSetting, Setting, TextScripts, DATE_CHOICES,
     TIME_CHOICES,
+};
+pub use form_sheet::{
+    read_data_file, read_sheet, write_sheet, DataFile, Gathered, Gathering, Sheet, FILE_COLUMN,
+    MAX_ROWS,
 };
 pub use form_write::{FillRefused, FillReport};
 pub use forms::{Field, FieldKind, FieldValue, Widget};

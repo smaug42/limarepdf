@@ -1932,6 +1932,97 @@ pub fn detect_fields(ctx: &Context, file: Option<&str>, s: &mut DetectFields) ->
     })
 }
 
+/// Import form data from a sheet of several rows (#428): which row fills the form in.
+pub struct SheetRow {
+    /// The sheet's file name.
+    pub name: String,
+    /// Each row's first values, to choose it by ([`limarepdf_core::Sheet::label`]).
+    pub labels: Vec<String>,
+    pub chosen: usize,
+    /// The choice was moved with the keyboard: it is scrolled into view and takes the keyboard.
+    reveal: bool,
+    /// Where the list was scrolled to, and how tall it showed, when last drawn.
+    offset: f32,
+    view: f32,
+}
+
+impl SheetRow {
+    pub fn new(name: String, labels: Vec<String>) -> SheetRow {
+        SheetRow {
+            name,
+            labels,
+            chosen: 0,
+            reveal: false,
+            offset: 0.0,
+            view: 0.0,
+        }
+    }
+}
+
+/// The rows of a sheet, each by its first values, the first chosen: Import fills the form in
+/// with the one chosen, as Acrobat's row choice does. Up, Down, Home and End move the choice,
+/// and Enter or a double click imports it.
+pub fn sheet_row(ctx: &Context, file: Option<&str>, s: &mut SheetRow) -> Outcome {
+    let shell = Shell::new("Import form data").file(file).width(520.0);
+    modal(ctx, shell, Btn::primary("Import"), true, |ui| {
+        let n = s.labels.len();
+        let what = format!(
+            "\u{201c}{}\u{201d} has {n} rows of values. Choose the one to fill the form in with:",
+            s.name
+        );
+        ui.add(egui::Label::new(what).wrap());
+        ui.add_space(8.0);
+        let last = n.saturating_sub(1);
+        let moved = ui.input_mut(|i| {
+            let mut key = |k: Key| i.consume_key(egui::Modifiers::NONE, k);
+            match () {
+                _ if key(Key::ArrowUp) => Some(s.chosen.saturating_sub(1)),
+                _ if key(Key::ArrowDown) => Some((s.chosen + 1).min(last)),
+                _ if key(Key::Home) => Some(0),
+                _ if key(Key::End) => Some(last),
+                _ => None,
+            }
+        });
+        if let Some(row) = moved {
+            (s.chosen, s.reveal) = (row, true);
+        }
+        let mut enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let step = theme::DIALOG_CONTROL + ui.spacing().item_spacing.y;
+        let mut area = egui::ScrollArea::vertical()
+            .max_height(320.0)
+            .auto_shrink([false, true]);
+        if s.reveal {
+            let (top, bottom) = (s.chosen as f32 * step, (s.chosen + 1) as f32 * step);
+            if top < s.offset {
+                area = area.vertical_scroll_offset(top);
+            } else if bottom > s.offset + s.view {
+                area = area.vertical_scroll_offset(bottom - s.view);
+            }
+        }
+        let out = list_box(ui, |ui| {
+            area.show_rows(ui, theme::DIALOG_CONTROL, n, |ui, rows| {
+                for i in rows {
+                    let text = match s.labels[i].as_str() {
+                        "" => format!("Row {} (empty)", i + 1),
+                        label => format!("Row {}: {label}", i + 1),
+                    };
+                    let r = list_pick(ui, s.chosen == i, text);
+                    if r.clicked() {
+                        s.chosen = i;
+                    }
+                    enter |= r.double_clicked();
+                    if s.reveal && s.chosen == i {
+                        r.request_focus();
+                        s.reveal = false;
+                    }
+                }
+            })
+        });
+        (s.offset, s.view) = (out.state.clamped_offset().y, out.inner_rect.height());
+        enter
+    })
+}
+
 /// Reduce file size's choices and what they would do (ENH-19's stage 2).
 pub struct Reduce {
     pub quality: limarepdf_core::PictureQuality,

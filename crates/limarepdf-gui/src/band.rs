@@ -355,6 +355,7 @@ const FILL_FIELDS: Item = split(
         Act::ResetForm,
         Act::ImportFormData,
         Act::ExportFormData,
+        Act::GatherFormData,
         Act::FlattenForm,
     ],
 );

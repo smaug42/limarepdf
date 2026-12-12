@@ -17,8 +17,8 @@ use limarepdf_core::{
     Stamp, StampColor, StampKind, StampPlace, Tilt, ViewPrefs, Watermark,
 };
 use limarepdf_core::{
-    read_form_data, write_form_data, DataFormat, FillRefused, FillReport, FormData, XfaAnswer,
-    XfaAnswers, XfaKind,
+    read_data_file, write_form_data, DataFile, DataFormat, FillRefused, FillReport, FormData,
+    Gathering, Sheet, XfaAnswer, XfaAnswers, XfaKind,
 };
 use limarepdf_core::{short_list, EditableFonts, LanguageFiles, OcrLanguage};
 use limarepdf_core::{sign_label, InkColor, SignArt, SignRole, SignStyle};
@@ -741,6 +741,12 @@ enum DataFormatArg {
     Fdf,
     /// XML Forms Data Format, the same values as XML
     Xfdf,
+    /// Comma-separated values for spreadsheet apps: a row of field names, then a row of
+    /// values
+    Csv,
+    /// Tab-delimited text, as Acrobat exports text data: a row of field names, then a row of
+    /// values
+    Text,
     /// A JSON object of the values by field name, as `form list --json` prints them; the only
     /// one for a form made for Adobe Reader (XFA), whose answers it gives
     Json,
@@ -1288,10 +1294,15 @@ enum FormCmd {
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
         /// A file of values: a JSON object, as `limarepdf-cli form list --json` prints them,
-        /// or form data from another PDF app (FDF or XFDF), told apart by what it holds. Its
-        /// values are taken as they are, as data is imported, without the typing checks
+        /// form data from another PDF app (FDF or XFDF), told apart by what it holds, or a
+        /// sheet (a .csv or .txt file: a row of field names, then rows of values). Its values
+        /// are taken as they are, as data is imported, without the typing checks
         #[arg(long, value_name = "FILE")]
         values: Option<PathBuf>,
+        /// The row of values to take from a sheet of several, counted from 1 for the first
+        /// below its row of names
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        row: Option<u64>,
         /// Fill in the values that fit and list the others, instead of writing nothing
         #[arg(long)]
         partial: bool,
@@ -1299,11 +1310,13 @@ enum FormCmd {
         #[arg(long)]
         flatten: bool,
     },
-    /// Export the form's values as form data (FDF or XFDF), which other PDF apps import:
-    /// every field holding a value, but push buttons, signatures and password fields
+    /// Export the form's values as form data (FDF or XFDF), which other PDF apps import, or as
+    /// a sheet for spreadsheet apps (CSV, tab-delimited text): every field holding a value, but
+    /// push buttons, signatures and password fields
     Export {
         input: PathBuf,
-        /// The data file to write; its ending, .fdf or .xfdf, gives the format
+        /// The data file to write; its ending, .fdf, .xfdf, .csv, .txt or .json, gives the
+        /// format
         #[arg(short, long)]
         output: PathBuf,
         /// The format, when the file name's ending doesn't give it
@@ -1311,6 +1324,21 @@ enum FormCmd {
         format: Option<DataFormatArg>,
         #[arg(long)]
         password: Option<String>,
+    },
+    /// Gather the values of filled-in forms (PDFs, or FDF and XFDF files) into one sheet, a
+    /// row for each file: its name in the first column, File, then a column for each field.
+    /// A file that isn't a form, or can't be read, is left out and listed
+    Gather {
+        /// The filled-in forms, in the order their rows go
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// The sheet to write; its ending, .csv or .txt (tab-delimited), gives the format
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Add the rows to the sheet there, its own rows kept first, in its own delimiter; a
+        /// new sheet when there is none
+        #[arg(long)]
+        append: bool,
     },
     /// Put every field back to its default value
     Reset {
@@ -1522,23 +1550,30 @@ enum Values {
     Json(Vec<(String, serde_json::Value)>),
     /// Form data from another PDF app.
     Data(FormData),
+    /// A sheet of rows of values (#428).
+    Sheet(Sheet),
 }
 
-/// Reads a `--values` file: form data (FDF or XFDF) or a JSON object, told apart by what it
-/// holds.
+/// Reads a `--values` file: form data (FDF or XFDF) by what it holds, a sheet by its name
+/// (.csv, .txt), or else a JSON object.
 fn read_values(path: &Path) -> Result<Values> {
     let shown = display_line(&path.display().to_string(), 300);
     let bytes = std::fs::read(path).with_context(|| format!("cannot read {shown}"))?;
-    if DataFormat::of(&bytes).is_some() {
-        let (_, data) = read_form_data(&bytes).with_context(|| format!("reading {shown}"))?;
-        return Ok(Values::Data(data));
+    let ext = path.extension().and_then(|e| e.to_str());
+    let sheet = (ext.and_then(DataFormat::from_extension)).is_some_and(DataFormat::is_sheet);
+    if sheet || DataFormat::of(&bytes).is_some() {
+        let read = read_data_file(&bytes, ext).with_context(|| format!("reading {shown}"))?;
+        return Ok(match read {
+            DataFile::Values(_, data) => Values::Data(data),
+            DataFile::Sheet(_, sheet) => Values::Sheet(sheet),
+        });
     }
     let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     if !matches!(text.trim_ascii_start().first(), Some(b'{' | b'[')) {
         bail!(
             "{shown} holds no values LimarePDF reads: --values takes a JSON object of field \
-             names and values (as `limarepdf-cli form list --json` prints them), or form data \
-             from another PDF app (an FDF or XFDF file)"
+             names and values (as `limarepdf-cli form list --json` prints them), form data \
+             from another PDF app (an FDF or XFDF file), or a sheet (a .csv or .txt file)"
         );
     }
     let json: serde_json::Value =
@@ -1571,10 +1606,40 @@ fn add_report(filled: Result<FillReport>, all: &mut FillReport) -> Result<()> {
     Ok(())
 }
 
+/// The row of `sheet` (zero-based) `form fill` takes: `--row`'s, or the only one. Refused,
+/// listing the rows, when there are several and none is chosen, and when there is none.
+fn sheet_row(sheet: &Sheet, row: Option<u64>, file: &str) -> Result<usize> {
+    let n = sheet.rows.len();
+    if n == 0 {
+        bail!("{file} holds no values: only a row of field names, or nothing");
+    }
+    match row {
+        Some(r) if r as usize <= n => Ok(r as usize - 1),
+        Some(r) if n == 1 => bail!("{file} has 1 row of values: --row takes 1, not {r}"),
+        Some(r) => bail!("{file} has {n} rows of values: --row takes 1 to {n}, not {r}"),
+        None if n == 1 => Ok(0),
+        None => {
+            // A few, to choose by; the rest counted.
+            const LISTED: usize = 20;
+            let mut rows = String::new();
+            for i in 0..n.min(LISTED) {
+                let label = sheet.label(i);
+                let label = if label.is_empty() { "(empty)" } else { &label };
+                rows += &format!("\n  {}: {label}", i + 1);
+            }
+            if n > LISTED {
+                rows += &format!("\n  and {} more", n - LISTED);
+            }
+            bail!("{file} has {n} rows of values: choose one with --row N{rows}")
+        }
+    }
+}
+
 fn form_fill(
     io: &Io,
     set: &[String],
     values: &Option<PathBuf>,
+    row: Option<u64>,
     partial: bool,
     flatten: bool,
 ) -> Result<()> {
@@ -1588,6 +1653,9 @@ fn form_fill(
     if values.is_none() && sets.is_empty() {
         bail!("nothing to fill in: give --set NAME=VALUE or --values FILE");
     }
+    if values.is_none() && row.is_some() {
+        bail!("--row chooses a row of a sheet given with --values");
+    }
     let (mut pdf, original) = open_io(io)?;
     if pdf.xfa_only() {
         bail!("{XFA_ONLY}");
@@ -1597,7 +1665,12 @@ fn form_fill(
     let mut report = FillReport::default();
     if let Some(path) = values {
         not_an_input(&[path], &io.output)?;
-        let filled = match read_values(path)? {
+        let file = display_line(&path.display().to_string(), 300);
+        let values = read_values(path)?;
+        if row.is_some() && !matches!(values, Values::Sheet(_)) {
+            bail!("--row chooses a row of a sheet (a .csv or .txt file); {file} isn't one");
+        }
+        let filled = match values {
             Values::Json(mut map) => {
                 map.retain(|(name, _)| !overridden(name));
                 let convert = |f: &Field, v: &serde_json::Value| {
@@ -1607,10 +1680,15 @@ fn form_fill(
                 pdf.import_fields_with(&map, convert, partial)
             }
             Values::Data(mut data) => {
-                let file = display_line(&path.display().to_string(), 300);
                 for said in data.left_out.sentences() {
                     eprintln!("note: {file}: {said}");
                 }
+                data.values.retain(|(name, _)| !overridden(name));
+                data.unreadable.retain(|(name, _)| !overridden(name));
+                pdf.import_form_data(&data, partial)
+            }
+            Values::Sheet(sheet) => {
+                let mut data = pdf.sheet_row(&sheet, sheet_row(&sheet, row, &file)?);
                 data.values.retain(|(name, _)| !overridden(name));
                 data.unreadable.retain(|(name, _)| !overridden(name));
                 pdf.import_form_data(&data, partial)
@@ -1700,11 +1778,13 @@ fn form_export(
     let format = match (format, by_name) {
         (Some(DataFormatArg::Fdf), _) => Some(DataFormat::Fdf),
         (Some(DataFormatArg::Xfdf), _) => Some(DataFormat::Xfdf),
+        (Some(DataFormatArg::Csv), _) => Some(DataFormat::Csv),
+        (Some(DataFormatArg::Text), _) => Some(DataFormat::Text),
         (Some(DataFormatArg::Json), _) => None,
         (None, Some(f)) => f,
         (None, None) => bail!(
-            "give --format fdf, xfdf or json, or an output file name ending in .fdf, .xfdf or \
-             .json"
+            "give --format fdf, xfdf, csv, text or json, or an output file name ending in .fdf, \
+             .xfdf, .csv, .txt or .json"
         ),
     };
     let pdf = open(input, password)?;
@@ -1769,6 +1849,34 @@ fn form_export(
         data.values.len() - data_file.left_out.len(),
         format.name(),
         output.display()
+    );
+    Ok(())
+}
+
+/// `form gather`: the values of filled-in forms gathered into one sheet, a row each (#428).
+/// Files left out are listed; nothing is written when none was gathered.
+fn form_gather(inputs: &[PathBuf], output: &Path, append: bool) -> Result<()> {
+    not_an_input(inputs, output)?;
+    let shown = display_line(&output.display().to_string(), 300);
+    let gathering = match append && std::fs::symlink_metadata(output).is_ok() {
+        true => Gathering::onto(output),
+        false => Gathering::new(output),
+    };
+    let mut g = gathering?;
+    for input in inputs {
+        g.add_file(input);
+    }
+    let done = saved(g.write().with_context(|| format!("writing {shown}")))?;
+    for (name, why) in &done.left_out {
+        eprintln!("warning: {} was left out: {why}", display_line(name, 300));
+    }
+    if !done.written {
+        bail!("no form's values were gathered, so {shown} wasn't written");
+    }
+    out!(
+        "gathered {} form(s) into {shown}, which holds {} row(s)",
+        done.added,
+        done.rows
     );
     Ok(())
 }
@@ -4642,15 +4750,21 @@ fn run(cmd: Cmd) -> Result<()> {
                 io,
                 set,
                 values,
+                row,
                 partial,
                 flatten,
-            } => form_fill(&io, &set, &values, partial, flatten)?,
+            } => form_fill(&io, &set, &values, row, partial, flatten)?,
             FormCmd::Export {
                 input,
                 output,
                 format,
                 password,
             } => form_export(&input, &output, format, &password)?,
+            FormCmd::Gather {
+                inputs,
+                output,
+                append,
+            } => form_gather(&inputs, &output, append)?,
             FormCmd::Reset { io } => run_edit(&io, |p| p.reset_form())?,
             FormCmd::Flatten { io, pages } => {
                 let (mut p, original) = open_io(&io)?;

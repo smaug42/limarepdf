@@ -168,8 +168,8 @@ EOF
 corpus=$PWD/corpus
 if ! (cd .. && LIMAREPDF_FUZZ_SEEDS="$corpus" cargo test -q --locked -p limarepdf-core \
     --test all -- signatures:: signature_trust:: signature_changes:: signing:: too_complex:: \
-    redact:: sanitise:: compact:: form_fill:: form_data:: form_buttons:: form_button_make:: \
-    form_calc:: form_settings:: form_detect:: xfa:: many_annotations:: blank:: \
+    redact:: sanitise:: compact:: form_fill:: form_data:: form_sheet:: form_buttons:: \
+    form_button_make:: form_calc:: form_settings:: form_detect:: xfa:: many_annotations:: blank:: \
     import:: pictures:: render_region::)
 then
     warning="the regression tests that build seeds failed, so some of their seeds may be missing"

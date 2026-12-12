@@ -353,7 +353,7 @@ pub struct Settings {
     pub reduce_quality: limarepdf_core::PictureQuality,
     /// Copy fields to other pages last made separate fields, not the same field (#402).
     pub copy_fields_separate: bool,
-    /// The format Export form data last wrote (#233): FDF until XFDF is chosen.
+    /// The format Export form data last wrote (#233, #428): FDF until another is chosen.
     pub form_data_format: limarepdf_core::DataFormat,
     /// The language chosen in the Recognise text tool, which the area tool reads too (#228).
     pub ocr_language: limarepdf_core::OcrLanguage,
@@ -1423,16 +1423,17 @@ mod tests {
         s.save();
         let mut s = Settings::from_file(Some(f.clone()));
         assert!(!s.copy_fields_separate);
-        // Export form data's format (#233): FDF until XFDF is chosen, and anything else read.
+        // Export form data's format (#233, #428): FDF until another is chosen, and anything
+        // else read.
         use limarepdf_core::DataFormat;
         assert_eq!(s.form_data_format, DataFormat::Fdf);
-        s.form_data_format = DataFormat::Xfdf;
-        s.save();
-        assert_eq!(
-            Settings::from_file(Some(f.clone())).form_data_format,
-            DataFormat::Xfdf
-        );
-        std::fs::write(&f, "form_data_format = csv\n").unwrap();
+        for format in [DataFormat::Xfdf, DataFormat::Csv, DataFormat::Text] {
+            s.form_data_format = format;
+            s.save();
+            s = Settings::from_file(Some(f.clone()));
+            assert_eq!(s.form_data_format, format);
+        }
+        std::fs::write(&f, "form_data_format = xls\n").unwrap();
         let mut s = Settings::from_file(Some(f.clone()));
         assert_eq!(s.form_data_format, DataFormat::Fdf);
         // The Recognise text tool's language (#228); anything else read is Latin letters.

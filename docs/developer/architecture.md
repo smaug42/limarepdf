@@ -203,6 +203,38 @@ sentences. `App::export_form_data` writes the format the chosen name ends in, el
 the format last written. `.fdf` and `.xfdf` files dropped on the window go to `App::drop_form_data`, which imports
 one, or says `why_not` when the command can't run.
 
+Sheets (#428) are `form_sheet.rs`'s: `DataFormat::Csv` and `DataFormat::Text` (tab-delimited), told by the file's
+name alone, as any text could be one; `read_data_file` (the CLI's and the app's one reader) takes FDF or XFDF by
+content first, then a sheet by a `.csv` or `.txt` name. `write_sheet` writes UTF-8 with a byte order mark and CRLF,
+quoting as Excel does a cell holding a quote, a line break or any delimiter (comma, semicolon, tab), so its first
+row alone shows the delimiter, and a first cell Excel would take for SYLK (`ID`) or a `sep=` line. Cells a
+spreadsheet would run (`runs`: a `=`, `+`, `-`, `@`, tab or CR first, but not a number such as `-5`) get an
+apostrophe first, as OWASP's CSV injection advice has it; `guarded` also counts apostrophes already before such a
+cell, so that `unguard` on reading takes off only the one added. `read_sheet` decodes UTF-8, UTF-16 after its byte
+order mark, else Windows-1252 (`std14::cp1252_char`); takes the delimiter from a `sep=` first line, else the most
+frequent of tab, `;` and `,` outside quotes in the first row (a tie the name's); parses with Excel's lenient
+quoting, skipping blank lines; drops trailing empty rows and trailing unnamed empty columns, pads every row to the
+header's width; and holds a sheet to `MAX_DATA_BYTES`, `MAX_ROWS` (100,000), `MAX_FIELDS` + 1 columns and 4,000,000
+cells, refusing as it parses. `Pdf::sheet_row` turns a row into `FormData` for the form: the first `File` column is
+the row's file (`FormData::file`), not a value, unless the form has a field named File and the sheet one such
+column; an empty
+cell in a column the form has no field for is passed over; a column without a name, or named twice, holding a value
+goes to `DataLeftOut::unreadable`; a multi-select list's cell is split on `|` unless it is one of its options.
+`Gathering` builds a sheet of many forms (`add_file`: a PDF's `Pdf::form_data`, or an FDF or XFDF file's values):
+File first, the first form's fields in its order, new fields appended with the rows above padded; a second `File`
+column holds a field named File. It refuses rows past `MAX_ROWS`, columns past `MAX_FIELDS` + 1 and cells past the
+limit, naming the file left out, as is one that can't be read. `Gathering::onto` reads the sheet to add to (keeping
+its delimiter and its version), and `write` writes with `write_file_expecting` that version, so a sheet another app
+changed meanwhile isn't written over; nothing is written when no row was added. In the app,
+`Act::GatherFormData` (no document needed, so before `act`'s `_ if !has` arm) chooses the forms
+(`App::pick_files`), then `Dialog::GatherInto` a new sheet or one to add to, and `App::start_gathering` runs it on a
+`Job` thread (`writes`, so quitting waits) with the sheet claimed in `destinations` (`Owner::Job`); the status bar
+shows `GatheringJob`'s count and Cancel as for `Detecting`, and `Loaded::Gathered` ends in `App::gathered`'s
+`Dialog::FileMessage` (Show file). Importing a sheet of several rows asks for one in `Dialog::SheetRow`
+(`dialogs::sheet_row`), then `App::fill_in_from`; `.csv` and `.txt` files dropped on the window are imported too.
+The CLI's `form fill --values` takes `--row N` (a sheet of several rows without it lists them and stops), and `form
+gather` writes or (`--append`) adds to a sheet.
+
 Text fields' formats and checks are read in `form_scripts.rs` (#232's stage 1), and nothing is run.
 `Pdf::field_scripts` reads a field's `/AA` F, K, V and C: a JavaScript action's script of at most 4,096 bytes
 (`MAX_SCRIPT`, each byte charged to the field walk's `Work`), one statement of Acrobat's standard calls with literal

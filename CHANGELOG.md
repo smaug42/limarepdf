@@ -129,6 +129,17 @@
   and new fields check spelling and scroll, as Acrobat's do. Before, every field but a password was checked, and
   every field took any length of text ([Filling in forms](docs/forms.md#fill-in-a-form),
   [Making forms](docs/making-forms.md#set-a-fields-properties)) (#427).
+- Forms' values in spreadsheets: **Export form data…** writes CSV and tab-delimited text besides FDF and XFDF,
+  the field names in the first row and the values under them, as Excel reads it. A value a spreadsheet would run
+  as a formula is written with an apostrophe first, so it shows as text. **Import form data…**, and a `.csv` or
+  `.txt` file dropped on the window, fill a form in from a spreadsheet saved by LimarePDF or a spreadsheet app,
+  values separated by commas, semicolons or tabs; for a sheet of several rows, choose the one to fill in with.
+  **Gather form data…** in **Forms and sign > Fill fields ▾**, with or without a document open, puts the values of
+  many filled-in forms (PDFs, FDF and XFDF files) into a new spreadsheet or one gathered before, a row for each,
+  in the background with Cancel in the status bar; the files that couldn't be read are named
+  ([Spreadsheets](docs/forms.md#spreadsheets), [Gather form data](docs/forms.md#gather-form-data)). On the command
+  line, `limarepdf-cli form export` writes spreadsheets, `form fill --values` reads them with `--row N`, and `form
+  gather` gathers forms into one ([Forms](docs/cli.md#forms)) (#428).
 
 ### Fixed
 

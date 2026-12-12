@@ -1,7 +1,9 @@
 //! Form data (#233): Import form data… and Export form data… through the window, in both
-//! formats, the values that don't fit named, and form data files dropped on the window.
+//! formats, the values that don't fit named, and form data files dropped on the window. Sheets
+//! (#428): CSV and tab-delimited text out and in, a row chosen of several, and Gather form
+//! data… putting many filled-in forms into one sheet in the background.
 
-use super::form_making::{run, steps};
+use super::form_making::{run, steps, tap};
 use super::forms::mixed_form;
 use super::*;
 use limarepdf_core::{DataFormat, FieldValue};
@@ -318,5 +320,302 @@ fn dropped_form_data_fills_the_form_in_or_says_why_not() {
         FieldValue::Text("Dropped".into())
     );
     assert_eq!(steps(&app), before + 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The row being asked for, as the list shows it.
+fn rows_asked(app: &App) -> (&[String], usize) {
+    match &app.dialog {
+        Dialog::SheetRow(_, ask) => (&ask.choice.labels, ask.choice.chosen),
+        _ => panic!("no row is asked for: {:?}", message(app)),
+    }
+}
+
+/// A form's values exported as a sheet, CSV or tab-delimited text by the name chosen and
+/// remembered, fill a blank copy of the form in again as one undo step. A sheet of several
+/// rows, imported or dropped, asks which, each row shown by its values: chosen by a click or
+/// the keys, it fills the form in; cancelled, nothing changes. A sheet of field names alone
+/// says so, and dropped with no document open a sheet says what it would do.
+#[test]
+fn sheets_go_out_and_come_back_a_row_chosen_of_several() {
+    let ctx = new_ctx();
+    let dir = test_dir("form-sheets");
+    let (blank, filled) = (dir.join("blank.pdf"), dir.join("filled.pdf"));
+    mixed_form().save(&blank).unwrap();
+    filled_form().save(&filled).unwrap();
+    let people = dir.join("people.csv");
+    std::fs::write(
+        &people,
+        "First name,Last name,Size\r\nBo,Ng,S\r\n,,\r\nCy,Oh,L\r\n",
+    )
+    .unwrap();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    drop_files(&mut app, &ctx, std::slice::from_ref(&people));
+    let (_, text) = message(&app).expect("a message");
+    assert_eq!(
+        text,
+        "If \u{201c}people.csv\u{201d} holds form data (a row of field names, then rows of \
+         values), it fills in a form. Open a document first."
+    );
+    app.dialog = Dialog::None;
+    open_and_wait(&mut app, &ctx, &filled, 1);
+
+    let (csv, txt) = (dir.join("values.csv"), dir.join("tabs.txt"));
+    SAVE_AS.with(|s| s.set(Some(csv.clone())));
+    run(&mut app, &ctx, Act::ExportFormData);
+    assert_eq!(message(&app), None);
+    let text = std::fs::read_to_string(&csv).unwrap();
+    assert!(
+        text.starts_with("\u{FEFF}First name,Last name,Street,Town,"),
+        "{text}"
+    );
+    assert!(text.contains("\r\nAnn,Lee,"), "{text}");
+    assert_eq!(app.settings.form_data_format, DataFormat::Csv);
+    SAVE_AS.with(|s| s.set(Some(txt.clone())));
+    run(&mut app, &ctx, Act::ExportFormData);
+    let text = std::fs::read_to_string(&txt).unwrap();
+    assert!(
+        text.starts_with("\u{FEFF}First name\tLast name\t"),
+        "{text}"
+    );
+    assert_eq!(app.settings.form_data_format, DataFormat::Text);
+    // A name without an ending is given the last format's.
+    SAVE_AS.with(|s| s.set(Some(dir.join("again"))));
+    run(&mut app, &ctx, Act::ExportFormData);
+    let again = std::fs::read(dir.join("again.txt")).unwrap();
+    assert!(again.starts_with(b"\xEF\xBB\xBFFirst"));
+
+    open_and_wait(&mut app, &ctx, &blank, 2);
+    to_front(&mut app, &ctx, &blank);
+    let empty = values(&app.tabs[app.active].pdf);
+    let want = values(&filled_form());
+    for data in [&csv, &txt] {
+        let before = steps(&app);
+        PICK_FILE.with(|s| s.set(Some(data.clone())));
+        run(&mut app, &ctx, Act::ImportFormData);
+        assert_eq!(message(&app), None, "{data:?}");
+        assert_eq!(steps(&app), before + 1, "{data:?}: one undo step");
+        assert_eq!(values(&app.tabs[app.active].pdf), want, "{data:?}");
+        run(&mut app, &ctx, Act::Undo);
+        assert_eq!(values(&app.tabs[app.active].pdf), empty, "{data:?}: undone");
+    }
+
+    // Of several rows, the one clicked.
+    let before = steps(&app);
+    PICK_FILE.with(|s| s.set(Some(people.clone())));
+    run(&mut app, &ctx, Act::ImportFormData);
+    let (labels, chosen) = rows_asked(&app);
+    assert_eq!(labels, ["Bo, Ng, S", "", "Cy, Oh, L"]);
+    assert_eq!(chosen, 0);
+    assert_eq!(steps(&app), before, "nothing changed yet");
+    let mut bad = Vec::new();
+    clear_names(&mut app, &ctx, "the row to import", &mut bad);
+    assert!(bad.is_empty(), "{bad:#?}");
+    click(&mut app, &ctx, "Row 2 (empty)");
+    assert_eq!(rows_asked(&app).1, 1);
+    click(&mut app, &ctx, "Row 3: Cy, Oh, L");
+    assert_eq!(rows_asked(&app).1, 2);
+    click(&mut app, &ctx, "Import");
+    assert!(matches!(app.dialog, Dialog::None));
+    assert_eq!(value(&app, "First name"), FieldValue::Text("Cy".into()));
+    assert_eq!(value(&app, "Size"), FieldValue::Choice(vec!["L".into()]));
+    assert_eq!(steps(&app), before + 1, "one undo step");
+    assert_eq!(
+        app.tabs[app.active].notice.as_deref(),
+        Some("Filled in 3 fields from row 3 of \u{201c}people.csv\u{201d}")
+    );
+    // The page drawn, which reads the form changed.
+    settle(&mut app, &ctx);
+
+    // Cancelled, nothing changes.
+    drop_files(&mut app, &ctx, std::slice::from_ref(&people));
+    rows_asked(&app);
+    click(&mut app, &ctx, "Cancel");
+    assert!(matches!(app.dialog, Dialog::None));
+    assert_eq!(steps(&app), before + 1);
+
+    // Chosen with the keys, and Enter.
+    drop_files(&mut app, &ctx, std::slice::from_ref(&people));
+    tap(&mut app, &ctx, Key::End);
+    assert_eq!(rows_asked(&app).1, 2);
+    tap(&mut app, &ctx, Key::Home);
+    assert_eq!(rows_asked(&app).1, 0);
+    tap(&mut app, &ctx, Key::ArrowDown);
+    tap(&mut app, &ctx, Key::ArrowUp);
+    assert_eq!(rows_asked(&app).1, 0);
+    tap(&mut app, &ctx, Key::Enter);
+    assert!(matches!(app.dialog, Dialog::None));
+    assert_eq!(value(&app, "First name"), FieldValue::Text("Bo".into()));
+    assert_eq!(value(&app, "Size"), FieldValue::Choice(vec!["S".into()]));
+    assert_eq!(steps(&app), before + 2);
+
+    // A row of field names alone.
+    let names = dir.join("names.txt");
+    std::fs::write(&names, "First name\tLast name\r\n").unwrap();
+    PICK_FILE.with(|s| s.set(Some(names)));
+    run(&mut app, &ctx, Act::ImportFormData);
+    let (_, text) = message(&app).expect("a message");
+    assert_eq!(
+        text,
+        "\u{201c}names.txt\u{201d} holds no form values: a sheet's first row names the fields, \
+         and each row below it holds a form's values. Nothing was changed."
+    );
+    assert_eq!(steps(&app), before + 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What Gather form data… says when it ends, as its message's title, text and file.
+fn gathered(app: &App) -> (&str, &str, Option<&Path>) {
+    match &app.dialog {
+        Dialog::FileMessage { title, text, file } => (title, text, Some(file)),
+        Dialog::Message(title, text) => (title, text, None),
+        _ => panic!("no message"),
+    }
+}
+
+/// The status bar's line about gathering under way, if it shows one.
+fn gathering_said(app: &mut App, ctx: &egui::Context) -> Option<String> {
+    let tree = settled_at(app, ctx, 1400.0);
+    (tree.nodes.iter()).find_map(|(_, n)| {
+        let text = n.label().or(n.value());
+        text.filter(|l| l.starts_with("Gathering form data:"))
+            .map(str::to_string)
+    })
+}
+
+/// Gather form data…, with no document open: the filled-in forms chosen (PDFs, FDF and XFDF
+/// files) are read in the background into a new sheet, a row for each, a file that can't be
+/// read named and left out, then Show file; more are added to that sheet, their new fields
+/// after its columns. While it runs the status bar says how far it has come and has Cancel,
+/// and the command waits; cancelled, nothing is written. No sheet is written when no form's
+/// values were gathered, and a file that isn't a sheet isn't added to.
+#[test]
+fn filled_forms_are_gathered_into_a_new_sheet_or_one_there() {
+    let ctx = new_ctx();
+    let dir = test_dir("form-gather");
+    let (ann, bo, broken) = (
+        dir.join("ann.pdf"),
+        dir.join("bo.xfdf"),
+        dir.join("broken.pdf"),
+    );
+    filled_form().save(&ann).unwrap();
+    std::fs::write(
+        &bo,
+        "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields>\
+         <field name=\"First name\"><value>Bo</value></field>\
+         <field name=\"Pet\"><value>Newt</value></field></fields></xfdf>",
+    )
+    .unwrap();
+    std::fs::write(&broken, "not a PDF").unwrap();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let gather = actions::get(Act::GatherFormData);
+    let c = app.state(&ctx);
+    assert!((gather.enabled)(&c), "{}", actions::why_not(&c, gather));
+
+    // Into a new sheet: CSV, the name given its ending.
+    PICK_FILES.with(|s| s.set(Some(vec![ann.clone(), broken.clone()])));
+    run(&mut app, &ctx, Act::GatherFormData);
+    assert!(matches!(app.dialog, Dialog::GatherInto(_)));
+    let mut bad = Vec::new();
+    clear_names(&mut app, &ctx, "where to gather", &mut bad);
+    assert!(bad.is_empty(), "{bad:#?}");
+    SAVE_AS.with(|s| s.set(Some(dir.join("answers"))));
+    click(&mut app, &ctx, "New sheet\u{2026}");
+    wait_for(&mut app, &ctx, |a| a.gathering.is_none());
+    let sheet = dir.join("answers.csv");
+    let (title, text, file) = gathered(&app);
+    assert_eq!(title, "Gather form data");
+    assert_eq!(file, Some(sheet.as_path()));
+    let said = "Gathered 1 form into \u{201c}answers.csv\u{201d}, which holds 1 row. 1 file was \
+                left out:\n• \u{201c}broken.pdf\u{201d}: it isn't a PDF document";
+    assert!(text.starts_with(said), "{text}");
+    let written = std::fs::read_to_string(&sheet).unwrap();
+    assert!(
+        written.starts_with("\u{FEFF}File,First name,Last name,Street,"),
+        "{written}"
+    );
+    assert!(written.contains("\r\nann.pdf,Ann,Lee,"), "{written}");
+    app.dialog = Dialog::None;
+
+    // Added to that sheet.
+    PICK_FILES.with(|s| s.set(Some(vec![bo.clone()])));
+    run(&mut app, &ctx, Act::GatherFormData);
+    PICK_FILE.with(|s| s.set(Some(sheet.clone())));
+    click(&mut app, &ctx, "Add to a sheet\u{2026}");
+    wait_for(&mut app, &ctx, |a| a.gathering.is_none());
+    let (_, text, _) = gathered(&app);
+    assert_eq!(
+        text,
+        "Gathered 1 form into \u{201c}answers.csv\u{201d}, which holds 2 rows."
+    );
+    let written = std::fs::read_to_string(&sheet).unwrap();
+    let lines: Vec<_> = written.lines().collect();
+    assert_eq!(lines.len(), 3, "{written}");
+    assert!(lines[0].ends_with(",Size,Pet"), "{written}");
+    assert!(lines[1].starts_with("ann.pdf,Ann,Lee,"), "{written}");
+    assert!(lines[2].starts_with("bo.xfdf,Bo,,"), "{written}");
+    assert!(lines[2].ends_with(",Newt"), "{written}");
+    app.dialog = Dialog::None;
+
+    // Cancelled while it runs.
+    let (go, gate) = std::sync::mpsc::channel();
+    app.job_gate = Some(gate);
+    PICK_FILES.with(|s| s.set(Some(vec![ann.clone(), bo.clone()])));
+    run(&mut app, &ctx, Act::GatherFormData);
+    let cancelled = dir.join("cancelled.txt");
+    SAVE_AS.with(|s| s.set(Some(cancelled.clone())));
+    click(&mut app, &ctx, "New sheet\u{2026}");
+    assert!(app.gathering.is_some(), "nothing started");
+    let c = app.state(&ctx);
+    assert!(!(gather.enabled)(&c));
+    assert_eq!(
+        actions::why_not(&c, gather),
+        "Form data is being gathered: wait for it to finish, or cancel it in the status bar."
+    );
+    assert_eq!(
+        gathering_said(&mut app, &ctx).as_deref(),
+        Some("Gathering form data: 0 of 2 files")
+    );
+    click_named(&mut app, &ctx, "Cancel gathering form data");
+    go.send(()).unwrap();
+    wait_for(&mut app, &ctx, |a| a.gathering.is_none());
+    assert!(matches!(app.dialog, Dialog::None), "a message to close");
+    assert_eq!(
+        app.status,
+        "Gathering form data was cancelled: \u{201c}cancelled.txt\u{201d} wasn't written."
+    );
+    assert!(!cancelled.exists());
+    assert_eq!(gathering_said(&mut app, &ctx), None);
+
+    // No form's values: no sheet.
+    PICK_FILES.with(|s| s.set(Some(vec![broken.clone()])));
+    run(&mut app, &ctx, Act::GatherFormData);
+    let none = dir.join("none.csv");
+    SAVE_AS.with(|s| s.set(Some(none.clone())));
+    click(&mut app, &ctx, "New sheet\u{2026}");
+    wait_for(&mut app, &ctx, |a| a.gathering.is_none());
+    let (title, text, file) = gathered(&app);
+    assert_eq!((title, file), ("Gather form data", None));
+    let said = "No form's values were gathered, so \u{201c}none.csv\u{201d} wasn't written. 1 \
+                file was left out:\n• \u{201c}broken.pdf\u{201d}: ";
+    assert!(text.starts_with(said), "{text}");
+    assert!(!none.exists());
+    app.dialog = Dialog::None;
+
+    // A file that isn't a sheet isn't added to.
+    let before = std::fs::read(&ann).unwrap();
+    PICK_FILES.with(|s| s.set(Some(vec![ann.clone()])));
+    run(&mut app, &ctx, Act::GatherFormData);
+    PICK_FILE.with(|s| s.set(Some(ann.clone())));
+    click(&mut app, &ctx, "Add to a sheet\u{2026}");
+    wait_for(&mut app, &ctx, |a| a.gathering.is_none());
+    let (_, text, file) = gathered(&app);
+    assert_eq!(file, None);
+    assert!(
+        text.starts_with("The forms weren't gathered: a sheet is written as CSV"),
+        "{text}"
+    );
+    assert!(text.ends_with("\n\nNothing was written."), "{text}");
+    assert_eq!(std::fs::read(&ann).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
 }
