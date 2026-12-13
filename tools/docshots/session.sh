@@ -15,6 +15,10 @@
 # data, cache and runtime folders of its own under DIR (emptied by start), and a message bus of its own, where the
 # GTK desktop portal answers, so a file chooser opens on the virtual display. A link the app opens goes to
 # DIR/opened.txt instead of a browser. The app's output goes to DIR/app.log.
+#
+# A click on the very pixel the pointer was on when a file chooser opened is lost once the chooser has closed:
+# winit (X11) sends no move back to where it last had the pointer, so the app takes the click where the pointer
+# came back in. A mouse never lands on that pixel again first; here, click elsewhere first, or a pixel off.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
