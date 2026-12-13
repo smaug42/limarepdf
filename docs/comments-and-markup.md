@@ -145,8 +145,8 @@ one annotation on several pages: each of them shows it, and it has one card, und
 
 <img src="images/comments.png" width="1000" alt="The Comments view at the left, with cards under the name of their page: Alex Kim's highlight is selected, with its Reply button and Sam Lee's reply indented under it, and a card further down says Draft reply; the highlighted words are selected on the page, and the inspector at the right shows the highlight's colour, opacity and comment box, Sam Lee's reply, and the Reply box with Add reply">
 
-- **Click a card** to select its annotation and show it on the page. Selecting an annotation on the page selects its
-  card too, and brings it into view.
+- **Click a card** to select its annotation and show it on the page, scrolling only as far as needed when its page
+  is on screen. Selecting an annotation on the page selects its card too, and brings it into view.
 - **Previous and Next:** **Review > Previous** and **Review > Next** (or ☰ > Review > Previous comment, Next comment)
   select the comment before or after the one selected, in the order the Comments view shows them, and show it on
   the page. With nothing selected, Next starts from the page you are reading.

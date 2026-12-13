@@ -2275,7 +2275,7 @@ impl App {
             }
             if out.changed {
                 if let Some(s) = self.sign_window.as_mut() {
-                    s.reload();
+                    s.reload(out.chosen.as_deref());
                 }
             }
             if !out.close {
@@ -2296,13 +2296,15 @@ impl App {
         let signing = w.busy();
         match w.ui(ctx) {
             SignOut::Open => {
-                // Signing failed, and says why in the window: quitting, waiting for it,
-                // stops there, as after a failed save (PB-88).
                 if signing && !w.busy() {
-                    self.after_saves.retain(|a| *a != AfterSave::Quit);
-                    if matches!(self.closing, Some(Closing::Quit { .. })) {
-                        self.closing = None;
-                    }
+                    self.signing_stopped();
+                }
+                self.sign_window = Some(w);
+            }
+            SignOut::Save(u) => {
+                self.save_signature(ctx, &mut w, *u);
+                if !w.busy() {
+                    self.signing_stopped();
                 }
                 self.sign_window = Some(w);
             }
@@ -2321,8 +2323,17 @@ impl App {
         }
     }
 
-    /// Gathers what signing needs from the window's tab, asks where to save the signed
-    /// document, and starts signing in the background.
+    /// Signing failed, or its save was cancelled, and the window says why: quitting, waiting
+    /// for it, stops there, as after a failed save (PB-88).
+    fn signing_stopped(&mut self) {
+        self.after_saves.retain(|a| *a != AfterSave::Quit);
+        if matches!(self.closing, Some(Closing::Quit { .. })) {
+            self.closing = None;
+        }
+    }
+
+    /// Gathers what signing needs from the window's tab, and starts signing in memory in
+    /// the background; where to save is asked once it is signed (#451).
     fn start_signing(&mut self, ctx: &egui::Context, w: &mut SignWindow) {
         let Some(t) = self.tabs.iter().find(|t| t.id == w.tab) else {
             w.error = Some("The document's tab was closed.".into());
@@ -2375,20 +2386,43 @@ impl App {
             };
             Ok((base, edited, art))
         });
-        let (base, edited, art) = match gathered {
-            Ok(g) => g,
-            Err(e) => {
-                w.error = Some(format!("{e:#}"));
-                return;
-            }
+        match gathered {
+            Ok((base, edited, art)) => w.start(ctx, digital::Input { base, edited, art }),
+            Err(e) => w.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Saves the document `u` signed in memory: asks where, only now, so a wrong password
+    /// or another refusal never costs a trip through the dialog (#451), then writes it in
+    /// the background. Cancelled or refused, nothing is written, and the window stays open.
+    fn save_signature(&mut self, ctx: &egui::Context, w: &mut SignWindow, u: digital::Unsaved) {
+        let Some((out, expect)) = self.sign_destination(w) else {
+            return;
+        };
+        let claim = [out.clone()];
+        w.save(ctx, u, out, expect);
+        // Released once the window is no longer signing ([`Self::digital_windows`]).
+        if w.busy() {
+            self.destinations.claim(&claim, Owner::Signing);
+        }
+    }
+
+    /// Where the signed document goes, asked in the save dialog, with the version of the
+    /// tab's own file there that it may replace; `None` when cancelled, or refused with the
+    /// window saying why.
+    fn sign_destination(
+        &mut self,
+        w: &mut SignWindow,
+    ) -> Option<(PathBuf, Option<limarepdf_core::disk::Version>)> {
+        let Some(t) = self.tabs.iter().find(|t| t.id == w.tab) else {
+            w.error = Some("The document's tab was closed.".into());
+            return None;
         };
         let mut d = Self::pdf_dialog().set_file_name(format!("{}-signed.pdf", t.stem("document")));
         if let Some(dir) = t.path.as_ref().and_then(|p| p.parent()) {
             d = d.set_directory(dir);
         }
-        let Some(chosen) = Self::save_as(d) else {
-            return;
-        };
+        let chosen = Self::save_as(d)?;
         // Never over a file the chooser didn't ask about (PB-205), another tab's file or one
         // being written (S1-03), nor over this tab's own when something else changed it
         // since (BUG-06).
@@ -2396,41 +2430,26 @@ impl App {
             Ok(out) => out,
             Err(why) => {
                 w.error = Some(why);
-                return;
+                return None;
             }
         };
         if let Some((_, why)) = self.conflict(&out, w.tab, true) {
             w.error = Some(why);
-            return;
+            return None;
         }
         let i = self.tabs.iter().position(|t| t.id == w.tab);
-        let expect = match i.map(|i| self.stale(i, &out)) {
+        match i.map(|i| self.stale(i, &out)) {
             Some(Err(_)) => {
                 w.error = Some(
                     "Another app or tab changed this file since LimarePDF opened or saved it. \
                      Reload it first, or choose another name."
                         .into(),
                 );
-                return;
+                None
             }
             // Checked again as the signed file replaces it (PB-99).
-            Some(Ok(expect)) => expect,
-            None => None,
-        };
-        let claim = [out.clone()];
-        w.start(
-            ctx,
-            digital::Input {
-                base,
-                edited,
-                art,
-                out,
-                expect,
-            },
-        );
-        // Released once the window is no longer signing ([`Self::digital_windows`]).
-        if w.busy() {
-            self.destinations.claim(&claim, Owner::Signing);
+            Some(Ok(expect)) => Some((out, expect)),
+            None => Some((out, None)),
         }
     }
 
@@ -5001,12 +5020,18 @@ impl App {
                     t.use_labels = s.page_labels;
                 }
             }
-            Act::NextField => self.tabs[self.active].ed.form.step(true),
-            Act::PrevField => self.tabs[self.active].ed.form.step(false),
+            Act::NextField | Act::PrevField => {
+                let t = &mut self.tabs[self.active];
+                t.ed.form.step_from(&t.pdf, a == Act::NextField);
+            }
+            // The typing is kept first, as its own undo step, so Undo gives back what the
+            // field showed; typing its checks refuse is cleared with it (#448).
             Act::ClearField => {
-                let ed = &mut self.tabs[self.active].ed;
-                if let Some(a) = ed.form.clear_value() {
-                    ed.actions.push(a);
+                let t = &mut self.tabs[self.active];
+                if t.ed.form.refused() || t.keep_typing(ctx) {
+                    if let Some(a) = t.ed.form.clear_value(&t.pdf) {
+                        t.ed.actions.push(a);
+                    }
                 }
             }
             Act::ResetForm => {
@@ -11027,10 +11052,13 @@ mod tests {
     mod bookmarks;
     mod clipboard_pictures;
     mod destinations;
+    mod digital_sign;
     mod form_buttons;
     mod form_data;
     mod form_detect;
+    mod form_filling;
     mod form_layout;
+    mod form_lists;
     mod form_making;
     mod form_props;
     mod form_settings;

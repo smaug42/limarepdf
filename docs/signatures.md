@@ -47,7 +47,7 @@ depth](signatures-in-depth.md#checking-a-signed-pdf).
    Digital signatures > Sign with digital ID…).
 3. Click an empty signature field, or drag a box where the signature goes.
 4. Pick your digital ID, type its password, and press **Sign…**.
-5. Choose where to save the signed copy. It opens in place of the document.
+5. Once it is signed, choose where to save the signed copy. It opens in place of the document.
 
 The details, and certifying, are in [Signing](#signing).
 
@@ -153,7 +153,8 @@ In the Digital IDs window, pick the ID, press **Remove…**, then **Remove for g
 can't be undone, and the ID can't sign again unless you have an exported copy. Signatures already made with it stay
 valid.
 
-**Make default** chooses the ID signing starts with. The ID made, imported or signed with last is the default.
+**Make default** chooses the ID signing starts with. The ID made, imported or signed with last is the default, marked
+"(default)" in the list. IDs of the same name are told apart there by the day they became valid.
 
 More about the Digital IDs window, the files LimarePDF reads and writes, and where IDs are kept: [Digital IDs in
 depth](signatures-in-depth.md#digital-ids-in-detail).
@@ -178,20 +179,24 @@ would be written without it).
    it does for a document certified allowing no changes); it is offered only for the last signature, when no
    other signature field is empty, and not when certifying. **Show my saved signature beside the text** uses the first
    signature in your fill-and-sign list for the left part of the look; without one, your name is written in
-   handwriting. **Digital IDs…** opens the Digital IDs window, to make or import one.
-4. **Sign…** (or **Certify…**) asks where to save the signed document, suggesting `NAME-signed.pdf` beside the
-   original, then signs in the background. The signed document opens in place of the one you signed, and is checked
+   handwriting. **Digital IDs…** opens the Digital IDs window, to make or import one: the ID you make, import or
+   make the default there is then picked here. The list marks the default, and tells IDs of the same name apart
+   as the Digital IDs window does.
+4. **Sign…** (or **Certify…**) signs in the background, then asks where to save the signed document, suggesting
+   `NAME-signed.pdf` beside the original. The signed document opens in place of the one you signed, and is checked
    as any signed document is. If the document changes while it is being signed (an edit, a password set, text
    being typed), it stays open as it is, and the signed copy opens in a new tab.
 
-A missing or wrong password is said under the password, where the keyboard goes; any other problem is said at the
-end of the window. The password is cleared once used, and never saved, so after a failure you type it again; the
-reason, location and other choices stay.
+A missing or wrong password is said under the password, where the keyboard goes, before you are asked where to
+save; any other problem is said at the end of the window. Cancel in the save dialog writes nothing and goes back to
+the window. The password stays typed until the signed document is saved, a wrong one is refused, or the window
+closes, so signing again after a cancelled save or another problem needs no typing; it is never saved. The reason,
+location and other choices stay.
 
 What you sign is the document as it is in LimarePDF, with every change made since you opened it. When those changes
 would show on earlier signatures as not allowed (a page turned or edited, for example), LimarePDF stops before
-writing anything and says which earlier signatures would report which changes; **Sign anyway** goes ahead after you
-type the password again. A signature can't be moved or resized afterwards (sign again in a new copy instead).
+asking where to save and says which earlier signatures would report which changes; **Sign anyway** goes ahead at
+once. A signature can't be moved or resized afterwards (sign again in a new copy instead).
 
 ### Certifying
 

@@ -283,7 +283,11 @@ impl Tab {
                         self.ed.set_tool(Tool::Select);
                     }
                     self.ed.selection = Selection::one_field(page, id);
-                    self.go_to(page);
+                    // Brought into view only as far as it must be, as a comment is (#460).
+                    match self.ed.form.widget(id).map(|(_, w)| w.bbox) {
+                        Some(bbox) => self.show_mark(page, bbox),
+                        None => self.go_to(page),
+                    }
                 }
                 Asked::Move(page, from, to) => {
                     let Some(mut ids) = pages.get(&page).cloned() else {

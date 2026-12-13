@@ -688,6 +688,75 @@ fn the_form_fields_view_lists_fields_by_page_in_tab_order() {
     assert_eq!(app.tabs[0].current, 1, "not its page");
 }
 
+/// The pages' view on screen, top to bottom: the span of their scroll bar, the tallest.
+pub(super) fn view_span(tree: &egui::accesskit::TreeUpdate) -> (f32, f32) {
+    let bars = (tree.nodes.iter()).filter(|(_, n)| n.role() == egui::accesskit::Role::ScrollBar);
+    let spans = bars.filter_map(|(_, n)| n.bounds());
+    let tallest = spans.max_by(|a, b| a.height().total_cmp(&b.height()));
+    let b = tallest.expect("no scroll bar");
+    (b.y0 as f32, b.y1 as f32)
+}
+
+/// Where box `b` (page points, y down) on page `page` of a Letter-wide document is on
+/// screen, top to bottom.
+pub(super) fn box_span(tree: &egui::accesskit::TreeUpdate, page: usize, b: [f32; 4]) -> (f32, f32) {
+    let name = format!("Page {}", page + 1);
+    let pages = (tree.nodes.iter()).filter(|(_, n)| n.label() == Some(name.as_str()));
+    let widest = pages.filter_map(|(_, n)| n.bounds());
+    let p = widest.max_by(|a, b| a.width().total_cmp(&b.width()));
+    let p = p.expect("the page");
+    let k = (p.width() / 612.0) as f32;
+    (p.y0 as f32 + b[1] * k, p.y0 as f32 + b[3] * k)
+}
+
+/// Whether box `b` on page `page` is in the pages' view.
+pub(super) fn in_view(tree: &egui::accesskit::TreeUpdate, page: usize, b: [f32; 4]) -> bool {
+    let ((top, bottom), (y0, y1)) = (view_span(tree), box_span(tree, page, b));
+    top <= y0 && y1 <= bottom
+}
+
+/// Field `name`'s box, in page points.
+fn field_box(app: &App, name: &str) -> [f32; 4] {
+    super::form_making::widget(app, name).1
+}
+
+/// #460: a click on a field in the Form fields view brings it into view only as far as it
+/// must: one low on a page partly on screen comes up from the bottom (its page's top isn't
+/// put at the view's top); one in view stays put; one on a page off screen comes in near
+/// the top. Failed first on the old code: the field low on page 2 was below the view.
+#[test]
+fn a_field_clicked_in_the_view_is_brought_into_view() {
+    let (ctx, _) = paragraphs::new_app();
+    let mut app = app_with(&ctx, 1);
+    field(&mut app, &ctx, 0, NewField::Text, (100.0, 100.0));
+    field(&mut app, &ctx, 1, NewField::Text, (100.0, 700.0));
+    field(&mut app, &ctx, 1, NewField::Text, (100.0, 600.0));
+    run(&mut app, &ctx, Act::FormFieldsView);
+    // Page 1's foot at the bottom of the view, page 2's top under it.
+    app.tabs[0].reveal = Some((0, [0.0, 760.0, 10.0, 792.0]));
+    let tree = settle(&mut app, &ctx);
+    let [high, low, mid] = ["Text1", "Text2", "Text3"].map(|n| field_box(&app, n));
+    let (_, bottom) = view_span(&tree);
+    assert!(box_span(&tree, 1, low).0 > bottom, "Text2 in view already");
+
+    click_named(&mut app, &ctx, "Text2");
+    let tree = settle(&mut app, &ctx);
+    assert!(in_view(&tree, 1, low), "Text2 not in view");
+    let under = bottom - box_span(&tree, 1, low).1;
+    assert!((under - 40.0).abs() < 2.0, "scrolled too far: {under}");
+    assert_eq!(app.tabs[0].current, 1, "not its page");
+
+    let before = box_span(&tree, 1, mid);
+    click_named(&mut app, &ctx, "Text3");
+    let tree = settle(&mut app, &ctx);
+    assert_eq!(box_span(&tree, 1, mid), before, "scrolled");
+
+    click_named(&mut app, &ctx, "Text1");
+    let tree = settle(&mut app, &ctx);
+    assert!(in_view(&tree, 0, high), "Text1 not in view");
+    assert_eq!(app.tabs[0].current, 0, "not its page");
+}
+
 /// A field dragged in the view to below another on its page comes after it in the tab
 /// order, one undo step.
 #[test]

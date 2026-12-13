@@ -214,7 +214,9 @@ the signer, then choose Trust this signer…, or trust their organisation's auth
 ### I forgot my digital ID's password
 
 There is no way back in, by design. Make a new digital ID, and send the people who trusted the old one your new
-certificate. Keep a backup of each ID (Export) with a password you will remember.
+certificate. Keep a backup of each ID (Export) with a password you will remember. Made from the signing window
+(**Digital IDs…**, then **Create…**), the new ID is picked there, ready to sign with its password; the lists tell
+it apart from the old one by the day it became valid, and you can remove the old one in the Digital IDs window.
 
 More messages and what they mean are in
 [Digital signatures in depth: troubleshooting](signatures-in-depth.md#troubleshooting).

@@ -185,6 +185,33 @@
 - Undo right after a Replace in Search results, Ctrl+Z or the band's, takes the replacement back, with the keyboard
   back in Replace with, which keeps what you typed. Before, Undo there was the field's: Ctrl+Z did nothing and the
   band's Undo was greyed ([Replace words](docs/reading-and-finding.md#replace-words)) (#447).
+- Forms and sign > Fill fields, and Fill fields ▾ > Next field and Previous field, go on from the text field you
+  were typing in, and Clear field empties it, in the menus and the inspector, Undo giving back what it showed. The
+  field stays outlined after Enter or a click on the commands, so Tab goes on from it too, until a tool is chosen:
+  Sign with digital ID, say, then shows in the inspector where to sign. Before, they started again from the form's
+  first field or did nothing, Clear field was greyed in the menus, the inspector's put the typing back, and a tool
+  chosen with a checkbox or list still outlined kept the field's rows in the inspector, so it seemed to do nothing
+  ([Filling in forms](docs/forms.md#fill-in-a-form)) (#448).
+- A form's drop-down or list, once open, is used from the keyboard, as in a browser: Up, Down, Home, End and the
+  first letters of an option go through the options, Enter or Space chooses (Space ticks in a list of several
+  choices), Tab chooses and goes on to the next field, and Esc closes the list, the field keeping the keyboard.
+  The option with the keyboard is the one lit, the pointer moving it, and screen readers read it; a list with no
+  room under its field opens above it. Before, the keys did nothing, Enter didn't choose, Tab sent the keyboard to
+  the window's tabs with the list still open, and a list low in the window covered its own field
+  ([Filling in forms](docs/forms.md#fill-in-a-form)) (#449).
+- Sign with digital ID tries the ID's password, and signs, before asking where to save, and the password stays
+  typed until the signed document is saved, a wrong one is refused, or the window closes. A mistyped password, or
+  the question about changes earlier signatures don't allow, now comes before the save dialog; Sign anyway signs at
+  once, and signing again after cancelling the save dialog needs no typing. Before, the file was asked for first,
+  and each try again asked for the file and the password again ([Signing](docs/signatures.md#signing)) (#451).
+- A digital ID made, imported or made the default in the Digital IDs window opened from the signing window is
+  chosen in the signing window. Its list marks the default, as the Digital IDs window's does, and both tell IDs of
+  the same name apart by the day they became valid. Before, the signing window kept the ID chosen before, so after a
+  forgotten password the new ID's password was refused ([Signing](docs/signatures.md#signing)) (#452).
+- A click on a field in the Form fields view brings the field into view, scrolling only as far as needed, and not at
+  all when it is already in view; so does a click on a comment's card when its page is on screen. Before, the Form
+  fields view put the top of the field's page at the top of the window, often leaving the field out of sight
+  ([The order of the fields](docs/making-forms.md#the-order-of-the-fields)) (#460).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

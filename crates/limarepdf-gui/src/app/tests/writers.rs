@@ -36,12 +36,32 @@ fn sign_window(app: &App, tab: usize, ids: &Path) -> SignWindow {
     w
 }
 
-/// Signs as Sign… does, into `out`: the signing window is the app's, signing.
+/// Signs as Sign… does, into `out`: the signing window is the app's, the document signed
+/// and its file asked for (#451), and the signed copy being written.
 fn start_signing_into(app: &mut App, ctx: &egui::Context, mut w: SignWindow, out: &Path) {
+    ctx.enable_accesskit();
     SAVE_AS.with(|s| s.set(Some(out.to_path_buf())));
     app.start_signing(ctx, &mut w);
     assert!(w.busy(), "not signing: {:?}", w.error);
     app.sign_window = Some(w);
+    let asked = || {
+        SAVE_AS.with(|s| {
+            let p = s.take();
+            let asked = p.is_none();
+            s.set(p);
+            asked
+        })
+    };
+    for _ in 0..12_000 {
+        window(app, ctx, 1400.0, vec![]);
+        if asked() {
+            let w = app.sign_window.as_ref().expect("the signing window closed");
+            assert!(w.busy(), "not saving: {:?}", w.error);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("never signed");
 }
 
 /// The window drawn until signing has ended, for two minutes at most.
@@ -335,6 +355,32 @@ fn quitting_waits_for_signing() {
     click(&mut app, &ctx, "OK");
     assert!(app.quit_ok, "didn't go on quitting");
     std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&ids).unwrap();
+}
+
+/// PB-88 with #451: quitting while the document is being signed, the file is asked for
+/// once it is signed; cancelled there, nothing is written and quitting stops, the signing
+/// window still open.
+#[test]
+fn quitting_stops_when_the_signed_copy_isn_t_saved() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let ids = test_dir("writers-quit-unsaved-ids");
+    pages_tab(&mut app, &ctx, 1);
+    let mut w = sign_window(&app, 0, &ids.join("ids"));
+    SAVE_AS.with(|s| s.set(None));
+    app.start_signing(&ctx, &mut w);
+    assert!(w.busy(), "not signing: {:?}", w.error);
+    app.sign_window = Some(w);
+    app.act(&ctx, Act::Quit);
+    let waiting = "Quitting when signing finishes…";
+    assert_eq!(app.quit_sign().as_deref(), Some(waiting));
+    signing_ended(&mut app, &ctx);
+    assert!(app.sign_window.is_some(), "the signing window closed");
+    assert!(!app.quit_ok, "quit with the signed copy unsaved");
+    assert_eq!(app.quit_sign(), None, "still waiting to quit");
     std::fs::remove_dir_all(&ids).unwrap();
 }
 

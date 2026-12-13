@@ -169,11 +169,10 @@ fn every_writer_is_refused_a_file_being_saved() {
     };
     let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
     SAVE_AS.with(|s| s.set(Some(path.clone())));
-    app.start_signing(&ctx, &mut w);
+    assert!(app.sign_destination(&mut w).is_none(), "signed to it");
     let why = w.error.clone().unwrap_or_default();
     let said = "\"doc-001.pdf\" is being saved from another tab";
     assert!(why.contains(said), "{why}");
-    assert!(!w.busy());
 
     let s = SplitFiles {
         by: SplitBy::Every(1),
@@ -398,13 +397,12 @@ fn no_writer_writes_in_the_id_folder() {
             };
             let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
             SAVE_AS.with(|s| s.set(Some(file.clone())));
-            app.start_signing(&ctx, &mut w);
+            assert!(app.sign_destination(&mut w).is_none(), "signed to {at}");
             let why = w.error.clone().unwrap_or_default();
             assert!(
                 why.starts_with("LimarePDF keeps its digital IDs"),
                 "signed to {at}: {why}"
             );
-            assert!(!w.busy());
 
             select(&mut app, &ctx, &[picture]);
             SAVE_AS.with(|s| s.set(Some(file.clone())));
@@ -552,7 +550,7 @@ fn the_text_exported_never_replaces_the_file_its_extension_names() {
 /// A signed copy likewise: the signing window says why and doesn't sign (PB-205).
 #[test]
 fn a_signed_copy_never_replaces_the_file_its_extension_names() {
-    let (ctx, mut app, _) = picture_and_text();
+    let (_, mut app, _) = picture_and_text();
     let dir = test_dir("extension-signed");
     let chosen = beside_files(&dir);
     let t = &app.tabs[0];
@@ -562,9 +560,8 @@ fn a_signed_copy_never_replaces_the_file_its_extension_names() {
     };
     let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
     SAVE_AS.with(|s| s.set(Some(chosen.clone())));
-    app.start_signing(&ctx, &mut w);
+    assert!(app.sign_destination(&mut w).is_none(), "signed to it");
     refused(&dir, &w.error.clone().unwrap_or_default(), "pdf");
-    assert!(!w.busy(), "signing started");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

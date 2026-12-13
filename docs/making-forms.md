@@ -333,7 +333,8 @@ through them while the form is filled in. While the view is open, the fields are
 in that order. For a form made for Adobe Reader alone it lists the form's answers instead, read only ([Forms made
 only for Adobe Reader](forms.md#forms-made-only-for-adobe-reader)).
 
-- **Click** a field to select it and go to its page. The fields selected are marked.
+- **Click** a field to select it and bring it into view, scrolling only as far as needed (not at all when it is
+  already in view). The fields selected are marked.
 - **Drag** a field up or down to change its place in its page's order.
 - **Order by rows** puts every page's fields in rows, left to right, the rows top to bottom; **Order by columns**
   in columns, top to bottom, the columns left to right.

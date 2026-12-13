@@ -1478,9 +1478,10 @@ fn reload_with_a_draft_asks_first() {
 // ------------------------------------------------ Previous and Next comment (Q2)
 
 /// Q2: Previous and Next comment go through the cards in the Comments view's order, with its
-/// filter and search, selecting each comment and showing its page. From nothing selected
-/// Next goes to the first card on or after the page being read, Previous to the last on or
-/// before it; at the ends they stay, saying so, and with no cards they say there are none.
+/// filter and search, selecting each comment and showing it on the page, scrolled only as
+/// far as needed when its page is on screen (#460). From nothing selected Next goes to the
+/// first card on or after the page being read, Previous to the last on or before it; at
+/// the ends they stay, saying so, and with no cards they say there are none.
 #[test]
 fn previous_and_next_comment_go_through_the_cards() {
     let ctx = test_ctx();
@@ -1503,16 +1504,27 @@ fn previous_and_next_comment_go_through_the_cards() {
     calm(&mut app, &ty);
     run(&mut app, &ty, Act::PrevComment);
     assert_eq!(at(&app), (Some(b2), 1), "Previous from nothing");
-    // Through the cards from the first, each one's page shown.
+    // Through the cards from the first, each one shown on the page.
     app.tabs[0].ed.selection = Selection::Annot { page: 0, id: a };
     calm(&mut app, &ty);
     let mut went = Vec::new();
     for _ in 0..4 {
         run(&mut app, &ty, Act::NextComment);
-        went.push(at(&app));
+        let tree = calm(&mut app, &ty);
+        let (page, id) = app.tabs[0].ed.selection.annot().expect("none selected");
+        let annots = app.tabs[0].pdf.annotations();
+        let mark = annots.iter().find(|m| m.id == id).expect("the mark").bbox;
+        let shown = super::form_props::in_view(&tree, page, mark);
+        went.push((chosen(&app), page, shown));
     }
-    let cards_order = [(Some(h), 0), (Some(b1), 1), (Some(b2), 1), (Some(c), 2)];
+    let cards_order = [
+        (Some(h), 0, true),
+        (Some(b1), 1, true),
+        (Some(b2), 1, true),
+        (Some(c), 2, true),
+    ];
     assert_eq!(went, cards_order);
+    assert_eq!(app.tabs[0].current, 2, "the last one's page isn't shown");
     let tree = calm(&mut app, &ty);
     let shown = card(&tree, "Walrus c").is_some_and(|c| c.selected);
     assert!(shown, "its card isn't selected");

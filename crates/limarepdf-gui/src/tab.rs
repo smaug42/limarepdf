@@ -484,6 +484,8 @@ pub struct Tab {
     pub reveal: Option<(usize, [f32; 4])>,
     /// The part of the pages shown last frame, in the scroll area's own points.
     last_view: Option<Rect>,
+    /// The first and last pages on screen last frame, in part or whole.
+    in_view: Option<(usize, usize)>,
     pub error: Option<String>,
     /// Showing the document failed with an internal error (see [`Tab::guarded`]); the tab
     /// shows this message instead of the pages.
@@ -681,6 +683,7 @@ impl Tab {
             use_labels: true,
             goto_y: None,
             reveal: None,
+            in_view: None,
             last_view: None,
             error: None,
             broken: None,
@@ -4010,6 +4013,7 @@ impl Tab {
                 self.worker.request(key, scale);
             }
         }
+        self.in_view = (visible.0 != usize::MAX).then_some(visible);
         // Prefetch one page either side.
         if visible.0 != usize::MAX {
             let n = self.page_count();

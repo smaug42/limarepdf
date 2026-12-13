@@ -148,6 +148,26 @@ impl Tool {
     pub fn from_key(key: &str) -> Option<Tool> {
         Tool::PLACING.into_iter().find(|t| t.key() == key)
     }
+
+    /// The tools that add content, whose options the inspector shows while one is in use.
+    pub fn has_options(self) -> bool {
+        matches!(
+            self,
+            Tool::Text
+                | Tool::Image
+                | Tool::Rect
+                | Tool::Ellipse
+                | Tool::Line
+                | Tool::Note
+                | Tool::TextBox
+                | Tool::Pen
+                | Tool::Stamp
+                | Tool::Redact
+                | Tool::OcrArea
+                | Tool::Sign
+                | Tool::DigitalSign
+        )
+    }
 }
 
 /// The stamp the stamp tool puts down.
@@ -3809,6 +3829,18 @@ impl Editor {
         self.end_paragraph(true);
         self.commit_insp();
         self.line_edit = None;
+        // A tool with options, chosen while a form field has the keyboard (as it keeps its
+        // ring for the field commands, #448), lets go of the field, its typing kept as a
+        // click away keeps it, so the inspector shows the tool's options. Typing the field's
+        // checks refuse stays in its box, with the note saying why.
+        if t.has_options() {
+            let mut acts = Vec::new();
+            self.form.commit_typing(&mut acts);
+            if !self.form.refused() {
+                self.actions.extend(acts);
+                self.form.clear_focus();
+            }
+        }
         if Tool::COMMENTING.contains(&t) {
             self.annot_tool = t;
         }
@@ -6509,22 +6541,8 @@ impl Editor {
         if self.form.focused_field().is_some() {
             return false;
         }
-        matches!(
-            self.tool,
-            Tool::Text
-                | Tool::Image
-                | Tool::Rect
-                | Tool::Ellipse
-                | Tool::Line
-                | Tool::Note
-                | Tool::TextBox
-                | Tool::Pen
-                | Tool::Stamp
-                | Tool::Redact
-                | Tool::OcrArea
-                | Tool::Sign
-                | Tool::DigitalSign
-        ) || self.has_object()
+        self.tool.has_options()
+            || self.has_object()
             || self.selection.annot().is_some()
             || self.selection.link().is_some()
             || self.selection.fields().is_some()
