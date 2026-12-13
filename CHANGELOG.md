@@ -205,6 +205,10 @@
   chosen in the signing window. Its list marks the default, as the Digital IDs window's does, and both tell IDs of
   the same name apart by the day they became valid. Before, the signing window kept the ID chosen before, so after a
   forgotten password the new ID's password was refused ([Signing](docs/signatures.md#signing)) (#452).
+- A click on a field in the Form fields view brings the field into view, scrolling only as far as needed, and not at
+  all when it is already in view; so does a click on a comment's card when its page is on screen. Before, the Form
+  fields view put the top of the field's page at the top of the window, often leaving the field out of sight
+  ([The order of the fields](docs/making-forms.md#the-order-of-the-fields)) (#460).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).
