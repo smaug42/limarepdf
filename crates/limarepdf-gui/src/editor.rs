@@ -5445,6 +5445,8 @@ impl Editor {
                             self.selection.clear_words();
                             self.selection.clear_annot();
                             self.selection.clear_object();
+                            // A link selected from its menu too (#445).
+                            self.selection.clear_link();
                         }
                     }
                 }
