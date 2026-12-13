@@ -939,7 +939,8 @@ pub static ACTIONS: &[Action] = &[
     Action {
         act: Act::NewBlank,
         label: "New blank document",
-        icon: icon::FILE_PLUS,
+        // Not Insert blank page's (#462).
+        icon: icon::FILE_DASHED,
         keys: &[k(C, Key::N)],
         enabled: always,
         hint: "Starts a new document of one blank page",

@@ -63,6 +63,7 @@ pub const EYE: &str = "\u{E220}";
 pub const EYE_SLASH: &str = "\u{E224}";
 pub const FILE: &str = "\u{E230}";
 pub const FILE_ARROW_UP: &str = "\u{E61E}";
+pub const FILE_DASHED: &str = "\u{E704}";
 pub const FILE_IMAGE: &str = "\u{EA24}";
 pub const FILE_PDF: &str = "\u{E702}";
 pub const FILE_PLUS: &str = "\u{E236}";

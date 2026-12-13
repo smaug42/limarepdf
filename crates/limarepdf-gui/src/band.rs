@@ -412,6 +412,15 @@ static EDIT: &[Group] = &[
 ];
 
 static INSERT: &[Group] = &[
+    // Word's Insert > Pages, Blank Page first: pages added to this document, as the Pages
+    // band's Insert pages ▾ adds them. A new document is ☰'s and the start screen's (#462).
+    group(
+        "Pages",
+        &[
+            b(Act::Blank, "Blank page", icon::FILE_PLUS),
+            b(Act::InsertPdf, "Pages from PDF…", icon::FILE_PDF),
+        ],
+    ),
     group("Content", &[TEXT, IMAGE]),
     group(
         "Page marks",
@@ -421,14 +430,6 @@ static INSERT: &[Group] = &[
         ],
     ),
     group("Navigation", &[b(Act::Link, "Link", icon::LINK)]),
-    group(
-        "Document",
-        &[
-            // Word's New > Blank document.
-            b(Act::NewBlank, "Blank document", icon::FILE_PLUS),
-            b(Act::NewFromImages, "From images", icon::IMAGES),
-        ],
-    ),
 ];
 
 static REVIEW: &[Group] = &[
@@ -1277,6 +1278,24 @@ mod tests {
         found.unwrap_or_else(|| panic!("no {act:?} in View"))
     }
 
+    /// #462: Insert adds to the document, as Word's Insert adds a blank page: Blank page and
+    /// Pages from PDF…, the Pages band's commands; none opens a new document (☰ and the start
+    /// screen do), and New blank document's icon isn't Insert blank page's. Before, Insert had
+    /// Blank document, with the same icon, and From images.
+    #[test]
+    fn insert_adds_to_the_document() {
+        let acts = Band::Insert.acts();
+        for a in [Act::NewBlank, Act::NewFromImages] {
+            assert!(!acts.contains(&a), "{a:?} in Insert");
+        }
+        for a in [Act::Blank, Act::InsertPdf] {
+            assert!(acts.contains(&a), "no {a:?} in Insert");
+            assert!(Band::Pages.acts().contains(&a), "no {a:?} in Pages");
+        }
+        let icon = |a: Act| actions::get(a).icon;
+        assert_ne!(icon(Act::NewBlank), icon(Act::Blank));
+    }
+
     /// #461: the side panel and the inspector are called the same in the band as in ☰ and
     /// the command search, and only the document's Properties… is called Properties. The
     /// side panel's menu has every one of its views, in the strip's order. Before, they were
@@ -1592,7 +1611,8 @@ mod tests {
             (Act::Extract, 1),
             (Act::Delete, 1),
             (Act::InsertImages, 2),
-            (Act::InsertPdf, 2),
+            // Insert's Pages from PDF… (#462).
+            (Act::InsertPdf, 1),
             (Act::Organise, 1),
             (Act::MovePages(PageMove::Earlier), 2),
             (Act::MovePages(PageMove::End), 2),

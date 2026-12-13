@@ -221,6 +221,10 @@
   them the Pages panel and Properties, the name of ☰ > Properties… (the document's), ☰ called them the Navigation
   panel and the Inspector, and the menu had five of the views ([The command band](docs/gui.md#the-command-band))
   (#461).
+- The Insert band adds to the document, as Word's Insert adds a blank page: its first group has **Blank page** and
+  **Pages from PDF…**, added after the page you are on. Before, it had Blank document, with the blank page's icon,
+  and From images, both opening a new document; they stay in ☰ and on the start screen, and New blank document has
+  an icon of its own ([Add pages](docs/organising-pages.md#add-pages-and-merge-documents)) (#462).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

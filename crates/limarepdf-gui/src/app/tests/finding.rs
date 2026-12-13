@@ -46,6 +46,32 @@ fn named_with_key(ctx: &egui::Context, act: Act) -> String {
     }
 }
 
+/// #462: Insert > Blank page adds a blank page after the page being read, in this document;
+/// no tab opens. Before, Insert's Blank document opened a new document.
+#[test]
+fn insert_blank_page_adds_a_page_after_the_current_one() {
+    let ctx = test_ctx();
+    let mut app = app_with(&ctx, 1);
+    assert!(app.tabs[0].edit(&ctx, |p| {
+        for (page, word) in [(0, "Walrus"), (1, "Puffin")] {
+            let style = (FontChoice::default(), 40.0, [0.0; 3]);
+            p.add_text(page, (100.0, 200.0), word, style.0, style.1, style.2)?;
+        }
+        Ok(())
+    }));
+    app.tabs[0].go_to(0);
+    click_named(&mut app, &ctx, "Insert");
+    click_named(&mut app, &ctx, "Blank page");
+    settled_at(&mut app, &ctx, 1400.0);
+    assert_eq!(app.tabs.len(), 1, "a tab opened");
+    let t = &app.tabs[0];
+    let texts: Vec<String> = (0..t.page_count()).map(|p| t.pdf.page_text(p)).collect();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert!(texts[0].contains("Walrus"), "{texts:?}");
+    assert!(texts[1].trim().is_empty(), "{texts:?}");
+    assert!(texts[2].contains("Puffin"), "{texts:?}");
+}
+
 /// #455: one of several choices (Theme, Accent colour, Page colours, Page layout) is a
 /// radio item in the menus, the one in use marked; clicking it changes nothing, where
 /// Facing pages, ticked, went back to Continuous. A tick-box item shows its key, as a plain

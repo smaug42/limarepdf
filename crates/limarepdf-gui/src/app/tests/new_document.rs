@@ -32,8 +32,9 @@ fn is_blank_document(app: &App) {
     assert!(paper == (612.0, 792.0) || near(paper, a4), "{paper:?}");
 }
 
+/// In ☰ and the command search, not the band: Insert adds to the document (#462).
 #[test]
-fn new_blank_document_is_in_the_menu_the_band_and_the_command_search() {
+fn new_blank_document_is_in_the_menu_and_the_command_search() {
     let a = actions::get(Act::NewBlank);
     assert_eq!(a.label, "New blank document");
     assert_eq!(menu::path(Act::NewBlank).unwrap(), ["New blank document"]);
@@ -41,7 +42,7 @@ fn new_blank_document_is_in_the_menu_the_band_and_the_command_search() {
     let n = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
     assert_eq!(a.keys, [n]);
     assert!((a.enabled)(&Ctx::default()), "greyed with no document");
-    assert!(Band::Insert.acts().contains(&Act::NewBlank));
+    assert!(!Band::ALL.iter().any(|b| b.acts().contains(&Act::NewBlank)));
     assert!(!Act::NewBlank.uses_document());
 }
 
@@ -63,19 +64,22 @@ fn ctrl_n_opens_an_untitled_blank_page() {
     is_blank_document(&app);
 }
 
-/// Insert's Blank document and the start screen's button open one too.
+/// The start screen's button and ☰'s New blank document open one too.
 #[test]
-fn the_band_and_the_start_screen_open_one() {
+fn the_start_screen_and_the_menu_open_one() {
     let ctx = test_ctx();
     let mut app = empty_app();
     click_named(&mut app, &ctx, "New blank document");
     settle(&mut app, &ctx);
     assert_eq!(app.tabs.len(), 1, "the start screen's button");
     is_blank_document(&app);
-    app.band = Band::Insert;
-    click_named(&mut app, &ctx, "Blank document");
+    // ☰'s, as Word's File > New: Insert adds to the document (#462).
+    click_named(&mut app, &ctx, "File");
+    let a = actions::get(Act::NewBlank);
+    let key = actions::shown_key(&ctx, a).map(|k| actions::key_text(&ctx, &k));
+    click_named(&mut app, &ctx, &format!("{} {}", a.label, key.unwrap()));
     settle(&mut app, &ctx);
-    assert_eq!((app.tabs.len(), app.active), (2, 1), "the band's button");
+    assert_eq!((app.tabs.len(), app.active), (2, 1), "☰'s item");
     is_blank_document(&app);
 }
 

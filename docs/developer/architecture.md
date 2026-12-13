@@ -2609,7 +2609,7 @@ sender, so the thread ends after what it is doing. Reduce goes through `App::spa
 `reduce_pictures` and `saved_size` on the tab's copy, applied as one undo step when a picture changed, and
 `reduce_size::reduced_text` as the job's message; nothing changed, nothing is applied.
 
-**A new blank document** (NEW-09's stage 1): `Act::NewBlank` (Ctrl+N; Insert > Blank document, ☰ first, the start
+**A new blank document** (NEW-09's stage 1): `Act::NewBlank` (Ctrl+N; ☰ first, the start
 screen's `empty_state`) runs `App::new_blank`: `Pdf::new` with one page of core's `print::new_document_size` (the
 `paper.rs` part: Letter for CLDR's `LETTER_REGIONS`, else A4, the region read from the locale's first two-letter
 subtag before any extension), added by `add_tab` with no path and `dirty` false, so `Tab::unsaved` is false and
