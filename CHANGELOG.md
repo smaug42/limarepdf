@@ -164,6 +164,9 @@
   you save or print with the list still open, and closing the document asks about it. Before, only Enter kept it,
   so the field quietly kept its old value; Esc still puts that back
   ([Filling in forms](docs/forms.md#fill-in-a-form)) (#441).
+- Ctrl+Shift+Z (⌘⇧Z on a Mac) with nothing left to redo does nothing; before, it undid the last change. In the same
+  way Ctrl+Shift+H with no words selected no longer opens Replace, and on Linux Ctrl+Shift+O with nothing open no
+  longer opens Open (#442).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

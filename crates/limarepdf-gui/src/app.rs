@@ -4615,7 +4615,7 @@ impl App {
                 if let Some(dir) = Self::start_folder(None, self.settings.folder.as_deref()) {
                     d = d.set_directory(dir);
                 }
-                if let Some(files) = d.pick_files() {
+                if let Some(files) = Self::pick_files(d) {
                     for f in files {
                         self.spawn_open(ctx, f, None, None);
                     }
@@ -8271,6 +8271,13 @@ impl App {
         // Plain keys a command took with Shift (Shift+Home extending the words selected):
         // with Shift, they aren't the command without it too (First page).
         let mut shifted = Vec::new();
+        // A press that is a command's key with Shift (Ctrl+Shift+Z, Redo's) isn't the same
+        // key's without Shift (Ctrl+Z, Undo's), even with that command greyed: egui takes a
+        // key whatever extra Shift is held (#442).
+        let with_shift: Vec<egui::KeyboardShortcut> = (actions::shortcuts().into_iter())
+            .map(|(_, k)| k)
+            .filter(|k| k.modifiers.shift)
+            .collect();
         ctx.input_mut(|i| {
             for (a, k) in actions::shortcuts() {
                 // Commands for what is selected on the page, which a text box with the
@@ -8310,7 +8317,19 @@ impl App {
                 } else if a.act == Act::Cut {
                     i.events.iter().any(|e| matches!(e, egui::Event::Cut))
                 } else if global {
-                    i.consume_shortcut(&k)
+                    let theirs = |m: &egui::Modifiers, key: &Key| {
+                        !k.modifiers.shift
+                            && m.shift
+                            && (with_shift.iter())
+                                .any(|s| s.logical_key == *key && m.matches_logically(s.modifiers))
+                    };
+                    let before = i.events.len();
+                    i.events.retain(|e| {
+                        !matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                            if *key == k.logical_key && modifiers.matches_logically(k.modifiers)
+                                && !theirs(modifiers, key))
+                    });
+                    i.events.len() < before
                 } else {
                     // The key's own modifiers, not those held at the end of the frame: a
                     // quick Ctrl+A can arrive with Ctrl already let go. Shift tells F6's
@@ -11009,6 +11028,7 @@ mod tests {
     mod save_image;
     mod security;
     mod settings_window;
+    mod shortcuts;
     mod sign;
     mod spelling;
     mod tabs;
