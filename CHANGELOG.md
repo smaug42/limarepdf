@@ -196,6 +196,11 @@
   The option with the keyboard is shown, and screen readers read it. Before, the keys did nothing, Enter didn't
   choose, and Tab sent the keyboard to the window's tabs with the list still open
   ([Filling in forms](docs/forms.md#fill-in-a-form)) (#449).
+- Sign with digital ID tries the ID's password, and signs, before asking where to save, and the password stays
+  typed until the signed document is saved, a wrong one is refused, or the window closes. A mistyped password, or
+  the question about changes earlier signatures don't allow, now comes before the save dialog; Sign anyway signs at
+  once, and signing again after cancelling the save dialog needs no typing. Before, the file was asked for first,
+  and each try again asked for the file and the password again ([Signing](docs/signatures.md#signing)) (#451).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

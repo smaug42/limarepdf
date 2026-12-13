@@ -296,8 +296,8 @@ information from, so that nothing removed stays in the file; if it already has s
 first (which breaks them, see [Saving a signed document](#saving-a-signed-document-in-detail)).
 
 **When your changes would show on earlier signatures as not allowed** (a page turned or edited, for example), LimarePDF
-stops before writing anything and says which earlier signatures would report which changes. **Sign anyway** goes
-ahead after you type the password again; Cancel leaves everything as it was. Earlier signatures stay valid for the
+stops before asking where to save and says which earlier signatures would report which changes. **Sign anyway** goes
+ahead at once, with the password you typed; Cancel leaves everything as it was. Earlier signatures stay valid for the
 version they signed either way.
 
 The password is used once and then overwritten in memory: after a wrong password, or after the question above, you

@@ -1129,11 +1129,22 @@ pub struct Input {
     pub edited: Option<Pdf>,
     /// The signer's saved fill-and-sign signature and its picture's bytes, for the look.
     pub art: Option<(Saved, Vec<u8>)>,
-    /// Where the signed document is written.
-    pub out: PathBuf,
-    /// The version of the tab's own file at `out` that may be replaced, when it is there
-    /// (see `App::stale`).
-    pub expect: Option<limarepdf_core::disk::Version>,
+}
+
+/// A document signed in memory, not yet saved: the app asks where, then hands it to
+/// [`SignWindow::save`] (#451).
+pub struct Unsaved {
+    signed: Signed,
+    store: IdStore,
+    id: DigitalId,
+}
+
+/// The signing window's work in the background.
+enum SignTask {
+    /// The ID unlocked, and the document signed in memory.
+    Signing(Receiver<limarepdf_core::Result<Unsaved>>),
+    /// The signed document written where the signer chose.
+    Saving(Receiver<limarepdf_core::Result<Signed>>),
 }
 
 /// A document signed and written.
@@ -1163,6 +1174,8 @@ pub enum SignOut {
     /// Signing was asked for: the app gathers the [`Input`] and calls
     /// [`SignWindow::start`].
     Go,
+    /// Signed in memory: the app asks where to save it and calls [`SignWindow::save`].
+    Save(Box<Unsaved>),
     Done(Box<Signed>),
     /// Open the Digital IDs window.
     ManageIds,
@@ -1186,6 +1199,8 @@ pub struct SignWindow {
     store: Result<IdStore, String>,
     list: IdList,
     pick: usize,
+    /// Kept until the signature is saved, the password is refused, or the window closes,
+    /// so signing again after a cancelled save or another refusal needs no typing (#451).
     password: Secret,
     reason: String,
     location: String,
@@ -1200,7 +1215,7 @@ pub struct SignWindow {
     field_error: Option<(Field, String)>,
     /// A problem with signing itself, shown at the form's end (the app sets some too).
     pub error: Option<String>,
-    task: Option<Receiver<limarepdf_core::Result<Signed>>>,
+    task: Option<SignTask>,
     /// The signing under way was tried with no password (an imported ID can have none).
     no_password: bool,
     /// The field the keyboard goes to when next drawn: the password.
@@ -1309,23 +1324,22 @@ impl SignWindow {
     }
 
     /// The signer agreed to sign although earlier signatures will report disallowed
-    /// changes: the password, used up by the refused try, is typed again.
-    fn sign_anyway(&mut self) {
+    /// changes: signed again at once, with the password still typed (#451).
+    fn sign_anyway(&mut self) -> SignOut {
         self.accept_disallowed = true;
         self.disallowed = None;
-        let again = "Type the ID's password again to sign.";
-        self.field_error = Some((Field::Password, again.into()));
-        self.focus = Some(Field::Password);
+        SignOut::Go
     }
 
-    /// Signs in the background with what the window holds. The password is used up:
-    /// after a failure it is typed again.
+    /// Unlocks the ID and signs in memory in the background, with what the window holds;
+    /// once signed, [`Self::ui`] gives [`SignOut::Save`] (#451). The password stays typed.
     pub fn start(&mut self, ctx: &Context, input: Input) {
         let (Ok(store), Some(id)) = (self.store.clone(), self.list.ids.get(self.pick).cloned())
         else {
             return;
         };
-        let password = std::mem::take(&mut self.password);
+        // A copy for the background, overwritten there once used.
+        let password = Secret(self.password.0.clone());
         self.no_password = password.0.is_empty();
         let opt = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
         let (reason, location) = (opt(&self.reason), opt(&self.location));
@@ -1336,7 +1350,7 @@ impl SignWindow {
         let art = if self.use_saved { input.art } else { None };
         self.error = None;
         self.field_error = None;
-        self.task = Some(spawn(ctx, move || {
+        self.task = Some(SignTask::Signing(spawn(ctx, move || {
             let unlocked = store.unlock(&id, &password.0)?;
             drop(password);
             let signed = limarepdf_core::sign_document(
@@ -1353,20 +1367,52 @@ impl SignWindow {
                     accept_disallowed,
                 },
             )?;
-            let written = limarepdf_core::write_file_expecting(
-                &input.out,
-                &signed.bytes,
-                input.expect.as_ref(),
-            );
-            let confirmed = match written {
+            let signed = Signed {
+                path: PathBuf::new(),
+                bytes: signed.bytes,
+                field: signed.field,
+                finished_items: signed.finished_items,
+                rewritten: signed.rewritten,
+                signer: label(&id),
+                self_issued: id.cert.self_issued,
+                certified: certify.is_some(),
+                locked: lock_document,
+                confirmed: false,
+                default_unsaved: None,
+            };
+            Ok(Unsaved { signed, store, id })
+        })));
+    }
+
+    /// Writes the document signed in memory to `out` in the background (#451), not over
+    /// the tab's own file there unless it is still at `expect` (see `App::stale`); once
+    /// written, [`Self::ui`] gives [`SignOut::Done`].
+    pub fn save(
+        &mut self,
+        ctx: &Context,
+        u: Unsaved,
+        out: PathBuf,
+        expect: Option<limarepdf_core::disk::Version>,
+    ) {
+        let Unsaved {
+            mut signed,
+            store,
+            id,
+        } = u;
+        self.error = None;
+        self.task = Some(SignTask::Saving(spawn(ctx, move || {
+            let written =
+                limarepdf_core::write_file_expecting(&out, &signed.bytes, expect.as_ref());
+            signed.confirmed = match written {
                 Ok(()) => true,
                 // The signed file is in place all the same (decision D7).
                 Err(e) if crate::app::not_confirmed(&e) => false,
                 Err(e) => return Err(e),
             };
+            signed.path = out;
             // The ID just used becomes the default; failing to note that doesn't undo the
             // signing, and is said with it.
-            let default_unsaved = match unconfirmed(store.set_default(&id)) {
+            signed.default_unsaved = match unconfirmed(store.set_default(&id)) {
                 Ok(None) => None,
                 Ok(Some(why)) => Some(format!(
                     "your system couldn't confirm that the ID is now the default for signing \
@@ -1377,57 +1423,61 @@ impl SignWindow {
                      need choosing next time"
                 )),
             };
-            Ok(Signed {
-                path: input.out,
-                bytes: signed.bytes,
-                field: signed.field,
-                finished_items: signed.finished_items,
-                rewritten: signed.rewritten,
-                signer: label(&id),
-                self_issued: id.cert.self_issued,
-                certified: certify.is_some(),
-                locked: lock_document,
-                confirmed,
-                default_unsaved,
-            })
-        }));
+            Ok(signed)
+        })));
+    }
+
+    /// What the background work ended with, if it has: signed in memory, then saved, or
+    /// refused, the window saying why.
+    fn finished(&mut self) -> Option<SignOut> {
+        let ended = match self.task.as_ref()? {
+            SignTask::Signing(rx) => poll(rx)?.map(|u| SignOut::Save(Box::new(u))),
+            SignTask::Saving(rx) => poll(rx)?.map(|s| SignOut::Done(Box::new(s))),
+        };
+        self.task = None;
+        let e = match ended {
+            Ok(SignOut::Done(s)) => {
+                // Saved: the password's work is done.
+                self.password = Secret::default();
+                return Some(SignOut::Done(s));
+            }
+            Ok(out) => return Some(out),
+            Err(e) => e,
+        };
+        match e.downcast_ref::<DisallowedChanges>() {
+            Some(d) => self.disallowed = Some(disallowed_text(d)),
+            // The ID has a password, and none was typed.
+            None if wrong_password(&e) && self.no_password => {
+                let missing = "Type the ID's password.";
+                self.field_error = Some((Field::Password, missing.into()));
+            }
+            // Refused: typed again from nothing.
+            None if wrong_password(&e) => {
+                self.password = Secret::default();
+                self.field_error = Some((Field::Password, sentence(&e)));
+            }
+            // As before signing, when it was changed already (PB-99).
+            None if e.downcast_ref::<limarepdf_core::ChangedOnDisk>().is_some() => {
+                self.error = Some(
+                    "Another app or tab changed this file while it was being signed, so it \
+                     wasn't replaced. Reload it first, or choose another name."
+                        .into(),
+                );
+            }
+            None => self.error = Some(sentence(&e)),
+        }
+        self.focus = Some(Field::Password);
+        None
     }
 
     pub fn ui(&mut self, ctx: &Context) -> SignOut {
-        if let Some(rx) = &self.task {
-            if let Some(r) = poll(rx) {
-                self.task = None;
-                match r {
-                    Ok(s) => return SignOut::Done(Box::new(s)),
-                    Err(e) => match e.downcast_ref::<DisallowedChanges>() {
-                        Some(d) => self.disallowed = Some(disallowed_text(d)),
-                        // The ID has a password, and none was typed.
-                        None if wrong_password(&e) && self.no_password => {
-                            let missing = "Type the ID's password.";
-                            self.field_error = Some((Field::Password, missing.into()));
-                        }
-                        None if wrong_password(&e) => {
-                            self.field_error = Some((Field::Password, sentence(&e)));
-                        }
-                        // As before signing, when it was changed already (PB-99).
-                        None if e.downcast_ref::<limarepdf_core::ChangedOnDisk>().is_some() => {
-                            self.error = Some(
-                                "Another app or tab changed this file while it was being \
-                                 signed, so it wasn't replaced. Reload it first, or choose \
-                                 another name."
-                                    .into(),
-                            );
-                        }
-                        None => {
-                            let again = "Type the ID's password again to try again.";
-                            self.error = Some(format!("{} {again}", sentence(&e)));
-                        }
-                    },
-                }
-                self.focus = Some(Field::Password);
-            }
+        let ended = self.finished();
+        if let Some(SignOut::Done(s)) = ended {
+            return SignOut::Done(s);
         }
-        let mut out = SignOut::Open;
+        // Signed in memory: the window is drawn as it was, under the save dialog.
+        let saving = ended.is_some();
+        let mut out = ended.unwrap_or(SignOut::Open);
         let title = if self.certify {
             "Certify with digital ID"
         } else {
@@ -1438,31 +1488,33 @@ impl SignWindow {
             self.password.0.is_empty() && self.reason.is_empty() && self.location.is_empty();
         // Where the signature goes, under the title.
         let place = capital(&self.where_text);
+        let busy = match &self.task {
+            Some(SignTask::Signing(_)) if self.certify => Some("Certifying…"),
+            Some(SignTask::Signing(_)) => Some("Signing…"),
+            Some(SignTask::Saving(_)) => Some("Saving…"),
+            None => None,
+        };
         let (_, esc) = window(title, "digital sign")
             .file(Some(&place))
-            .esc(empty && self.task.is_none())
+            .esc(empty && busy.is_none() && !saving)
             .show(ctx, |ui| {
-                if self.task.is_some() {
-                    busy_ui(
-                        ui,
-                        if self.certify {
-                            "Certifying…"
-                        } else {
-                            "Signing…"
-                        },
-                    );
+                if let Some(what) = busy {
+                    busy_ui(ui, what);
                     return;
                 }
                 if let Some(q) = self.disallowed.clone() {
                     dialogs::content(ui, |ui| ui.add(egui::Label::new(q).wrap()));
                     match dialogs::footer(ui, None, &[Btn::danger("Sign anyway"), Btn::cancel()]) {
-                        Some(0) => self.sign_anyway(),
+                        Some(0) => out = self.sign_anyway(),
                         Some(_) => out = SignOut::Cancel,
                         None => {}
                     }
                     return;
                 }
-                out = self.form_ui(ui);
+                let form = self.form_ui(ui);
+                if !saving {
+                    out = form;
+                }
             });
         if esc {
             out = SignOut::Cancel;
@@ -1474,15 +1526,19 @@ impl SignWindow {
         let mut out = SignOut::Open;
         dialogs::content(ui, |ui| self.form_body(ui, &mut out));
         let can = self.can_sign();
-        let go = if self.certify {
-            "Certify…"
+        let (go, tip) = if self.certify {
+            (
+                "Certify…",
+                "Certify, then choose where to save the certified document",
+            )
         } else {
-            "Sign…"
+            (
+                "Sign…",
+                "Sign, then choose where to save the signed document",
+            )
         };
         let buttons = [
-            Btn::primary(go)
-                .enabled(can)
-                .tip("Choose where to save the signed document, then sign"),
+            Btn::primary(go).enabled(can).tip(tip),
             Btn::plain("Digital IDs…"),
             Btn::cancel(),
         ];
@@ -1708,10 +1764,7 @@ fn disallowed_text(d: &DisallowedChanges) -> String {
          now, anyone who checks them will be told:\n",
     );
     s.push_str(&disallowed_list(d));
-    s.push_str(
-        "\n\nThe earlier signatures stay valid for the version they signed. Sign anyway? You \
-         will be asked for the password again.",
-    );
+    s.push_str("\n\nThe earlier signatures stay valid for the version they signed. Sign anyway?");
     s
 }
 
@@ -1795,42 +1848,76 @@ mod tests {
         assert!(text.starts_with(char::is_uppercase), "{text}");
     }
 
-    /// Signs as the app does, waiting for the background work.
-    fn sign(w: &mut SignWindow, base: &[u8], edited: Option<Pdf>, out: &Path) -> SignOut {
-        let ctx = Context::default();
-        w.password = Secret(PASSWORD.into());
-        let input = Input {
+    /// What signing `base`, and `edited` with it, needs.
+    fn input(base: &[u8], edited: Option<Pdf>) -> Input {
+        Input {
             base: Arc::from(base),
             edited,
             art: None,
-            out: out.to_path_buf(),
-            expect: None,
-        };
-        w.start(&ctx, input);
-        assert!(w.busy());
-        assert!(
-            w.password.0.is_empty(),
-            "the password is handed over, not kept"
-        );
-        drawn(w).0
+        }
     }
 
-    /// Draws the signing window as the app does, once its work (if any) is done; returns
-    /// what it did and its widgets.
-    fn drawn(w: &mut SignWindow) -> (SignOut, egui::accesskit::TreeUpdate) {
-        if let Some(rx) = w.task.take() {
+    /// Signs as the app does, with the password typed, waiting for the background work.
+    fn sign(w: &mut SignWindow, base: &[u8], edited: Option<Pdf>, out: &Path) -> SignOut {
+        w.password = Secret(PASSWORD.into());
+        signed_to(w, input(base, edited), out, None)
+    }
+
+    /// Signs with what the window holds as the app does: in memory, then, once signed,
+    /// saved to `out` over the tab's own file there only at `expect`. What the window did
+    /// last.
+    fn signed_to(
+        w: &mut SignWindow,
+        input: Input,
+        out: &Path,
+        expect: Option<limarepdf_core::disk::Version>,
+    ) -> SignOut {
+        let ctx = Context::default();
+        w.start(&ctx, input);
+        assert!(w.busy());
+        match drawn(w).0 {
+            SignOut::Save(u) => {
+                w.save(&ctx, *u, out.to_path_buf(), expect);
+                assert!(w.busy());
+                drawn(w).0
+            }
+            other => other,
+        }
+    }
+
+    /// Waits for the window's background work, if any, to end, leaving its result there.
+    fn ended(w: &mut SignWindow) {
+        fn wait<T>(rx: Receiver<limarepdf_core::Result<T>>) -> Receiver<limarepdf_core::Result<T>> {
             let r = rx
                 .recv_timeout(std::time::Duration::from_secs(120))
                 .unwrap();
             let (tx, again) = channel();
             tx.send(r).unwrap();
-            w.task = Some(again);
+            again
         }
+        w.task = match w.task.take() {
+            Some(SignTask::Signing(rx)) => Some(SignTask::Signing(wait(rx))),
+            Some(SignTask::Saving(rx)) => Some(SignTask::Saving(wait(rx))),
+            None => None,
+        };
+    }
+
+    /// Draws the signing window as the app does, once its work (if any) is done; returns
+    /// what it did and its widgets.
+    fn drawn(w: &mut SignWindow) -> (SignOut, egui::accesskit::TreeUpdate) {
+        ended(w);
         let ctx = Context::default();
         ctx.enable_accesskit();
         crate::theme::install(&ctx);
         let mut out = SignOut::Open;
-        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| out = w.ui(ui.ctx()));
+        // A frame drawn again (a window shown first is sized in a pass of its own) keeps
+        // what the first pass did, as the app acts on it there.
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let did = w.ui(ui.ctx());
+            if matches!(out, SignOut::Open) {
+                out = did;
+            }
+        });
         // Nothing draws the frame: its font atlas upload is dropped on purpose.
         frame.textures_delta.clear();
         assert!(!w.busy());
@@ -1842,48 +1929,45 @@ mod tests {
         let (mut w, dir) = window("password");
         let mut doc = Pdf::from_text("Hello", (612.0, 792.0)).unwrap();
         let base = doc.to_bytes().unwrap();
-        let input = |out: &Path| Input {
-            base: Arc::from(base.as_slice()),
-            edited: None,
-            art: None,
-            out: out.to_path_buf(),
-            expect: None,
-        };
         let ctx = Context::default();
         let out = dir.join("signed.pdf");
         w.reason = "Approved".into();
         for certify in [false, true] {
             w.certify = certify;
             // None typed: tried with none, then asked for beside it, with the keyboard
-            // there.
+            // there, before the file is asked for (#451).
             assert!(w.ready());
-            w.start(&ctx, input(&out));
-            let (_, tree) = drawn(&mut w);
+            w.start(&ctx, input(&base, None));
+            let (asked, tree) = drawn(&mut w);
+            assert!(matches!(asked, SignOut::Open), "the file was asked for");
             said_at(&tree, "Password", "Type the ID's password.");
             assert!(w.error.is_none() && !out.exists());
 
             // A wrong one: said there too; it is typed again.
             w.password = Secret("not the password".into());
             assert!(w.ready());
-            w.start(&ctx, input(&out));
-            let (_, tree) = drawn(&mut w);
+            w.start(&ctx, input(&base, None));
+            let (asked, tree) = drawn(&mut w);
+            assert!(matches!(asked, SignOut::Open), "the file was asked for");
             let wrong = "The password is wrong, or the file is damaged.";
             said_at(&tree, "Password", wrong);
             assert!(w.password.0.is_empty() && w.error.is_none() && !out.exists());
             assert_eq!(w.reason, "Approved");
         }
 
-        // A failure that isn't the password's: at the form's end, and the keyboard is in
-        // Password, as the password is typed again.
+        // A failure that isn't the password's: at the form's end, the password still
+        // typed (#451), and the keyboard in Password, where Enter signs again.
         std::fs::write(dir.join("blocker"), "a file, not a folder").unwrap();
         w.password = Secret(PASSWORD.into());
-        w.start(&ctx, input(&dir.join("blocker").join("signed.pdf")));
+        w.start(&ctx, input(&base, None));
+        let SignOut::Save(u) = drawn(&mut w).0 else {
+            panic!("not signed: {:?} {:?}", w.error, w.field_error);
+        };
+        w.save(&ctx, *u, dir.join("blocker").join("signed.pdf"), None);
         let (_, tree) = drawn(&mut w);
         let e = w.error.clone().unwrap();
-        assert!(
-            e.ends_with("Type the ID's password again to try again."),
-            "{e}"
-        );
+        assert!(!e.contains("Type the ID's password"), "{e}");
+        assert_eq!(w.password.0, PASSWORD);
         assert!(w.field_error.is_none());
         let field = |name: &str| {
             tree.nodes
@@ -1925,19 +2009,12 @@ mod tests {
         let base = doc.to_bytes().unwrap();
         let ctx = Context::default();
         let out = dir.join("signed.pdf");
-        let input = || Input {
-            base: Arc::from(base.as_slice()),
-            edited: None,
-            art: None,
-            out: out.clone(),
-            expect: None,
-        };
         for certify in [false, true] {
             w.certify = certify;
             // A password typed: wrong for this ID, said beside it; nothing written.
             w.password = Secret(PASSWORD.into());
             assert!(w.ready());
-            w.start(&ctx, input());
+            w.start(&ctx, input(&base, None));
             let (_, tree) = drawn(&mut w);
             let wrong = "The password is wrong, or the file is damaged.";
             said_at(&tree, "Password", wrong);
@@ -1946,8 +2023,7 @@ mod tests {
             // None typed: signed, or certified, and valid.
             assert!(w.password.0.is_empty());
             assert!(w.ready());
-            w.start(&ctx, input());
-            let (SignOut::Done(s), _) = drawn(&mut w) else {
+            let SignOut::Done(s) = signed_to(&mut w, input(&base, None), &out, None) else {
                 panic!("not signed: {:?} {:?}", w.error, w.field_error);
             };
             assert_eq!(s.certified, certify);
@@ -2089,18 +2165,15 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let out = folder.join("signed.pdf");
         std::fs::write(&out, &base).unwrap();
-        let input = |known: limarepdf_core::disk::Version| Input {
-            base: Arc::from(base.as_slice()),
-            edited: None,
-            art: None,
-            out: out.clone(),
-            expect: Some(known),
-        };
         let (_, known) = limarepdf_core::disk::read(&out).unwrap();
         let ctx = Context::default();
         let hold = limarepdf_core::commit_seam::hold(&folder);
         w.password = Secret(PASSWORD.into());
-        w.start(&ctx, input(known));
+        w.start(&ctx, input(&base, None));
+        let SignOut::Save(u) = drawn(&mut w).0 else {
+            panic!("not signed: {:?} {:?}", w.error, w.field_error);
+        };
+        w.save(&ctx, *u, out.clone(), Some(known));
         hold.arrived();
         let theirs = b"%PDF-1.7\n% another app's version, longer than before\n".to_vec();
         std::fs::write(&out, &theirs).unwrap();
@@ -2115,11 +2188,9 @@ mod tests {
         assert_eq!(std::fs::read(&out).unwrap(), theirs);
         drop(hold);
 
-        // Unchanged since, it is replaced.
+        // Unchanged since, it is replaced: signed again with the password still typed.
         let (_, now) = limarepdf_core::disk::read(&out).unwrap();
-        w.password = Secret(PASSWORD.into());
-        w.start(&ctx, input(now));
-        let SignOut::Done(s) = drawn(&mut w).0 else {
+        let SignOut::Done(s) = signed_to(&mut w, input(&base, None), &out, Some(now)) else {
             panic!("not signed: {:?}", w.error);
         };
         assert_eq!(std::fs::read(&out).unwrap(), s.bytes);
@@ -2136,25 +2207,18 @@ mod tests {
             panic!("not signed: {:?}", w.error);
         };
 
-        // A wrong password: said, nothing written.
+        // A wrong password: said before the file is asked for, nothing written.
         let ctx = Context::default();
         w.password = Secret("not the password".into());
         let out = dir.join("second.pdf");
-        w.start(
-            &ctx,
-            Input {
-                base: Arc::from(s.bytes.as_slice()),
-                edited: None,
-                art: None,
-                out: out.clone(),
-                expect: None,
-            },
-        );
-        let r = w.task.take().unwrap().recv().unwrap();
-        assert!(r.is_err());
+        w.start(&ctx, input(&s.bytes, None));
+        let (asked, _) = drawn(&mut w);
+        assert!(matches!(asked, SignOut::Open), "the file was asked for");
+        assert!(w.field_error.is_some());
         assert!(!out.exists());
 
-        // A turned page breaks the first signature's rules: asked, then signed on consent.
+        // A turned page breaks the first signature's rules: asked before the file is, then
+        // signed on consent at once, the password still typed (#451).
         let mut turned = Pdf::from_bytes(&s.bytes, None).unwrap();
         turned.rotate_pages(&[0], 90).unwrap();
         w.place = SignPlace::NewBox {
@@ -2162,17 +2226,18 @@ mod tests {
             rect: [72.0, 300.0, 272.0, 360.0],
         };
         let asked = sign(&mut w, &s.bytes, Some(turned.clone()), &out);
-        assert!(matches!(asked, SignOut::Open));
+        assert!(matches!(asked, SignOut::Open), "the file was asked for");
         let q = w.disallowed.clone().expect("the question");
         assert!(q.contains("\"Jane Example\""), "{q}");
+        assert!(!q.contains("password"), "{q}");
         assert!(!out.exists());
-        // Sign anyway: the password is asked for again, beside it.
-        w.sign_anyway();
-        let (_, tree) = drawn(&mut w);
-        said_at(&tree, "Password", "Type the ID's password again to sign.");
-        let SignOut::Done(s2) = sign(&mut w, &s.bytes, Some(turned), &out) else {
-            panic!("not signed: {:?}", w.error);
+        assert!(matches!(w.sign_anyway(), SignOut::Go));
+        assert_eq!(w.password.0, PASSWORD);
+        let signed = signed_to(&mut w, input(&s.bytes, Some(turned)), &out, None);
+        let SignOut::Done(s2) = signed else {
+            panic!("not signed: {:?} {:?}", w.error, w.field_error);
         };
+        assert!(w.password.0.is_empty(), "the password kept once saved");
         let rep = limarepdf_core::verify_signatures(
             &s2.bytes,
             None,
@@ -2203,7 +2268,8 @@ mod tests {
         let q = disallowed_text(&d);
         assert!(q.contains("\"Jane Doe\": page 1 turned"));
         assert!(q.contains("An earlier signer: a page added"));
-        assert!(q.contains("password again"));
+        // Signed at once with the password still typed (#451).
+        assert!(q.ends_with("Sign anyway?"), "{q}");
     }
 
     // ------------------------------------------------------------------ Digital IDs window
