@@ -31,9 +31,39 @@ fn clean(s: &str) -> String {
     display_line(s, 80)
 }
 
-/// What an ID is called in lists: its certificate's name.
+/// What an ID is called: its certificate's name.
 fn label(id: &DigitalId) -> String {
     display_line(id.cert.display_name(), 60)
+}
+
+/// What `id` is called in the list of `ids`, in the Digital IDs window and the signing
+/// window alike (#452): its name, then, when another has the same name, when it became valid
+/// (to the second when that was the same day, its fingerprint's start when even that is
+/// the same), then whether it is the default and whether it can't sign.
+fn listed(ids: &[DigitalId], id: &DigitalId) -> String {
+    let mut text = label(id);
+    let twins: Vec<&DigitalId> = (ids.iter())
+        .filter(|o| o.name != id.name && label(o) == text)
+        .collect();
+    if !twins.is_empty() {
+        let at = |i: &DigitalId, f: &str| i.cert.not_before.format(f).to_string();
+        let apart = |f: &str| twins.iter().all(|o| at(o, f) != at(id, f));
+        if apart("%Y-%m-%d") {
+            text += &format!(", valid from {}", at(id, "%Y-%m-%d"));
+        } else if apart("%Y-%m-%d %H:%M:%S") {
+            text += &format!(", valid from {} UTC", at(id, "%Y-%m-%d %H:%M:%S"));
+        } else {
+            let print: String = id.cert.sha256.chars().take(8).collect();
+            text += &format!(", fingerprint {print}");
+        }
+    }
+    if id.default {
+        text += " (default)";
+    }
+    if unusable(id).is_some() {
+        text += " (can't sign)";
+    }
+    text
 }
 
 /// Why LimarePDF won't sign with the ID today, if it won't.
@@ -391,9 +421,13 @@ struct Task {
     what: &'static str,
     /// The form it was started from, without its passwords, shown again if it fails.
     form: Page,
-    /// Its result: what the window says.
-    rx: Receiver<limarepdf_core::Result<(Said, String)>>,
+    /// Its result.
+    rx: Receiver<limarepdf_core::Result<Ended>>,
 }
+
+/// What work in the Digital IDs window ends with: what the window says, and the ID made or
+/// imported, if any, for the signing window to choose (#452).
+type Ended = ((Said, String), Option<String>);
 
 /// How what the Digital IDs window last did went.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -444,6 +478,9 @@ pub struct IdsOut {
     pub close: bool,
     /// IDs were made, imported, removed or the default changed.
     pub changed: bool,
+    /// The ID made, imported or made the default, by its name: the signing window chooses
+    /// it (#452).
+    pub chosen: Option<String>,
     /// An ID's export started writing this file, written until the window is no longer
     /// busy.
     pub exporting: Option<PathBuf>,
@@ -474,6 +511,27 @@ impl IdsWindow {
         self.task.is_some()
     }
 
+    /// For the app's tests: the window on `store`.
+    #[cfg(test)]
+    pub(crate) fn test_store(store: IdStore) -> Self {
+        Self::with_store(Ok(store))
+    }
+
+    /// For the app's tests: Create pressed with `name` and `password` typed in the form.
+    #[cfg(test)]
+    pub(crate) fn test_create(&mut self, ctx: &Context, name: &str, password: &str) {
+        let form = CreateForm {
+            name: name.into(),
+            organisation: String::new(),
+            email: String::new(),
+            password: Secret(password.into()),
+            again: Secret(password.into()),
+            error: None,
+            focus: None,
+        };
+        self.create(ctx, form);
+    }
+
     fn reload(&mut self, pick: Option<&str>) {
         self.list = list_of(&self.store);
         self.pick = pick
@@ -495,10 +553,16 @@ impl IdsWindow {
         if let Some(r) = self.task.as_ref().and_then(|t| poll(&t.rx)) {
             let task = self.task.take().expect("the task polled");
             out.changed = true;
-            self.reload(None);
             match r {
-                Ok(note) => self.note = Some(note),
-                Err(e) => self.page = task.form.failed(&e),
+                Ok((note, made)) => {
+                    self.note = Some(note);
+                    self.reload(made.as_deref());
+                    out.chosen = made;
+                }
+                Err(e) => {
+                    self.reload(None);
+                    self.page = task.form.failed(&e);
+                }
             }
         }
         // Esc closes the list, not a form being filled in.
@@ -599,13 +663,7 @@ impl IdsWindow {
             } else {
                 dialogs::list_box(ui, |ui| {
                     for (i, id) in self.list.ids.iter().enumerate() {
-                        let mut text = label(id);
-                        if id.default {
-                            text.push_str("  (default)");
-                        }
-                        if unusable(id).is_some() {
-                            text.push_str("  (can't sign)");
-                        }
+                        let text = listed(&self.list.ids, id);
                         let r = dialogs::list_pick(ui, self.pick == i, text);
                         if r.clicked() && self.pick != i {
                             self.pick = i;
@@ -656,6 +714,7 @@ impl IdsWindow {
                             Err(e) => (Said::Failed, format!("{e:#}")),
                         });
                         out.changed = true;
+                        out.chosen = Some(id.name.clone());
                         self.reload(Some(&id.name));
                     }
                     if !self.remove_armed {
@@ -769,7 +828,7 @@ impl IdsWindow {
         ctx: &Context,
         what: &'static str,
         form: Page,
-        work: impl FnOnce(IdStore) -> limarepdf_core::Result<(Said, String)> + Send + 'static,
+        work: impl FnOnce(IdStore) -> limarepdf_core::Result<Ended> + Send + 'static,
     ) {
         match self.store.clone() {
             Ok(store) => {
@@ -798,7 +857,7 @@ impl IdsWindow {
                 head += " It is the default for signing.";
             }
             let tail = "Keep a copy: Export saves it with its key, for a backup or other apps.";
-            Ok(told(&head, &made.warnings, tail))
+            Ok((told(&head, &made.warnings, tail), Some(made.id.name)))
         });
     }
 
@@ -857,7 +916,7 @@ impl IdsWindow {
                 "{} still holds the ID: keep it safe, or delete it if LimarePDF's copy is enough.",
                 file.display()
             );
-            Ok(told(&head, &made.warnings, &tail))
+            Ok((told(&head, &made.warnings, &tail), Some(made.id.name)))
         });
     }
 
@@ -1043,7 +1102,7 @@ impl IdsWindow {
                 }
             );
             let warnings: Vec<String> = unsure.iter().map(|w| unconfirmed_text(w)).collect();
-            Ok(told(&head, &warnings, "Keep it safe."))
+            Ok((told(&head, &warnings, "Keep it safe."), None))
         });
         if self.busy() {
             self.exporting = Some(claim);
@@ -1062,7 +1121,7 @@ impl IdsWindow {
         let mut w = Self::with_store(Ok(store));
         w.start(ctx, "Exporting the digital ID…", Page::List, move |_| {
             let _ = gate.recv();
-            Ok((Said::Done, "Exported.".into()))
+            Ok(((Said::Done, "Exported.".into()), None))
         });
         w.exporting = Some(path);
         (w, go)
@@ -1286,9 +1345,12 @@ impl SignWindow {
             .unwrap_or(0);
     }
 
-    /// After the Digital IDs window changed the IDs.
-    pub fn reload(&mut self) {
-        let name = self.list.ids.get(self.pick).map(|i| i.name.clone());
+    /// After the Digital IDs window changed the IDs: `chosen` is chosen, the ID made,
+    /// imported or made the default there (#452); else the one chosen before, if it is still
+    /// there; else the default.
+    pub fn reload(&mut self, chosen: Option<&str>) {
+        let before = self.list.ids.get(self.pick).map(|i| i.name.as_str());
+        let name = chosen.or(before).map(str::to_string);
         self.list = list_of(&self.store);
         match name.and_then(|n| self.list.ids.iter().position(|i| i.name == n)) {
             Some(i) => self.pick = i,
@@ -1304,7 +1366,7 @@ impl SignWindow {
     #[cfg(test)]
     pub(crate) fn test_store(&mut self, store: IdStore, password: &str) {
         self.store = Ok(store);
-        self.reload();
+        self.reload(None);
         self.password = Secret(password.into());
     }
 
@@ -1569,19 +1631,15 @@ impl SignWindow {
             );
         } else {
             let ids = &self.list.ids;
-            let shown = ids.get(self.pick).map(label).unwrap_or_default();
+            let shown = ids.get(self.pick).map(|id| listed(ids, id));
             let wide = ui.available_width();
             dialogs::field(ui, "Digital ID", |ui| {
                 egui::ComboBox::from_id_salt("sign id")
-                    .selected_text(shown)
+                    .selected_text(shown.unwrap_or_default())
                     .width(wide)
                     .show_ui(ui, |ui| {
                         for (i, id) in ids.iter().enumerate() {
-                            let mut text = label(id);
-                            if unusable(id).is_some() {
-                                text.push_str(" (can't sign)");
-                            }
-                            ui.selectable_value(&mut self.pick, i, text);
+                            ui.selectable_value(&mut self.pick, i, listed(ids, id));
                         }
                     })
                     .response
@@ -1812,7 +1870,7 @@ mod tests {
         };
         let mut w = SignWindow::new(0, 0, place, "a box".into(), false, false);
         w.store = Ok(store);
-        w.reload();
+        w.reload(None);
         (w, dir)
     }
 
@@ -2004,7 +2062,7 @@ mod tests {
         };
         let mut w = SignWindow::new(0, 0, place, "a box".into(), false, false);
         w.store = Ok(store);
-        w.reload();
+        w.reload(None);
         let mut doc = Pdf::from_text("Hello", (612.0, 792.0)).unwrap();
         let base = doc.to_bytes().unwrap();
         let ctx = Context::default();
@@ -2310,6 +2368,12 @@ mod tests {
 
     /// Waits for the window's work, then draws it as the app does; returns its widgets.
     fn finish(w: &mut IdsWindow) -> egui::accesskit::TreeUpdate {
+        finish_with(w).1
+    }
+
+    /// [`finish`], with what the window did as it ended: what the first pass of the frame
+    /// did, which the app acts on.
+    fn finish_with(w: &mut IdsWindow) -> (IdsOut, egui::accesskit::TreeUpdate) {
         let task = w.task.as_mut().expect("work started");
         let r = task
             .rx
@@ -2321,12 +2385,88 @@ mod tests {
         let ctx = Context::default();
         ctx.enable_accesskit();
         crate::theme::install(&ctx);
+        let mut out = None;
         let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-            w.ui(ui.ctx(), "", &free);
+            let did = w.ui(ui.ctx(), "", &free);
+            out.get_or_insert(did);
         });
         frame.textures_delta.clear();
         assert!(w.task.is_none());
-        frame.platform_output.accesskit_update.unwrap()
+        let tree = frame.platform_output.accesskit_update.unwrap();
+        (out.expect("the window drawn"), tree)
+    }
+
+    /// #452: an ID imported in the Digital IDs window is named for the signing window, which
+    /// chooses it, though it couldn't be made the default; IDs of one name are told apart in
+    /// the lists by when they became valid, to the second when that was the same day, by
+    /// their fingerprint when even that is the same, and the default and an ID that can't
+    /// sign are marked.
+    #[test]
+    fn an_id_imported_is_chosen_and_ids_of_one_name_told_apart() {
+        let dir = scratch("import-chosen");
+        let (store, jane) = store_with_id(&dir);
+        let place = SignPlace::NewBox {
+            page: 0,
+            rect: [72.0, 72.0, 272.0, 132.0],
+        };
+        let mut s = SignWindow::new(0, 0, place, "a box".into(), false, false);
+        s.store = Ok(store.clone());
+        s.reload(None);
+        let file = PathBuf::from(format!(
+            "{}/../limarepdf-core/tests/data/signatures/ids/p256.p12",
+            env!("CARGO_MANIFEST_DIR")
+        ));
+        // A folder has the name of the file that notes the default.
+        std::fs::remove_file(dir.join("ids").join("default.txt")).unwrap();
+        std::fs::create_dir_all(dir.join("ids").join("default.txt")).unwrap();
+        let mut w = ids_window(store.clone());
+        w.import(&Context::default(), import_form(&file, "mpe-test-password"));
+        let (out, _) = finish_with(&mut w);
+        let imported = out.chosen.expect("the ID imported isn't named");
+        assert!(out.changed);
+        assert_eq!(w.list.ids[w.pick].name, imported, "the Digital IDs window");
+        s.reload(Some(&imported));
+        let id = &s.list.ids[s.pick];
+        assert_eq!(id.name, imported, "the signing window");
+        assert!(!id.default);
+        assert_eq!(listed(&s.list.ids, id), "Test Signer P-256");
+
+        // Another of Jane's, the default, made the day before, earlier the same day, the
+        // same second.
+        let mut jane = jane;
+        jane.default = false;
+        let mut twin = jane.clone();
+        twin.name = "jane-example-2".into();
+        twin.default = true;
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let shown = |twin: &DigitalId| {
+            let ids = [jane.clone(), twin.clone()];
+            (listed(&ids, &ids[0]), listed(&ids, &ids[1]))
+        };
+        twin.cert.not_before = jane.cert.not_before - day;
+        let at = |id: &DigitalId, f: &str| id.cert.not_before.format(f).to_string();
+        let jane_day = format!("Jane Example, valid from {}", at(&jane, "%Y-%m-%d"));
+        let twin_day = format!(
+            "Jane Example, valid from {} (default)",
+            at(&twin, "%Y-%m-%d")
+        );
+        assert_eq!(shown(&twin), (jane_day, twin_day));
+        twin.cert.not_before = jane.cert.not_before - std::time::Duration::from_secs(1);
+        if at(&twin, "%Y-%m-%d") == at(&jane, "%Y-%m-%d") {
+            let f = "%Y-%m-%d %H:%M:%S";
+            let (a, b) = shown(&twin);
+            assert_eq!(a, format!("Jane Example, valid from {} UTC", at(&jane, f)));
+            assert_eq!(
+                b,
+                format!("Jane Example, valid from {} UTC (default)", at(&twin, f))
+            );
+        }
+        twin.cert.not_before = jane.cert.not_before;
+        twin.cert.sha256 = "AB:CD:EF:01:23".into();
+        twin.cert.not_after = jane.cert.not_before;
+        let printed = "Jane Example, fingerprint AB:CD:EF (default) (can't sign)";
+        assert_eq!(shown(&twin).1, printed);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The form's error is shown with `label`'s field, which has the keyboard and says the

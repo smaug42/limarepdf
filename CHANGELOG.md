@@ -201,6 +201,10 @@
   the question about changes earlier signatures don't allow, now comes before the save dialog; Sign anyway signs at
   once, and signing again after cancelling the save dialog needs no typing. Before, the file was asked for first,
   and each try again asked for the file and the password again ([Signing](docs/signatures.md#signing)) (#451).
+- A digital ID made, imported or made the default in the Digital IDs window opened from the signing window is
+  chosen in the signing window. Its list marks the default, as the Digital IDs window's does, and both tell IDs of
+  the same name apart by the day they became valid. Before, the signing window kept the ID chosen before, so after a
+  forgotten password the new ID's password was refused ([Signing](docs/signatures.md#signing)) (#452).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

@@ -2275,7 +2275,7 @@ impl App {
             }
             if out.changed {
                 if let Some(s) = self.sign_window.as_mut() {
-                    s.reload();
+                    s.reload(out.chosen.as_deref());
                 }
             }
             if !out.close {

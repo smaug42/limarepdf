@@ -153,7 +153,8 @@ In the Digital IDs window, pick the ID, press **Remove…**, then **Remove for g
 can't be undone, and the ID can't sign again unless you have an exported copy. Signatures already made with it stay
 valid.
 
-**Make default** chooses the ID signing starts with. The ID made, imported or signed with last is the default.
+**Make default** chooses the ID signing starts with. The ID made, imported or signed with last is the default, marked
+"(default)" in the list. IDs of the same name are told apart there by the day they became valid.
 
 More about the Digital IDs window, the files LimarePDF reads and writes, and where IDs are kept: [Digital IDs in
 depth](signatures-in-depth.md#digital-ids-in-detail).
@@ -178,7 +179,9 @@ would be written without it).
    it does for a document certified allowing no changes); it is offered only for the last signature, when no
    other signature field is empty, and not when certifying. **Show my saved signature beside the text** uses the first
    signature in your fill-and-sign list for the left part of the look; without one, your name is written in
-   handwriting. **Digital IDs…** opens the Digital IDs window, to make or import one.
+   handwriting. **Digital IDs…** opens the Digital IDs window, to make or import one: the ID you make, import or
+   make the default there is then picked here. The list marks the default, and tells IDs of the same name apart
+   as the Digital IDs window does.
 4. **Sign…** (or **Certify…**) signs in the background, then asks where to save the signed document, suggesting
    `NAME-signed.pdf` beside the original. The signed document opens in place of the one you signed, and is checked
    as any signed document is. If the document changes while it is being signed (an edit, a password set, text
