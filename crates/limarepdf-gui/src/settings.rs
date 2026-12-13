@@ -295,7 +295,7 @@ pub struct Settings {
     pub field_looks: Vec<(NewField, NewLook)>,
     /// Keep recovery copies of documents with unsaved changes (on unless turned off).
     pub recovery: bool,
-    /// Whether the user wants the navigation panel and the inspector open (both on
+    /// Whether the user wants the side panel and the inspector open (both on
     /// unless closed). A narrow window may fold them away for now without changing this.
     pub navigation_panel: bool,
     pub inspector_panel: bool,

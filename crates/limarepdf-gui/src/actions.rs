@@ -1764,39 +1764,40 @@ pub static ACTIONS: &[Action] = &[
     },
     Action {
         act: Act::ToggleSide,
-        label: "Navigation panel",
+        label: "Side panel",
         icon: icon::SIDEBAR_SIMPLE,
         enabled: always,
         checked: Some(|c| c.side),
-        hint: "The panel on the left: pages, search results, bookmarks and comments.",
+        hint: "The panel on the left, showing the view chosen on the strip at the window's \
+               left edge.",
         ..BASE
     },
     Action {
         act: Act::PagesView,
         label: "Pages",
         icon: icon::FILES,
-        hint: "Show the page thumbnails in the navigation panel.",
+        hint: "Show the page thumbnails in the side panel.",
         ..BASE
     },
     Action {
         act: Act::SearchView,
         label: "Search results",
         icon: icon::LIST_MAGNIFYING_GLASS,
-        hint: "Show the results of the last search in the navigation panel.",
+        hint: "Show the results of the last search in the side panel.",
         ..BASE
     },
     Action {
         act: Act::Bookmarks,
         label: "Bookmarks",
         icon: icon::BOOKMARK_SIMPLE,
-        hint: "Show the document's outline in the navigation panel.",
+        hint: "Show the document's outline in the side panel.",
         ..BASE
     },
     Action {
         act: Act::Comments,
         label: "Comments",
         icon: icon::CHAT_TEXT,
-        hint: "List the document's comments, notes and markup in the navigation panel.",
+        hint: "List the document's comments, notes and markup in the side panel.",
         ..BASE
     },
     Action {

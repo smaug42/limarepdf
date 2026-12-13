@@ -1361,7 +1361,7 @@ const SIDE_WIDTH: f32 = 132.0;
 const SIDE_TEXT_WIDTH: f32 = 220.0;
 /// Below this window width the inspector collapses to its strip by itself.
 const NARROW_WIDTH: f32 = 960.0;
-/// Below this window width the side panel folds away by itself (View > Pages panel brings
+/// Below this window width the side panel folds away by itself (View > Side panel brings
 /// it back).
 const SIDE_NARROW_WIDTH: f32 = 760.0;
 /// Below this window height the commands are compact by themselves (Compact commands).
@@ -5592,7 +5592,7 @@ impl App {
         }
     }
 
-    /// Show one of the navigation panel's views, opening the panel.
+    /// Show one of the side panel's views, opening the panel.
     fn show_view(&mut self, side: Side) {
         self.side.set_open(true);
         self.keep_panels();
@@ -9138,8 +9138,9 @@ fn inspector_head(ui: &mut egui::Ui, s: &mut Settings, t: &mut Tab, collapse: bo
 }
 
 /// The side panel's views, top to bottom on the strip at the window's left edge: each with
-/// the command that shows it, for its icon, and its name.
-const SIDE_VIEWS: [(Side, Act, &str); 7] = [
+/// the command that shows it, for its icon, and its name. View's Side panel ▾ lists them
+/// too (#461).
+pub(crate) const SIDE_VIEWS: [(Side, Act, &str); 7] = [
     (Side::Pages, Act::PagesView, "Pages"),
     (Side::Search, Act::SearchView, "Search results"),
     (Side::Bookmarks, Act::Bookmarks, "Bookmarks"),
@@ -10225,7 +10226,7 @@ impl eframe::App for App {
         // 2026-10-27, for a shorter window top); under it the chosen band's groups, compact
         // when chosen or while the window is short. (The file's name is on its tab and in
         // the window's title.) The Minimal interface (ENH-45) has the one row alone: the
-        // navigation panel beside the File menu, and Find, Tools and the inspector by Print,
+        // side panel beside the File menu, and Find, Tools and the inspector by Print,
         // in place of the band's names; no band. Without room for its commands, the least
         // needed go under More ([`MORE_ORDER`]); the File menu and Tools always show.
         let short = ctx.content_rect().height() < SHORT_HEIGHT;

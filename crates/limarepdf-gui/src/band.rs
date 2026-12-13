@@ -10,6 +10,7 @@
 //! planned features alone are left out first.
 
 use crate::actions::{self, Act, Ctx};
+use crate::app::SIDE_VIEWS;
 use crate::editor::{Align, Axis, Extent, TextAlign, Tool};
 use crate::icon;
 use crate::markup::{self, Mark};
@@ -532,6 +533,18 @@ pub static TOOLS: &[(Band, &[Item])] = &[
     ),
 ];
 
+/// The side panel's menu in View: showing and hiding the panel, then each of its views, as
+/// the strip at the window's left edge lists them (`app::SIDE_VIEWS`, #461).
+const SIDE_MENU: [Act; 1 + SIDE_VIEWS.len()] = {
+    let mut menu = [Act::ToggleSide; 1 + SIDE_VIEWS.len()];
+    let mut i = 0;
+    while i < SIDE_VIEWS.len() {
+        menu[i + 1] = SIDE_VIEWS[i].1;
+        i += 1;
+    }
+    menu
+};
+
 static VIEW: &[Group] = &[
     group(
         "Document view",
@@ -560,20 +573,13 @@ static VIEW: &[Group] = &[
         &[
             split(
                 Act::ToggleSide,
-                "Pages panel",
+                "Side panel",
                 icon::SIDEBAR_SIMPLE,
-                &[
-                    Act::ToggleSide,
-                    Act::PagesView,
-                    Act::Bookmarks,
-                    Act::Comments,
-                    Act::SearchView,
-                    Act::Signatures,
-                ],
+                &SIDE_MENU,
             ),
             split(
                 Act::ToggleInspector,
-                "Properties",
+                "Inspector",
                 icon::SLIDERS_HORIZONTAL,
                 &[Act::ToggleInspector, Act::ToggleDock],
             ),
@@ -1260,6 +1266,43 @@ pub fn all_planned() -> Vec<&'static Planned> {
 mod tests {
     use super::*;
     use crate::actions::PageMove;
+
+    /// View's button for command `act`.
+    fn view_button(act: Act) -> &'static Button {
+        let mut items = Band::View.groups().iter().flat_map(|g| g.items);
+        let found = items.find_map(|i| match i {
+            Item::Button(b) if b.act == Some(act) => Some(b),
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("no {act:?} in View"))
+    }
+
+    /// #461: the side panel and the inspector are called the same in the band as in ☰ and
+    /// the command search, and only the document's Properties… is called Properties. The
+    /// side panel's menu has every one of its views, in the strip's order. Before, they were
+    /// the Pages panel and Properties in the band, the Navigation panel and the Inspector
+    /// in ☰, and the menu had five of the seven views.
+    #[test]
+    fn the_panels_have_one_name_each() {
+        for act in [Act::ToggleSide, Act::ToggleInspector] {
+            assert_eq!(view_button(act).label, actions::get(act).label);
+        }
+        let properties = |label: &str| label.trim_end_matches('…') == "Properties";
+        for band in Band::ALL {
+            for i in band.groups().iter().flat_map(|g| g.items) {
+                if let Item::Button(b) = i {
+                    assert!(!properties(b.label), "{}'s {:?}", band.name(), b.act);
+                }
+            }
+        }
+        for a in actions::ACTIONS.iter().filter(|a| properties(a.label)) {
+            assert_eq!(a.act, Act::Props);
+        }
+        let views = SIDE_VIEWS.map(|(_, act, _)| act);
+        let menu = view_button(Act::ToggleSide).menu;
+        assert_eq!(menu.first(), Some(&Act::ToggleSide));
+        assert_eq!(menu[1..], views[..]);
+    }
 
     /// A band of 5 groups where each folded one saves 40 points: 400 with none folded.
     fn need(folded: usize) -> f32 {

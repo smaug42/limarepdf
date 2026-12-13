@@ -216,6 +216,11 @@
   several, and choosing the one in use again changes nothing. Before, they were ticked as if a click would turn them
   off: unticking Facing pages went back to Continuous pages, and unticking the others did nothing. Ticked items
   show their shortcuts, as other items do: Fit width's Ctrl+0, the Minimal interface's Ctrl+F1 (#455).
+- The side panel and the inspector have one name each, **Side panel** and **Inspector**, in the View band as in
+  ☰ > View and the command search, and View's Side panel ▾ lists all seven of its views. Before, the band called
+  them the Pages panel and Properties, the name of ☰ > Properties… (the document's), ☰ called them the Navigation
+  panel and the Inspector, and the menu had five of the views ([The command band](docs/gui.md#the-command-band))
+  (#461).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

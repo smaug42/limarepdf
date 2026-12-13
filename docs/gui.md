@@ -107,7 +107,7 @@ Click in a form field first.", then what it does.
 | Pages | Rotate ▾, Extract, Delete ▾ (remove blank pages); Insert pages ▾ (a blank page, images, other PDFs' pages, or other PDFs at the end), Move ▾ (earlier, later, to the start or the end), Split, Organise ([every page at once](organising-pages.md#see-every-page-at-once)); Crop, Page labels; Recognise text ▾ (the [area tool](scanning-and-ocr.md#reading-an-area)), Optimise |
 | Forms and sign | Fill fields ▾ (next and previous field, highlight fields, clear, reset or flatten the form, import or export its values as form data: [Import and export form data](forms.md#import-and-export-form-data)), Fill and sign ▾ (saved signatures and initials, Create signature…, the date, your name, text, marks); Digital signature ▾ (sign, certify, the signatures in this document, digital IDs, trusted certificates); Create fields ▾ (the tools for a text field, checkbox, radio button, drop-down list, list box, button and signature field: [Making forms](making-forms.md)), Form fields (the side panel's view of the form's fields in the order Tab takes: [The order of the fields](making-forms.md#the-order-of-the-fields)) |
 | Protect | Mark redaction ▾ (the area tool, the selected words, all search results), Apply redactions…; Passwords, Remove hidden data |
-| View | Fit width, Facing pages ▾ (the page layouts), Zoom ▾; Pages panel ▾ (show or hide it, and its views), Properties ▾ (the inspector, and where the selection's buttons go); Theme ▾, Accent colour ▾, Page colours ▾, Show ▾ (recognised text, field highlights, page labels, planned features, the Minimal interface, compact commands) |
+| View | Fit width, Facing pages ▾ (the page layouts), Zoom ▾; Side panel ▾ (show or hide it, and each of its seven views), Inspector ▾ (show or hide it, and where the selection's buttons go); Theme ▾, Accent colour ▾, Page colours ▾, Show ▾ (recognised text, field highlights, page labels, planned features, the Minimal interface, compact commands) |
 
 **Planned features.** Buttons marked **Planned**, greyed, are features not built yet, shown where they will be:
 Export comments in Review; Your AI in View. They do nothing, and Tab passes them by. Turn
@@ -534,7 +534,7 @@ page, it has Bold, Italic, Underline, Strikethrough, Cut, Copy and Paste for wha
 paragraph Centre after the styles, as Word's mini toolbar has it), and clicking it leaves the line open with the
 keyboard back in it. Its last button, Dock controls on the right, moves
 these buttons to the top of the inspector (or its strip, when collapsed) instead; Float controls near selection
-there brings the floating toolbar back. View > Properties ▾ > Selection controls on the right does either. The
+there brings the floating toolbar back. View > Inspector ▾ > Selection controls on the right does either. The
 choice is remembered between runs; resizing the window doesn't change it.
 
 Delete removes the selected words, object, comment or mark, or the selected pages. Words selected with the read
