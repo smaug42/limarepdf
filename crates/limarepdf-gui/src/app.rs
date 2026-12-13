@@ -5001,12 +5001,18 @@ impl App {
                     t.use_labels = s.page_labels;
                 }
             }
-            Act::NextField => self.tabs[self.active].ed.form.step(true),
-            Act::PrevField => self.tabs[self.active].ed.form.step(false),
+            Act::NextField | Act::PrevField => {
+                let t = &mut self.tabs[self.active];
+                t.ed.form.step_from(&t.pdf, a == Act::NextField);
+            }
+            // The typing is kept first, as its own undo step, so Undo gives back what the
+            // field showed; typing its checks refuse is cleared with it (#448).
             Act::ClearField => {
-                let ed = &mut self.tabs[self.active].ed;
-                if let Some(a) = ed.form.clear_value() {
-                    ed.actions.push(a);
+                let t = &mut self.tabs[self.active];
+                if t.ed.form.refused() || t.keep_typing(ctx) {
+                    if let Some(a) = t.ed.form.clear_value(&t.pdf) {
+                        t.ed.actions.push(a);
+                    }
                 }
             }
             Act::ResetForm => {
@@ -11030,6 +11036,7 @@ mod tests {
     mod form_buttons;
     mod form_data;
     mod form_detect;
+    mod form_filling;
     mod form_layout;
     mod form_making;
     mod form_props;

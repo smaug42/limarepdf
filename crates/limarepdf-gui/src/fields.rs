@@ -292,9 +292,16 @@ impl FormUi {
         }
     }
 
+    /// Next field or Previous field (#448): [`Self::step`], the fields read first, as the
+    /// typing kept from the field just left changed the document, and so forgot them.
+    pub fn step_from(&mut self, pdf: &Pdf, forward: bool) {
+        self.load(pdf);
+        self.step(forward);
+    }
+
     /// Move the keyboard to the next (or previous) field that can be filled in or pressed,
     /// starting with the first when none has it.
-    pub fn step(&mut self, forward: bool) {
+    fn step(&mut self, forward: bool) {
         let fillable: Vec<(usize, usize)> = self
             .order
             .iter()
@@ -352,8 +359,11 @@ impl FormUi {
         });
     }
 
-    /// Clear the focused field's value.
-    pub fn clear_value(&self) -> Option<Action> {
+    /// Clear the focused field's value, the fields read first, as the typing kept before a
+    /// command changed the document, and so forgot them. A text box or drop-down still being
+    /// typed in is emptied too, so no typing comes back as it is left (#448).
+    pub fn clear_value(&mut self, pdf: &Pdf) -> Option<Action> {
+        self.load(pdf);
         let f = self.focused_field()?;
         let v = match f.kind {
             FieldKind::Text { .. } => FieldValue::Text(String::new()),
@@ -361,7 +371,25 @@ impl FormUi {
             FieldKind::Radio | FieldKind::Choice { .. } => FieldValue::Choice(Vec::new()),
             _ => return None,
         };
-        Some(set(f, v, &self.calc_pages))
+        let clear = set(f, v, &self.calc_pages);
+        match self.focus.as_mut().map(|f| &mut f.edit) {
+            Some(Edit::Text {
+                text,
+                original,
+                note,
+                ..
+            }) => {
+                text.clear();
+                original.clear();
+                *note = None;
+            }
+            Some(Edit::Options { text, original, .. }) => {
+                text.clear();
+                original.clear();
+            }
+            _ => {}
+        }
+        Some(clear)
     }
 
     /// Tab and Shift+Tab pressed while a field has a ring are the form's, for [`Self::keys`]
@@ -964,6 +992,10 @@ impl FormUi {
         }
         if tab {
             self.step(!shift);
+        } else if keeps_place(ui) {
+            if let Some(focus) = &mut self.focus {
+                focus.edit = Edit::Ring;
+            }
         } else {
             self.focus = None;
         }
@@ -1092,6 +1124,25 @@ impl FormUi {
             self.step(forward);
         }
     }
+}
+
+/// Whether a field whose text box `ui` (the pages') has just lost the keyboard keeps its
+/// place, with a ring as a checkbox has (#448): left by Enter, by a click outside the pages
+/// (the band, a menu, the inspector, a side view) or by a command taking the keyboard, Tab
+/// and the field commands go on from it; Esc, or a click on the pages, lets go of it. Enter
+/// is taken, or the ring would open the box again at once.
+fn keeps_place(ui: &mut egui::Ui) -> bool {
+    let (esc, click) = ui.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, Key::Enter);
+        let p = &i.pointer;
+        let clicked = p.any_pressed() || p.any_released() || p.any_click();
+        let at = clicked.then(|| p.interact_pos()).flatten();
+        (i.key_pressed(Key::Escape), at)
+    });
+    let layer = ui.layer_id();
+    let on_pages =
+        click.is_some_and(|p| ui.clip_rect().contains(p) && ui.ctx().layer_id_at(p) == Some(layer));
+    !esc && !on_pages
 }
 
 /// The change that sets a field, on the pages it is drawn on and `worked`, those of the fields
@@ -1446,7 +1497,7 @@ mod tests {
         p.doc.get_dictionary_mut(af).unwrap().set("CO", co);
         let mut ui = loaded(&p);
         ui.focus_field("Line", 0);
-        let Some(Action::SetField(pages, ..)) = ui.clear_value() else {
+        let Some(Action::SetField(pages, ..)) = ui.clear_value(&p) else {
             panic!("no change");
         };
         assert_eq!(pages, [0, 1]);
@@ -1694,7 +1745,7 @@ mod tests {
         assert!(acts.is_empty(), "nothing typed, nothing set");
 
         // Clearing gives the empty value of the field's kind.
-        match ui.clear_value() {
+        match ui.clear_value(&p) {
             Some(Action::SetField(_, name, v)) => {
                 assert_eq!(name, "pick");
                 assert_eq!(v, FieldValue::Choice(vec![]));

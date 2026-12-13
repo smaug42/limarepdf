@@ -185,6 +185,11 @@
 - Undo right after a Replace in Search results, Ctrl+Z or the band's, takes the replacement back, with the keyboard
   back in Replace with, which keeps what you typed. Before, Undo there was the field's: Ctrl+Z did nothing and the
   band's Undo was greyed ([Replace words](docs/reading-and-finding.md#replace-words)) (#447).
+- Forms and sign > Fill fields, and Fill fields ▾ > Next field and Previous field, go on from the text field you
+  were typing in, and Clear field empties it, in the menus and the inspector, Undo giving back what it showed. The
+  field stays outlined after Enter or a click on the commands, so Tab goes on from it too. Before, they started
+  again from the form's first field or did nothing, Clear field was greyed in the menus, and the inspector's put
+  the typing back ([Filling in forms](docs/forms.md#fill-in-a-form)) (#448).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

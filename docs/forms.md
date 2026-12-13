@@ -11,7 +11,8 @@ document, see [Making forms](making-forms.md).
 2. Type, tick or choose.
 3. Press Tab for the next field, or Shift+Tab for the one before. Fields go page by page, each page's in the
    form's own order ([The order of the fields](making-forms.md#the-order-of-the-fields)); fields not shown on
-   screen are skipped. **Forms and sign > Fill fields** also goes to the next field.
+   screen are skipped. **Forms and sign > Fill fields** also goes to the next field, and **Fill fields ▾ >
+   Previous field** to the one before.
 4. Save with Ctrl+S, or use Save As (Ctrl+Shift+S) to keep the empty form as it was.
 
 <img src="images/forms.png" width="630" alt="A Site visit request form being filled in: name, organisation and email typed, a station chosen from a drop-down, the visit date and number of visitors filled in, two of the three checkboxes ticked, and the Notes field outlined with the text cursor after what is being typed">
@@ -20,8 +21,11 @@ Each kind of field:
 
 - **Text fields:** a click opens a text box over the field. Enter (in a one-line field), Esc, Tab or clicking
   elsewhere keeps what you typed, and so do saving, printing and other commands, so you can print or save straight
-  from the field. While you type, Ctrl+Z and Ctrl+Y undo and redo the typing in that field only; once it is kept,
-  Ctrl+Z takes it back. A value LimarePDF can't write (right-to-left text, say) stays in the field, with the
+  from the field. After Enter, or a click outside the pages (on the commands, a menu or the inspector), the field
+  stays outlined, until Esc or a click elsewhere on the pages: Tab and the field commands go on from it, and
+  Space or Enter opens it again.
+  While you type, Ctrl+Z and Ctrl+Y undo and redo the typing in that field only; once it is kept, Ctrl+Z takes
+  it back. A value LimarePDF can't write (right-to-left text, say) stays in the field, with the
   reason shown, and the command doesn't run. Password fields show dots, and their value isn't kept in the file.
   Words spelt wrongly are marked as you type (see [Checking spelling](spelling.md)), unless the form says not to
   check the field. A field made not to scroll takes no more than it shows, as in Acrobat: once it is full, typing
@@ -116,7 +120,8 @@ what you type, how many characters it takes, how its format shows a value and wh
 [Totals and fields worked out](#totals-and-fields-worked-out)). Under them are the field's description, why
 LimarePDF can't work it out when it can't, the scripts it has that don't run, and **Clear field** (in
 **Forms and sign > Fill fields ▾** too), which empties
-the field. A cleared list stays empty, also one in a group of fields that has a value of its own.
+the field, what you were typing in it included: Undo gives back what it showed. A cleared list stays empty, also
+one in a group of fields that has a value of its own.
 
 <img src="images/form-field.png" width="205" alt="The inspector headed Form field while the Notes field is typed in: Name notes, Kind Text field, several lines, Page 1, Required No, then the field's description, Anything we should know, Clear field, and the folded Form section">
 
