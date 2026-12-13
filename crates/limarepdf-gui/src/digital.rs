@@ -1362,11 +1362,17 @@ impl SignWindow {
         self.task.is_some()
     }
 
+    /// For the app's tests: signs from `store`, nothing typed.
+    #[cfg(test)]
+    pub(crate) fn test_ids(&mut self, store: IdStore) {
+        self.store = Ok(store);
+        self.reload(None);
+    }
+
     /// For the app's tests: signs from `store`, with `password` typed.
     #[cfg(test)]
     pub(crate) fn test_store(&mut self, store: IdStore, password: &str) {
-        self.store = Ok(store);
-        self.reload(None);
+        self.test_ids(store);
         self.password = Secret(password.into());
     }
 
@@ -2412,15 +2418,22 @@ mod tests {
         let mut s = SignWindow::new(0, 0, place, "a box".into(), false, false);
         s.store = Ok(store.clone());
         s.reload(None);
-        let file = PathBuf::from(format!(
-            "{}/../limarepdf-core/tests/data/signatures/ids/p256.p12",
-            env!("CARGO_MANIFEST_DIR")
-        ));
+        // Pat's ID, from a file of its own.
+        let other = IdStore::new(dir.join("other"));
+        let password = password_seam::made_up();
+        let new = NewId {
+            name: "Pat Example".into(),
+            ..NewId::default()
+        };
+        let pat = other.create(&new, &password).unwrap().id;
+        let unlocked = other.unlock(&pat, &password).unwrap();
+        let file = dir.join("pat.p12");
+        std::fs::write(&file, unlocked.to_p12(&password).unwrap()).unwrap();
         // A folder has the name of the file that notes the default.
         std::fs::remove_file(dir.join("ids").join("default.txt")).unwrap();
         std::fs::create_dir_all(dir.join("ids").join("default.txt")).unwrap();
         let mut w = ids_window(store.clone());
-        w.import(&Context::default(), import_form(&file, "mpe-test-password"));
+        w.import(&Context::default(), import_form(&file, &password));
         let (out, _) = finish_with(&mut w);
         let imported = out.chosen.expect("the ID imported isn't named");
         assert!(out.changed);
@@ -2429,7 +2442,7 @@ mod tests {
         let id = &s.list.ids[s.pick];
         assert_eq!(id.name, imported, "the signing window");
         assert!(!id.default);
-        assert_eq!(listed(&s.list.ids, id), "Test Signer P-256");
+        assert_eq!(listed(&s.list.ids, id), "Pat Example");
 
         // Another of Jane's, the default, made the day before, earlier the same day, the
         // same second.

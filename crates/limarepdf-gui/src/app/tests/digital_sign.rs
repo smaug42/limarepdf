@@ -5,11 +5,10 @@
 use super::*;
 use egui::accesskit::{Role, TreeUpdate};
 
-const PASSWORD: &str = "correct horse battery";
-
 /// A one-page document with the signing window open for a new box on it, signing from a
-/// store of its own in `ids` that holds one ID, "Jane Example"; nothing typed yet.
-fn signing_window(ctx: &egui::Context, ids: &Path) -> App {
+/// store of its own in `ids` that holds one ID, "Jane Example", and its password, made up;
+/// nothing typed yet.
+fn signing_window(ctx: &egui::Context, ids: &Path) -> (App, String) {
     let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
     pages_tab(&mut app, ctx, 1);
     let store = limarepdf_core::IdStore::new(ids.to_path_buf());
@@ -17,16 +16,17 @@ fn signing_window(ctx: &egui::Context, ids: &Path) -> App {
         name: "Jane Example".into(),
         ..Default::default()
     };
-    store.create(&new, PASSWORD).unwrap();
+    let password = password_seam::made_up();
+    store.create(&new, &password).unwrap();
     let t = &app.tabs[0];
     let place = SignPlace::NewBox {
         page: 0,
         rect: [72.0, 72.0, 272.0, 132.0],
     };
     let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
-    w.test_store(store, "");
+    w.test_ids(store);
     app.sign_window = Some(w);
-    app
+    (app, password)
 }
 
 /// The file the save chooser gives next, left there: `None` once it was asked for.
@@ -74,7 +74,7 @@ fn the_password_is_tried_before_the_file_is_asked_for() {
     theme::install(&ctx);
     let ty = Typist::new(&ctx);
     let dir = test_dir("digital-sign-password");
-    let mut app = signing_window(&ctx, &dir.join("ids"));
+    let (mut app, password) = signing_window(&ctx, &dir.join("ids"));
     let out = dir.join("signed.pdf");
 
     SAVE_AS.with(|s| s.set(Some(out.clone())));
@@ -87,7 +87,7 @@ fn the_password_is_tried_before_the_file_is_asked_for() {
     assert!(!out.exists());
 
     SAVE_AS.with(|s| s.set(None));
-    ty.text(&mut app, PASSWORD);
+    ty.text(&mut app, &password);
     sign_clicked(&mut app, &ty);
     let w = app.sign_window.as_ref().expect("the window closed");
     assert_eq!(w.error, None);
@@ -123,7 +123,6 @@ fn chosen(tree: &TreeUpdate) -> Option<String> {
 /// signing window kept the ID chosen before.
 #[test]
 fn an_id_made_from_the_signing_window_is_chosen_there() {
-    const NEW: &str = "a new horse battery";
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     theme::install(&ctx);
@@ -131,25 +130,29 @@ fn an_id_made_from_the_signing_window_is_chosen_there() {
     let dir = test_dir("digital-sign-made");
     let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
     pages_tab(&mut app, &ctx, 1);
-    // "Test Signer RSA-3072", valid from 2026-01-01.
-    let store = limarepdf_core::IdStore::new(dir.join("ids"));
-    let file = std::fs::read(concat!(
+    // "Test Signer RSA-2048", valid from 2026-01-01: a test file whose certificates are
+    // read without its password, as those of the IDs LimarePDF keeps.
+    let folder = dir.join("ids");
+    let earlier = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../limarepdf-core/tests/data/signatures/ids/modern.p12"
+        "/../limarepdf-core/tests/data/signatures/ids/plain-certs.p12"
     ))
     .unwrap();
-    let old = store.import(&file, "mpe-test-password", None).unwrap().id;
+    std::fs::create_dir_all(&folder).unwrap();
+    limarepdf_core::write_private(&folder.join("earlier.p12"), &earlier).unwrap();
+    let store = limarepdf_core::IdStore::new(folder);
     let t = &app.tabs[0];
     let place = SignPlace::NewBox {
         page: 0,
         rect: [72.0, 72.0, 272.0, 132.0],
     };
     let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
-    w.test_store(store.clone(), "");
+    w.test_ids(store.clone());
     app.sign_window = Some(w);
 
+    let password = password_seam::made_up();
     let mut ids = IdsWindow::test_store(store.clone());
-    ids.test_create(&ctx, "Test Signer RSA-3072", NEW);
+    ids.test_create(&ctx, "Test Signer RSA-2048", &password);
     app.ids_window = Some(ids);
     for _ in 0..12_000 {
         if !app.ids_window.as_ref().is_some_and(IdsWindow::busy) {
@@ -158,36 +161,36 @@ fn an_id_made_from_the_signing_window_is_chosen_there() {
         ty.frame(&mut app, vec![]);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let made = store.list().ids.into_iter().find(|i| i.name != old.name);
+    let made = store.list().ids.into_iter().find(|i| i.name != "earlier");
     let from = made.expect("the ID made").cert.not_before.date_naive();
-    let new = format!("Test Signer RSA-3072, valid from {from}");
-    let old = "Test Signer RSA-3072, valid from 2026-01-01";
+    let new = format!("Test Signer RSA-2048, valid from {from}");
+    let old = "Test Signer RSA-2048, valid from 2026-01-01";
     let tree = ty.pause(&mut app);
     let default = |text: &str| format!("{text} (default)");
     let listed = |tree: &TreeUpdate, text: &str| node(tree, text).is_some();
     assert_eq!(chosen(&tree), Some(default(&new)), "the ID made");
-    assert!(listed(&tree, &default(&new)), "{new} in Digital IDs");
-    assert!(listed(&tree, old), "{old} in Digital IDs");
+    assert!(listed(&tree, &default(&new)), "the ID made, in Digital IDs");
+    assert!(listed(&tree, old), "the earlier one, in Digital IDs");
 
     // Each made the default in turn.
     for (pick, was) in [(old, new.as_str()), (&new, old)] {
-        let at = middle(&ty.pause(&mut app), pick);
-        ty.click(&mut app, at);
+        let row = node(&ty.pause(&mut app), pick).expect("the ID isn't listed");
+        ty.click(&mut app, row.0.center());
         let tree = ty.pause(&mut app);
         ty.click(&mut app, middle(&tree, "Make default"));
         let tree = ty.pause(&mut app);
         let made_default = Some(default(pick));
-        assert_eq!(chosen(&tree), made_default, "{pick} made the default");
-        assert!(listed(&tree, was), "{was} in Digital IDs");
+        assert_eq!(chosen(&tree), made_default, "not made the default");
+        assert!(listed(&tree, was), "the other one, in Digital IDs");
     }
 
     // Signed with it, the Digital IDs window closed.
     let close = middle(&ty.pause(&mut app), "Close");
     ty.click(&mut app, close);
     assert!(app.ids_window.is_none(), "the Digital IDs window is open");
-    let password = middle(&ty.pause(&mut app), "Password");
-    ty.click(&mut app, password);
-    ty.text(&mut app, NEW);
+    let field = middle(&ty.pause(&mut app), "Password");
+    ty.click(&mut app, field);
+    ty.text(&mut app, &password);
     let out = dir.join("signed.pdf");
     SAVE_AS.with(|s| s.set(Some(out.clone())));
     sign_clicked(&mut app, &ty);
