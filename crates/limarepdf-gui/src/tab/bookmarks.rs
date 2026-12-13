@@ -525,7 +525,7 @@ impl Tab {
                     self.outline.focus = true;
                 }
                 Asked::Renamed(i, title) => {
-                    self.edit(&ctx, |p| p.rename_bookmark(i, &title));
+                    self.edit_bookmarks(&ctx, |p| p.rename_bookmark(i, &title));
                 }
                 Asked::StopRenaming => self.outline.rename = None,
                 Asked::Delete(i) => self.delete_bookmark(&ctx, i),
@@ -544,7 +544,7 @@ impl Tab {
         let page = self.current;
         let title = format!("Page {}", self.page_name(page));
         let mut added = None;
-        let ok = self.edit(ctx, |p| {
+        let ok = self.edit_bookmarks(ctx, |p| {
             added = Some(p.add_bookmark(&title, page, place)?);
             Ok(())
         });
@@ -557,7 +557,7 @@ impl Tab {
 
     /// Delete bookmark `i`, with the bookmarks inside it.
     fn delete_bookmark(&mut self, ctx: &egui::Context, i: usize) {
-        if self.edit(ctx, |p| p.remove_bookmark(i)) {
+        if self.edit_bookmarks(ctx, |p| p.remove_bookmark(i)) {
             self.outline.sel = None;
             self.notice = Some("Deleted the bookmark".into());
         }
@@ -580,9 +580,20 @@ impl Tab {
         }
         self.outline.sel = Some(read.ids[i]);
         let moved = |p: &mut limarepdf_core::Pdf| p.move_bookmark(i, place).map(drop);
-        if self.keep_page_typing(ctx) && self.edit_setting(ctx, None, moved) {
+        if self.edit_bookmarks(ctx, moved) {
             self.outline.seek = true;
         }
+    }
+
+    /// Change the bookmarks, as one undo step, after what is being typed on the pages is
+    /// kept: bookmarks aren't drawn on the pages, so nothing is drawn again and the view
+    /// stays where it is (#443).
+    fn edit_bookmarks(
+        &mut self,
+        ctx: &egui::Context,
+        f: impl FnOnce(&mut limarepdf_core::Pdf) -> limarepdf_core::Result<()>,
+    ) -> bool {
+        self.keep_page_typing(ctx) && self.edit_setting(ctx, None, f)
     }
 
     /// Move bookmark `i` a step, as Word's outline keys do, or say why it can't go.

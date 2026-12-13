@@ -516,8 +516,12 @@ pub struct Ctx {
     pub docs: usize,
     /// The document was opened from or saved to a file.
     pub file: bool,
-    /// A background job (OCR, optimising, exporting, printing) is running.
+    /// A background job (OCR, optimising, exporting, printing) is running: another waits.
     pub busy: bool,
+    /// A background job is changing this document (OCR, Detect fields, Remove blank pages,
+    /// Replace all): changes to it wait, as one made meanwhile would throw the job's result
+    /// away (#444). Other documents' don't.
+    pub held: bool,
     /// Form data is being gathered into a sheet (#428), with or without a document.
     pub gathering: bool,
     /// The active tab's save is being written.
@@ -697,13 +701,18 @@ fn signable(c: &Ctx) -> bool {
     c.doc && !c.busy && !c.saving
 }
 fn undo(c: &Ctx) -> bool {
-    c.can_undo
+    c.can_undo && !c.held
 }
 fn redo(c: &Ctx) -> bool {
-    c.can_redo
+    c.can_redo && !c.held
 }
+/// Words selected, for a task (printing or saving them).
 fn words_idle(c: &Ctx) -> bool {
     c.words && !c.busy
+}
+/// Words selected, for a change to the document (#444).
+fn words_editable(c: &Ctx) -> bool {
+    c.words && !c.held
 }
 /// Something to copy: the text being typed (what is selected in it), words or lines, a
 /// picture, as it shows, or pages, to paste in this document or another.
@@ -718,50 +727,53 @@ fn one_picture(c: &Ctx) -> bool {
 /// with nothing else selected, whose text Cut copies, or pages, to paste elsewhere; form
 /// fields that can be deleted (#402).
 fn cuttable(c: &Ctx) -> bool {
-    c.typing || ((c.words || (c.object && c.obj_only_text) || c.pages) && !c.busy) || field_moves(c)
+    c.typing || ((c.words || (c.object && c.obj_only_text) || c.pages) && !c.held) || field_moves(c)
 }
 /// Form fields selected, which Duplicate copies (#402): new fields, so not in an XFA-only
 /// form.
 fn duplicable(c: &Ctx) -> bool {
-    c.field_sel && !c.busy && !c.xfa_only
+    c.field_sel && !c.held && !c.xfa_only
 }
 /// Somewhere to paste: the text being typed, words to type over, pages cut or copied to put
 /// here, or the page in view, for a picture on the system's clipboard (NEW-09's stage 3).
 fn pasteable(c: &Ctx) -> bool {
-    c.typing || ((c.words || c.cut || (c.doc && !c.organise)) && !c.busy)
+    c.typing || ((c.words || c.cut || (c.doc && !c.organise)) && !c.held)
 }
 /// Pages selected, to move.
 fn pages_selected(c: &Ctx) -> bool {
-    c.pages && !c.busy
+    c.pages && !c.held
 }
-fn doc_idle(c: &Ctx) -> bool {
-    c.doc && !c.busy
+/// A document to change, not while a task changes it (#444).
+fn editable(c: &Ctx) -> bool {
+    c.doc && !c.held
 }
 /// A current match to type over, the search for the document as it is now.
 fn replaceable(c: &Ctx) -> bool {
-    doc_idle(c) && c.found_match && !c.search_waits
+    editable(c) && c.found_match && !c.search_waits
 }
-/// Every match found, the search for the document as it is now finished.
+/// Every match found, the search for the document as it is now finished: a task, so not
+/// while another runs.
 fn all_replaceable(c: &Ctx) -> bool {
-    replaceable(c) && !c.search_running
+    replaceable(c) && !c.busy && !c.search_running
 }
 fn signing(c: &Ctx) -> bool {
-    doc_idle(c) && c.signing
+    editable(c) && c.signing
 }
 fn marked(c: &Ctx) -> bool {
-    doc_idle(c) && c.marked
+    editable(c) && c.marked
 }
 fn object(c: &Ctx) -> bool {
     c.object
 }
 /// An object or annotation that can be moved with the current tool.
 fn nudgeable(c: &Ctx) -> bool {
-    c.object_moves || c.annot_moves || (c.link && c.tool == Some(Tool::Link)) || field_moves(c)
+    let link = c.link && c.tool == Some(Tool::Link);
+    (c.object_moves || c.annot_moves || link || field_moves(c)) && !c.held
 }
 /// Form fields selected that can be moved: with the arrow or a field tool, none locked nor
 /// signed.
 fn field_moves(c: &Ctx) -> bool {
-    c.field_sel && c.field_changes && !c.busy
+    c.field_sel && c.field_changes && !c.held
 }
 /// The form field tools (#231), in the order Create fields lists them, as Acrobat's.
 pub const FIELD_TOOLS: [Act; 7] = [
@@ -782,16 +794,16 @@ pub const CREATE_FIELDS: [Act; 8] = {
 
 /// The form field tools (#231): not in an XFA-only form, whose fields LimarePDF can't make.
 fn fields_made(c: &Ctx) -> bool {
-    c.doc && !c.xfa_only && !c.busy && !c.organise
+    c.doc && !c.xfa_only && !c.held && !c.organise
 }
 /// Objects selected that the current tool can move, or form fields that can be (#402):
 /// what Align lines up.
 fn alignable(c: &Ctx) -> bool {
-    c.object_moves || field_moves(c)
+    (c.object_moves && !c.held) || field_moves(c)
 }
 /// Three or more of them, which Distribute spaces out.
 fn distributable(c: &Ctx) -> bool {
-    (c.object_moves && c.objects >= 3) || (field_moves(c) && c.fields >= 3)
+    (c.object_moves && !c.held && c.objects >= 3) || (field_moves(c) && c.fields >= 3)
 }
 /// Two or more form fields that can be moved, which Same width, height and size match to
 /// the one framed with handles (#402).
@@ -816,17 +828,17 @@ fn lines_among(c: &Ctx) -> bool {
 /// Selected words, or lines of visible page text among the selected objects: what Bold and
 /// Italic change.
 fn styleable(c: &Ctx) -> bool {
-    (c.words || (c.object && c.obj_lines)) && !c.busy
+    (c.words || (c.object && c.obj_lines)) && !c.held
 }
 /// Text the text alignments act on (NEW-15): a paragraph or line being edited, selected
 /// words, lines selected with the arrow, new text being typed, or a text box.
 fn text_alignable(c: &Ctx) -> bool {
-    !matches!(c.aligns, Aligns::Nothing | Aligns::Field) && !c.busy
+    !matches!(c.aligns, Aligns::Nothing | Aligns::Field) && !c.held
 }
 /// Text Justify acts on: page text. New text's lines each end at Enter, and a text box
 /// can't keep justified text.
 fn justifiable(c: &Ctx) -> bool {
-    c.aligns == Aligns::PageText && !c.busy
+    c.aligns == Aligns::PageText && !c.held
 }
 fn arrow_tool(c: &Ctx) -> bool {
     c.doc && c.tool == Some(Tool::Select) && !c.organise
@@ -836,12 +848,8 @@ fn organising(c: &Ctx) -> bool {
     c.doc && c.organise
 }
 fn deletable(c: &Ctx) -> bool {
-    c.object
-        || c.pages
-        || (c.annot && !c.annot_locked)
-        || (c.words && !c.busy)
-        || (c.link && !c.busy)
-        || field_moves(c)
+    let what = c.object || c.pages || (c.annot && !c.annot_locked) || c.words || c.link;
+    (what && !c.held) || field_moves(c)
 }
 fn image_object(c: &Ctx) -> bool {
     c.object && c.obj_kind == Some(ObjKind::Image)
@@ -1232,7 +1240,7 @@ pub static ACTIONS: &[Action] = &[
         label: "Highlight",
         icon: icon::HIGHLIGHTER,
         keys: &[k(CS, Key::H)],
-        enabled: words_idle,
+        enabled: words_editable,
         hint: "Highlight the selected text, in the colour last chosen.",
         ..BASE
     },
@@ -1241,7 +1249,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::Mark(Mark::Underline),
         label: "Underline comment",
         icon: icon::TEXT_UNDERLINE,
-        enabled: words_idle,
+        enabled: words_editable,
         hint: "Mark the selected text with an underline comment, in the line colour last \
                chosen. The text itself isn't changed.",
         ..BASE
@@ -1250,7 +1258,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::Mark(Mark::StrikeOut),
         label: "Strike-out comment",
         icon: icon::TEXT_STRIKETHROUGH,
-        enabled: words_idle,
+        enabled: words_editable,
         hint: "Mark the selected text with a strike-out comment, in the line colour last \
                chosen. The text itself isn't changed.",
         ..BASE
@@ -1259,14 +1267,14 @@ pub static ACTIONS: &[Action] = &[
         act: Act::Mark(Mark::Squiggly),
         label: "Squiggly underline",
         icon: icon::WAVE_SINE,
-        enabled: words_idle,
+        enabled: words_editable,
         ..BASE
     },
     Action {
         act: Act::MarkRedact,
         label: "Mark for redaction",
         icon: icon::EYE_SLASH,
-        enabled: words_idle,
+        enabled: words_editable,
         hint: "Mark the selected text to be removed for good when the marks are applied.",
         ..BASE
     },
@@ -1274,7 +1282,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::MarkResultsRedact,
         label: "Mark all search results for redaction",
         icon: icon::EYE_SLASH,
-        enabled: doc_idle,
+        enabled: editable,
         hint: "Mark every match of the last search to be removed when the marks are applied.",
         ..BASE
     },
@@ -1290,7 +1298,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::EditObjectText,
         label: "Edit text",
         icon: icon::PENCIL_SIMPLE,
-        enabled: doc_idle,
+        enabled: editable,
         hint: "Change the words of the selected line of page text. With none selected, click \
                a line to change it, or somewhere empty to add text.",
         ..BASE
@@ -1299,7 +1307,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::CheckUncertain,
         label: "Check uncertain words",
         icon: icon::LIST_CHECKS,
-        enabled: doc_idle,
+        enabled: editable,
         hint: "Go through the recognised words OCR was unsure of, each selected in its line: \
                correct it or leave it, then press Enter for the next. Esc stops.",
         ..BASE
@@ -1308,7 +1316,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::AcceptUncertain,
         label: "Accept word as read",
         icon: icon::CHECK,
-        enabled: |c| doc_idle(c) && c.uncertain_word,
+        enabled: |c| editable(c) && c.uncertain_word,
         hint: "Take the uncertain word selected as recognised: its mark goes, its text stays.",
         ..BASE
     },
@@ -1325,7 +1333,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::EditParagraph,
         label: "Edit as paragraph",
         icon: icon::PARAGRAPH,
-        enabled: doc_idle,
+        enabled: editable,
         checked: Some(|c| c.paragraph),
         hint: "Edit page text a paragraph at a time, its lines rewrapping as you type, the \
                text being edited too. Off, it is edited a line at a time.",
@@ -1334,14 +1342,14 @@ pub static ACTIONS: &[Action] = &[
     Action {
         act: Act::JoinHyphen,
         label: "Join the hyphenated word",
-        enabled: |c| c.hyphen,
+        enabled: |c| c.hyphen && !c.held,
         hint: "Take out the marked hyphen, which ended a line, making the word one.",
         ..BASE
     },
     Action {
         act: Act::KeepHyphen,
         label: "Keep the line-end hyphen",
-        enabled: |c| c.hyphen,
+        enabled: |c| c.hyphen && !c.held,
         hint: "Keep the marked hyphen, which ended a line, as part of the word.",
         ..BASE
     },
@@ -1349,14 +1357,14 @@ pub static ACTIONS: &[Action] = &[
         act: Act::ReplaceImage,
         label: "Replace image…",
         icon: icon::IMAGE,
-        enabled: image_object,
+        enabled: |c| image_object(c) && !c.held,
         ..BASE
     },
     Action {
         act: Act::SaveImage,
         label: "Save image as…",
         icon: icon::FLOPPY_DISK,
-        enabled: image_object,
+        enabled: |c| image_object(c) && !c.busy,
         hint: "Save the selected picture as a file.",
         ..BASE
     },
@@ -1381,7 +1389,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::DeleteObject,
         label: "Delete the object",
         icon: icon::TRASH,
-        enabled: object,
+        enabled: |c| object(c) && !c.held,
         palette: false,
         ..BASE
     },
@@ -1932,7 +1940,7 @@ pub static ACTIONS: &[Action] = &[
     Action {
         act: Act::ClearField,
         label: "Clear field",
-        enabled: |c| c.field && !c.field_button,
+        enabled: |c| c.field && !c.field_button && !c.held,
         hint: "Empty the form field being filled in.",
         ..BASE
     },
@@ -2090,7 +2098,7 @@ pub static ACTIONS: &[Action] = &[
         label: "Link…",
         icon: icon::LINK,
         keys: &[k(C, Key::K)],
-        enabled: idle,
+        enabled: editable,
         hint: "Link the selected text to a page, a web page or an email address. With no \
                text selected, drag a box on the page for a link, or click a link to change it.",
         ..BASE
@@ -2099,7 +2107,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::EditLink,
         label: "Edit link…",
         icon: icon::PENCIL_SIMPLE,
-        enabled: |c| c.link && !c.busy,
+        enabled: |c| c.link && !c.held,
         hint: "Change where the selected link goes, or how it looks.",
         ..BASE
     },
@@ -2123,7 +2131,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::RemoveLink,
         label: "Remove link",
         icon: icon::TRASH,
-        enabled: |c| c.link && !c.busy,
+        enabled: |c| c.link && !c.held,
         hint: "Remove the selected link. The page itself stays as it is.",
         ..BASE
     },
@@ -2211,12 +2219,14 @@ pub static ACTIONS: &[Action] = &[
         act: Act::RotR,
         label: "Rotate clockwise",
         icon: icon::ARROW_CLOCKWISE,
+        enabled: editable,
         ..BASE
     },
     Action {
         act: Act::RotL,
         label: "Rotate counter-clockwise",
         icon: icon::ARROW_COUNTER_CLOCKWISE,
+        enabled: editable,
         ..BASE
     },
     Action {
@@ -2231,6 +2241,7 @@ pub static ACTIONS: &[Action] = &[
         label: "Delete pages",
         icon: icon::TRASH,
         hint: "The selected pages, or the current page. Undo brings them back.",
+        enabled: editable,
         ..BASE
     },
     Action {
@@ -2254,6 +2265,7 @@ pub static ACTIONS: &[Action] = &[
         icon: icon::FILE_PLUS,
         hint: "Where the insertion bar is in Organise, else after the selected pages or the \
                current page, at the size of the page before it.",
+        enabled: editable,
         ..BASE
     },
     Action {
@@ -2262,6 +2274,7 @@ pub static ACTIONS: &[Action] = &[
         icon: icon::IMAGES,
         hint: "Where the insertion bar is in Organise, else after the selected pages or the \
                current page.",
+        enabled: editable,
         ..BASE
     },
     Action {
@@ -2380,14 +2393,14 @@ pub static ACTIONS: &[Action] = &[
     Action {
         act: Act::ResetForm,
         label: "Reset form",
-        enabled: |c| c.form && !c.busy,
+        enabled: |c| c.form && !c.held,
         hint: "Put every field back to its default value. Can be undone.",
         ..BASE
     },
     Action {
         act: Act::ImportFormData,
         label: "Import form data…",
-        enabled: |c| c.form && !c.busy,
+        enabled: |c| c.form && !c.held,
         hint: "Fill the form in from a form data file (FDF or XFDF) saved by LimarePDF or \
                another PDF app, or from a row of a spreadsheet (CSV or tab-delimited text). \
                Only its values are taken. Can be undone.",
@@ -2413,7 +2426,7 @@ pub static ACTIONS: &[Action] = &[
     Action {
         act: Act::FlattenForm,
         label: "Flatten form…",
-        enabled: |c| c.form && !c.busy,
+        enabled: |c| c.form && !c.held,
         hint: "Make the fields part of the pages, as they look now, so they can't be \
                changed. Can be undone.",
         ..BASE
@@ -2485,7 +2498,8 @@ pub static ACTIONS: &[Action] = &[
         act: Act::DetectFields,
         label: "Detect fields…",
         icon: icon::LIST_MAGNIFYING_GLASS,
-        enabled: fields_made,
+        // A task: not while another runs.
+        enabled: |c| fields_made(c) && !c.busy,
         hint: "Make form fields where the pages draw places to fill in: lines and boxes to \
                write in, tick boxes and rows of character boxes, each named from its label.",
         ..BASE
@@ -2494,7 +2508,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::LockField,
         label: "Lock field",
         icon: icon::LOCK,
-        enabled: |c| c.field_sel && c.field_changes && !c.busy,
+        enabled: |c| c.field_sel && c.field_changes && !c.held,
         hint: "Keep the selected fields from being moved, changed or deleted until they are \
                unlocked.",
         ..BASE
@@ -2503,7 +2517,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::UnlockField,
         label: "Unlock field",
         icon: icon::LOCK_OPEN,
-        enabled: |c| c.field_sel && c.field_locked && !c.busy,
+        enabled: |c| c.field_sel && c.field_locked && !c.held,
         hint: "Let the selected fields that are locked be moved, changed or deleted again.",
         ..BASE
     },
@@ -2519,7 +2533,7 @@ pub static ACTIONS: &[Action] = &[
     Action {
         act: Act::FlattenAnnots,
         label: "Flatten annotations…",
-        enabled: |c| c.doc && !c.busy,
+        enabled: editable,
         hint: "Make comments, notes, highlights and drawings part of the pages, as they \
                look now, so they are no longer comments. Can be undone.",
         ..BASE
@@ -2546,7 +2560,7 @@ pub static ACTIONS: &[Action] = &[
         act: Act::RemoveHidden,
         label: "Remove hidden information…",
         icon: icon::BROOM,
-        enabled: doc_idle,
+        enabled: editable,
         hint: "Remove metadata, scripts, attachments, hidden layers and other information that \
                travels with the file but isn't on its pages.",
         ..BASE
@@ -2924,11 +2938,11 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         return "A button holds no value to clear.";
     }
     // Where the hyphen commands act.
-    if matches!(a.act, Act::JoinHyphen | Act::KeepHyphen) {
+    if matches!(a.act, Act::JoinHyphen | Act::KeepHyphen) && !c.hyphen {
         return "Click in a word whose hyphen is marked in a paragraph first.";
     }
     // Text the alignments can't act on, or not justify, said as what it is (NEW-15).
-    if matches!(a.act, Act::AlignText(_)) && !c.busy {
+    if matches!(a.act, Act::AlignText(_)) && !c.held {
         match c.aligns {
             Aligns::Field => return "A field's alignment is set by its form.",
             Aligns::NewText => return "New text's lines end at Enter: there's nothing to justify.",
@@ -2938,8 +2952,9 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 43] = [
+    let fixes: [Fix; 44] = [
         (|d| d.busy = false, BUSY),
+        (|d| d.held = false, BUSY),
         (|d| d.signed = false, SIGNED_KEEPS),
         (
             |d| d.xfa_only = false,
@@ -3354,6 +3369,7 @@ mod tests {
         let busy = Ctx {
             words: true,
             busy: true,
+            held: true,
             ..open
         };
         assert_eq!(
@@ -3418,6 +3434,247 @@ mod tests {
                 let why = why_not(c, a);
                 assert!(!why.is_empty() && why != NOT_NOW, "{:?}: {why:?}", a.act);
             }
+        }
+    }
+
+    /// The commands that leave the document as it is, or change it as typing and drags on
+    /// the page do: usable while a task changes it (#444). Copy and the tools are among
+    /// them, though some are greyed then for reasons of their own.
+    fn leaves_it(a: Act) -> bool {
+        matches!(
+            a,
+            Act::About
+                | Act::Open
+                | Act::NewBlank
+                | Act::NewFromImages
+                | Act::Save
+                | Act::SaveAs
+                | Act::ExportText
+                | Act::Extract
+                | Act::Split
+                | Act::CloseTab
+                | Act::ToggleRecovery
+                | Act::Quit
+                | Act::Copy
+                | Act::CopyObjectText
+                | Act::CopyLinkAddress
+                | Act::OpenLink
+                | Act::SelectAllText
+                | Act::SelectAllObjects
+                | Act::SelectAllPages
+                | Act::Extend(_)
+                | Act::Escape
+                | Act::MoveText
+                | Act::UseFieldLook
+                | Act::CommentName
+                | Act::Find
+                | Act::FindNext
+                | Act::FindPrevious
+                | Act::Replace
+                | Act::ZoomIn
+                | Act::ZoomOut
+                | Act::FitWidth
+                | Act::Actual
+                | Act::Organise
+                | Act::NextPage
+                | Act::PrevPage
+                | Act::FirstPage
+                | Act::LastPage
+                | Act::NextDocument
+                | Act::PrevDocument
+                | Act::PagesView
+                | Act::SearchView
+                | Act::Bookmarks
+                | Act::Comments
+                | Act::FormFieldsView
+                | Act::Signatures
+                | Act::Spelling
+                | Act::SpellAsYouType
+                | Act::AddDictionary
+                | Act::PrevComment
+                | Act::NextComment
+                | Act::ToggleHidden
+                | Act::ToggleFields
+                | Act::NextField
+                | Act::PrevField
+                | Act::Tool(_)
+                | Act::CreateSign(_)
+                | Act::GatherFormData
+                | Act::Layout(_)
+                | Act::ToggleCover
+                | Act::ToggleSide
+                | Act::ToggleInspector
+                | Act::ToggleDock
+                | Act::TogglePageLabels
+                | Act::TogglePlanned
+                | Act::ToggleCompact
+                | Act::ToggleMinimal
+                | Act::ToggleSnap
+                | Act::Theme(_)
+                | Act::Accent(_)
+                | Act::PageColours(_)
+                | Act::TogglePicturesToo
+                | Act::Palette
+                | Act::NextRegion
+                | Act::PrevRegion
+                | Act::DigitalIds
+                | Act::TrustedCertificates
+                | Act::Settings
+                | Act::UserGuide
+                | Act::ReportProblem
+                // They open the inspector's sections, greyed while the task runs.
+                | Act::Crop
+                | Act::PageLabels
+                | Act::HeaderFooter
+                | Act::Watermark
+                | Act::Props
+                | Act::Security
+        )
+    }
+
+    /// #444: while a task changes the document, every command that would change it too,
+    /// or start another task, is greyed, saying it waits: in states where each can be used,
+    /// every command is walked. Another document's commands wait only to start a task;
+    /// text being typed takes Cut and Paste as before.
+    #[test]
+    fn a_task_holds_its_document_and_no_other() {
+        let open = Ctx {
+            doc: true,
+            docs: 2,
+            file: true,
+            can_undo: true,
+            can_redo: true,
+            many_pages: true,
+            form: true,
+            ocr_ready: true,
+            tool: Some(Tool::Read),
+            ..Ctx::default()
+        };
+        let line = Ctx {
+            object: true,
+            objects: 3,
+            object_moves: true,
+            obj_kind: Some(ObjKind::Text),
+            obj_text: true,
+            obj_lines: true,
+            obj_only_text: true,
+            tool: Some(Tool::Select),
+            ..open
+        };
+        let fields = Ctx {
+            field_sel: true,
+            fields: 3,
+            field_changes: true,
+            field_locked: true,
+            field_look: true,
+            tool: Some(Tool::Select),
+            ..open
+        };
+        let tools = [Tool::Read, Tool::Select, Tool::Text, Tool::Rect, Tool::Note];
+        let mut states: Vec<Ctx> = (tools.iter())
+            .map(|&t| Ctx {
+                tool: Some(t),
+                ..open
+            })
+            .collect();
+        states.extend([
+            line,
+            fields,
+            Ctx {
+                obj_kind: Some(ObjKind::Image),
+                obj_text: false,
+                obj_lines: false,
+                obj_only_text: false,
+                ..line
+            },
+            Ctx {
+                words: true,
+                uncertain_word: true,
+                found_match: true,
+                marked: true,
+                signing: true,
+                ..open
+            },
+            Ctx {
+                pages: true,
+                cut: true,
+                ..open
+            },
+            Ctx {
+                pages: true,
+                cut: true,
+                organise: true,
+                ..open
+            },
+            Ctx {
+                field: true,
+                ..open
+            },
+            Ctx {
+                link: true,
+                link_opens: true,
+                link_address: true,
+                tool: Some(Tool::Link),
+                ..open
+            },
+            Ctx {
+                annot: true,
+                annot_moves: true,
+                tool: Some(Tool::Select),
+                ..open
+            },
+            Ctx {
+                line_edit: true,
+                paragraph: true,
+                hyphen: true,
+                aligns: Aligns::PageText,
+                ..open
+            },
+        ]);
+        let mut walked = std::collections::HashSet::new();
+        for s in &states {
+            let held = Ctx {
+                busy: true,
+                held: true,
+                ..*s
+            };
+            let usable = |a: &&Action| (a.enabled)(s) && !leaves_it(a.act);
+            for a in ACTIONS.iter().filter(usable) {
+                assert!(!(a.enabled)(&held), "{:?} changes a held document", a.act);
+                assert_eq!(why_not(&held, a), BUSY, "{:?}", a.act);
+                walked.insert(format!("{:?}", a.act));
+            }
+        }
+        // Every command was walked: each leaves the document alone or was usable in a
+        // state above.
+        for a in ACTIONS.iter().filter(|a| !leaves_it(a.act)) {
+            let name = format!("{:?}", a.act);
+            assert!(walked.contains(&name), "{name} wasn't walked");
+        }
+        // Another document's: a task under way elsewhere, its own free.
+        let elsewhere = Ctx {
+            busy: true,
+            words: true,
+            found_match: true,
+            ..open
+        };
+        let mark = Act::Mark(Mark::Highlight);
+        for a in [Act::Bold, Act::RotR, Act::Delete, Act::Undo, mark] {
+            let free = (get(a).enabled)(&elsewhere);
+            assert!(free, "{a:?} waits in another document");
+        }
+        for a in [Act::Ocr, Act::RemoveBlank, Act::ReplaceAll, Act::InsertPdf] {
+            assert!(!(get(a).enabled)(&elsewhere), "{a:?} doesn't wait");
+        }
+        // Text being typed: Cut and Paste are its own.
+        let typing = Ctx {
+            typing: true,
+            busy: true,
+            held: true,
+            ..open
+        };
+        for a in [Act::Cut, Act::Paste] {
+            assert!((get(a).enabled)(&typing), "{a:?} waits in text being typed");
         }
     }
 

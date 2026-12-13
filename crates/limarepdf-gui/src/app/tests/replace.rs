@@ -120,6 +120,67 @@ fn replace_types_over_each_match_in_turn() {
     assert_eq!(line_texts(&app.tabs[0].pdf, 0), lines);
 }
 
+/// #447: Undo just after a replacement, the keyboard back in Replace with, takes the
+/// replacement back, Ctrl+Z and the band's Undo alike, by Enter or by the button, and the
+/// field keeps what was typed in it; typed in again, Undo there is the field's. Before,
+/// Undo there was the field's, with nothing to take back: Ctrl+Z did nothing, and the
+/// band's Undo was greyed.
+#[test]
+fn undo_after_a_replacement_takes_it_back() {
+    let (ctx, mut app) = new_app();
+    let ty = Typist::new(&ctx);
+    let lines = ["the walrus ate fish", "the walrus swam"];
+    replacing(&mut app, &ty, &lines, "walrus", "");
+    app.tabs[0].replace.focus = true;
+    ty.pause(&mut app);
+    // Typed a letter at a time, as people type.
+    for c in "otter".chars() {
+        ty.frame(&mut app, vec![egui::Event::Text(c.into())]);
+    }
+    // What Replace with holds, and the page's lines.
+    let with = |app: &App| app.tabs[0].replace.with.clone();
+    let texts = |app: &App| line_texts(&app.tabs[0].pdf, 0);
+    let tree = ty.pause(&mut app);
+    assert_eq!(with(&app), "otter", "not typed in Replace with");
+    assert_eq!(focused_name(&ctx, &tree).as_deref(), Some("Replace with"));
+    ty.key(&mut app, Key::Enter, egui::Modifiers::NONE);
+    let tree = ty.pause(&mut app);
+    assert_eq!(typed_in_line(&tree).as_deref(), Some("the otter ate fish"));
+    assert_eq!(focused_name(&ctx, &tree).as_deref(), Some("Replace with"));
+    let undo = actions::get(Act::Undo);
+    assert!((undo.enabled)(&app.state(&ctx)), "Undo greyed");
+    ty.key(&mut app, Key::Z, shortcuts::command(false));
+    let tree = ty.pause(&mut app);
+    assert_eq!(with(&app), "otter", "the field's typing was taken back");
+    assert_eq!(texts(&app), lines, "the match isn't back");
+    assert_ne!(typed_in_line(&tree).as_deref(), Some("the otter ate fish"));
+    // The band's Undo, after another replacement, by the button.
+    searched_with(&mut app, |a| {
+        ty.frame(a, vec![]);
+    });
+    let tree = ty.pause(&mut app);
+    ty.click(&mut app, replace_button(&tree));
+    let tree = ty.pause(&mut app);
+    assert_eq!(focused_name(&ctx, &tree).as_deref(), Some("Replace with"));
+    let replaced = typed_in_line(&tree).is_some_and(|l| l.contains("otter"));
+    assert!(replaced, "not replaced");
+    ty.click(&mut app, middle(&tree, "Undo"));
+    let tree = ty.pause(&mut app);
+    assert_eq!(with(&app), "otter", "the band's Undo took the typing");
+    assert_eq!(texts(&app), lines, "the match isn't back");
+    assert!(typed_in_line(&tree).is_none_or(|l| !l.contains("otter")));
+    // Typed in again: Undo there is the field's.
+    app.tabs[0].replace.focus = true;
+    ty.pause(&mut app);
+    ty.frame(&mut app, vec![egui::Event::Text("s".into())]);
+    ty.pause(&mut app);
+    assert_eq!(with(&app), "otters");
+    ty.key(&mut app, Key::Z, shortcuts::command(false));
+    ty.pause(&mut app);
+    assert_eq!(with(&app), "otter", "Undo wasn't the field's");
+    assert_eq!(texts(&app), lines);
+}
+
 /// A match can be part of a word, and an empty Replace with deletes it.
 #[test]
 fn replace_changes_only_the_match() {

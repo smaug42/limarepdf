@@ -1053,6 +1053,39 @@ fn the_reply_button_and_ctrl_enter_add_a_reply_under_its_comment() {
     assert_eq!(with_replies, 1, "its replies aren't said");
 }
 
+/// #443: a comment deleted from its card's menu draws again only its page and leaves the
+/// view where it is, as Delete with the list holding the keyboard does. Before, every page
+/// was drawn again and the view went back to the top of the page being read.
+#[test]
+fn a_comment_deleted_from_its_menu_draws_only_its_page() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut pdf = blank(3);
+    note(&mut pdf, 0, 100.0, "Walrus one", "Tester");
+    let mut app = comments_tab(&ty, pdf);
+    sync(&ty);
+    app.tabs[0].set_zoom(2.0);
+    app.tabs[0].go_to_at(1, 300.0);
+    let tree = ty.pause(&mut app);
+    let place = app.tabs[0].place();
+    assert!(place.0 == 1 && place.1 > 100.0, "{place:?}");
+    let picture = app.tabs[0].picture(1).expect("page 2's picture");
+    let at = card(&tree, "Walrus one").expect("its card").spot();
+    let tree = right_click(&mut app, &ty, at);
+    let delete = (tree.nodes.iter())
+        .filter(|(_, n)| n.label() == Some("Delete"))
+        .filter_map(|(_, n)| Some(rect(n.bounds()?).center()))
+        .min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)))
+        .expect("Delete in its menu");
+    tap(&mut app, &ty, delete);
+    assert!(comments(&app).is_empty(), "not deleted");
+    let now = app.tabs[0].place();
+    let near = now.0 == place.0 && (now.1 - place.1).abs() < 1.0;
+    assert!(near, "the view moved from {place:?} to {now:?}");
+    let again = app.tabs[0].picture(1);
+    assert_eq!(again, Some(picture), "page 2 was drawn again");
+}
+
 /// Replies saved in a file and opened again show under the comments they answer, indented,
 /// by their author.
 #[test]

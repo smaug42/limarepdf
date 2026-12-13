@@ -592,7 +592,7 @@ impl Tab {
                                 .add_enabled(!a.locked(), egui::Button::new(label))
                                 .on_disabled_hover_text("It is locked in this document.");
                             if del.clicked() {
-                                delete = Some(a.id);
+                                delete = Some((a.page, a.id));
                             }
                         });
                     }
@@ -611,8 +611,10 @@ impl Tab {
             }
             self.show_mark(page, bbox);
         }
-        if let Some(id) = delete {
-            if self.edit(&ctx, |p| p.remove_annotation(id).map(|_| ())) {
+        // Only its page drawn again, as Delete does (#443).
+        if let Some((page, id)) = delete {
+            let gone = |p: &mut Pdf| p.remove_annotation(id).map(|_| ());
+            if self.keep_page_typing(&ctx) && self.edit_pages(&ctx, &[page], gone) {
                 self.notice = Some("Deleted the comment".into());
             }
         }

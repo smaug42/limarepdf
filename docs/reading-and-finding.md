@@ -123,7 +123,9 @@ two choices above.
    as it is, go past it with F3 (or ▶) before you press Replace.
 
 The change waiting on the page is also kept when you click elsewhere or use another command. Each replacement is
-one undo step, so Undo takes them back one at a time.
+one undo step, so Undo takes them back one at a time. Right after a replacement, Undo (Ctrl+Z or the band's) takes
+it back even with the keyboard in Replace with, which keeps your words; once you type there again, Undo there takes
+back that typing first.
 
 - A match can be part of a word: "arb" in "harbour" is replaced on its own, and "h" and "our" stay as they are.
   Turn on **Whole words only** to replace whole words alone.

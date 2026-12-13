@@ -164,6 +164,27 @@
   you save or print with the list still open, and closing the document asks about it. Before, only Enter kept it,
   so the field quietly kept its old value; Esc still puts that back
   ([Filling in forms](docs/forms.md#fill-in-a-form)) (#441).
+- Ctrl+Shift+Z (⌘⇧Z on a Mac) with nothing left to redo does nothing; before, it undid the last change. In the same
+  way Ctrl+Shift+H with no words selected no longer opens Replace, and on Linux Ctrl+Shift+O with nothing open no
+  longer opens Open (#442).
+- Undo and Redo leave the view where it is and draw again only the page their change was drawn on. Before, every
+  page and thumbnail showed "Rendering…" again and the view went back to the top of the page being read. Renaming,
+  adding and deleting a bookmark now draw no page, a comment deleted from the Comments list's menu and a change
+  made from the Spelling view draw only their pages, and a task's result (Recognise text, Detect fields, Remove
+  blank pages) leaves the view where it is, on the same page wherever it went (#443).
+- While a task changes a document (Recognise text, Detect fields, Remove blank pages, Replace all), the commands
+  that would change it too, Undo and the page commands among them, are greyed in its tab, saying they wait, and so
+  is the inspector. Before, Rotate, Delete pages, Undo and others could be used, and the task's result was then
+  thrown away, while Bold, Italic and the alignments were greyed in every tab. Other documents can now be changed
+  meanwhile ([Opening files](docs/gui.md#opening-files)) (#444).
+- A link selected by a right-click is let go of by a click elsewhere on the page, as anything else selected is.
+  Before, it stayed selected, so a later Delete removed it (#445).
+- Ctrl+A with the keyboard in the page thumbnails selects every page, as in Organise; in the Comments and Bookmarks
+  lists it does nothing. Before, it selected all the text or objects on the page, so a Delete next removed them
+  ([Organising pages](docs/organising-pages.md#with-the-keyboard)) (#446).
+- Undo right after a Replace in Search results, Ctrl+Z or the band's, takes the replacement back, with the keyboard
+  back in Replace with, which keeps what you typed. Before, Undo there was the field's: Ctrl+Z did nothing and the
+  band's Undo was greyed ([Replace words](docs/reading-and-finding.md#replace-words)) (#447).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

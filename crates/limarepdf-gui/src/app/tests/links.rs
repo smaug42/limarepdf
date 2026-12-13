@@ -328,6 +328,38 @@ fn a_right_click_on_a_link_offers_words_four() {
     assert!(links(&app).is_empty(), "Remove link left it");
 }
 
+/// #445: a link selected by a right-click with the read tool is let go of by a click on
+/// empty page, as anything else selected is: nothing is selected then, and Delete is
+/// greyed. Before, the link stayed selected, and a later Delete removed it.
+#[test]
+fn a_click_away_lets_go_of_a_link_selected_from_its_menu() {
+    let (ctx, _) = paragraphs::new_app();
+    let mut app = with_link(&ctx);
+    let (min, k) = page_on_screen(&mut app, &ctx);
+    let p = min + egui::vec2(175.0, 120.0) * k;
+    let button = |pressed| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let right = vec![egui::Event::PointerMoved(p), button(true), button(false)];
+    window(&mut app, &ctx, 1400.0, right);
+    settle(&mut app, &ctx);
+    assert!(app.tabs[0].ed.selection.link().is_some(), "not selected");
+    let away = min + egui::vec2(400.0, 500.0) * k;
+    let moved = vec![egui::Event::PointerMoved(away)];
+    window(&mut app, &ctx, 1400.0, moved);
+    window(&mut app, &ctx, 1400.0, vec![press(away, true)]);
+    window(&mut app, &ctx, 1400.0, vec![press(away, false)]);
+    settle(&mut app, &ctx);
+    let none = matches!(app.tabs[0].ed.selection, Selection::None);
+    assert!(none, "{:?} still selected", app.tabs[0].ed.selection);
+    let delete = actions::get(Act::DeleteSelection);
+    assert!(!(delete.enabled)(&app.state(&ctx)), "Delete can be used");
+    assert_eq!(links(&app).len(), 1);
+}
+
 /// The link window says under the address why one isn't taken, and Insert link is greyed
 /// saying so; it fits a narrow window and names every control.
 #[test]

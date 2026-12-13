@@ -1335,8 +1335,11 @@ const SPLIT_JOB: &str = "Split into files";
 /// Title of Replace all's review and messages (NEW-04b).
 const REPLACE_ALL: &str = "Replace all";
 
-/// Said when something is pasted while a task is under way.
+/// Said when something is pasted while a task changes the document.
 const PASTE_WAITS: &str = "Paste waits until the task under way finishes";
+
+/// Atop the inspector, greyed while a task changes the document (#444).
+const HELD_WAITS: &str = "Changes wait until the task under way finishes.";
 
 /// Ends what a job wrote, printed or failed with when its tab was closed meanwhile (PB-87).
 fn closed_meanwhile(name: &str) -> String {
@@ -1588,6 +1591,9 @@ struct Job {
     /// It writes files or prints: quitting waits for it to end. Any other job only changes
     /// the document, and quitting asks before stopping it.
     writes: bool,
+    /// The tab whose document it changes: changes to that document wait for it, as one
+    /// made meanwhile would throw its result away (#444).
+    holds: Option<u64>,
     /// Quit now was chosen while it ran: quitting, asked for again, asks again.
     stop_ok: bool,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -2766,7 +2772,7 @@ impl App {
                         continue;
                     }
                     if changed {
-                        t.edit(ctx, move |p| {
+                        t.edit_in_place(ctx, move |p| {
                             *p = pdf;
                             Ok(())
                         });
@@ -3168,6 +3174,7 @@ impl App {
             title,
             name,
             writes: writing,
+            holds: (!writing).then_some(tab),
             stop_ok: false,
             thread: Some(thread),
         });
@@ -3298,6 +3305,11 @@ impl App {
         }
     }
 
+    /// A task under way changes tab `id`'s document: changes to it wait (#444).
+    fn held(&self, id: u64) -> bool {
+        self.jobs.iter().any(|j| j.holds == Some(id))
+    }
+
     /// Job `id` ended: its thread is joined (it has sent its result).
     fn job_ended(&mut self, id: u64) {
         if let Some(k) = self.jobs.iter().position(|j| j.id == id) {
@@ -3360,6 +3372,7 @@ impl App {
             title: REPLACE_ALL,
             name,
             writes: false,
+            holds: Some(tab),
             stop_ok: false,
             thread: Some(thread),
         });
@@ -4060,6 +4073,7 @@ impl App {
             title: GATHER_JOB,
             name: file_said(&sheet),
             writes: true,
+            holds: None,
             stop_ok: false,
             thread: Some(thread),
         });
@@ -4615,7 +4629,7 @@ impl App {
                 if let Some(dir) = Self::start_folder(None, self.settings.folder.as_deref()) {
                     d = d.set_directory(dir);
                 }
-                if let Some(files) = d.pick_files() {
+                if let Some(files) = Self::pick_files(d) {
                     for f in files {
                         self.spawn_open(ctx, f, None, None);
                     }
@@ -6295,11 +6309,13 @@ impl App {
     /// fields selected there, else the page in view, in one step, selected: on the page they
     /// came from 10 points further right and down each time, on another where they were.
     /// Fields of a password-protected document withdraw this one's recovery copies first, as
-    /// its pages do. Like the band's Paste, it waits for the task under way.
+    /// its pages do. Like the band's Paste, it waits for a task changing this document
+    /// (#444).
     fn paste_fields(&mut self, ctx: &egui::Context) {
         let i = self.active;
+        let waits = self.held(self.tabs[i].id);
         let t = &mut self.tabs[i];
-        if self.busy {
+        if waits {
             t.info = Some(PASTE_WAITS.into());
             return;
         }
@@ -6486,11 +6502,13 @@ impl App {
     /// and pasted in another moves; pages copied are added, each time. Their form fields
     /// join the document's, as Append PDFs joins them (#235); into a form made for Adobe
     /// Reader alone (XFA) they are asked about first. Like the band's Paste, it waits for
-    /// the task under way.
+    /// a task changing this document, or the one they were cut from (#444).
     fn paste_pages(&mut self, ctx: &egui::Context) {
         let i = self.active;
+        let cut_held = (self.tabs.iter()).any(|t| t.has_cut() && self.held(t.id));
+        let waits = cut_held || self.held(self.tabs[i].id);
         let t = &mut self.tabs[i];
-        if self.busy {
+        if waits {
             t.info = Some(PASTE_WAITS.into());
             return;
         }
@@ -8108,12 +8126,15 @@ impl App {
         };
         if let Some(t) = self.tabs.get(self.active) {
             t.fill_ctx(&mut c);
+            c.held = self.held(t.id);
             // Pages cut in another tab, or copied, are pasted here too (PF-48).
             c.cut = self.pages_to_paste();
             // In a text box with the keyboard, Undo and Redo are its typing's, as the keys;
-            // on a paragraph's frame's handle, the paragraph's.
+            // on a paragraph's frame's handle, the paragraph's; in Replace with just after a
+            // replacement, the document's (#447).
             let focused = ctx.memory(|m| m.focused());
-            let in_box = ctx.text_edit_focused() || t.ed.edge_held(ctx);
+            let replaced = t.replaced_in_box(ctx);
+            let in_box = (ctx.text_edit_focused() || t.ed.edge_held(ctx)) && !replaced;
             if let Some(id) = focused.filter(|_| in_box) {
                 let history = t.ed.typing_history(id);
                 if let Some((undo, redo)) = history.or_else(|| page_text::box_history(ctx, id)) {
@@ -8121,6 +8142,7 @@ impl App {
                     c.can_redo = redo;
                 }
             }
+            c.can_undo |= replaced && t.replacement_waits();
         }
         c
     }
@@ -8266,11 +8288,20 @@ impl App {
         // document's.
         let typing = ctx.egui_wants_keyboard_input() && !lists;
         let on_edge = (self.tabs.get(self.active)).is_some_and(|t| t.ed.edge_held(ctx));
-        let in_text = ctx.text_edit_focused() || on_edge;
+        // But in Replace with just after a replacement, where they are the document's (#447).
+        let replaced = (self.tabs.get(self.active)).is_some_and(|t| t.replaced_in_box(ctx));
+        let in_text = (ctx.text_edit_focused() || on_edge) && !replaced;
         let mut acts = Vec::new();
         // Plain keys a command took with Shift (Shift+Home extending the words selected):
         // with Shift, they aren't the command without it too (First page).
         let mut shifted = Vec::new();
+        // A press that is a command's key with Shift (Ctrl+Shift+Z, Redo's) isn't the same
+        // key's without Shift (Ctrl+Z, Undo's), even with that command greyed: egui takes a
+        // key whatever extra Shift is held (#442).
+        let with_shift: Vec<egui::KeyboardShortcut> = (actions::shortcuts().into_iter())
+            .map(|(_, k)| k)
+            .filter(|k| k.modifiers.shift)
+            .collect();
         ctx.input_mut(|i| {
             for (a, k) in actions::shortcuts() {
                 // Commands for what is selected on the page, which a text box with the
@@ -8310,7 +8341,19 @@ impl App {
                 } else if a.act == Act::Cut {
                     i.events.iter().any(|e| matches!(e, egui::Event::Cut))
                 } else if global {
-                    i.consume_shortcut(&k)
+                    let theirs = |m: &egui::Modifiers, key: &Key| {
+                        !k.modifiers.shift
+                            && m.shift
+                            && (with_shift.iter())
+                                .any(|s| s.logical_key == *key && m.matches_logically(s.modifiers))
+                    };
+                    let before = i.events.len();
+                    i.events.retain(|e| {
+                        !matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                            if *key == k.logical_key && modifiers.matches_logically(k.modifiers)
+                                && !theirs(modifiers, key))
+                    });
+                    i.events.len() < before
                 } else {
                     // The key's own modifiers, not those held at the end of the frame: a
                     // quick Ctrl+A can arrive with Ctrl already let go. Shift tells F6's
@@ -8362,7 +8405,7 @@ impl App {
             .take_if(|&mut at| pasted || at < ctx.cumulative_frame_nr());
         let held = self.pages_to_paste();
         let fields_held = self.copied_fields.is_some();
-        let busy = self.busy;
+        let waits = (self.tabs.get(self.active)).is_some_and(|t| self.held(t.id));
         let Some(t) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -8383,7 +8426,7 @@ impl App {
         if let Some(image) = image {
             if t.organising() {
                 t.info = Some("To paste the picture, go back to the page view first".into());
-            } else if busy {
+            } else if waits {
                 t.info = Some(PASTE_WAITS.into());
             } else {
                 // The clipboard holds one thing: a picture copied after pages replaces them.
@@ -9479,6 +9522,11 @@ fn inspector_body(
     // Sections' contents a little in from their headers, as the workspace has them.
     ui.spacing_mut().indent = 10.0;
     theme::inspector_style(ui.style_mut());
+    // A task changes the document: nothing here changes it meanwhile (#444).
+    if c.held {
+        inspector::note(ui, HELD_WAITS);
+        ui.disable();
+    }
     t.guarded(|t| {
         if !t.ed.owns_panel() {
             apply = inspector::show(ui, t, c);
@@ -9980,7 +10028,9 @@ impl eframe::App for App {
         // key goes to it on the next frame, before anything else sees that frame's input. A
         // paragraph's frame's handle with the keyboard is part of its typing.
         let on_edge = (self.tabs.get(self.active)).is_some_and(|t| t.ed.edge_held(&ctx));
-        let in_box = ctx.text_edit_focused() || on_edge;
+        // In Replace with just after a replacement, they are the document's (#447).
+        let replaced = (self.tabs.get(self.active)).is_some_and(|t| t.replaced_in_box(&ctx));
+        let in_box = (ctx.text_edit_focused() || on_edge) && !replaced;
         self.undo_held = in_box
             && ctx.input(|i| {
                 let at = i.pointer.press_origin().or(i.pointer.latest_pos());
@@ -11009,9 +11059,11 @@ mod tests {
     mod save_image;
     mod security;
     mod settings_window;
+    mod shortcuts;
     mod sign;
     mod spelling;
     mod tabs;
+    mod tasks;
     mod text_align;
     mod tools;
     mod turned_lines;

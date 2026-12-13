@@ -147,6 +147,8 @@ struct Step {
     /// removed or turned pages ([`Tab::arrange`]): these pages (their objects) were turned.
     /// Going back or forth keeps the other pages' pictures.
     arranged: Option<Vec<(u32, u16)>>,
+    /// What the change was drawn as on the pages, drawn again going back or forth.
+    drawn: Drawn,
     /// The number of the document it goes back to ([`Tab::at`]).
     at: u64,
 }
@@ -228,8 +230,44 @@ fn stamp_onto(
 /// properties, page labels, the crop while the pages are shown whole).
 enum Redraw<'a> {
     All,
+    /// Every page, the view kept where it is: a change made away from it, as a task's
+    /// result (#443).
+    InPlace,
     Pages(&'a [usize]),
     Nothing,
+}
+
+/// What a change was drawn as ([`Redraw`]), kept with its undo step: Undo and Redo draw
+/// the same again, not every page (#443).
+#[derive(Clone, Debug, PartialEq)]
+enum Drawn {
+    All,
+    Pages(Vec<usize>),
+    Nothing,
+}
+
+impl Drawn {
+    fn of(redraw: &Redraw) -> Self {
+        match redraw {
+            Redraw::All | Redraw::InPlace => Drawn::All,
+            Redraw::Pages(pages) => Drawn::Pages(pages.to_vec()),
+            Redraw::Nothing => Drawn::Nothing,
+        }
+    }
+
+    /// This and `then` as one step, as a change joining the last does.
+    fn join(self, then: Drawn) -> Self {
+        match (self, then) {
+            (Drawn::Nothing, d) | (d, Drawn::Nothing) => d,
+            (Drawn::Pages(mut a), Drawn::Pages(b)) => {
+                a.extend(b);
+                a.sort_unstable();
+                a.dedup();
+                Drawn::Pages(a)
+            }
+            _ => Drawn::All,
+        }
+    }
 }
 
 /// The memory `steps` and the form's `link` hold, each [`Restore`] counted once (a stamp's
@@ -895,6 +933,12 @@ impl Tab {
         Some((t.id(), self.stale.contains(&page)))
     }
 
+    /// The thumbnail page `page` shows.
+    #[cfg(test)]
+    pub fn thumbnail(&self, page: usize) -> Option<egui::TextureId> {
+        self.thumbs.get(&page).map(|t| t.id())
+    }
+
     /// After a command failed part way: nothing selected, dragged or half made, the Read
     /// tool, and no commands left queued.
     pub fn reset_interaction(&mut self) {
@@ -911,6 +955,16 @@ impl Tab {
         f: impl FnOnce(&mut Pdf) -> limarepdf_core::Result<()>,
     ) -> bool {
         self.keep_page_typing(ctx) && self.edit_inner(ctx, Redraw::All, false, false, f)
+    }
+
+    /// Like [`Tab::edit`], for a change made away from the view, as a task's result: every
+    /// page is drawn again, the view kept where it is (#443).
+    pub fn edit_in_place(
+        &mut self,
+        ctx: &egui::Context,
+        f: impl FnOnce(&mut Pdf) -> limarepdf_core::Result<()>,
+    ) -> bool {
+        self.keep_page_typing(ctx) && self.edit_inner(ctx, Redraw::InPlace, false, false, f)
     }
 
     /// Like [`Tab::edit`], for a change that removes content for good (redaction, removing hidden
@@ -1053,7 +1107,12 @@ impl Tab {
                 .try_for_each(|&i| p.set_crop_margins(i, margins))
         };
         if self.crop_view.is_some() {
-            self.edit_setting(ctx, joins, f)
+            let done = self.edit_setting(ctx, joins, f);
+            // Undone or redone with the pages shown cropped, they change size.
+            if let Some(step) = self.undo.last_mut().filter(|_| done) {
+                step.drawn = Drawn::All;
+            }
+            done
         } else {
             // The pages change size.
             self.edit(ctx, f)
@@ -1163,9 +1222,11 @@ impl Tab {
         }
         // Redraw before recording the change: if redrawing panics, the change is put back too, so the
         // document never holds a change the pages don't show.
+        let drawn = Drawn::of(&redraw);
         let redrawn = crate::guard(|| {
             match redraw {
                 Redraw::All => self.refresh(ctx),
+                Redraw::InPlace => self.refresh_in_place(ctx),
                 Redraw::Pages(pages) => self.soft_refresh(ctx, pages),
                 Redraw::Nothing => self.reread(),
             }
@@ -1191,11 +1252,17 @@ impl Tab {
                     Some(r) => Arc::make_mut(r).merge(undo),
                     None => last.doc = Some(Arc::new(undo)),
                 }
+                last.drawn = std::mem::replace(&mut last.drawn, Drawn::Nothing).join(drawn);
                 // A document of its own: the one the step went to, perhaps saved, is gone.
                 self.changed();
                 self.keep_to_budget();
             }
-            None => self.push_undo(Some(undo), scrub),
+            None => {
+                self.push_undo(Some(undo), scrub);
+                if let Some(step) = self.undo.last_mut() {
+                    step.drawn = drawn;
+                }
+            }
         }
         self.revision += 1;
         self.scrubbed |= scrub;
@@ -2209,6 +2276,7 @@ impl Tab {
             removal,
             stamp,
             arranged: None,
+            drawn: Drawn::All,
             at: self.at,
         });
         // Redo is emptied here, so the undo steps are all the budget covers.
@@ -2325,7 +2393,15 @@ impl Tab {
             // Pages only moved, came or went: the others keep their pictures.
             let kept = step.arranged.as_deref().map(|t| self.pictures_by_page(t));
             self.revision += 1;
-            self.refresh(ctx);
+            // Drawn again as the change was, the view where it is (#443).
+            match (&kept, &step.drawn) {
+                (None, Drawn::Pages(pages)) => {
+                    self.soft_refresh(ctx, pages);
+                    self.ed.selection.clear_object();
+                }
+                (None, Drawn::Nothing) => self.reread(),
+                _ => self.refresh_in_place(ctx),
+            }
             if let Some(kept) = kept {
                 self.put_pictures(kept);
             }
@@ -2339,6 +2415,7 @@ impl Tab {
             removal: step.removal,
             stamp,
             arranged: step.arranged,
+            drawn: step.drawn,
             at,
         }
     }
@@ -2366,6 +2443,26 @@ impl Tab {
                 self.follow_pages(&old);
             }
             Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// Like [`Tab::refresh`], keeping the place at the top of the view where it is, its page
+    /// followed wherever it went (or the one in its place), rather than going back to the top
+    /// of the page being read: after Undo, Redo and a task's result (#443).
+    fn refresh_in_place(&mut self, ctx: &egui::Context) {
+        let (page, y) = self.view;
+        let id = self.ids.get(page).copied();
+        let goto = self.goto;
+        self.refresh(ctx);
+        if self.organise.is_some() {
+            return;
+        }
+        // A page asked for before stays asked for.
+        self.goto = goto;
+        if goto.is_none() {
+            let at = id.and_then(|id| self.ids.iter().position(|&i| i == id));
+            let last = self.page_count().saturating_sub(1);
+            self.rezoom = Some((at.unwrap_or(page).min(last), y));
         }
     }
 
@@ -4556,6 +4653,7 @@ mod tests {
             removal,
             stamp: None,
             arranged: None,
+            drawn: Drawn::All,
             at: 0,
         }
     }
