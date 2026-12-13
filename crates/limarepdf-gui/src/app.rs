@@ -1615,6 +1615,9 @@ impl App {
         }
         app.incoming = Incoming::system().clone();
         app.incoming.wake(&cc.egui_ctx);
+        // The app menu's Quit asks about unsaved work too, now that the menu exists (#437).
+        #[cfg(target_os = "macos")]
+        crate::macos::route_quit();
         app.start_recovery(&cc.egui_ctx, files, page);
         timing::mark("app made", String::new);
         app
@@ -4216,12 +4219,16 @@ impl App {
         }
     }
 
-    /// Saves, with what is being typed kept first; if it can't be, nothing is saved.
-    /// Saving over a file that was repaired to open it asks first, offering Save as
-    /// instead: the original is only replaced when the user says so.
+    /// Saves, with what is being typed kept first, and Password security set up and not
+    /// applied applied first (#440); if either can't be, nothing is saved. Saving over a
+    /// file that was repaired to open it asks first, offering Save as instead: the original
+    /// is only replaced when the user says so.
     fn save(&mut self, ctx: &egui::Context, as_new: bool) {
         if let Some(t) = self.tabs.get_mut(self.active) {
             if !t.keep_typing(ctx) {
+                return;
+            }
+            if t.security_unapplied() && !self.apply_security(ctx, self.active) {
                 return;
             }
         }
@@ -6651,6 +6658,26 @@ impl App {
         }
     }
 
+    /// Applies the Password security tab `i`'s inspector describes, one undo step: by its
+    /// Apply, and by saving when it wasn't pressed (#440). No recovery copy made before may
+    /// outlast the password (recovery design, section 4), and none is made after it: false,
+    /// with nothing applied, when a copy can't be withdrawn, which a dialog says.
+    fn apply_security(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let encryption = self.tabs[i].forms.sec.encryption();
+        if encryption.is_some() {
+            if let Err(stop) = self.withdraw_copies(i, "added the password") {
+                self.dialog = stop;
+                return false;
+            }
+        }
+        let t = &mut self.tabs[i];
+        t.copy.protected |= encryption.is_some();
+        t.banners.retain(|b| b.kind != BannerKind::Protected);
+        t.set_encryption(encryption);
+        self.notify(ctx, i, "Changed password security".into(), true);
+        true
+    }
+
     /// Carry out a button pressed in the inspector's page or document section.
     fn apply_panel(&mut self, ctx: &egui::Context, apply: Apply) {
         let active = self.active;
@@ -6668,21 +6695,9 @@ impl App {
             Apply::Props => self.tabs[active].keep_props(ctx),
             Apply::ViewPrefs(joins) => self.tabs[active].keep_view(ctx, joins),
             Apply::Security => {
-                let encryption = self.tabs[active].forms.sec.encryption();
-                // No recovery copy made before may outlast the password (recovery design,
-                // section 4), and none is made after it.
-                if encryption.is_some() {
-                    if let Err(stop) = self.withdraw_copies(active, "added the password") {
-                        self.dialog = stop;
-                        return;
-                    }
+                if self.apply_security(ctx, active) {
+                    self.status = "Security settings apply when you save.".into();
                 }
-                let t = &mut self.tabs[active];
-                t.copy.protected |= encryption.is_some();
-                t.banners.retain(|b| b.kind != BannerKind::Protected);
-                t.set_encryption(encryption);
-                self.status = "Security settings apply when you save.".into();
-                self.notify(ctx, active, "Changed password security".into(), true);
             }
             Apply::Crop(joins) => {
                 let t = &mut self.tabs[active];
@@ -9874,6 +9889,11 @@ impl eframe::App for App {
             self.drop_form_data(&ctx, &data);
         }
         self.open_incoming(&ctx);
+        // The system asking to quit (on a Mac, the app menu's Quit, ⌘Q, the Dock's Quit):
+        // as Quit, asking about unsaved work first (#437).
+        if self.incoming.take_quit() {
+            self.quit(&ctx);
+        }
 
         // Guard against closing the window with unsaved work.
         let quit = ctx.input(|i| i.viewport().close_requested()) && !self.quit_ok;
@@ -10829,7 +10849,14 @@ impl eframe::App for App {
         self.finish_jobs();
         timing::mark("exit", String::new);
         timing::flush();
-        self.end_recovery();
+        // The copies go when quitting asked about unsaved work or there was none; an exit
+        // nobody was asked about with work unsaved (the system ending the app) leaves them
+        // for the next start, as a crash does (#437).
+        if self.quit_ok || !self.tabs.iter().any(|t| t.unsaved()) {
+            self.end_recovery();
+        } else {
+            self.leave_recovery();
+        }
         // The window's size, for the next start. With the window gone, a failure can only
         // be said where the app was started from.
         self.settings.save();
@@ -10980,6 +11007,7 @@ mod tests {
     mod replace;
     mod review;
     mod save_image;
+    mod security;
     mod settings_window;
     mod sign;
     mod spelling;
@@ -19750,6 +19778,81 @@ mod tests {
         assert!(lines(&app, 0).contains("Seal"), "the text was lost");
     }
 
+    /// Text typed on page 1, then a page command adding or removing other pages: page 1 is
+    /// drawn again with the text, not left showing how it looked before the typing until it
+    /// is scrolled away and back; a page left as it was keeps its picture (#438).
+    #[test]
+    fn the_page_typed_on_is_drawn_again_after_pages_are_added_or_removed() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        for case in ["Insert blank page", "Insert images", "Delete pages"] {
+            let mut app = app_with(&ctx, 1);
+            assert!(app.tabs[0].edit(&ctx, |p| p.insert_blank(2, 612.0, 792.0)));
+            let ty = Typist::new(&ctx);
+            let drawn = |app: &mut App, pages: &[usize]| {
+                for _ in 0..1000 {
+                    if pages.iter().all(|&i| app.tabs[0].picture(i).is_some()) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    ty.frame(app, vec![]);
+                }
+                pages
+                    .iter()
+                    .map(|&i| app.tabs[0].picture(i))
+                    .collect::<Vec<_>>()
+            };
+            let (min, k) = ty.page(&mut app);
+            app.act(&ctx, Act::Tool(Tool::Text));
+            ty.click(&mut app, min + egui::vec2(100.0, 200.0) * k);
+            ty.text(&mut app, "Narwhal");
+            let before = drawn(&mut app, &[0, 1]);
+            let (Some((typed_on, _)), Some((left, _))) = (before[0], before[1]) else {
+                panic!("{case}: pages 1 and 2 weren't drawn");
+            };
+            // Page 2 is where it was, or after the page put in after page 1.
+            let left_at = match case {
+                "Insert blank page" => {
+                    from_palette(&mut app, &ty, "Insert blank page");
+                    2
+                }
+                "Insert images" => {
+                    // As the command does once the files are chosen and read.
+                    let t = &mut app.tabs[0];
+                    assert!(t.keep_typing(&ctx));
+                    let data = [(PathBuf::from("turned.jpg"), turned_photo())];
+                    assert!(t.arrange(&ctx, &[], |p| insert_images(p, 1, &data)));
+                    2
+                }
+                _ => {
+                    // As the command does with page 3 selected.
+                    let t = &mut app.tabs[0];
+                    assert!(t.keep_typing(&ctx));
+                    assert!(t.arrange(&ctx, &[], |p| p.delete_pages(&[2])));
+                    1
+                }
+            };
+            let t = &app.tabs[0];
+            assert!(saved_pdf(t).page_text(0).contains("Narwhal"), "{case}");
+            assert!(
+                t.picture(0)
+                    .is_none_or(|(id, again)| again || id != typed_on),
+                "{case}: page 1 kept its picture from before the typing"
+            );
+            assert_eq!(
+                t.picture(left_at).map(|(id, _)| id),
+                Some(left),
+                "{case}: page 2 drawn again"
+            );
+            let after = drawn(&mut app, &[0]);
+            assert!(
+                after[0].is_some_and(|(id, again)| id != typed_on && !again),
+                "{case}: page 1 not drawn again"
+            );
+        }
+    }
+
     /// Undo clicked in the commands while a new note is typed takes back its typing, as
     /// Ctrl+Z does there, not the change before it (BUG-01, seen in batch 1); the note stays
     /// open, and Redo brings the typing back. Once the note is kept, Undo takes it back
@@ -22590,6 +22693,43 @@ mod tests {
         assert!(!app.tabs[0].dirty, "confirmed, still marked unsaved");
         assert!(!matches!(app.dialog, Dialog::Message(..)));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #437: Ctrl+Q (⌘Q on a Mac) is Quit, and a quit the system asks for (on a Mac, the app
+    /// menu's Quit, ⌘Q there and the Dock's Quit) goes the same way: with a document unsaved
+    /// it asks, and Cancel keeps the app open; with nothing unsaved it quits.
+    #[test]
+    fn ctrl_q_and_the_systems_quit_ask_about_unsaved_work() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let quit_by = |app: &mut App, how: &str| {
+            match how {
+                "Ctrl+Q" => window(app, &ctx, 1400.0, vec![key_with(Key::Q, CTRL)]),
+                _ => {
+                    app.incoming.ask_quit();
+                    window(app, &ctx, 1400.0, vec![])
+                }
+            };
+            settle(app, &ctx);
+        };
+        for how in ["Ctrl+Q", "the system"] {
+            let mut app = app_with(&ctx, 1);
+            quit_by(&mut app, how);
+            assert!(
+                matches!(app.dialog, Dialog::ConfirmClose(_, true)),
+                "{how}: didn't ask"
+            );
+            click(&mut app, &ctx, "Cancel");
+            settle(&mut app, &ctx);
+            assert!(!app.quit_ok && matches!(app.dialog, Dialog::None), "{how}");
+            assert_eq!(app.tabs.len(), 1, "{how}: closed");
+
+            let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+            pages_tab(&mut app, &ctx, 1);
+            quit_by(&mut app, how);
+            assert!(app.quit_ok, "{how}: didn't quit with nothing unsaved");
+        }
     }
 
     /// ENH-01: quitting with several documents unsaved asks about each in turn; Cancel part

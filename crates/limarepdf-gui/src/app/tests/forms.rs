@@ -75,6 +75,37 @@ fn save_keeps_a_field_still_being_typed_in() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What is typed in a drop-down list that takes typing counts as unsaved, so closing asks,
+/// and Save (Ctrl+S) with the list still open saves it, as it saves a text field being
+/// typed in (#441).
+#[test]
+fn save_keeps_what_is_typed_in_a_drop_down() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let dir = test_dir("save-drop-down");
+    let path = dir.join("form.pdf");
+    let mut p = mixed_form();
+    let colour = (p.doc.objects.values_mut())
+        .filter_map(|o| o.as_dict_mut().ok())
+        .find(|d| d.get(b"T").ok() == Some(&Object::string_literal("Colour")))
+        .expect("Colour");
+    colour.set("Ff", (1 << 17) | (1 << 18));
+    p.save(&path).unwrap();
+    open_and_wait(&mut app, &ctx, &path, 1);
+    ty.click_field(&mut app, "Colour", 0);
+    ty.text(&mut app, "Puffin pink");
+    assert!(app.tabs[0].unsaved(), "the typing doesn't count");
+    ty.key(&mut app, Key::S, CTRL);
+    saved(&mut app, &ty);
+    let pdf = Pdf::open(&path, None).unwrap();
+    let f = pdf.form_fields().into_iter().find(|f| f.name == "Colour");
+    let want = FieldValue::Choice(vec!["Puffin pink".into()]);
+    assert_eq!(f.map(|f| f.value), Some(want), "not saved");
+    assert!(!app.tabs[0].unsaved(), "saved, yet unsaved");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// [`mixed_form`]'s text fields, top to bottom, with what is typed in each.
 const TYPED: [(&str, &str); 6] = [
     ("First name", "Ann"),

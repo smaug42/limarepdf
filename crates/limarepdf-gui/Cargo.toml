@@ -37,11 +37,16 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSString",
     "NSURL",
 ] }
-# The system's accent colour (accent.rs); eframe's winit already uses it.
+# The system's accent colour (accent.rs), and the app menu's Quit (macos.rs); eframe's winit
+# already uses it.
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSApplication",
     "NSColor",
     "NSColorSpace",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
     "objc2-core-foundation",
 ] }
 

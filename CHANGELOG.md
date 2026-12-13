@@ -153,6 +153,17 @@
 
 ### Fixed
 
+- Quit has a shortcut, Ctrl+Q (⌘Q on a Mac). On a Mac, Quit in the app menu, ⌘Q and the Dock's Quit now ask about
+  unsaved changes, as closing the window does; before, they ended the app at once and deleted the recovery copies.
+  If the app is ended without being asked, with changes unsaved, the recovery copies now stay for the next start
+  ([Recovery copies](docs/gui.md#recovery-copies)) (#437).
+- Saving applies Password security you set up but didn't press Apply for, as the section says it applies when you
+  save, and closing the document asks about it until then. Before, the document was saved without the password,
+  with nothing said ([Password protection](docs/security.md#protect-a-document)) (#440).
+- Text typed in a drop-down list you can type in is kept when you press Tab or click outside the list, and when
+  you save or print with the list still open, and closing the document asks about it. Before, only Enter kept it,
+  so the field quietly kept its old value; Esc still puts that back
+  ([Filling in forms](docs/forms.md#fill-in-a-form)) (#441).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

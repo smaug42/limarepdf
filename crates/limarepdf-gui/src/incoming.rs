@@ -1,6 +1,7 @@
 //! Files the system asks LimarePDF to open outside its command line: on macOS, Finder's Open
 //! With, a double-click and a file dropped on the Dock icon (macos.rs; BUG-28). They can come
 //! before the window exists or while the app runs, so they wait here for the app's next frame.
+//! So does the system asking it to quit, on macOS (#437).
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -15,6 +16,8 @@ struct Waiting {
     files: Vec<PathBuf>,
     /// Files asked for whose place on disk couldn't be read.
     unread: usize,
+    /// Quitting asked for, not yet begun.
+    quit: bool,
     window: Option<egui::Context>,
 }
 
@@ -46,6 +49,24 @@ impl Incoming {
     pub fn take(&self) -> (Vec<PathBuf>, usize) {
         let mut w = self.lock();
         (std::mem::take(&mut w.files), std::mem::take(&mut w.unread))
+    }
+
+    /// The system asks the app to quit: on macOS, the app menu's Quit and ⌘Q, the Dock's
+    /// Quit, logging out and shutting down, which would otherwise end it at once. It quits as
+    /// its own Quit does, asking about unsaved work first. Elsewhere the window's close
+    /// button and Ctrl+Q reach Quit directly.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub fn ask_quit(&self) {
+        let mut w = self.lock();
+        w.quit = true;
+        if let Some(ctx) = &w.window {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Whether quitting was asked for since the last call.
+    pub fn take_quit(&self) -> bool {
+        std::mem::take(&mut self.lock().quit)
     }
 
     fn lock(&self) -> MutexGuard<'_, Waiting> {

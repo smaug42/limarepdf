@@ -636,6 +636,12 @@ impl Tab {
         }
     }
 
+    /// Whether Password security set up in the inspector isn't what is applied: saving
+    /// applies it first, as the section says it applies when you save (#440).
+    pub fn security_unapplied(&self) -> bool {
+        self.forms.sec.encryption() != self.encryption
+    }
+
     /// Keep what is being typed in the forms, as leaving the field would (before saving or
     /// closing), and a linked stamp's changes not yet in it. Returns false when something
     /// couldn't be kept, with the reason shown; a field typed in is still being typed in.

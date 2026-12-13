@@ -29,7 +29,9 @@ Each kind of field:
 - **Checkboxes and radio buttons:** a click ticks or chooses. With the keyboard, Space ticks.
 - **Drop-downs and lists:** a click opens the options (so do Space and Enter). In a list that allows several
   choices, each click adds or removes one at once; a click outside the list, Esc or Enter closes it. A drop-down
-  you can type in has a text box at the top; Enter keeps the text. Its words are checked as a text field's are.
+  you can type in has a text box at the top. Enter, Tab or a click outside the list keeps the text, and so does
+  saving or printing with the list still open; Esc closes the list and keeps the value the field had. Its words are
+  checked as a text field's are.
 
 Each value you change is one undo step. Hovering over a field shows its description.
 

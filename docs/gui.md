@@ -428,7 +428,8 @@ copies are not autosave: **your own files are never written by them.**
   away, applying it, or a command that keeps it first (saving, printing, a page command).
 - Saving a document deletes its copy once the save is done, unless your system couldn't confirm the save is on disk
   or you changed the document while it saved: it then stays unsaved, and keeps its copy. Closing a document deletes
-  its copy, and quitting normally deletes them all.
+  its copy, and quitting normally deletes them all: once you have answered about the unsaved changes, or when there
+  are none. If the app is ended without being asked, with changes unsaved, the copies stay for the next start.
 
 **What gets no copy:**
 
@@ -513,7 +514,7 @@ use a tool is in its button's tooltip and the menus, and in this guide.
 The page and document settings apply as you set them, with no Apply button, each change one undo step: typed
 text when you press Enter or leave the field, a choice at once, a number when you press Enter or leave its box,
 or at once when stepped with its arrows or Up and Down. Saving, printing and other commands keep a field you are still typing in. Password security is the exception: its Apply button
-sets the passwords, which take effect when you save.
+sets the passwords, which take effect when you save, and saving applies what is set there if Apply wasn't pressed.
 
 Right-click a page, an object, selected words, a thumbnail or a card in Organise for a short menu of what applies
 there. Right-clicking selects what is under the pointer first. Selected objects and form fields get an **Align
@@ -605,6 +606,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Ctrl+O | Open |
 | Ctrl+S, Ctrl+Shift+S | Save, Save As |
 | Ctrl+W | Close the tab |
+| Ctrl+Q | Quit, asking first about unsaved changes; on a Mac, Quit in the app menu and the Dock ask too |
 | Ctrl+Tab, Ctrl+Shift+Tab (or Ctrl+F6, Ctrl+Shift+F6) | Next, previous open document, from the last round to the first (Ctrl on a Mac too) |
 | Ctrl+P | Print |
 | Ctrl+F2 (on Linux also Ctrl+Shift+O, as in LibreOffice) | Print preview: Print, with its preview ([Printing](export-and-printing.md#the-preview)) |

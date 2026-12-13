@@ -18,7 +18,9 @@ again before saving.
 5. Press **Apply**, then close the tool with the × at the top of the inspector, and save. Save As (Ctrl+Shift+S)
    keeps the original unprotected.
 
-The passwords take effect when you save. Applying them can be undone with Ctrl+Z, like any other change. With
+The passwords take effect when you save. If you save without pressing Apply, saving applies what you set first, and
+until then the document counts as changed, so closing it asks whether to save. Applying them can be undone with
+Ctrl+Z, like any other change. With
 nothing selected, the inspector's **Security** line says how the document will be saved: None, Open password or
 Permissions password; for a protected document you opened, Removed on save, until you set a password again. While
 passwords are set, the status bar says **Will be encrypted on save**.
@@ -48,7 +50,7 @@ its passwords or its permissions. A notice says so when it opens, and with nothi
    the document's old settings aren't filled in.
 2. Tick **Protect with passwords when saving**, type the passwords (the old ones or new ones), choose the
    encryption, and untick under **Allow** what others may not do.
-3. Press **Apply**, then save.
+3. Press **Apply**, then save (saving also applies them if you don't press Apply).
 
 **Save** writes over the file, protected only if you set it again. **Save As** writes a new file the same way and
 leaves the original file as it was, still protected.

@@ -651,6 +651,15 @@ impl App {
             }
         }
     }
+
+    /// At an exit nobody was asked about with work unsaved (the system ending the app):
+    /// the copies written so far stay for the next start to offer, as after a crash, and so
+    /// do those restored tabs came from (#437). A copy being written is finished first.
+    pub(super) fn leave_recovery(&mut self) {
+        if let Some(q) = self.rescue.queue.take() {
+            drop(q.finish());
+        }
+    }
 }
 
 /// The app's recovery tests (the design's section 9, stage R2), on the store's model disk.
@@ -792,6 +801,36 @@ mod tests {
         assert_eq!(files(&m, &app).len(), 2);
         app.end_recovery();
         assert!(m.names(&root()).is_empty());
+    }
+
+    /// #437: an exit nobody was asked about with work unsaved (the system ending the app, as
+    /// ⌘Q on a Mac did before) leaves this session's copies for the next start, which offers
+    /// them; a quit answered (Discard sets `quit_ok`) and one with nothing unsaved take them
+    /// away.
+    #[test]
+    fn an_exit_not_asked_about_leaves_the_copies_for_the_next_start() {
+        let ctx = egui::Context::default();
+        for how in ["not asked", "Discard", "nothing unsaved"] {
+            let m = Model::new();
+            let mut app = app_on(&ctx, Arc::new(m.clone()));
+            copy_all(&mut app, &ctx, Instant::now());
+            assert!(!files(&m, &app).is_empty(), "{how}: no copy");
+            match how {
+                "Discard" => app.quit_ok = true,
+                "nothing unsaved" => app.tabs[0].dirty = false,
+                _ => {}
+            }
+            eframe::App::on_exit(&mut app);
+            drop(app);
+            let left = !m.names(&root()).is_empty();
+            assert_eq!(left, how == "not asked", "{how}: copies left");
+            if how == "not asked" {
+                let mut next = App::with(Settings::from_file(None), Recent::from_file(None));
+                next.start_recovery_in(&ctx, Arc::new(m.clone()), &root(), clock());
+                assert!(next.rescue.asking, "not offered at the next start");
+                assert_eq!(next.rescue.found[0].crashed.docs.len(), 1);
+            }
+        }
     }
 
     /// #394: a tab undone back to as it was opened, or last saved, has its copy go, as when it
