@@ -726,9 +726,10 @@ struct LinkDrag {
     handle: Option<usize>,
 }
 
-/// The selected link as the inspector shows it: which link, and its form as typed.
+/// The selected link as the inspector shows it: which link, where it went and whether it was
+/// underlined when the form was made from it, and its form as typed.
 struct LinkInsp {
-    key: (usize, LinkId),
+    key: (usize, LinkId, LinkTarget, bool),
     form: crate::dialogs::LinkForm,
 }
 
@@ -7438,7 +7439,9 @@ impl Editor {
         };
         let pages = self.page_count.max(1);
         let form = || crate::dialogs::LinkForm::of(&l.target, l.underlined, pages, page);
-        let key = (page, l.id);
+        // Made again when the link was changed some other way (Edit link, Undo, Redo), or
+        // its next change here would put back how it was (#439).
+        let key = (page, l.id, l.target.clone(), l.underlined);
         if self.link_insp.as_ref().is_none_or(|i| i.key != key) {
             self.link_insp = Some(LinkInsp { key, form: form() });
         }

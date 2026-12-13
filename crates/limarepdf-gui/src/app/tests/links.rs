@@ -385,3 +385,51 @@ fn the_inspector_changes_a_selected_link() {
     settle(&mut app, &ctx);
     assert!(!links(&app)[0].underlined, "Undo left it underlined");
 }
+
+/// Whether the inspector's Show as a link is ticked.
+fn shown_as_link(app: &mut App, ctx: &egui::Context) -> bool {
+    let tree = settled_at(app, ctx, 1400.0);
+    let (_, n) = (tree.nodes.iter())
+        .find(|(_, n)| n.label() == Some("Show as a link: blue underline"))
+        .expect("Show as a link in the inspector");
+    n.toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// A link changed with Edit link, Undo or Redo: the inspector shows it as it is then, and a
+/// change made there changes only what was changed, not putting back how the link was when
+/// the inspector was first shown (#439).
+#[test]
+fn the_inspector_follows_a_link_changed_elsewhere() {
+    let (ctx, _) = paragraphs::new_app();
+    let mut app = with_link(&ctx);
+    app.act(&ctx, Act::Link);
+    click_page(&mut app, &ctx, (175.0, 120.0), false);
+    assert!(!shown_as_link(&mut app, &ctx));
+    app.act(&ctx, Act::EditLink);
+    settle(&mut app, &ctx);
+    let ask = asked(&mut app);
+    assert_eq!((ask.form.to, ask.form.page), (LinkTo::Page, 2));
+    ask.form.page = 1;
+    click_named(&mut app, &ctx, "Save link");
+    settle(&mut app, &ctx);
+    assert_eq!(links(&app)[0].target, LinkTarget::Page(0));
+    click_named(&mut app, &ctx, "Show as a link: blue underline");
+    settle(&mut app, &ctx);
+    let l = &links(&app)[0];
+    assert!(l.underlined, "not underlined");
+    assert_eq!(l.target, LinkTarget::Page(0), "the edit was undone");
+    app.act(&ctx, Act::Undo);
+    settle(&mut app, &ctx);
+    assert!(!links(&app)[0].underlined);
+    assert!(
+        !shown_as_link(&mut app, &ctx),
+        "the inspector says it is underlined"
+    );
+    app.act(&ctx, Act::Redo);
+    settle(&mut app, &ctx);
+    assert!(links(&app)[0].underlined);
+    assert!(
+        shown_as_link(&mut app, &ctx),
+        "the inspector says it isn't underlined"
+    );
+}
