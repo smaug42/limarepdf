@@ -153,6 +153,10 @@
 
 ### Fixed
 
+- Text typed in a drop-down list you can type in is kept when you press Tab or click outside the list, and when
+  you save or print with the list still open, and closing the document asks about it. Before, only Enter kept it,
+  so the field quietly kept its old value; Esc still puts that back
+  ([Filling in forms](docs/forms.md#fill-in-a-form)) (#441).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

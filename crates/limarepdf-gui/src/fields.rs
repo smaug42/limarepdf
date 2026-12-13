@@ -40,8 +40,12 @@ enum Edit {
         note: Option<String>,
     },
     /// A choice's options in a list below the field; `text` is what's typed in an
-    /// editable drop-down.
-    Options { text: String, fresh: bool },
+    /// editable drop-down, `original` the value it had there (#441).
+    Options {
+        text: String,
+        original: String,
+        fresh: bool,
+    },
 }
 
 /// The typing a text box kept as its field was left, until the change is made: given
@@ -328,13 +332,17 @@ impl FormUi {
                 set: OnceCell::new(),
                 note: None,
             },
-            (FieldKind::Choice { .. }, v) if open => Edit::Options {
-                text: match v {
+            (FieldKind::Choice { .. }, v) if open => {
+                let text = match v {
                     FieldValue::Choice(c) => c.first().cloned().unwrap_or_default(),
                     _ => String::new(),
-                },
-                fresh: true,
-            },
+                };
+                Edit::Options {
+                    original: text.clone(),
+                    text,
+                    fresh: true,
+                }
+            }
             _ => Edit::Ring,
         };
         self.focus = Some(Focus {
@@ -400,48 +408,55 @@ impl FormUi {
         }
     }
 
-    /// Whether text typed into a field isn't kept yet.
+    /// Whether text typed into a field, or into a drop-down list that takes typing (#441),
+    /// isn't kept yet.
     pub fn typing(&self) -> bool {
         self.focused().is_some()
             && matches!(
                 &self.focus,
-                Some(Focus { edit: Edit::Text { text, original, .. }, .. }) if text != original
+                Some(Focus {
+                    edit: Edit::Text { text, original, .. } | Edit::Options { text, original, .. },
+                    ..
+                }) if text != original
             )
     }
 
     /// Keep what was typed in the field being left, when the keyboard moves on before its
-    /// text box has noticed, or before saving. Returns the value the field had, for
-    /// [`Self::uncommit`]. Typing the field's checks refuse isn't kept: its note says why
-    /// ([`Self::refused`]).
+    /// text box has noticed, or before saving; a drop-down's typing as Enter keeps it
+    /// (#441). Returns the value the field had, for [`Self::uncommit`]. Typing the field's
+    /// checks refuse isn't kept: its note says why ([`Self::refused`]).
     pub fn commit_typing(&mut self, acts: &mut Vec<Action>) -> Option<String> {
         let (fi, _) = self.focused()?;
         let f = &self.fields.as_ref()?[fi];
-        let Some(Focus {
-            edit:
-                Edit::Text {
-                    text,
-                    original,
-                    note,
-                    ..
-                },
-            ..
-        }) = &mut self.focus
-        else {
-            return None;
-        };
-        if text == original {
-            return None;
+        match &mut self.focus.as_mut()?.edit {
+            Edit::Text {
+                text,
+                original,
+                note,
+                ..
+            } => {
+                if text == original {
+                    return None;
+                }
+                if let Err(why) = f.scripts.entered(text) {
+                    *note = Some(not_kept(&why));
+                    // Brought into view, should the page be scrolled away from it.
+                    self.scroll = true;
+                    return None;
+                }
+                *note = None;
+                let was = std::mem::replace(original, text.clone());
+                acts.push(set(f, FieldValue::Text(text.clone()), &self.calc_pages));
+                Some(was)
+            }
+            Edit::Options { text, original, .. } if text != original => {
+                let was = std::mem::replace(original, text.clone());
+                let value = FieldValue::Choice(vec![text.clone()]);
+                acts.push(set(f, value, &self.calc_pages));
+                Some(was)
+            }
+            _ => None,
         }
-        if let Err(why) = f.scripts.entered(text) {
-            *note = Some(not_kept(&why));
-            // Brought into view, should the page be scrolled away from it.
-            self.scroll = true;
-            return None;
-        }
-        *note = None;
-        let was = std::mem::replace(original, text.clone());
-        acts.push(set(f, FieldValue::Text(text.clone()), &self.calc_pages));
-        Some(was)
     }
 
     /// Whether what is typed in the field with the keyboard is refused by its checks (#232),
@@ -462,7 +477,7 @@ impl FormUi {
     /// made, and `original` is the value the field has.
     pub fn uncommit(&mut self, original: String) {
         if let Some(Focus {
-            edit: Edit::Text { original: o, .. },
+            edit: Edit::Text { original: o, .. } | Edit::Options { original: o, .. },
             ..
         }) = &mut self.focus
         {
@@ -971,7 +986,12 @@ impl FormUi {
         };
         let typed = self.scope.with(("field-typed", &f.name));
         let Some(Focus {
-            edit: Edit::Options { text, fresh },
+            edit:
+                Edit::Options {
+                    text,
+                    original,
+                    fresh,
+                },
             ..
         }) = &mut self.focus
         else {
@@ -982,6 +1002,8 @@ impl FormUi {
             _ => Vec::new(),
         };
         let mut pick: Option<Vec<String>> = None;
+        // Tab or Shift+Tab in the box: on to the form's next field, or the one before.
+        let mut tab: Option<bool> = None;
         // Enter closes a multi-select list. It is taken first, or an option with the
         // keyboard would take it as a click (Space chooses one).
         let mut close =
@@ -995,6 +1017,18 @@ impl FormUi {
                     if combo && editable {
                         if spelling {
                             crate::spell::apply(ui.ctx(), typed, text);
+                        }
+                        // Tab and Shift+Tab leave the list as they leave a text field, for
+                        // the form's next field or the one before, not egui's next widget.
+                        if ui.memory(|m| m.has_focus(typed)) {
+                            tab = ui.input_mut(|i| {
+                                let back = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
+                                let on = i.consume_key(egui::Modifiers::NONE, Key::Tab);
+                                (back || on).then_some(!back)
+                            });
+                            if tab.is_some() {
+                                ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                            }
                         }
                         let shown = egui::TextEdit::singleline(text).id(typed).show(ui);
                         if spelling {
@@ -1033,8 +1067,15 @@ impl FormUi {
             });
         let first = std::mem::take(fresh);
         let esc = ui.input(|i| i.key_pressed(Key::Escape));
-        if !first && (area.response.clicked_elsewhere() || esc) {
+        let away = !first && area.response.clicked_elsewhere();
+        if away || (!first && esc) || tab.is_some() {
             close = true;
+        }
+        // What is typed is kept on leaving the list by Tab or a click outside it, as Enter
+        // keeps it and as a text field keeps its typing; Esc alone puts back the value the
+        // field had (#441).
+        if (away || tab.is_some()) && pick.is_none() && text != original {
+            pick = Some(vec![text.clone()]);
         }
         if let Some(c) = pick {
             if c != chosen {
@@ -1046,6 +1087,9 @@ impl FormUi {
             if let Some(focus) = &mut self.focus {
                 focus.edit = Edit::Ring;
             }
+        }
+        if let Some(forward) = tab {
+            self.step(forward);
         }
     }
 }
@@ -1780,6 +1824,70 @@ mod tests {
             [Action::SetField(_, name, FieldValue::Text(t))] if name == "a" && t == "Walrus"
         ));
         assert!(!ui.typing());
+    }
+
+    /// What is typed in a drop-down list that takes typing counts as typing, as a text
+    /// field's does, and is kept when the list is left by Tab, Shift+Tab or a click outside
+    /// it, or kept before saving; Esc puts back the value the field had (#441).
+    #[test]
+    fn a_drop_downs_typing_is_kept_on_leaving_it_but_not_on_esc() {
+        let opts = vec![text("Walrus"), text("Seal")];
+        let p = form(vec![
+            (
+                0,
+                250,
+                dictionary! {
+                    "FT" => "Ch", "T" => text("pick"), "Ff" => (1 << 17) | (1 << 18),
+                    "Opt" => opts,
+                },
+            ),
+            (0, 200, dictionary! { "FT" => "Tx", "T" => text("b") }),
+        ]);
+        let mut ui = loaded(&p);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let shift_tab = egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        let away = click(egui::pos2(600.0, 500.0));
+        let cases = [
+            ("Tab", vec![key(Key::Tab)]),
+            ("Shift+Tab", vec![shift_tab]),
+            ("a click outside", away),
+            ("saving", vec![]),
+            ("Esc", vec![key(Key::Escape)]),
+        ];
+        for (case, leave) in cases {
+            let mut acts = Vec::new();
+            ui.focus = None;
+            ui.activate(0, 0, &mut acts);
+            shown(&mut ui, &ctx, 0, vec![], &mut acts);
+            shown(&mut ui, &ctx, 0, vec![], &mut acts);
+            assert!(!ui.typing(), "{case}: typing before any");
+            let typed = vec![egui::Event::Text("Otter".into())];
+            shown(&mut ui, &ctx, 0, typed, &mut acts);
+            assert!(ui.typing() && acts.is_empty(), "{case}: typing not counted");
+            if case == "saving" {
+                ui.commit_typing(&mut acts);
+            } else {
+                shown(&mut ui, &ctx, 0, leave, &mut acts);
+                shown(&mut ui, &ctx, 0, vec![], &mut acts);
+            }
+            let kept = matches!(
+                acts.as_slice(),
+                [Action::SetField(_, name, FieldValue::Choice(c))]
+                    if name == "pick" && c == &["Otter"]
+            );
+            assert_eq!(kept, case != "Esc", "{case}");
+            assert!(!ui.typing(), "{case}: still counted");
+            if case.contains("Tab") {
+                assert_eq!(focused_name(&ui), Some("b"), "{case}: not moved on");
+            }
+        }
     }
 
     /// A text field with Acrobat's standard script `js` as its trigger `trigger` (#232).
