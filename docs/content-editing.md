@@ -355,8 +355,10 @@ A picture you add or paste over text is in front of it, as in Word: clicking or 
 it, not the text it hides. Over a form, the fields' answers still show on top of the picture, as they do in every
 PDF reader (form fields and comments are always drawn above the page), and a note says so.
 
-To copy a picture on a page to another app, select it and press **Ctrl+C** (or **Copy**). It is copied as it
-shows on the page, turned or flipped as the page shows it.
+To copy a picture on a page to another app, select it and press **Ctrl+C**, or choose **Copy** from its right-click
+menu or its floating toolbar. It is copied as it shows on the page, turned or flipped as the page shows it.
+**Cut** (Ctrl+X) copies it the same way and then takes it off the page, in one step that Undo takes back; if the
+document changes before the copy is ready, the picture is copied and left where it is. Shapes can't be copied yet.
 
 To save a picture on a page as a file, select it and choose **Save image as…** from its right-click menu or its
 floating toolbar ([details](export-and-printing.md#pictures)).

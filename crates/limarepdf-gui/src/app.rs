@@ -167,6 +167,19 @@ struct CopiedPages {
     protected: bool,
 }
 
+/// A picture cut (#463): deleted once its copy reaches the system's clipboard, if its
+/// document hasn't changed since, as its place on the page could then be another object's.
+struct PictureCut {
+    /// The copy it waits for (`App::picture_copies`).
+    copy: u64,
+    /// The tab, the page and the picture's place among the page's objects.
+    tab: u64,
+    page: usize,
+    id: usize,
+    /// The tab's history when it was cut (`Tab::history`).
+    at: (u64, usize, usize),
+}
+
 /// Form fields cut or copied to paste in any tab (#402), kept while nothing else is copied
 /// or cut in LimarePDF.
 struct CopiedFields {
@@ -1461,6 +1474,8 @@ pub struct App {
     /// Copies of a picture drawn on a thread for the system's clipboard (NEW-09's stage 3),
     /// counted: what is copied or cut later replaces one still being drawn.
     picture_copies: u64,
+    /// A picture cut, waiting for its copy to reach the clipboard to be deleted (#463).
+    picture_cut: Option<PictureCut>,
     /// The frame in which Paste asked the system for its clipboard, waiting for what it
     /// holds; nothing coming the next frame is said.
     paste_asked: Option<u64>,
@@ -1669,6 +1684,7 @@ impl App {
             copied_pages: None,
             copied_fields: None,
             picture_copies: 0,
+            picture_cut: None,
             paste_asked: None,
             removing: None,
             undo_buttons: Vec::new(),
@@ -2886,17 +2902,26 @@ impl App {
                 }
                 // Unless something was copied or cut since.
                 Loaded::PictureCopied(n, _) if n != self.picture_copies => {}
-                Loaded::PictureCopied(_, Ok(b)) => {
+                Loaded::PictureCopied(n, Ok(b)) => {
                     let size = [b.width, b.height];
                     ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied(size, &b.rgba));
-                    self.status =
-                        "Copied the picture: paste it in this document or another app.".into();
+                    self.status = match self.picture_cut.take_if(|c| c.copy == n) {
+                        Some(cut) => self.finish_cut(ctx, cut),
+                        None => {
+                            "Copied the picture: paste it in this document or another app.".into()
+                        }
+                    };
                 }
-                Loaded::PictureCopied(_, Err(e)) => {
+                // A picture being cut stays where it is (#463).
+                Loaded::PictureCopied(n, Err(e)) => {
                     self.status.clear();
+                    let (title, what) = match self.picture_cut.take_if(|c| c.copy == n) {
+                        Some(_) => ("Cut", "cut"),
+                        None => ("Copy", "copied"),
+                    };
                     self.show(Dialog::Message(
-                        "Copy".into(),
-                        format!("This picture can't be copied: {e}."),
+                        title.into(),
+                        format!("This picture can't be {what}: {e}."),
                     ));
                 }
             }
@@ -5209,6 +5234,7 @@ impl App {
                 if clip != Clip::Paste {
                     self.let_go_of_pages();
                     self.picture_copies += 1;
+                    self.picture_cut = None;
                 }
                 let held = self.pages_to_paste();
                 let fields_held = self.copied_fields.is_some();
@@ -5260,6 +5286,24 @@ impl App {
                     (None, Clip::Copy) if picture.is_some() => {
                         if let Some((page, id)) = picture {
                             self.copy_picture(ctx, page, id);
+                        }
+                    }
+                    // A picture cut (#463): copied as Copy copies it, then deleted once it is
+                    // on the clipboard ([`App::finish_cut`]).
+                    (None, Clip::Cut) if picture.is_some() => {
+                        if let Some((page, id)) = picture {
+                            let (tab, at) = (t.id, t.history());
+                            self.copy_picture(ctx, page, id);
+                            let copy = self.picture_copies;
+                            let cut = PictureCut {
+                                copy,
+                                tab,
+                                page,
+                                id,
+                                at,
+                            };
+                            self.picture_cut = Some(cut);
+                            self.status = "Cutting the picture…".into();
                         }
                     }
                     (None, Clip::Copy) => match t.ed.selected_text() {
@@ -6519,6 +6563,24 @@ impl App {
             ctx.request_repaint();
         });
         self.status = "Copying the picture…".into();
+    }
+
+    /// The picture `cut`, now on the clipboard, deleted as Delete deletes it, in one undo
+    /// step (#463); left where it is when its document changed since, a task holds it, or
+    /// its tab was closed. What the status bar then says.
+    fn finish_cut(&mut self, ctx: &egui::Context, cut: PictureCut) -> String {
+        let held = self.held(cut.tab);
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == cut.tab) else {
+            return "Copied the picture; its document was closed.".into();
+        };
+        if held || t.history() != cut.at {
+            return "Copied the picture; it was left on the page, as the document changed while \
+                    it was copied."
+                .into();
+        }
+        t.ed.actions.push(EdAction::Delete(cut.page, vec![cut.id]));
+        t.apply_actions(ctx);
+        "Cut the picture: paste it in this document or another app.".into()
     }
 
     /// Pastes the pages cut or copied into the tab in front, where pages go there

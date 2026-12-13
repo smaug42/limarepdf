@@ -724,10 +724,11 @@ fn one_picture(c: &Ctx) -> bool {
     c.object && c.obj_kind == Some(ObjKind::Image)
 }
 /// Something to cut: what is selected in the text being typed, words, lines of page text
-/// with nothing else selected, whose text Cut copies, or pages, to paste elsewhere; form
-/// fields that can be deleted (#402).
+/// with nothing else selected, whose text Cut copies, a picture, copied as it shows (#463),
+/// or pages, to paste elsewhere; form fields that can be deleted (#402).
 fn cuttable(c: &Ctx) -> bool {
-    c.typing || ((c.words || (c.object && c.obj_only_text) || c.pages) && !c.held) || field_moves(c)
+    let objects = (c.object && c.obj_only_text) || one_picture(c);
+    c.typing || ((c.words || objects || c.pages) && !c.held) || field_moves(c)
 }
 /// Form fields selected, which Duplicate copies (#402): new fields, so not in an XFA-only
 /// form.
@@ -1074,9 +1075,9 @@ pub static ACTIONS: &[Action] = &[
         keys: &[k(C, Key::X)],
         enabled: cuttable,
         hint: "Copy what is selected in the text being typed, else the selected words or \
-               lines of text, and take it out. Undo brings it back. Pages or form fields \
-               selected are cut to move them where you paste them, in this document or \
-               another.",
+               lines of text or the picture selected, and take it out. Undo brings it back. \
+               Pages or form fields selected are cut to move them where you paste them, in \
+               this document or another.",
         ..BASE
     },
     Action {
@@ -2777,6 +2778,16 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
                 &[Act::Cut, Act::DeleteObject],
             ]
         }
+        // One picture: Cut and Copy first, as Word's picture menu has them (#463). A shape
+        // can't be copied yet.
+        Selection::Objects { held, .. } if matches!(&held[..], [h] if h.kind == ObjKind::Image) => {
+            &[
+                &[Act::Cut, Act::Copy],
+                &[Act::ReplaceImage, Act::SaveImage],
+                &ALIGNS,
+                &[Act::DeleteObject],
+            ]
+        }
         Selection::Objects { .. } => &[
             &[Act::ReplaceImage, Act::SaveImage],
             &ALIGNS,
@@ -3798,9 +3809,10 @@ mod tests {
     }
 
     /// Words' right-click menu and floating bar offer Cut and Edit text (their line, with
-    /// them selected); a line of page text's offers both; a picture's offers neither, nor
-    /// do pictures and lines together offer Cut, which copies only text. A line being
-    /// edited has Cut and Copy for what is selected in it.
+    /// them selected); a line of page text's offers both; a picture's offers Cut, which
+    /// copies it as it shows (#463), and not Edit text; pictures and lines together don't
+    /// offer Cut, which copies one picture or text. A line being edited has Cut and Copy for
+    /// what is selected in it.
     #[test]
     fn selections_offer_cut_and_edit_text_where_they_apply() {
         let held = |kinds: &[ObjKind]| Selection::Objects {
@@ -3854,7 +3866,7 @@ mod tests {
         };
         let sel = held(&[ObjKind::Image]);
         let cut = has(&sel, &picture, Act::Cut);
-        assert_eq!(cut, (false, false), "a picture: Cut");
+        assert_eq!(cut, (true, true), "a picture: Cut");
         let edit = has(&sel, &picture, Act::EditObjectText);
         assert_eq!(edit, (false, false), "a picture: Edit");
         let both = Ctx {

@@ -225,6 +225,10 @@
   **Pages from PDF…**, added after the page you are on. Before, it had Blank document, with the blank page's icon,
   and From images, both opening a new document; they stay in ☰ and on the start screen, and New blank document has
   an icon of its own ([Add pages](docs/organising-pages.md#add-pages-and-merge-documents)) (#462).
+- A picture's right-click menu and floating toolbar have **Cut** and **Copy**, first, as Word's have them. Copy puts
+  it on the clipboard as Ctrl+C does; Cut, and Ctrl+X, copy it and then take it off the page, in one step that Undo
+  takes back. Before, neither was in the menu or on the toolbar, and Ctrl+X did nothing for a picture
+  ([Add a picture](docs/content-editing.md#add-a-picture)) (#463).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).
