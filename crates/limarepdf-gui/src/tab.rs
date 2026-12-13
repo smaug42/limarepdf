@@ -390,6 +390,8 @@ pub struct Tab {
     thumb_screen: usize,
     /// Bring this thumbnail into view when next drawn (the keys moved to it).
     thumb_seek: Option<usize>,
+    /// The page being read the thumbnails last followed (#454).
+    thumb_followed: Option<usize>,
     /// The zoom of Organise's cards (the app's setting, lent).
     pub grid_zoom: f32,
     pages: HashMap<usize, (u32, TextureHandle)>,
@@ -613,6 +615,7 @@ impl Tab {
             thumb_keyed: false,
             thumb_screen: 1,
             thumb_seek: None,
+            thumb_followed: None,
             grid_zoom: crate::settings::ORGANISE_ZOOM,
             labels,
             scans: banners.iter().any(|b| b.kind == banners::Kind::Scanned),
@@ -4088,6 +4091,16 @@ impl Tab {
         }
         let ring = stop.has_focus() && self.thumb_keyed;
         let cut = self.cut_pages();
+        // The page being read changed, by a scroll, a bookmark or a search result: the list
+        // follows it, its thumbnail brought into view as far as needed and the keys going on
+        // from there, as Acrobat's do; with the keys in the list, they lead (#454).
+        if self.thumb_followed != Some(self.current) {
+            self.thumb_followed = Some(self.current);
+            if !stop.has_focus() {
+                self.thumb_focus = self.current;
+                self.thumb_seek = Some(self.current);
+            }
+        }
         let seek = self.thumb_seek.take();
         let mut in_view = 0;
         egui::ScrollArea::vertical()

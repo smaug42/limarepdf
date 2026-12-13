@@ -46,6 +46,53 @@ fn named_with_key(ctx: &egui::Context, act: Act) -> String {
     }
 }
 
+/// The screen rectangle of an accesskit node's bounds.
+fn bounds(n: &Node) -> Option<egui::Rect> {
+    let b = n.bounds()?;
+    let (min, max) = ((b.x0 as f32, b.y0 as f32), (b.x1 as f32, b.y1 as f32));
+    Some(egui::Rect::from_min_max(min.into(), max.into()))
+}
+
+/// Whether page `page`'s thumbnail (1-based) is wholly in view in the thumbnail list.
+fn in_list(tree: &TreeUpdate, page: usize) -> bool {
+    let list = item(tree, "Page thumbnails", Role::ListBox).and_then(bounds);
+    let list = list.expect("no Page thumbnails").expand(1.0);
+    let name = format!("Page {page}");
+    (tree.nodes.iter())
+        .filter(|(_, n)| n.label() == Some(name.as_str()) && n.role() == Role::Button)
+        .filter_map(|(_, n)| bounds(n))
+        .any(|r| list.contains_rect(r))
+}
+
+/// #454: the thumbnails follow the page being read, scrolling only as far as needed: gone to
+/// page 2, nothing moves; gone to page 15, as a bookmark or a search result goes, its
+/// thumbnail comes into view, and Down in the list goes on to page 16. Before, the list
+/// stayed where it was, and Down went on from the thumbnail last clicked.
+#[test]
+fn the_thumbnails_follow_the_page_being_read() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = app_with(&ctx, 1);
+    let more = |p: &mut Pdf| (2..20).try_for_each(|i| p.insert_blank(i, 612.0, 792.0));
+    assert!(app.tabs[0].edit(&ctx, more));
+    app.show_view(Side::Pages);
+    let tree = ty.pause(&mut app);
+    assert!(in_list(&tree, 1) && !in_list(&tree, 15), "the list's start");
+    app.tabs[0].go_to(1);
+    let tree = ty.pause(&mut app);
+    assert!(in_list(&tree, 1) && in_list(&tree, 2), "moved for page 2");
+    app.tabs[0].go_to(14);
+    let tree = ty.pause(&mut app);
+    assert_eq!(app.tabs[0].current, 14);
+    assert!(in_list(&tree, 15), "page 15's thumbnail is out of view");
+    let list = app.tabs[0].list_id();
+    ctx.memory_mut(|m| m.request_focus(list));
+    ty.pause(&mut app);
+    ty.key(&mut app, Key::ArrowDown, egui::Modifiers::NONE);
+    ty.pause(&mut app);
+    assert_eq!(app.tabs[0].current, 15, "Down didn't go on to page 16");
+}
+
 /// #462: Insert > Blank page adds a blank page after the page being read, in this document;
 /// no tab opens. Before, Insert's Blank document opened a new document.
 #[test]

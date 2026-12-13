@@ -11,7 +11,9 @@ Shortcuts are written with Ctrl; on a Mac, use ⌘ (Command) instead.
   page, Home and End to the first and last. Dragging the page itself doesn't scroll it (except on a touch screen):
   a drag selects text.
 - **Go to a page** by clicking its thumbnail in the Pages view on the left; with the keyboard in the thumbnails, Up
-  and Down go to the page before or after. The status bar at the bottom shows the page you are on.
+  and Down go to the page before or after. The thumbnails follow the page you are on, however you got there,
+  scrolling only as far as needed to show its thumbnail, edged in colour, and the keys go on from it. The status bar
+  at the bottom shows the page you are on.
 - **See every page at once** with **Pages > Organise**, or **Organise pages** in the status bar: see
   [Organising pages](organising-pages.md#see-every-page-at-once). **Page view**, beside it, brings the pages back.
 - **Zoom** with Ctrl+scroll, a pinch, Ctrl+= (or Ctrl and +) and Ctrl+-, or the zoom at the bottom right of the

@@ -229,6 +229,10 @@
   it on the clipboard as Ctrl+C does; Cut, and Ctrl+X, copy it and then take it off the page, in one step that Undo
   takes back. Before, neither was in the menu or on the toolbar, and Ctrl+X did nothing for a picture
   ([Add a picture](docs/content-editing.md#add-a-picture)) (#463).
+- The page thumbnails follow the page you are on: after scrolling, or going to a page from a bookmark or a search
+  result, its thumbnail comes into view, the list scrolling only as far as needed, and the arrow keys in the list go
+  on from it. Before, the list stayed where it was, and the keys went on from the thumbnail last clicked
+  ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#454).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).
