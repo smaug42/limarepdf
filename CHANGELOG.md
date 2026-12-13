@@ -187,9 +187,11 @@
   band's Undo was greyed ([Replace words](docs/reading-and-finding.md#replace-words)) (#447).
 - Forms and sign > Fill fields, and Fill fields ▾ > Next field and Previous field, go on from the text field you
   were typing in, and Clear field empties it, in the menus and the inspector, Undo giving back what it showed. The
-  field stays outlined after Enter or a click on the commands, so Tab goes on from it too. Before, they started
-  again from the form's first field or did nothing, Clear field was greyed in the menus, and the inspector's put
-  the typing back ([Filling in forms](docs/forms.md#fill-in-a-form)) (#448).
+  field stays outlined after Enter or a click on the commands, so Tab goes on from it too, until a tool is chosen:
+  Sign with digital ID, say, then shows in the inspector where to sign. Before, they started again from the form's
+  first field or did nothing, Clear field was greyed in the menus, the inspector's put the typing back, and a tool
+  chosen with a checkbox or list still outlined kept the field's rows in the inspector, so it seemed to do nothing
+  ([Filling in forms](docs/forms.md#fill-in-a-form)) (#448).
 - A form's drop-down or list, once open, is used from the keyboard, as in a browser: Up, Down, Home, End and the
   first letters of an option go through the options, Enter or Space chooses (Space ticks in a list of several
   choices), Tab chooses and goes on to the next field, and Esc closes the list, the field keeping the keyboard.

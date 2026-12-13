@@ -23,7 +23,13 @@ fn click_named(app: &mut App, ty: &Typist, name: &str) {
 /// Fill fields ▾'s item `item` clicked: the menu opened with a click on its arrow, then
 /// the item (whose name ends with its shortcut's place).
 fn from_fill_fields(app: &mut App, ty: &Typist, item: &str) {
-    click_named(app, ty, "Fill fields options");
+    from_menu(app, ty, "Fill fields options", item);
+}
+
+/// The item `item` of the band's menu `menu` clicked: the menu opened with a click on it,
+/// then the item.
+fn from_menu(app: &mut App, ty: &Typist, menu: &str, item: &str) {
+    click_named(app, ty, menu);
     let tree = ty.pause(app);
     let named = |n: &egui::accesskit::Node| n.label().is_some_and(|l| l.trim() == item);
     let (_, n) = (tree.nodes.iter()).find(|(_, n)| named(n)).expect(item);
@@ -82,6 +88,51 @@ fn the_field_commands_go_on_from_the_field_typed_in() {
     ty.pause(&mut app);
     let back = town(&app);
     assert_eq!(back, "Tofino BC, Canada", "Undo after the inspector's");
+}
+
+/// #448: a tool chosen after typing in a text field, or with a checkbox ringed, shows its
+/// options in the inspector: the typing is kept and the field let go, its place kept for
+/// the field commands not keeping the panel from the tool. Failed first on the new code: the
+/// field kept its ring and the inspector its rows, so Sign with digital ID showed nothing of
+/// where to sign.
+#[test]
+fn a_tool_chosen_after_filling_in_a_field_shows_its_options() {
+    let ctx = egui::Context::default();
+    let ty = Typist::new(&ctx);
+    let mut app = super::ocr_correct::opened(&ctx, mixed_form(), false);
+    app.band = Band::Forms;
+    ty.click_field(&mut app, "Town", 0);
+    ty.text(&mut app, "Tofino");
+    from_menu(&mut app, &ty, "Digital signature", "Sign with digital ID…");
+    ty.pause(&mut app);
+    let t = &app.tabs[0];
+    assert_eq!(saved_field(t, "Town"), "Tofino", "the typing lost");
+    assert_eq!(t.ed.tool, Tool::DigitalSign);
+    assert_eq!(at(&app), None, "the field kept the keyboard");
+    assert_eq!(inspector::title(t), "Sign with a digital ID");
+
+    ty.key(&mut app, Key::Escape, NONE);
+    ty.click_field(&mut app, "Terms", 0);
+    assert_eq!(at(&app).as_deref(), Some("Terms"));
+    app.act(&ctx, Act::Tool(Tool::Note));
+    ty.pause(&mut app);
+    assert_eq!(at(&app), None, "the checkbox kept the keyboard");
+    assert_eq!(inspector::title(&app.tabs[0]), "New note");
+
+    // Chosen with the box still taking the keys, as a shortcut chooses it.
+    ty.key(&mut app, Key::Escape, NONE);
+    ty.click_field(&mut app, "Town", 0);
+    ty.key(&mut app, Key::End, NONE);
+    ty.text(&mut app, " BC");
+    app.act(&ctx, Act::Tool(Tool::Rect));
+    ty.pause(&mut app);
+    let town = |app: &App| saved_field(&app.tabs[0], "Town");
+    assert_eq!(town(&app), "Tofino BC", "the typing lost");
+    assert_eq!(at(&app), None, "the field kept the keyboard");
+    assert_eq!(inspector::title(&app.tabs[0]), "New rectangle");
+    ty.key(&mut app, Key::Z, CTRL);
+    ty.pause(&mut app);
+    assert_eq!(town(&app), "Tofino", "Undo");
 }
 
 /// #448: Clear field with typing the field's checks refuse (a date it can't read) still in

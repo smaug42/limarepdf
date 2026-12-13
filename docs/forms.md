@@ -22,8 +22,9 @@ Each kind of field:
 - **Text fields:** a click opens a text box over the field. Enter (in a one-line field), Esc, Tab or clicking
   elsewhere keeps what you typed, and so do saving, printing and other commands, so you can print or save straight
   from the field. After Enter, or a click outside the pages (on the commands, a menu or the inspector), the field
-  stays outlined, until Esc or a click elsewhere on the pages: Tab and the field commands go on from it, and
-  Space or Enter opens it again.
+  stays outlined, until Esc, a click elsewhere on the pages or a tool chosen (Sign with digital ID, say, which
+  then shows what to do in the inspector): Tab and the field commands go on from it, and Space or Enter opens it
+  again.
   While you type, Ctrl+Z and Ctrl+Y undo and redo the typing in that field only; once it is kept, Ctrl+Z takes
   it back. A value LimarePDF can't write (right-to-left text, say) stays in the field, with the
   reason shown, and the command doesn't run. Password fields show dots, and their value isn't kept in the file.
