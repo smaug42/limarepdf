@@ -182,6 +182,9 @@
 - Ctrl+A with the keyboard in the page thumbnails selects every page, as in Organise; in the Comments and Bookmarks
   lists it does nothing. Before, it selected all the text or objects on the page, so a Delete next removed them
   ([Organising pages](docs/organising-pages.md#with-the-keyboard)) (#446).
+- Undo right after a Replace in Search results, Ctrl+Z or the band's, takes the replacement back, with the keyboard
+  back in Replace with, which keeps what you typed. Before, Undo there was the field's: Ctrl+Z did nothing and the
+  band's Undo was greyed ([Replace words](docs/reading-and-finding.md#replace-words)) (#447).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

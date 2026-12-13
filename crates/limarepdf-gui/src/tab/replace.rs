@@ -38,6 +38,11 @@ pub struct Replace {
     over: Option<Over>,
     /// Why the replacement was refused, under its field a while.
     refused: page_text::Refused,
+    /// A replacement was made and the field not typed in since: its own history started
+    /// afresh then, and Undo and Redo there are the document's (#447).
+    fresh: bool,
+    /// The field, as last drawn.
+    id: Option<egui::Id>,
 }
 
 /// A match Replace typed over: its hit, its page, and how many matches the replacement
@@ -214,6 +219,20 @@ impl Tab {
         }
     }
 
+    /// The Replace with field has the keyboard, not typed in since a replacement was made:
+    /// Undo and Redo there, the keys and the band's, are the document's, taking back the
+    /// replacement, not the field's typing (#447).
+    pub fn replaced_in_box(&self, ctx: &egui::Context) -> bool {
+        let id = self.replace.id.filter(|_| self.replace.fresh);
+        id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+
+    /// The replacement typed over its match waits open on the page, not kept yet: Undo
+    /// keeps it, then takes it back.
+    pub fn replacement_waits(&self) -> bool {
+        self.replace.over.is_some() && self.ed.pending()
+    }
+
     /// What Replace typed ended without a change to keep: no match is typed over.
     pub(super) fn forget_replaced(&mut self) {
         if !self.ed.typing_on_page() && self.ed.actions.is_empty() {
@@ -241,10 +260,23 @@ impl Tab {
                 .return_key(None),
         );
         crate::dialogs::set_name(&r, "Replace with");
+        if r.changed() {
+            self.replace.fresh = false;
+        }
+        // A replacement made: the field's history starts afresh, so that Undo there takes
+        // the replacement back, not what was typed in the field (#447).
+        if typed_over {
+            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                st.clear_undoer();
+                st.store(ui.ctx(), r.id);
+            }
+            self.replace.fresh = true;
+        }
         if std::mem::take(&mut self.replace.focus) || typed_over {
             r.request_focus();
         }
         let id = r.id;
+        self.replace.id = Some(id);
         self.replace
             .refused
             .show_at(ui.ctx(), r.rect.left_bottom() + Vec2::new(0.0, 4.0), id);

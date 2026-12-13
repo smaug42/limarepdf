@@ -8130,9 +8130,11 @@ impl App {
             // Pages cut in another tab, or copied, are pasted here too (PF-48).
             c.cut = self.pages_to_paste();
             // In a text box with the keyboard, Undo and Redo are its typing's, as the keys;
-            // on a paragraph's frame's handle, the paragraph's.
+            // on a paragraph's frame's handle, the paragraph's; in Replace with just after a
+            // replacement, the document's (#447).
             let focused = ctx.memory(|m| m.focused());
-            let in_box = ctx.text_edit_focused() || t.ed.edge_held(ctx);
+            let replaced = t.replaced_in_box(ctx);
+            let in_box = (ctx.text_edit_focused() || t.ed.edge_held(ctx)) && !replaced;
             if let Some(id) = focused.filter(|_| in_box) {
                 let history = t.ed.typing_history(id);
                 if let Some((undo, redo)) = history.or_else(|| page_text::box_history(ctx, id)) {
@@ -8140,6 +8142,7 @@ impl App {
                     c.can_redo = redo;
                 }
             }
+            c.can_undo |= replaced && t.replacement_waits();
         }
         c
     }
@@ -8285,7 +8288,9 @@ impl App {
         // document's.
         let typing = ctx.egui_wants_keyboard_input() && !lists;
         let on_edge = (self.tabs.get(self.active)).is_some_and(|t| t.ed.edge_held(ctx));
-        let in_text = ctx.text_edit_focused() || on_edge;
+        // But in Replace with just after a replacement, where they are the document's (#447).
+        let replaced = (self.tabs.get(self.active)).is_some_and(|t| t.replaced_in_box(ctx));
+        let in_text = (ctx.text_edit_focused() || on_edge) && !replaced;
         let mut acts = Vec::new();
         // Plain keys a command took with Shift (Shift+Home extending the words selected):
         // with Shift, they aren't the command without it too (First page).
@@ -10023,7 +10028,9 @@ impl eframe::App for App {
         // key goes to it on the next frame, before anything else sees that frame's input. A
         // paragraph's frame's handle with the keyboard is part of its typing.
         let on_edge = (self.tabs.get(self.active)).is_some_and(|t| t.ed.edge_held(&ctx));
-        let in_box = ctx.text_edit_focused() || on_edge;
+        // In Replace with just after a replacement, they are the document's (#447).
+        let replaced = (self.tabs.get(self.active)).is_some_and(|t| t.replaced_in_box(&ctx));
+        let in_box = (ctx.text_edit_focused() || on_edge) && !replaced;
         self.undo_held = in_box
             && ctx.input(|i| {
                 let at = i.pointer.press_origin().or(i.pointer.latest_pos());
