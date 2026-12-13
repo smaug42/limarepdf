@@ -1,4 +1,4 @@
-//! The commands' keys as pressed (#442, #446), with app.rs's helpers.
+//! The commands' keys as pressed (#442), with app.rs's helpers.
 
 use super::ocr_area::test_ctx;
 use super::*;
