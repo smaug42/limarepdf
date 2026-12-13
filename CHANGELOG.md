@@ -212,6 +212,10 @@
   all when it is already in view; so does a click on a comment's card when its page is on screen. Before, the Form
   fields view put the top of the field's page at the top of the window, often leaving the field out of sight
   ([The order of the fields](docs/making-forms.md#the-order-of-the-fields)) (#460).
+- In the menus, the theme, the accent colour, the page colours and the page layout are marked with a dot, as one of
+  several, and choosing the one in use again changes nothing. Before, they were ticked as if a click would turn them
+  off: unticking Facing pages went back to Continuous pages, and unticking the others did nothing. Ticked items
+  show their shortcuts, as other items do: Fit width's Ctrl+0, the Minimal interface's Ctrl+F1 (#455).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

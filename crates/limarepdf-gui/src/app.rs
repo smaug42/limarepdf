@@ -11053,6 +11053,7 @@ mod tests {
     mod clipboard_pictures;
     mod destinations;
     mod digital_sign;
+    mod finding;
     mod form_buttons;
     mod form_data;
     mod form_detect;

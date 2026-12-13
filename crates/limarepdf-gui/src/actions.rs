@@ -3275,8 +3275,6 @@ pub fn context_buttons(
     }
 }
 
-/// One menu entry: a checkbox for on/off commands, else a button with its shortcut.
-/// A click queues the command in `acts`.
 /// Commands `list` in a menu, with a line above each that starts a run of its own in the
 /// registry (`Action::sep`), as the File menu's groups have.
 pub fn menu_list<'a>(
@@ -3293,10 +3291,34 @@ pub fn menu_list<'a>(
     }
 }
 
+/// One of several choices, the one in use marked with a dot in the menus, as word
+/// processors mark them (#455): the theme, the accent colour, the pages' colours and their
+/// layout. Choosing the one in use there changes nothing.
+fn one_of_several(act: Act) -> bool {
+    matches!(
+        act,
+        Act::Theme(_) | Act::Accent(_) | Act::PageColours(_) | Act::Layout(_)
+    )
+}
+
+/// A menu item's label, then its key at the right, faint, as egui's buttons show their
+/// shortcut: for the tick boxes and radio items, which have no shortcut of their own (#455).
+fn with_key<'a>(ctx: &egui::Context, a: &'a Action) -> egui::Atoms<'a> {
+    let mut atoms = egui::Atoms::new(a.label);
+    if let Some(k) = shown_key(ctx, a) {
+        atoms.push_right(egui::Atom::grow());
+        atoms.push_right(egui::RichText::new(key_text(ctx, &k)).weak());
+    }
+    atoms
+}
+
+/// One menu entry: a tick box for on/off commands, a radio item for one of several, else a
+/// button, each with its key. A click queues the command in `acts`.
 pub fn menu_item(ui: &mut egui::Ui, a: &Action, c: &Ctx, acts: &mut Vec<Act>) {
     let enabled = (a.enabled)(c);
     // One of a set chosen by a key: the text's alignments, the one it has marked.
     let one_of = matches!(a.act, Act::AlignText(_));
+    let chosen = a.checked.is_some_and(|on| on(c)) && one_of_several(a.act);
     let r = match (a.checked, a.act) {
         (Some(on), _) if one_of => {
             let key = shown_key(ui.ctx(), a).map(|k| key_text(ui.ctx(), &k));
@@ -3305,9 +3327,14 @@ pub fn menu_item(ui: &mut egui::Ui, a: &Action, c: &Ctx, acts: &mut Vec<Act>) {
                 .selected(on(c));
             ui.add_enabled(enabled, b)
         }
+        (Some(on), act) if one_of_several(act) => {
+            let item = egui::RadioButton::new(on(c), with_key(ui.ctx(), a));
+            ui.add_enabled(enabled, item)
+        }
         (Some(on), _) => {
             let mut v = on(c);
-            ui.add_enabled(enabled, egui::Checkbox::new(&mut v, a.label))
+            let item = egui::Checkbox::new(&mut v, with_key(ui.ctx(), a));
+            ui.add_enabled(enabled, item)
         }
         // A tool: one of a set, the one in use ticked.
         (None, Act::Tool(t)) => {
@@ -3326,7 +3353,9 @@ pub fn menu_item(ui: &mut egui::Ui, a: &Action, c: &Ctx, acts: &mut Vec<Act>) {
         r.on_hover_text(a.hint)
     };
     let r = r.on_disabled_hover_ui(|ui| greyed_ui(ui, None, why_not(c, a), a.hint));
-    if r.clicked() {
+    // The choice in use, chosen again, stays: only the band's Facing pages button turns
+    // its layout off (`App::act`).
+    if r.clicked() && !chosen {
         acts.push(a.act);
         if a.checked.is_none() || one_of {
             ui.close();
