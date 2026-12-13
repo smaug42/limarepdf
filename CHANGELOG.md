@@ -179,6 +179,9 @@
   meanwhile ([Opening files](docs/gui.md#opening-files)) (#444).
 - A link selected by a right-click is let go of by a click elsewhere on the page, as anything else selected is.
   Before, it stayed selected, so a later Delete removed it (#445).
+- Ctrl+A with the keyboard in the page thumbnails selects every page, as in Organise; in the Comments and Bookmarks
+  lists it does nothing. Before, it selected all the text or objects on the page, so a Delete next removed them
+  ([Organising pages](docs/organising-pages.md#with-the-keyboard)) (#446).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

@@ -815,6 +815,18 @@ impl Tab {
     /// which then don't see them.
     pub fn list_keys(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
+        // Ctrl+A in a list is the list's, not Select all text on the page (#446): the
+        // thumbnails select every page, as Organise's grid does; the comment and bookmark
+        // lists take it and do nothing.
+        let lists = [self.list_id(), self.comments_id(), self.outline_id()];
+        if focused.is_some_and(|f| lists.contains(&f))
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A))
+        {
+            if focused == Some(self.list_id()) {
+                self.select_all_pages();
+            }
+            return;
+        }
         if focused == Some(self.comments_id()) {
             self.comment_keys(ctx);
             return;

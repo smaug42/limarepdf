@@ -1896,6 +1896,46 @@ fn the_thumbnails_are_one_keyboard_stop_driven_with_the_keys() {
     assert_eq!(focused(), Some(id), "the keys left the thumbnails");
 }
 
+/// #446: Ctrl+A with the keyboard in the thumbnails selects every page, as in Organise's
+/// grid, and Delete then acts on the pages, not on the page's text; in the bookmark list it
+/// does nothing. Before, it ran Select all text on the page, and Delete took its words
+/// away.
+#[test]
+fn ctrl_a_in_the_thumbnails_selects_every_page() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    text_tab(&mut app, &ctx, &["A walrus", "An otter", "A seal"]);
+    app.show_view(Side::Pages);
+    ty.pause(&mut app);
+    let ctrl = shortcuts::command(false);
+    let id = app.tabs[0].list_id();
+    ctx.memory_mut(|m| m.request_focus(id));
+    ty.pause(&mut app);
+    key_as(&mut app, &ty, Key::A, ctrl);
+    assert_eq!(chosen(&app), [0, 1, 2], "not every page");
+    key_as(&mut app, &ty, Key::Delete, egui::Modifiers::NONE);
+    let words = app.tabs[0].pdf.page_words(0).unwrap();
+    assert!(!words.is_empty(), "the page's words were deleted");
+    assert_eq!(app.tabs[0].page_count(), 3, "a page was deleted");
+    let pages = matches!(&app.dialog, Dialog::Message(_, said) if said.contains("every page"));
+    assert!(pages, "Delete wasn't the pages'");
+    app.dialog = Dialog::None;
+    // The bookmark list's, with a bookmark in it.
+    app.tabs[0].ed.selection = Selection::None;
+    let end = limarepdf_core::BookmarkPlace::End;
+    assert!(app.tabs[0].edit(&ctx, |p| p.add_bookmark("Walrus", 0, end).map(drop)));
+    app.act(&ctx, Act::Bookmarks);
+    let tree = ty.pause(&mut app);
+    assert!(node(&tree, "Bookmark list").is_some(), "no bookmark list");
+    click_as(&mut app, &ty, "Walrus", egui::Modifiers::NONE);
+    let list = ctx.memory(|m| m.focused()) == Some(app.tabs[0].outline_id());
+    assert!(list, "not the bookmark list");
+    key_as(&mut app, &ty, Key::A, ctrl);
+    let sel = &app.tabs[0].ed.selection;
+    assert!(matches!(sel, Selection::None), "{sel:?} selected");
+}
+
 /// The pictures of pages moved are kept through Undo and Redo, by the page, not drawn
 /// again; a turned page turned back by Undo has its picture drawn again, not the turned
 /// one kept.

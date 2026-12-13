@@ -57,6 +57,7 @@ Tab to the thumbnails: they take the same keys, in a column, and the page view g
 | Shift with any of these | Select the pages from where you started to the card reached |
 | Ctrl with any of these | Go there without selecting |
 | Space (or Ctrl+Space) | Add the card the keys are at to the pages selected, or take it out |
+| Ctrl+A | Select every page |
 | Enter | Show that page |
 | Delete | Delete the selected pages |
 
