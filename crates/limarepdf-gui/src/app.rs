@@ -11038,6 +11038,7 @@ mod tests {
     mod form_detect;
     mod form_filling;
     mod form_layout;
+    mod form_lists;
     mod form_making;
     mod form_props;
     mod form_settings;

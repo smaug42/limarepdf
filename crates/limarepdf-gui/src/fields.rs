@@ -45,6 +45,14 @@ enum Edit {
         text: String,
         original: String,
         fresh: bool,
+        /// The option with the keyboard (#449); none while the box of a drop-down that
+        /// takes typing has it.
+        at: Option<usize>,
+        /// `at` moved: the keyboard goes to it when next drawn, brought into view.
+        moved: bool,
+        /// Letters typed in the list, and when the last was: those typed within a second
+        /// of each other go to the option starting with them all.
+        seek: (String, f64),
     },
 }
 
@@ -71,6 +79,9 @@ pub struct FormUi {
     pub highlight: bool,
     focus: Option<Focus>,
     left: Option<Left>,
+    /// The egui ids of an open list's options, as last drawn: whether the keyboard is in the
+    /// list (#449).
+    option_ids: Vec<egui::Id>,
     /// Bring the focused field into view: set when the keyboard moves to it.
     scroll: bool,
     /// The tab's editor ids ([`crate::editor::Editor::scope`]): a text box's id is this
@@ -104,6 +115,7 @@ impl Default for FormUi {
             highlight: false,
             focus: None,
             left: None,
+            option_ids: Vec::new(),
             scroll: false,
             scope: egui::Id::unique("form"),
             xfa_only: false,
@@ -340,14 +352,29 @@ impl FormUi {
                 note: None,
             },
             (FieldKind::Choice { .. }, v) if open => {
+                let typed = matches!(
+                    f.kind,
+                    FieldKind::Choice {
+                        combo: true,
+                        editable: true,
+                        ..
+                    }
+                );
                 let text = match v {
                     FieldValue::Choice(c) => c.first().cloned().unwrap_or_default(),
                     _ => String::new(),
                 };
+                // The keyboard starts on the option chosen, else on none, so Down goes to the
+                // first; in a drop-down that takes typing, in its box (#449).
+                let chosen = (f.options.iter()).position(|(export, _)| *export == text);
+                let at = chosen.filter(|_| !typed);
                 Edit::Options {
                     original: text.clone(),
                     text,
                     fresh: true,
+                    at,
+                    moved: true,
+                    seek: (String::new(), 0.0),
                 }
             }
             _ => Edit::Ring,
@@ -392,15 +419,18 @@ impl FormUi {
         Some(clear)
     }
 
-    /// Tab and Shift+Tab pressed while a field has a ring are the form's, for [`Self::keys`]
-    /// to move on with, not egui's: with no widget of its own focused, egui gives the keyboard
-    /// to the first or last widget drawn, before the form sees the key, so the ring stayed put
-    /// (#401). Called at the start of the frame, before any widget is drawn; nothing while a
-    /// dialog is open, whose widgets Tab goes through.
+    /// Tab and Shift+Tab pressed while a field has a ring, or a list is open, are the form's,
+    /// for [`Self::keys`] or the list to move on with, not egui's: with no widget of its own
+    /// focused, egui gives the keyboard to the first or last widget drawn, before the form
+    /// sees the key, so the ring stayed put (#401) and the list stayed open (#449). Called at
+    /// the start of the frame, before any widget is drawn; nothing while a dialog is open,
+    /// whose widgets Tab goes through.
     pub fn hold_tab(&self, ctx: &egui::Context) {
         let tab = ctx.input(|i| i.key_pressed(Key::Tab));
         let free = ctx.memory(|m| m.focused().is_none());
-        if tab && free && self.ringed() && !crate::dialogs::any_open(ctx) {
+        let edit = self.focus.as_ref().map(|f| &f.edit);
+        let listing = self.focused().is_some() && matches!(edit, Some(Edit::Options { .. }));
+        if tab && free && (self.ringed() || listing) && !crate::dialogs::any_open(ctx) {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
     }
@@ -1023,6 +1053,9 @@ impl FormUi {
                     text,
                     original,
                     fresh,
+                    at,
+                    moved,
+                    seek,
                 },
             ..
         }) = &mut self.focus
@@ -1033,34 +1066,88 @@ impl FormUi {
             FieldValue::Choice(c) => c.clone(),
             _ => Vec::new(),
         };
+        // A multi-select list's choices with `export` ticked or unticked.
+        let toggled = |export: &String| {
+            let mut c = chosen.clone();
+            match c.contains(export) {
+                true => c.retain(|x| x != export),
+                false => c.push(export.clone()),
+            }
+            c
+        };
         let mut pick: Option<Vec<String>> = None;
-        // Tab or Shift+Tab in the box: on to the form's next field, or the one before.
+        // Tab or Shift+Tab: on to the form's next field, or the one before.
         let mut tab: Option<bool> = None;
-        // Enter closes a multi-select list. It is taken first, or an option with the
-        // keyboard would take it as a click (Space chooses one).
-        let mut close =
-            multi && !*fresh && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+        let mut close = false;
+        let (n, typing) = (f.options.len(), combo && editable);
+        // The list's keys (#449), while the keyboard is in it (in its box or on an option, or
+        // nowhere, as when it was opened by a click).
+        let in_box = ui.memory(|m| m.has_focus(typed));
+        let focused = ui.memory(|m| m.focused());
+        let ours = focused.is_none_or(|id| id == typed || self.option_ids.contains(&id));
+        let (mut to_box, mut esc) = (false, false);
+        if !*fresh && ours && !crate::dialogs::any_open(ui.ctx()) {
+            let keys = list_keys(ui, in_box);
+            esc = keys.esc;
+            let last = n.saturating_sub(1);
+            let step = |k: usize| Some(k.min(last));
+            let to = match *at {
+                _ if n == 0 => None,
+                // From the box down into the options; Up stays in the box.
+                None if in_box => keys.down.then_some(0),
+                None if keys.down || keys.home => Some(0),
+                None if keys.up || keys.end => Some(last),
+                None => None,
+                Some(0) if keys.up && typing => {
+                    to_box = true;
+                    None
+                }
+                Some(i) if keys.up => i.checked_sub(1).or(Some(0)),
+                Some(i) if keys.down => step(i + 1),
+                Some(_) if keys.home => Some(0),
+                Some(_) if keys.end => Some(last),
+                Some(i) => Some(i),
+            };
+            if to != *at || to_box {
+                *at = to;
+                *moved = true;
+            }
+            // Letters typed together go to the option starting with them (not in the box,
+            // where they are typing).
+            if !keys.letters.is_empty() && n > 0 {
+                let now = ui.input(|i| i.time);
+                if now - seek.1 > 1.0 {
+                    seek.0.clear();
+                }
+                seek.0.push_str(&keys.letters.to_lowercase());
+                seek.1 = now;
+                if let Some(i) = seek_option(&f.options, *at, &seek.0) {
+                    *at = Some(i);
+                    *moved = true;
+                }
+            }
+            let export = (*at).and_then(|i| f.options.get(i)).map(|(e, _)| e);
+            match export {
+                Some(e) if multi && keys.space => pick = Some(toggled(e)),
+                Some(e) if !multi && (keys.space || keys.enter) => pick = Some(vec![e.clone()]),
+                // Tab takes the option the keys went to, as a browser's list does.
+                Some(e) if !multi && keys.tab.is_some() => pick = Some(vec![e.clone()]),
+                _ => {}
+            }
+            // Enter closes a multi-select list, or a list with no option chosen by the keys.
+            close |= keys.enter && (multi || export.is_none()) && !in_box;
+            tab = keys.tab;
+        }
+        let mut ids = Vec::with_capacity(n);
         let area = egui::Area::new(self.scope.with(("field-options", &f.name)))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.left_bottom())
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(rect.width().max(120.0));
-                    if combo && editable {
+                    if typing {
                         if spelling {
                             crate::spell::apply(ui.ctx(), typed, text);
-                        }
-                        // Tab and Shift+Tab leave the list as they leave a text field, for
-                        // the form's next field or the one before, not egui's next widget.
-                        if ui.memory(|m| m.has_focus(typed)) {
-                            tab = ui.input_mut(|i| {
-                                let back = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
-                                let on = i.consume_key(egui::Modifiers::NONE, Key::Tab);
-                                (back || on).then_some(!back)
-                            });
-                            if tab.is_some() {
-                                ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-                            }
                         }
                         let shown = egui::TextEdit::singleline(text).id(typed).show(ui);
                         if spelling {
@@ -1068,7 +1155,7 @@ impl FormUi {
                         }
                         let r = shown.response.response;
                         crate::spell::menu_on(&r, typed);
-                        if *fresh {
+                        if *fresh || to_box {
                             r.request_focus();
                         }
                         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1078,29 +1165,31 @@ impl FormUi {
                     egui::ScrollArea::vertical()
                         .max_height(240.0)
                         .show(ui, |ui| {
-                            for (export, shown) in &f.options {
+                            for (i, (export, shown)) in f.options.iter().enumerate() {
                                 let on = chosen.contains(export);
-                                if ui.add(egui::Button::selectable(on, shown)).clicked() {
-                                    pick = Some(if multi {
-                                        let mut c = chosen.clone();
-                                        if on {
-                                            c.retain(|x| x != export);
-                                        } else {
-                                            c.push(export.clone());
-                                        }
-                                        c
-                                    } else {
-                                        vec![export.clone()]
+                                let r = ui.add(egui::Button::selectable(on, shown));
+                                ids.push(r.id);
+                                // The option with the keyboard has egui's, so it is shown
+                                // and screen readers read it.
+                                if *moved && *at == Some(i) {
+                                    r.request_focus();
+                                    r.scroll_to_me(None);
+                                }
+                                if r.clicked() {
+                                    *at = Some(i);
+                                    pick = Some(match multi {
+                                        true => toggled(export),
+                                        false => vec![export.clone()],
                                     });
                                 }
                             }
                         });
                 });
             });
+        *moved = false;
         let first = std::mem::take(fresh);
-        let esc = ui.input(|i| i.key_pressed(Key::Escape));
         let away = !first && area.response.clicked_elsewhere();
-        if away || (!first && esc) || tab.is_some() {
+        if away || esc || tab.is_some() {
             close = true;
         }
         // What is typed is kept on leaving the list by Tab or a click outside it, as Enter
@@ -1119,11 +1208,84 @@ impl FormUi {
             if let Some(focus) = &mut self.focus {
                 focus.edit = Edit::Ring;
             }
+            // The keyboard leaves the list with it, for the ring's keys.
+            let ours = |id: &egui::Id| *id == typed || ids.contains(id);
+            if let Some(id) = ui.memory(|m| m.focused()).filter(ours) {
+                ui.memory_mut(|m| m.surrender_focus(id));
+            }
+            ids.clear();
         }
+        self.option_ids = ids;
         if let Some(forward) = tab {
             self.step(forward);
         }
     }
+}
+
+/// The keys an open list takes (#449), taken before its options are drawn, so that an
+/// option with egui's keyboard doesn't take Space or Enter as a click, nor egui an arrow or
+/// Tab to move its keyboard elsewhere, and Esc closes the list alone, the field keeping its
+/// ring. In the box of a drop-down that takes typing, only the arrows, Tab and Esc: the rest
+/// are its typing's.
+#[derive(Default)]
+struct ListKeys {
+    up: bool,
+    down: bool,
+    home: bool,
+    end: bool,
+    space: bool,
+    enter: bool,
+    esc: bool,
+    /// Tab (true) or Shift+Tab.
+    tab: Option<bool>,
+    letters: String,
+}
+
+fn list_keys(ui: &mut egui::Ui, in_box: bool) -> ListKeys {
+    let none = egui::Modifiers::NONE;
+    let keys = ui.input_mut(|i| {
+        let mut k = ListKeys {
+            up: i.consume_key(none, Key::ArrowUp),
+            down: i.consume_key(none, Key::ArrowDown),
+            esc: i.consume_key(none, Key::Escape),
+            ..ListKeys::default()
+        };
+        let back = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
+        let on = i.consume_key(none, Key::Tab);
+        k.tab = (back || on).then_some(!back);
+        if !in_box {
+            k.home = i.consume_key(none, Key::Home);
+            k.end = i.consume_key(none, Key::End);
+            k.space = i.consume_key(none, Key::Space);
+            k.enter = i.consume_key(none, Key::Enter);
+            i.events.retain(|e| match e {
+                egui::Event::Text(t) => {
+                    k.letters.extend(t.chars().filter(|c| !c.is_whitespace()));
+                    false
+                }
+                _ => true,
+            });
+        }
+        k
+    });
+    if keys.up || keys.down || keys.tab.is_some() {
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
+    keys
+}
+
+/// The option that typing `seek` goes to from the one with the keyboard (#449), as a
+/// browser's list does: a letter, or the same one again, the next option starting with it,
+/// round from the last; letters typed together the first from there starting with them all.
+fn seek_option(options: &[(String, String)], at: Option<usize>, seek: &str) -> Option<usize> {
+    let n = options.len();
+    let mut chars = seek.chars();
+    let first = chars.next()?;
+    let one = chars.all(|c| c == first);
+    let needle = if one { &seek[..first.len_utf8()] } else { seek };
+    let from = at.map_or(0, |a| a + usize::from(one));
+    let starts = |i: usize| options[i].1.to_lowercase().starts_with(needle);
+    (0..n).map(|k| (from + k) % n).find(|&i| starts(i))
 }
 
 /// Whether a field whose text box `ui` (the pages') has just lost the keyboard keeps its

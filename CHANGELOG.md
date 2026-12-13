@@ -190,6 +190,12 @@
   field stays outlined after Enter or a click on the commands, so Tab goes on from it too. Before, they started
   again from the form's first field or did nothing, Clear field was greyed in the menus, and the inspector's put
   the typing back ([Filling in forms](docs/forms.md#fill-in-a-form)) (#448).
+- A form's drop-down or list, once open, is used from the keyboard, as in a browser: Up, Down, Home, End and the
+  first letters of an option go through the options, Enter or Space chooses (Space ticks in a list of several
+  choices), Tab chooses and goes on to the next field, and Esc closes the list, the field keeping the keyboard.
+  The option with the keyboard is shown, and screen readers read it. Before, the keys did nothing, Enter didn't
+  choose, and Tab sent the keyboard to the window's tabs with the list still open
+  ([Filling in forms](docs/forms.md#fill-in-a-form)) (#449).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

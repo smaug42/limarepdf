@@ -31,9 +31,13 @@ Each kind of field:
   check the field. A field made not to scroll takes no more than it shows, as in Acrobat: once it is full, typing
   and pasting stop there, and a note under the field says it is full.
 - **Checkboxes and radio buttons:** a click ticks or chooses. With the keyboard, Space ticks.
-- **Drop-downs and lists:** a click opens the options (so do Space and Enter). In a list that allows several
-  choices, each click adds or removes one at once; a click outside the list, Esc or Enter closes it. A drop-down
-  you can type in has a text box at the top. Enter, Tab or a click outside the list keeps the text, and so does
+- **Drop-downs and lists:** a click opens the options (so do Space and Enter). With the keyboard, Up and Down go
+  through them from the one chosen (Down goes to the first when none is), Home and End go to the first and the
+  last, and a few letters typed together go to the option starting with them. Enter or Space chooses, Tab or
+  Shift+Tab chooses and goes on to the next field or the one before, and Esc closes the list as it was. In a list
+  that allows several choices, each click, or Space, adds or removes one at once; a click outside the list, Esc or
+  Enter closes it. A drop-down you can type in has a text box at the top: Down goes from it into the options, and
+  Up from the first back to it. Enter, Tab or a click outside the list keeps the text, and so does
   saving or printing with the list still open; Esc closes the list and keeps the value the field had. Its words are
   checked as a text field's are.
 
