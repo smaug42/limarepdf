@@ -887,6 +887,13 @@ impl Tab {
         held(&self.undo, self.stamp.as_ref())
     }
 
+    /// The picture page `page` shows, and whether it is to be drawn again.
+    #[cfg(test)]
+    pub fn picture(&self, page: usize) -> Option<(egui::TextureId, bool)> {
+        let (_, t) = self.pages.get(&page)?;
+        Some((t.id(), self.stale.contains(&page)))
+    }
+
     /// After a command failed part way: nothing selected, dragged or half made, the Read
     /// tool, and no commands left queued.
     pub fn reset_interaction(&mut self) {
@@ -2423,9 +2430,12 @@ impl Tab {
     }
 
     /// The pages' pictures and thumbnails, by the pages' objects, but those of `except`.
+    /// A picture to draw again isn't kept: it shows the page as it was before a change, such
+    /// as text just kept (#438).
     fn pictures_by_page(&self, except: &[(u32, u16)]) -> Pictures {
         let id = |i: &usize| self.ids.get(*i).copied().filter(|id| !except.contains(id));
         let pictures = (self.pages.iter())
+            .filter(|(i, _)| !self.stale.contains(i))
             .filter_map(|(i, p)| Some((id(i)?, p.clone())))
             .collect();
         let thumbs = (self.thumbs.iter())

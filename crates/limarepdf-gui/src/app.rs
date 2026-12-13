@@ -19750,6 +19750,81 @@ mod tests {
         assert!(lines(&app, 0).contains("Seal"), "the text was lost");
     }
 
+    /// Text typed on page 1, then a page command adding or removing other pages: page 1 is
+    /// drawn again with the text, not left showing how it looked before the typing until it
+    /// is scrolled away and back; a page left as it was keeps its picture (#438).
+    #[test]
+    fn the_page_typed_on_is_drawn_again_after_pages_are_added_or_removed() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        for case in ["Insert blank page", "Insert images", "Delete pages"] {
+            let mut app = app_with(&ctx, 1);
+            assert!(app.tabs[0].edit(&ctx, |p| p.insert_blank(2, 612.0, 792.0)));
+            let ty = Typist::new(&ctx);
+            let drawn = |app: &mut App, pages: &[usize]| {
+                for _ in 0..1000 {
+                    if pages.iter().all(|&i| app.tabs[0].picture(i).is_some()) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    ty.frame(app, vec![]);
+                }
+                pages
+                    .iter()
+                    .map(|&i| app.tabs[0].picture(i))
+                    .collect::<Vec<_>>()
+            };
+            let (min, k) = ty.page(&mut app);
+            app.act(&ctx, Act::Tool(Tool::Text));
+            ty.click(&mut app, min + egui::vec2(100.0, 200.0) * k);
+            ty.text(&mut app, "Narwhal");
+            let before = drawn(&mut app, &[0, 1]);
+            let (Some((typed_on, _)), Some((left, _))) = (before[0], before[1]) else {
+                panic!("{case}: pages 1 and 2 weren't drawn");
+            };
+            // Page 2 is where it was, or after the page put in after page 1.
+            let left_at = match case {
+                "Insert blank page" => {
+                    from_palette(&mut app, &ty, "Insert blank page");
+                    2
+                }
+                "Insert images" => {
+                    // As the command does once the files are chosen and read.
+                    let t = &mut app.tabs[0];
+                    assert!(t.keep_typing(&ctx));
+                    let data = [(PathBuf::from("turned.jpg"), turned_photo())];
+                    assert!(t.arrange(&ctx, &[], |p| insert_images(p, 1, &data)));
+                    2
+                }
+                _ => {
+                    // As the command does with page 3 selected.
+                    let t = &mut app.tabs[0];
+                    assert!(t.keep_typing(&ctx));
+                    assert!(t.arrange(&ctx, &[], |p| p.delete_pages(&[2])));
+                    1
+                }
+            };
+            let t = &app.tabs[0];
+            assert!(saved_pdf(t).page_text(0).contains("Narwhal"), "{case}");
+            assert!(
+                t.picture(0)
+                    .is_none_or(|(id, again)| again || id != typed_on),
+                "{case}: page 1 kept its picture from before the typing"
+            );
+            assert_eq!(
+                t.picture(left_at).map(|(id, _)| id),
+                Some(left),
+                "{case}: page 2 drawn again"
+            );
+            let after = drawn(&mut app, &[0]);
+            assert!(
+                after[0].is_some_and(|(id, again)| id != typed_on && !again),
+                "{case}: page 1 not drawn again"
+            );
+        }
+    }
+
     /// Undo clicked in the commands while a new note is typed takes back its typing, as
     /// Ctrl+Z does there, not the change before it (BUG-01, seen in batch 1); the note stays
     /// open, and Redo brings the typing back. Once the note is kept, Undo takes it back
