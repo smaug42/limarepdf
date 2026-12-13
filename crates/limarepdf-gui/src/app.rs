@@ -1615,6 +1615,9 @@ impl App {
         }
         app.incoming = Incoming::system().clone();
         app.incoming.wake(&cc.egui_ctx);
+        // The app menu's Quit asks about unsaved work too, now that the menu exists (#437).
+        #[cfg(target_os = "macos")]
+        crate::macos::route_quit();
         app.start_recovery(&cc.egui_ctx, files, page);
         timing::mark("app made", String::new);
         app
@@ -9886,6 +9889,11 @@ impl eframe::App for App {
             self.drop_form_data(&ctx, &data);
         }
         self.open_incoming(&ctx);
+        // The system asking to quit (on a Mac, the app menu's Quit, ⌘Q, the Dock's Quit):
+        // as Quit, asking about unsaved work first (#437).
+        if self.incoming.take_quit() {
+            self.quit(&ctx);
+        }
 
         // Guard against closing the window with unsaved work.
         let quit = ctx.input(|i| i.viewport().close_requested()) && !self.quit_ok;
@@ -10841,7 +10849,14 @@ impl eframe::App for App {
         self.finish_jobs();
         timing::mark("exit", String::new);
         timing::flush();
-        self.end_recovery();
+        // The copies go when quitting asked about unsaved work or there was none; an exit
+        // nobody was asked about with work unsaved (the system ending the app) leaves them
+        // for the next start, as a crash does (#437).
+        if self.quit_ok || !self.tabs.iter().any(|t| t.unsaved()) {
+            self.end_recovery();
+        } else {
+            self.leave_recovery();
+        }
         // The window's size, for the next start. With the window gone, a failure can only
         // be said where the app was started from.
         self.settings.save();
@@ -22678,6 +22693,43 @@ mod tests {
         assert!(!app.tabs[0].dirty, "confirmed, still marked unsaved");
         assert!(!matches!(app.dialog, Dialog::Message(..)));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #437: Ctrl+Q (⌘Q on a Mac) is Quit, and a quit the system asks for (on a Mac, the app
+    /// menu's Quit, ⌘Q there and the Dock's Quit) goes the same way: with a document unsaved
+    /// it asks, and Cancel keeps the app open; with nothing unsaved it quits.
+    #[test]
+    fn ctrl_q_and_the_systems_quit_ask_about_unsaved_work() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let quit_by = |app: &mut App, how: &str| {
+            match how {
+                "Ctrl+Q" => window(app, &ctx, 1400.0, vec![key_with(Key::Q, CTRL)]),
+                _ => {
+                    app.incoming.ask_quit();
+                    window(app, &ctx, 1400.0, vec![])
+                }
+            };
+            settle(app, &ctx);
+        };
+        for how in ["Ctrl+Q", "the system"] {
+            let mut app = app_with(&ctx, 1);
+            quit_by(&mut app, how);
+            assert!(
+                matches!(app.dialog, Dialog::ConfirmClose(_, true)),
+                "{how}: didn't ask"
+            );
+            click(&mut app, &ctx, "Cancel");
+            settle(&mut app, &ctx);
+            assert!(!app.quit_ok && matches!(app.dialog, Dialog::None), "{how}");
+            assert_eq!(app.tabs.len(), 1, "{how}: closed");
+
+            let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+            pages_tab(&mut app, &ctx, 1);
+            quit_by(&mut app, how);
+            assert!(app.quit_ok, "{how}: didn't quit with nothing unsaved");
+        }
     }
 
     /// ENH-01: quitting with several documents unsaved asks about each in turn; Cancel part

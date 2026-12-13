@@ -153,6 +153,10 @@
 
 ### Fixed
 
+- Quit has a shortcut, Ctrl+Q (⌘Q on a Mac). On a Mac, Quit in the app menu, ⌘Q and the Dock's Quit now ask about
+  unsaved changes, as closing the window does; before, they ended the app at once and deleted the recovery copies.
+  If the app is ended without being asked, with changes unsaved, the recovery copies now stay for the next start
+  ([Recovery copies](docs/gui.md#recovery-copies)) (#437).
 - Saving applies Password security you set up but didn't press Apply for, as the section says it applies when you
   save, and closing the document asks about it until then. Before, the document was saved without the password,
   with nothing said ([Password protection](docs/security.md#protect-a-document)) (#440).

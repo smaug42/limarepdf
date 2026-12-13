@@ -1035,6 +1035,9 @@ pub static ACTIONS: &[Action] = &[
         act: Act::Quit,
         label: "Quit",
         icon: icon::SIGN_OUT,
+        // Ctrl+Q, ⌘Q on a Mac, where the app menu's Quit takes it first and comes here too
+        // (macos.rs, #437).
+        keys: &[k(C, Key::Q)],
         enabled: always,
         ..BASE
     },
