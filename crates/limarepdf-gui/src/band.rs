@@ -1650,8 +1650,8 @@ mod tests {
         // group's styles; the marks and Create signature in Highlight's and Fill
         // and sign's own menus; what acts on a selection, a paragraph's marked hyphen or
         // a word marked uncertain, in its right-click menu and floating bar; Search results' Replace beside
-        // its field and its arrows (Find next and previous); and keys. Each is in the File
-        // menu's groups too.
+        // its field and its arrows (Find next and previous); the status bar's page box (Go
+        // to page…, #453); and keys. Each is in the File menu's groups too.
         let elsewhere = |a: Act| {
             crate::menu::category(a) == "File"
                 || matches!(
@@ -1697,6 +1697,7 @@ mod tests {
                         | Act::PrevPage
                         | Act::FirstPage
                         | Act::LastPage
+                        | Act::GoToPage
                         | Act::Palette
                         | Act::NextRegion
                         | Act::PrevRegion

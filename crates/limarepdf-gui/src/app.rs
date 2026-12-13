@@ -1476,6 +1476,10 @@ pub struct App {
     picture_copies: u64,
     /// A picture cut, waiting for its copy to reach the clipboard to be deleted (#463).
     picture_cut: Option<PictureCut>,
+    /// What is typed in the status bar's page box while it has the keyboard (#453), and
+    /// that its text is to be selected when next drawn.
+    page_box: Option<String>,
+    page_box_select: bool,
     /// The frame in which Paste asked the system for its clipboard, waiting for what it
     /// holds; nothing coming the next frame is said.
     paste_asked: Option<u64>,
@@ -1685,6 +1689,8 @@ impl App {
             copied_fields: None,
             picture_copies: 0,
             picture_cut: None,
+            page_box: None,
+            page_box_select: false,
             paste_asked: None,
             removing: None,
             undo_buttons: Vec::new(),
@@ -5186,6 +5192,11 @@ impl App {
                     _ => last,
                 };
                 t.go_to(to);
+            }
+            // The status bar's page box, its page selected to type over ([`page_box`]).
+            Act::GoToPage => {
+                ctx.memory_mut(|m| m.request_focus(egui::Id::unique(PAGE_BOX)));
+                self.page_box_select = true;
             }
             // The active document changes, kept at the page it was on; the choice also
             // becomes the default for documents opened later without a preference.
@@ -9234,6 +9245,7 @@ fn of_the_page(a: Act) -> bool {
             | Act::ToggleCover
             | Act::PagesView
             | Act::Crop
+            | Act::GoToPage
     )
 }
 
@@ -9272,6 +9284,114 @@ fn side_name(side: Side) -> &'static str {
         .iter()
         .find(|(s, ..)| *s == side)
         .map_or("", |(.., name)| name)
+}
+
+/// The id of the status bar's page box ([`page_box`]), which Go to page… gives the keyboard.
+const PAGE_BOX: &str = "page-box";
+
+/// The status bar's page (#453): "Page", a box holding the page being read as the app calls
+/// it ([`Tab::page_name`]), then the count, with the page's label or number too where they
+/// differ (both always show). The box looks as the text beside it until pointed at or given
+/// the keyboard (a click, Tab or Go to page…), which selects its text to type over; Enter
+/// goes to the page typed ([`Tab::page_named`]); a page that isn't there keeps the box, its
+/// text selected again; Esc or leaving it puts it back. `typed` is what is typed while it
+/// has the keyboard, `select` that its text is to be selected. What was asked: a page to go
+/// to, or why there is none.
+fn page_box(
+    ui: &mut egui::Ui,
+    t: &Tab,
+    typed: &mut Option<String>,
+    select: &mut bool,
+) -> Option<Result<usize, String>> {
+    let id = egui::Id::unique(PAGE_BOX);
+    let dark = ui.visuals().dark_mode;
+    let muted = theme::muted(dark);
+    let small = |text: &str| egui::RichText::new(text).size(12.0).color(muted);
+    let (n, label, count) = (t.current + 1, t.page_label(t.current), t.page_count());
+    let shown = t.page_name(t.current);
+    let focused = ui.memory(|m| m.has_focus(id));
+    // Given the keyboard: its page to type over. Without it, what was typed goes (but for
+    // a page that wasn't there, whose box takes the keyboard back now).
+    if focused && typed.is_none() {
+        *typed = Some(shown.clone());
+        *select = true;
+    } else if !focused && !*select {
+        *typed = None;
+    }
+    let after = match (label == n.to_string(), t.use_labels) {
+        (true, _) => format!("of {count}"),
+        (false, true) => format!("({n} of {count})"),
+        (false, false) => format!("of {count} ({label})"),
+    };
+    let mut asked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label(small("Page"));
+        let font = egui::FontId::proportional(12.0);
+        let mut kept = shown.clone();
+        let text = typed.as_mut().unwrap_or(&mut kept);
+        let wide = |s: &str| {
+            let laid = ui.painter().layout_no_wrap(s.into(), font.clone(), muted);
+            laid.size().x
+        };
+        let width = wide(text).max(wide(&count.to_string())) + 4.0;
+        // Selected before the box reads this frame's typing, which then types over it.
+        if *select && focused {
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(text.chars().count()),
+            );
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), id);
+            *select = false;
+        }
+        let colour = if focused {
+            ui.visuals().text_color()
+        } else {
+            muted
+        };
+        let edit = egui::TextEdit::singleline(text)
+            .id(id)
+            .font(font)
+            .text_color(colour)
+            .desired_width(width)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::symmetric(2, 0));
+        let r = ui.add(edit);
+        dlg::set_name(&r, "Page");
+        // Its frame, while pointed at or typed in.
+        if r.hovered() || r.has_focus() {
+            let edge = match r.has_focus() {
+                true => theme::accent(dark),
+                false => theme::border(dark),
+            };
+            let stroke = egui::Stroke::new(1.0, edge);
+            let p = ui.painter();
+            p.rect_stroke(r.rect.expand(1.0), 3.0, stroke, egui::StrokeKind::Outside);
+        }
+        let r = r.on_hover_text(actions::tooltip(ui.ctx(), actions::get(Act::GoToPage)));
+        if r.lost_focus() {
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            match typed.take() {
+                Some(text) if enter => match t.page_named(&text) {
+                    Some(p) => asked = Some(Ok(p)),
+                    None => {
+                        let (no, has) = (text.trim(), pages_said(count));
+                        let said = format!("There's no page {no}: this document has {has}.");
+                        asked = Some(Err(said));
+                        *typed = Some(text);
+                        *select = true;
+                        r.request_focus();
+                    }
+                },
+                // Esc, Tab or a click away: as it was.
+                _ => {}
+            }
+        }
+        ui.label(small(&after));
+    });
+    asked
 }
 
 /// The zoom in the status bar, "96%": a menu of the zoom (Fit width ticked while it
@@ -10537,22 +10657,23 @@ impl eframe::App for App {
                 let grid_zoom = self.settings.organise_zoom;
                 let show_planned = &mut self.settings.show_planned;
                 let mut planned_changed = false;
+                let (typed, select) = (&mut self.page_box, &mut self.page_box_select);
+                let mut asked = None;
                 let view = |ui: &mut egui::Ui| {
                     let Some(t) = t else { return };
                     *last = Some(dlg::reading_order(ui, *last, |ui| {
                         ui.spacing_mut().item_spacing.x = 16.0;
-                        // Both, whichever the rest of the window shows.
-                        let (n, name) = (t.current + 1, t.page_label(t.current));
                         let count = t.page_count();
                         let chosen = t.ed.selection.pages().map_or(0, |s| s.len());
-                        ui.label(small(&match (t.organising(), chosen) {
+                        match (t.organising(), chosen) {
                             // Organise: the pages, and those selected.
-                            (true, 0) if count == 1 => "1 page".into(),
-                            (true, 0) => format!("{count} pages"),
-                            (true, m) => format!("{m} of {count} pages selected"),
-                            _ if name == n.to_string() => format!("Page {n} of {count}"),
-                            _ => format!("Page {name} ({n} of {count})"),
-                        }));
+                            (true, 0) if count == 1 => _ = ui.label(small("1 page")),
+                            (true, 0) => _ = ui.label(small(&format!("{count} pages"))),
+                            (true, m) => {
+                                _ = ui.label(small(&format!("{m} of {count} pages selected")))
+                            }
+                            _ => asked = page_box(ui, t, typed, select),
+                        }
                         // Minimal has no Planned controls to show (ENH-45); the setting stays
                         // under View.
                         if !c.minimal {
@@ -10575,6 +10696,12 @@ impl eframe::App for App {
                     .show(ui, status, view);
                 if planned_changed {
                     self.settings.save();
+                }
+                // A page typed in the page box (#453): gone to, or why not said.
+                match asked {
+                    Some(Ok(p)) => self.tabs[self.active].go_to(p),
+                    Some(Err(said)) => self.status = said,
+                    None => {}
                 }
             });
         self.regions.add(Region::Status, status.response.rect);
@@ -11691,15 +11818,15 @@ mod tests {
         ctx.enable_accesskit();
         theme::install(&ctx);
         let mut app = app_with(&ctx, 1);
-        let mut reached = tab_walk(&mut app, &ctx, 1400.0, 45);
+        let mut reached = tab_walk(&mut app, &ctx, 1400.0, 46);
         // Not the zoom level, which depends on the window.
         reached.retain(|name| !name.ends_with('%'));
         // Redo is disabled, as nothing was undone, and Paste, Copy and the Font group as
         // nothing is typed or selected; planned features are no Tab stops. The status
-        // bar's view buttons and zoom (NEW-14) before the strip; the thumbnails are one
-        // stop, their list. The interface's switch ends the tab strip (ENH-45). The page is
-        // no stop (PB-32), as its keys don't work while it has the keyboard: from the
-        // inspector's edge Tab goes round to the tab strip.
+        // bar's page box (#453), view buttons and zoom (NEW-14) before the strip; the
+        // thumbnails are one stop, their list. The interface's switch ends the tab strip
+        // (ENH-45). The page is no stop (PB-32), as its keys don't work while it has the
+        // keyboard: from the inspector's edge Tab goes round to the tab strip.
         let bars = [
             "Untitled, unsaved",
             "Close Untitled",
@@ -11724,6 +11851,7 @@ mod tests {
             "Select",
             "Paragraph",
             "Align objects",
+            "Page",
             "Show planned features",
             "Page view",
             "Organise pages",
@@ -11817,9 +11945,10 @@ mod tests {
         theme::install(&ctx);
         let mut app = app_with(&ctx, 1);
         settled_at(&mut app, &ctx, 1400.0);
+        // The status bar's first stop is its page box (#453).
         let round = [
             Some("Collapse the inspector"),
-            Some("Show planned features"),
+            Some("Page"),
             Some("Untitled, unsaved"),
             Some("File"),
             Some("Pages"),
@@ -11875,7 +12004,7 @@ mod tests {
         // The side panel folded away, its strip stays, to bring it back.
         let round = [
             Some("Expand the inspector"),
-            Some("Show planned features"),
+            Some("Page"),
             Some("Untitled, unsaved"),
             Some("File"),
             Some("Pages"),
@@ -21908,7 +22037,8 @@ mod tests {
     }
 
     /// ENH-36: View > Use the document's page labels chooses what pages are called in search
-    /// results, the thumbnails and a new bookmark; the status bar shows both either way.
+    /// results, the thumbnails, a new bookmark and the status bar's page box (#453); the
+    /// status bar shows both either way.
     #[test]
     fn pages_are_called_by_their_labels_or_their_numbers() {
         use limarepdf_core::{LabelRange, LabelStyle};
@@ -21939,7 +22069,12 @@ mod tests {
             app.act(&ctx, Act::SearchView);
             let tree = settle(&mut app, &ctx);
             let rows = result_rows(&tree);
-            let status = shows(&tree, "Page iii (3 of 3)");
+            // The page box (#453) and what follows it.
+            let typed = (tree.nodes.iter())
+                .find(|(_, n)| n.label() == Some("Page") && n.value().is_some())
+                .and_then(|(_, n)| n.value().map(str::to_string));
+            let after = (shows(&tree, "(3 of 3)"), shows(&tree, "of 3 (iii)"));
+            let status = (typed.unwrap_or_default(), after);
             app.act(&ctx, Act::PagesView);
             let tree = settle(&mut app, &ctx);
             // The page shown is "Page 3" either way; its thumbnail is called as chosen.
@@ -21959,8 +22094,10 @@ mod tests {
                 format!("Page {third}: walrus"),
             ]
         };
-        assert_eq!(seen[0], (rows("iii"), true, [1, 1]));
-        assert_eq!(seen[1], (rows("3"), true, [0, 2]));
+        // The page box says what to type to go there, the rest the other name.
+        let status = |typed: &str, labels: bool| (typed.to_string(), (labels, !labels));
+        assert_eq!(seen[0], (rows("iii"), status("iii", true), [1, 1]));
+        assert_eq!(seen[1], (rows("3"), status("3", false), [0, 2]));
         assert_eq!(seen[2], seen[0]);
         // A new bookmark is called the same way.
         app.act(&ctx, Act::TogglePageLabels);

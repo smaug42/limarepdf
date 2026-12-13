@@ -64,6 +64,112 @@ fn in_list(tree: &TreeUpdate, page: usize) -> bool {
         .any(|r| list.contains_rect(r))
 }
 
+/// The status bar's page box, where it is, and what it holds.
+fn page_box(tree: &TreeUpdate) -> Option<(egui::Rect, String)> {
+    let n = item(tree, "Page", Role::TextInput)?;
+    Some((bounds(n)?, n.value().unwrap_or_default().to_string()))
+}
+
+/// Whether the page box has the keyboard.
+fn in_page_box(tree: &TreeUpdate) -> bool {
+    let n = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+    n.is_some_and(|(_, n)| n.label() == Some("Page") && n.role() == Role::TextInput)
+}
+
+/// #453: the status bar's page is a box to type a page in. Clicked, its text is selected:
+/// 27 and Enter go to the top of page 27, the keyboard back on the page. Go to page…
+/// (Ctrl+Shift+N) gives it the keyboard, its text selected: a page that doesn't exist says
+/// so and stays, selected to type again; Esc puts it back and goes nowhere. From Organise,
+/// it goes back to the page view first. Before, the page was a label.
+#[test]
+fn the_page_box_goes_to_the_page_typed() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = app_with(&ctx, 1);
+    let more = |p: &mut Pdf| (2..40).try_for_each(|i| p.insert_blank(i, 612.0, 792.0));
+    assert!(app.tabs[0].edit(&ctx, more));
+    let tree = ty.pause(&mut app);
+    let (at, says) = page_box(&tree).expect("no page box");
+    assert_eq!(says, "1");
+    ty.click(&mut app, at.center());
+    ty.frame(&mut app, vec![egui::Event::Text("27".into())]);
+    ty.key(&mut app, Key::Enter, egui::Modifiers::NONE);
+    let tree = ty.pause(&mut app);
+    // Page 27's top: its own, or the foot of the page before, as rounding has it.
+    let place = app.tabs[0].place();
+    let top = (place.0 == 26 && place.1 < 1.0) || (place.0 == 25 && place.1 > 791.0);
+    assert!(top && app.tabs[0].current == 26, "{place:?}");
+    assert_eq!(page_box(&tree).map(|b| b.1).as_deref(), Some("27"));
+    assert!(!in_page_box(&tree), "the box kept the keyboard");
+
+    // Go to page…, a page past the end, then one that is there.
+    let go = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    ty.key(&mut app, Key::N, go);
+    let tree = ty.pause(&mut app);
+    assert!(in_page_box(&tree), "Go to page… didn't go to the box");
+    ty.frame(&mut app, vec![egui::Event::Text("41".into())]);
+    ty.key(&mut app, Key::Enter, egui::Modifiers::NONE);
+    let tree = ty.pause(&mut app);
+    assert_eq!(app.tabs[0].current, 26, "moved for page 41");
+    let said = &app.status;
+    assert!(said.starts_with("There's no page 41"), "{said}");
+    assert!(in_page_box(&tree), "the box let go");
+    assert_eq!(page_box(&tree).map(|b| b.1).as_deref(), Some("41"));
+    ty.frame(&mut app, vec![egui::Event::Text("3".into())]);
+    ty.key(&mut app, Key::Enter, egui::Modifiers::NONE);
+    ty.pause(&mut app);
+    assert_eq!(app.tabs[0].current, 2, "page 3");
+
+    // Esc: nothing moves, and the box says the page again.
+    ty.key(&mut app, Key::N, go);
+    ty.pause(&mut app);
+    ty.frame(&mut app, vec![egui::Event::Text("12".into())]);
+    ty.key(&mut app, Key::Escape, egui::Modifiers::NONE);
+    let tree = ty.pause(&mut app);
+    assert_eq!(app.tabs[0].current, 2, "Esc went");
+    assert_eq!(page_box(&tree).map(|b| b.1).as_deref(), Some("3"));
+    assert!(!in_page_box(&tree), "Esc left the keyboard in the box");
+
+    // From Organise.
+    app.act(&ctx, Act::Organise);
+    ty.pause(&mut app);
+    ty.key(&mut app, Key::N, go);
+    let tree = ty.pause(&mut app);
+    assert!(!app.tabs[0].organising(), "still organising");
+    assert!(in_page_box(&tree), "not in the box from Organise");
+}
+
+/// #453: the page box takes what the app calls pages first: with the document's labels used,
+/// a label (exactly, then ignoring case), else the page with that number; with them off, a
+/// number first, then a label. Go to page… is under View > Go to page and in the command
+/// search.
+#[test]
+fn a_page_is_found_by_its_label_or_its_number() {
+    let ctx = test_ctx();
+    let mut app = app_with(&ctx, 1);
+    let t = &mut app.tabs[0];
+    let blank = |p: &mut limarepdf_core::Pdf, i| p.insert_blank(i, 612.0, 792.0);
+    assert!(t.edit(&ctx, |p| (2..8).try_for_each(|i| blank(p, i))));
+    // A book's: i to iv, then 1 to 4.
+    let labels = ["i", "ii", "iii", "iv", "1", "2", "3", "4"];
+    t.labels = Some(labels.map(String::from).to_vec());
+    t.use_labels = true;
+    assert_eq!(t.page_named("iv"), Some(3));
+    assert_eq!(t.page_named(" IV "), Some(3));
+    assert_eq!(t.page_named("4"), Some(7), "the page labelled 4");
+    assert_eq!(t.page_named("8"), Some(7), "no page is labelled 8: the 8th");
+    for none in ["9", "0", "", "v"] {
+        assert_eq!(t.page_named(none), None, "{none:?}");
+    }
+    t.use_labels = false;
+    assert_eq!(t.page_named("4"), Some(3), "the 4th, labels off");
+    assert_eq!(t.page_named("iv"), Some(3));
+    let path = menu::path(Act::GoToPage).unwrap();
+    assert_eq!(path, ["View", "Go to page", "Go to page…"]);
+    let found = actions::palette_matches("go to page");
+    assert_eq!(found.first().map(|a| a.act), Some(Act::GoToPage));
+}
+
 /// #454: the thumbnails follow the page being read, scrolling only as far as needed: gone to
 /// page 2, nothing moves; gone to page 15, as a bookmark or a search result goes, its
 /// thumbnail comes into view, and Down in the list goes on to page 16. Before, the list

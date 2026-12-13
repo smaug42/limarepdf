@@ -233,6 +233,11 @@
   result, its thumbnail comes into view, the list scrolling only as far as needed, and the arrow keys in the list go
   on from it. Before, the list stayed where it was, and the keys went on from the thumbnail last clicked
   ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#454).
+- The status bar's page is a box to type a page in: click it, or press Ctrl+Shift+N (**Go to page…**, also in ☰ >
+  View > Go to page and the command search), type a number or a page label, and Enter goes to the top of that page.
+  A page the document doesn't have is said, the box kept to type again; Esc goes nowhere. Before, the page was a
+  label, and the only ways to a page were scrolling, the thumbnails and bookmarks
+  ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#453).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

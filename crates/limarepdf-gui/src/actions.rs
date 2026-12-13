@@ -200,6 +200,8 @@ pub enum Act {
     PrevPage,
     FirstPage,
     LastPage,
+    /// The status bar's page box given the keyboard, its page selected to type over (#453).
+    GoToPage,
     /// The page layout; Facing pages again, when on, goes back to continuous pages.
     Layout(Layout),
     /// In the facing layout, show the first page alone, or pair it with the second.
@@ -450,6 +452,7 @@ impl Act {
             | Act::PrevPage
             | Act::FirstPage
             | Act::LastPage
+            | Act::GoToPage
             | Act::Extend(_)
             | Act::Layout(_)
             | Act::ToggleCover
@@ -1709,6 +1712,15 @@ pub static ACTIONS: &[Action] = &[
         act: Act::LastPage,
         label: "Last page",
         keys: &[k(N, Key::End)],
+        ..BASE
+    },
+    Action {
+        act: Act::GoToPage,
+        label: "Go to page…",
+        // Acrobat's: Ctrl+G is Find next.
+        keys: &[k(CS, Key::N)],
+        hint: "Type a page's number or label in the status bar's page box, and press Enter \
+               to go there.",
         ..BASE
     },
     Action {
@@ -3522,6 +3534,7 @@ mod tests {
                 | Act::PrevPage
                 | Act::FirstPage
                 | Act::LastPage
+                | Act::GoToPage
                 | Act::NextDocument
                 | Act::PrevDocument
                 | Act::PagesView

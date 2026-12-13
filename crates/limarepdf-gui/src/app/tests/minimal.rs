@@ -604,9 +604,10 @@ fn f6_goes_round_minimal_s_regions() {
     let mut app = app_with(&ctx, 1);
     app.act(&ctx, Act::ToggleMinimal);
     settled_at(&mut app, &ctx, 1400.0);
+    // The status bar's first stop is its page box (#453).
     let round = [
         Some("Collapse the inspector"),
-        Some("Page view"),
+        Some("Page"),
         Some("Untitled, unsaved"),
         Some("File"),
         Some("Pages"),

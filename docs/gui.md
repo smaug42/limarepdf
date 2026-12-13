@@ -74,8 +74,8 @@ inspector, keyboard shortcuts and settings. For step-by-step help with a task, s
 F6 moves the keyboard to the next part of the window and Shift+F6 to the one before, in the order they are on
 screen: the tabs, the commands, the document's notices (when there are any), navigation, the page, the inspector
 and the status bar, then round again. Each part takes you back to where you last were in it, or to its first
-button. On the page, the keys go to the document (PageDown, the arrow keys, Delete), and an outline round the
-page you are reading shows it. F6 is also the way out of a form, where Tab moves between the fields: a field keeps
+control (the status bar's is its page box). On the page, the keys go to the document (PageDown, the arrow keys,
+Delete), and an outline round the page you are reading shows it. F6 is also the way out of a form, where Tab moves between the fields: a field keeps
 what you typed, and F6 back to the page returns to it. Text you are typing on the page (new text, a line, a note
 or a text box) stays open while you are elsewhere, so the inspector can still change it, and F6 back to the page
 lets you go on typing; a click anywhere finishes it as usual. F6 waits while a dialog, the command search, a list
@@ -632,6 +632,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Ctrl+0, Ctrl+1 | Fit width on or off, actual size (in Organise, cards at 20%) |
 | Ctrl+scroll, pinch | Zoom (in Organise, the cards) |
 | PageUp, PageDown, Home, End | Previous, next, first, last page |
+| Ctrl+Shift+N | Go to page…: the status bar's page box, its page selected to type a number or label over ([Move around the pages](reading-and-finding.md#move-around-the-pages)) |
 | Arrow keys, Home, End, PageUp, PageDown (in Organise's grid or the thumbnails) | Go to the next card or thumbnail, a row, the first or last, a screen of rows, selecting it; with Shift, select from where you started; with Ctrl, go there without selecting |
 | Space (or Ctrl+Space), Enter (in Organise's grid or the thumbnails) | Add the page the keys are at to the pages selected, or take it out; show that page |
 | Up, Down, Home, End (in the Comments view's cards) | Select the comment before or after, the first or the last, and show it on the page |
@@ -677,8 +678,8 @@ Report.pdf in Recover unsaved changes, Remove Jane Example… in Trusted certifi
 F6 goes to is named (Tabs, the commands by the name shown, such as Edit commands, Notices, Navigation, Document,
 Inspector, Status bar), the side panel by the view it shows, and each document's tab says whether it is the one
 shown and whether it is unsaved. The command band's names are tabs that say which is shown, the side panel's icons
-say which view is shown, and so do the status bar's Page view and Organise pages. The thumbnails are one stop,
-Page thumbnails, and Organise's grid another, Page grid, where the arrow keys move between the pages; each card is
+say which view is shown, and so do the status bar's Page view and Organise pages; its page box is named Page.
+The thumbnails are one stop, Page thumbnails, and Organise's grid another, Page grid, where the arrow keys move between the pages; each card is
 named after its page (Page 3) and says whether it is selected, and its checkbox is named Select page 3. The
 Comments view's cards are one stop too, Comment list; each card is named by what it says (Highlight · Sam Lee ·
 2026-10-28 14:02: and the comment or the marked words, then Draft reply when it has one) and says whether it is

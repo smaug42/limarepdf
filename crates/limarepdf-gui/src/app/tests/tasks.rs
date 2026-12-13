@@ -33,12 +33,21 @@ fn a_tasks_result_keeps_the_view_where_it_is() {
     assert!(near, "the view went from {place:?} to {now:?}");
 }
 
-/// The text boxes the window shows, and whether each can be typed in.
+/// The text boxes the window shows but the status bar's page box (#453), and whether each
+/// can be typed in.
 fn text_boxes(tree: &egui::accesskit::TreeUpdate) -> Vec<bool> {
     (tree.nodes.iter())
         .filter(|(_, n)| n.role() == egui::accesskit::Role::TextInput)
+        .filter(|(_, n)| n.label() != Some("Page"))
         .map(|(_, n)| !n.is_disabled())
         .collect()
+}
+
+/// Whether the status bar's page box can be typed in.
+fn page_box_free(tree: &egui::accesskit::TreeUpdate) -> bool {
+    (tree.nodes.iter())
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::TextInput)
+        .any(|(_, n)| n.label() == Some("Page") && !n.is_disabled())
 }
 
 /// The window says `text`.
@@ -48,9 +57,10 @@ fn says(tree: &egui::accesskit::TreeUpdate, text: &str) -> bool {
 
 /// #444: a task changing a document holds that document alone. In its tab Rotate, Delete
 /// pages, Insert blank page and Undo are greyed, saying why, and the inspector is, saying
-/// so; in another tab Bold, Rotate and Undo work meanwhile. Nothing having changed, the
-/// task's result is kept at its end. Before, those commands could change the document
-/// held, throwing the result away, while Bold was greyed in every tab.
+/// so, though the page box (#453) isn't; in another tab Bold, Rotate and Undo work
+/// meanwhile. Nothing having changed, the task's result is kept at its end. Before, those
+/// commands could change the document held, throwing the result away, while Bold was greyed
+/// in every tab.
 #[test]
 fn a_task_holds_its_own_document_alone() {
     let ctx = test_ctx();
@@ -83,6 +93,8 @@ fn a_task_holds_its_own_document_alone() {
     assert!(says(&tree, held), "the inspector doesn't say it waits");
     let boxes = text_boxes(&tree);
     assert!(!boxes.is_empty() && !boxes.contains(&true), "{boxes:?}");
+    // Going to a page changes nothing.
+    assert!(page_box_free(&tree), "the page box is greyed");
     // The other tab's, its words read as it is drawn.
     app.active = 1;
     ty.pause(&mut app);

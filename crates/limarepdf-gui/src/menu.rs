@@ -322,6 +322,8 @@ static VIEW: &[Entry] = &[
     Sub(
         "Go to page",
         &[
+            Cmd(Act::GoToPage),
+            Sep,
             Cmd(Act::NextPage),
             Cmd(Act::PrevPage),
             Cmd(Act::FirstPage),

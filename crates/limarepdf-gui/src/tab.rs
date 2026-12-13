@@ -768,6 +768,30 @@ impl Tab {
         }
     }
 
+    /// The page (0-based) called `typed` in the status bar's page box (#453): by what the app
+    /// calls pages first ([`Tab::page_name`]), then the other: with the document's labels
+    /// used, a label, exactly, then ignoring case, else the page with that number; with them
+    /// off, the number first. `None` when no page is called that.
+    pub fn page_named(&self, typed: &str) -> Option<usize> {
+        let typed = typed.trim();
+        let count = self.page_count();
+        let number = || {
+            let n = typed.parse::<usize>().ok()?;
+            (1..=count).contains(&n).then(|| n - 1)
+        };
+        let label = || {
+            let labels = self.labels.as_ref()?;
+            let exact = labels.iter().position(|l| l == typed);
+            let lower = typed.to_lowercase();
+            exact.or_else(|| labels.iter().position(|l| l.to_lowercase() == lower))
+        };
+        match self.use_labels {
+            true => label().or_else(number),
+            false => number().or_else(label),
+        }
+        .filter(|&p| p < count && !typed.is_empty())
+    }
+
     /// Page `p`'s label (0-based), or its number when the document has no labels.
     pub fn page_label(&self, p: usize) -> String {
         self.labels
