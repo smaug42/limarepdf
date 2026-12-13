@@ -785,10 +785,11 @@ impl Tab {
 
     /// What a command can change in the tab, taken before it runs: if the command fails part
     /// way, comparing tells whether it changed anything.
-    /// Whether closing would lose work: unsaved changes, or typing not yet kept in the
-    /// document ([`Editor::pending`], [`Tab::typing_in_forms`]).
+    /// Whether closing would lose work: unsaved changes, typing not yet kept in the
+    /// document ([`Editor::pending`], [`Tab::typing_in_forms`]), or Password security set up
+    /// and not applied ([`Tab::security_unapplied`]).
     pub fn unsaved(&self) -> bool {
-        self.dirty || self.ed.pending() || self.typing_in_forms()
+        self.dirty || self.ed.pending() || self.typing_in_forms() || self.security_unapplied()
     }
 
     /// Put what has been typed but not yet kept into the document, on the pages and in

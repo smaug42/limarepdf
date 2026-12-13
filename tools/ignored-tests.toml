@@ -1037,6 +1037,14 @@ group = "G6"
 needs = ["pdftotext"]
 
 [[test]]
+name = "app::tests::security::cross_check_password_security_applied_by_saving_with_poppler"
+crate = "limarepdf-gui"
+target = "--bin limarepdf"
+file = "crates/limarepdf-gui/src/app/tests/security.rs"
+group = "G6"
+needs = ["pdfinfo"]
+
+[[test]]
 name = "app::tests::redact_marks::cross_check_redactions_applied_as_a_save_ended_with_poppler"
 crate = "limarepdf-gui"
 target = "--bin limarepdf"

@@ -513,7 +513,7 @@ use a tool is in its button's tooltip and the menus, and in this guide.
 The page and document settings apply as you set them, with no Apply button, each change one undo step: typed
 text when you press Enter or leave the field, a choice at once, a number when you press Enter or leave its box,
 or at once when stepped with its arrows or Up and Down. Saving, printing and other commands keep a field you are still typing in. Password security is the exception: its Apply button
-sets the passwords, which take effect when you save.
+sets the passwords, which take effect when you save, and saving applies what is set there if Apply wasn't pressed.
 
 Right-click a page, an object, selected words, a thumbnail or a card in Organise for a short menu of what applies
 there. Right-clicking selects what is under the pointer first. Selected objects and form fields get an **Align

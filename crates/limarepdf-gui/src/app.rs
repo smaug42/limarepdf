@@ -4216,12 +4216,16 @@ impl App {
         }
     }
 
-    /// Saves, with what is being typed kept first; if it can't be, nothing is saved.
-    /// Saving over a file that was repaired to open it asks first, offering Save as
-    /// instead: the original is only replaced when the user says so.
+    /// Saves, with what is being typed kept first, and Password security set up and not
+    /// applied applied first (#440); if either can't be, nothing is saved. Saving over a
+    /// file that was repaired to open it asks first, offering Save as instead: the original
+    /// is only replaced when the user says so.
     fn save(&mut self, ctx: &egui::Context, as_new: bool) {
         if let Some(t) = self.tabs.get_mut(self.active) {
             if !t.keep_typing(ctx) {
+                return;
+            }
+            if t.security_unapplied() && !self.apply_security(ctx, self.active) {
                 return;
             }
         }
@@ -6651,6 +6655,26 @@ impl App {
         }
     }
 
+    /// Applies the Password security tab `i`'s inspector describes, one undo step: by its
+    /// Apply, and by saving when it wasn't pressed (#440). No recovery copy made before may
+    /// outlast the password (recovery design, section 4), and none is made after it: false,
+    /// with nothing applied, when a copy can't be withdrawn, which a dialog says.
+    fn apply_security(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let encryption = self.tabs[i].forms.sec.encryption();
+        if encryption.is_some() {
+            if let Err(stop) = self.withdraw_copies(i, "added the password") {
+                self.dialog = stop;
+                return false;
+            }
+        }
+        let t = &mut self.tabs[i];
+        t.copy.protected |= encryption.is_some();
+        t.banners.retain(|b| b.kind != BannerKind::Protected);
+        t.set_encryption(encryption);
+        self.notify(ctx, i, "Changed password security".into(), true);
+        true
+    }
+
     /// Carry out a button pressed in the inspector's page or document section.
     fn apply_panel(&mut self, ctx: &egui::Context, apply: Apply) {
         let active = self.active;
@@ -6668,21 +6692,9 @@ impl App {
             Apply::Props => self.tabs[active].keep_props(ctx),
             Apply::ViewPrefs(joins) => self.tabs[active].keep_view(ctx, joins),
             Apply::Security => {
-                let encryption = self.tabs[active].forms.sec.encryption();
-                // No recovery copy made before may outlast the password (recovery design,
-                // section 4), and none is made after it.
-                if encryption.is_some() {
-                    if let Err(stop) = self.withdraw_copies(active, "added the password") {
-                        self.dialog = stop;
-                        return;
-                    }
+                if self.apply_security(ctx, active) {
+                    self.status = "Security settings apply when you save.".into();
                 }
-                let t = &mut self.tabs[active];
-                t.copy.protected |= encryption.is_some();
-                t.banners.retain(|b| b.kind != BannerKind::Protected);
-                t.set_encryption(encryption);
-                self.status = "Security settings apply when you save.".into();
-                self.notify(ctx, active, "Changed password security".into(), true);
             }
             Apply::Crop(joins) => {
                 let t = &mut self.tabs[active];
@@ -10980,6 +10992,7 @@ mod tests {
     mod replace;
     mod review;
     mod save_image;
+    mod security;
     mod settings_window;
     mod sign;
     mod spelling;

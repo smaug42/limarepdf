@@ -153,6 +153,9 @@
 
 ### Fixed
 
+- Saving applies Password security you set up but didn't press Apply for, as the section says it applies when you
+  save, and closing the document asks about it until then. Before, the document was saved without the password,
+  with nothing said ([Password protection](docs/security.md#protect-a-document)) (#440).
 - Text typed in a drop-down list you can type in is kept when you press Tab or click outside the list, and when
   you save or print with the list still open, and closing the document asks about it. Before, only Enter kept it,
   so the field quietly kept its old value; Esc still puts that back
