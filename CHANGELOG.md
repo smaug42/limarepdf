@@ -195,8 +195,9 @@
 - A form's drop-down or list, once open, is used from the keyboard, as in a browser: Up, Down, Home, End and the
   first letters of an option go through the options, Enter or Space chooses (Space ticks in a list of several
   choices), Tab chooses and goes on to the next field, and Esc closes the list, the field keeping the keyboard.
-  The option with the keyboard is shown, and screen readers read it. Before, the keys did nothing, Enter didn't
-  choose, and Tab sent the keyboard to the window's tabs with the list still open
+  The option with the keyboard is the one lit, the pointer moving it, and screen readers read it; a list with no
+  room under its field opens above it. Before, the keys did nothing, Enter didn't choose, Tab sent the keyboard to
+  the window's tabs with the list still open, and a list low in the window covered its own field
   ([Filling in forms](docs/forms.md#fill-in-a-form)) (#449).
 - Sign with digital ID tries the ID's password, and signs, before asking where to save, and the password stays
   typed until the signed document is saved, a wrong one is refused, or the window closes. A mistyped password, or

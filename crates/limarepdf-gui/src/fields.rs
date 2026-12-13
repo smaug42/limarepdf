@@ -1139,9 +1139,28 @@ impl FormUi {
             tab = keys.tab;
         }
         let mut ids = Vec::with_capacity(n);
-        let area = egui::Area::new(self.scope.with(("field-options", &f.name)))
+        // One option is lit: the one with the keyboard, moved to by the keys or the pointer;
+        // the pointer resting on another doesn't light it too (#449).
+        let keyed = focused.is_some_and(|id| self.option_ids.contains(&id));
+        let pointer_moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        // Under the field, or over it when there is room only there, as covering the field
+        // hides what the list is for (#449). Its height as last drawn, or as it will be.
+        let id = self.scope.with(("field-options", &f.name));
+        let s = ui.spacing();
+        let row = s.interact_size.y + s.item_spacing.y;
+        let rows = (n as f32 * row).min(240.0) + if typing { row } else { 0.0 };
+        let guess = rows + s.menu_margin.sum().y;
+        let height = (ui.ctx().memory(|m| m.area_rect(id))).map_or(guess, |r| r.height());
+        let screen = ui.ctx().content_rect();
+        let (below, above) = (screen.bottom() - rect.bottom(), rect.top() - screen.top());
+        let (pivot, anchor) = match below < height && above > below {
+            true => (egui::Align2::LEFT_BOTTOM, rect.left_top()),
+            false => (egui::Align2::LEFT_TOP, rect.left_bottom()),
+        };
+        let area = egui::Area::new(id)
             .order(egui::Order::Foreground)
-            .fixed_pos(rect.left_bottom())
+            .pivot(pivot)
+            .fixed_pos(anchor)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(rect.width().max(120.0));
@@ -1165,6 +1184,12 @@ impl FormUi {
                     egui::ScrollArea::vertical()
                         .max_height(240.0)
                         .show(ui, |ui| {
+                            if keyed {
+                                let w = &mut ui.visuals_mut().widgets;
+                                w.hovered = w.inactive;
+                                w.hovered.weak_bg_fill = egui::Color32::TRANSPARENT;
+                                w.hovered.bg_stroke = egui::Stroke::NONE;
+                            }
                             for (i, (export, shown)) in f.options.iter().enumerate() {
                                 let on = chosen.contains(export);
                                 let r = ui.add(egui::Button::selectable(on, shown));
@@ -1174,6 +1199,13 @@ impl FormUi {
                                 if *moved && *at == Some(i) {
                                     r.request_focus();
                                     r.scroll_to_me(None);
+                                } else if pointer_moved && !in_box && r.hovered() && *at != Some(i)
+                                {
+                                    // The pointer moved onto it: the keys go on from it, and
+                                    // Enter takes it, as in a browser's list; not from the
+                                    // box, whose typing keeps the keys.
+                                    *at = Some(i);
+                                    r.request_focus();
                                 }
                                 if r.clicked() {
                                     *at = Some(i);
