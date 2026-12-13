@@ -167,6 +167,11 @@
 - Ctrl+Shift+Z (⌘⇧Z on a Mac) with nothing left to redo does nothing; before, it undid the last change. In the same
   way Ctrl+Shift+H with no words selected no longer opens Replace, and on Linux Ctrl+Shift+O with nothing open no
   longer opens Open (#442).
+- Undo and Redo leave the view where it is and draw again only the page their change was drawn on. Before, every
+  page and thumbnail showed "Rendering…" again and the view went back to the top of the page being read. Renaming,
+  adding and deleting a bookmark now draw no page, a comment deleted from the Comments list's menu and a change
+  made from the Spelling view draw only their pages, and a task's result (Recognise text, Detect fields, Remove
+  blank pages) leaves the view where it is, on the same page wherever it went (#443).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

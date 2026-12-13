@@ -270,7 +270,18 @@ impl Tab {
         }
         let annots = self.pdf.annotations();
         let changed = alike.len();
-        let ok = self.edit(ctx, |pdf| {
+        // Only the pages holding what changes are drawn again, the view where it is (#443);
+        // a field's value may change others' through the form's calculations, so with a
+        // field, every page.
+        let pages: Vec<usize> = if texts.iter().any(|(h, _)| matches!(h, Holder::Field(_))) {
+            (0..self.page_count()).collect()
+        } else {
+            let mut on: Vec<usize> = alike.iter().map(|o| o.page).collect();
+            on.sort_unstable();
+            on.dedup();
+            on
+        };
+        let change = |pdf: &mut Pdf| {
             for (holder, text) in &texts {
                 match holder {
                     Holder::Annot(id) => {
@@ -283,7 +294,8 @@ impl Tab {
                 }
             }
             Ok(())
-        });
+        };
+        let ok = self.keep_page_typing(ctx) && self.edit_pages(ctx, &pages, change);
         if ok && all {
             self.notice = Some(match changed {
                 1 => format!("Changed 1 word to “{with}”"),

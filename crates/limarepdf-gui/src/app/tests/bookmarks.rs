@@ -358,3 +358,46 @@ fn appended_files_bring_their_bookmarks_and_undo_takes_them_away() {
     let tree = ty.pause(&mut app);
     assert!(node(&tree, "Walruses abroad").is_none(), "kept");
 }
+
+/// #443: deleting, renaming and adding a bookmark draw no page again and leave the view
+/// where it is, as moving one does: bookmarks aren't drawn on the pages. Before, each drew
+/// every page again and went back to the top of the page being read.
+#[test]
+fn bookmark_changes_draw_no_page_and_keep_the_view() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = bookmarks_tab(&ctx);
+    app.tabs[0].set_zoom(2.0);
+    // Down the bookmark's page, after the click on it went to its top.
+    let low_on = |app: &mut App, page: usize| {
+        app.tabs[0].go_to_at(page, 300.0);
+        ty.pause(app);
+        let place = app.tabs[0].place();
+        assert!(place.0 == page && place.1 > 100.0, "{place:?}");
+        let picture = app.tabs[0].picture(page).expect("its page's picture");
+        (place, picture)
+    };
+    let kept = |app: &App, (place, picture): ((usize, f32), _), what: &str| {
+        let now = app.tabs[0].place();
+        let near = now.0 == place.0 && (now.1 - place.1).abs() < 1.0;
+        assert!(near, "{what} moved the view from {place:?} to {now:?}");
+        let again = app.tabs[0].picture(place.0);
+        assert_eq!(again, Some(picture), "{what} drew the page again");
+    };
+    click_on(&mut app, &ty, "Seal");
+    let was = low_on(&mut app, 2);
+    key(&mut app, &ty, Key::Delete, NONE);
+    assert_eq!(tree_of(&app), "Walrus .Calves .Tusks Otter");
+    kept(&app, was, "Delete");
+    click_on(&mut app, &ty, "Otter");
+    let was = low_on(&mut app, 1);
+    key(&mut app, &ty, Key::F2, NONE);
+    ty.text(&mut app, "Sea ");
+    key(&mut app, &ty, Key::Enter, NONE);
+    assert_ne!(tree_of(&app), "Walrus .Calves .Tusks Otter", "not renamed");
+    kept(&app, was, "Rename");
+    let was = low_on(&mut app, 1);
+    click_on(&mut app, &ty, "Add bookmark");
+    assert_eq!(app.tabs[0].pdf.outline().len(), 5, "not added");
+    kept(&app, was, "Add bookmark");
+}

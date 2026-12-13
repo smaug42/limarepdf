@@ -488,3 +488,45 @@ fn typing_joined_into_one_step_undoes_and_redoes_whole() {
     t.redo(&ctx);
     assert!(snap(t) == after, "Redo didn't go forward to after the last");
 }
+
+/// #443: Undo and Redo keep the view where it is and draw again only the page their change
+/// was drawn on, as the change itself does. Before, every page and thumbnail was drawn
+/// again and the view went back to the top of the page being read.
+#[test]
+fn undo_and_redo_keep_the_view_and_draw_again_only_the_page_changed() {
+    use super::shortcuts::command;
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = app_with(&ctx, 1);
+    let t = &mut app.tabs[0];
+    let more = |p: &mut Pdf| (2..6).try_for_each(|i| p.insert_blank(i, 612.0, 792.0));
+    assert!(t.edit(&ctx, more));
+    app.show_view(Side::Pages);
+    // Low on page 5.
+    app.tabs[0].set_zoom(2.0);
+    app.tabs[0].go_to_at(4, 500.0);
+    ty.pause(&mut app);
+    let place = app.tabs[0].place();
+    assert!(place.0 == 4 && place.1 > 200.0, "{place:?}");
+    let thumb = app.tabs[0].thumbnail(0).expect("page 1's thumbnail");
+    let shapes = |app: &App| app.tabs[0].pdf.annotations().len();
+    let rect = [100.0, 600.0, 200.0, 700.0];
+    let add = EdAction::AddShapeAnnot(4, limarepdf_core::Shape::Rect, rect);
+    app.tabs[0].ed.actions.push(add);
+    app.tabs[0].apply_actions(&ctx);
+    ty.pause(&mut app);
+    assert_eq!(shapes(&app), 1);
+    let near = |app: &App| {
+        let p = app.tabs[0].place();
+        p.0 == place.0 && (p.1 - place.1).abs() < 1.0
+    };
+    assert!(near(&app), "the change moved the view");
+    for (shift, what, left) in [(false, "Undo", 0), (true, "Redo", 1)] {
+        ty.key(&mut app, Key::Z, command(shift));
+        assert_eq!(shapes(&app), left, "{what}");
+        let now = app.tabs[0].place();
+        assert!(near(&app), "{what} moved it from {place:?} to {now:?}");
+        let again = app.tabs[0].thumbnail(0);
+        assert_eq!(again, Some(thumb), "{what} drew page 1 again");
+    }
+}

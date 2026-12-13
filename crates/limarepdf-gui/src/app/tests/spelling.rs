@@ -292,6 +292,47 @@ fn review_spelling_changes_every_word_alike_as_one_step() {
     );
 }
 
+/// #443: a change made from the Spelling view draws again only the pages holding what it
+/// changed and leaves the view where it is. Before, every page was drawn again and the
+/// view went back to the top of the page being read.
+#[test]
+fn spelling_changes_draw_again_only_their_pages() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = canadian_app(None);
+    let mut pdf = Pdf::new();
+    for i in 0..3 {
+        pdf.insert_blank(i, 612.0, 792.0).unwrap();
+    }
+    let yellow = [1.0, 1.0, 0.0];
+    (pdf.add_note(0, (100.0, 600.0), yellow, "Teh otter swims", "Tester")).unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    // Every page in view, a little scrolled.
+    app.tabs[0].set_zoom(0.5);
+    app.tabs[0].go_to_at(0, 300.0);
+    ty.pause(&mut app);
+    press_spelling(&mut app, &ty);
+    let mut tree = ty.pause(&mut app);
+    for _ in 0..400 {
+        if node(&tree, "Change all").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        tree = ty.frame(&mut app, vec![]);
+    }
+    let place = app.tabs[0].place();
+    let last = app.tabs[0].picture(2).expect("page 3's picture");
+    ty.click(&mut app, middle(&tree, "Change all"));
+    ty.pause(&mut app);
+    let notes = app.tabs[0].pdf.annotations();
+    assert_eq!(notes[0].contents, "The otter swims");
+    let now = app.tabs[0].place();
+    let near = now.0 == place.0 && (now.1 - place.1).abs() < 1.0;
+    assert!(near, "the view moved from {place:?} to {now:?}");
+    let again = app.tabs[0].picture(2);
+    assert_eq!(again, Some(last), "page 3 was drawn again");
+}
+
 /// #427: a field its form says not to check (Acrobat's Check spelling unticked) marks no
 /// words as they are typed, and Review > Spelling passes it by; a drop-down that takes typing
 /// marks the words typed in it as a text field does, unless it says not to. Failed first on

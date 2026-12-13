@@ -2766,7 +2766,7 @@ impl App {
                         continue;
                     }
                     if changed {
-                        t.edit(ctx, move |p| {
+                        t.edit_in_place(ctx, move |p| {
                             *p = pdf;
                             Ok(())
                         });
@@ -11032,6 +11032,7 @@ mod tests {
     mod sign;
     mod spelling;
     mod tabs;
+    mod tasks;
     mod text_align;
     mod tools;
     mod turned_lines;

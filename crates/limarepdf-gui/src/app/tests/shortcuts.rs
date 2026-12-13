@@ -4,7 +4,7 @@ use super::ocr_area::test_ctx;
 use super::*;
 
 /// The modifiers a press of Ctrl (Cmd on a Mac) arrives with, and with Shift too.
-fn command(shift: bool) -> egui::Modifiers {
+pub(super) fn command(shift: bool) -> egui::Modifiers {
     egui::Modifiers {
         alt: false,
         ctrl: !cfg!(target_os = "macos"),
