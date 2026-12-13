@@ -489,6 +489,20 @@ fn typing_joined_into_one_step_undoes_and_redoes_whole() {
     assert!(snap(t) == after, "Redo didn't go forward to after the last");
 }
 
+/// Page `page`'s thumbnail in the tab in front, once drawn. Thumbnails are drawn on a thread,
+/// so frames go on, a little apart, until it comes: a slow machine can take longer than a
+/// pause (main's macOS Intel run of `6685f31`).
+fn drawn_thumbnail(app: &mut App, ty: &Typist, page: usize) -> egui::TextureId {
+    for _ in 0..1000 {
+        if let Some(t) = app.tabs[app.active].thumbnail(page) {
+            return t;
+        }
+        ty.frame(app, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("page {}'s thumbnail wasn't drawn", page + 1);
+}
+
 /// #443: Undo and Redo keep the view where it is and draw again only the page their change
 /// was drawn on, as the change itself does. Before, every page and thumbnail was drawn
 /// again and the view went back to the top of the page being read.
@@ -508,7 +522,7 @@ fn undo_and_redo_keep_the_view_and_draw_again_only_the_page_changed() {
     ty.pause(&mut app);
     let place = app.tabs[0].place();
     assert!(place.0 == 4 && place.1 > 200.0, "{place:?}");
-    let thumb = app.tabs[0].thumbnail(0).expect("page 1's thumbnail");
+    let thumb = drawn_thumbnail(&mut app, &ty, 0);
     let shapes = |app: &App| app.tabs[0].pdf.annotations().len();
     let rect = [100.0, 600.0, 200.0, 700.0];
     let add = EdAction::AddShapeAnnot(4, limarepdf_core::Shape::Rect, rect);
