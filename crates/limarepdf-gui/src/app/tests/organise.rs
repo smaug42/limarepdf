@@ -1573,6 +1573,36 @@ fn ctrl_v_pastes_pages_once_the_task_under_way_ends() {
     assert_eq!(app.tabs[0].page_count(), 2, "not taken out");
 }
 
+/// #444: pages cut from a document a task is changing wait for it, pasted in another, as
+/// they are taken out of it: nothing is pasted or taken out, and it says why. Once the
+/// task has ended, Ctrl+V moves them.
+#[test]
+fn pages_cut_from_a_document_a_task_changes_wait_for_it() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    text_tab(&mut app, &ctx, &["A walrus", "An otter", "A seal"]);
+    app.tabs[0].ed.selection = Selection::pages_from([0].into());
+    copied_by(&mut app, &ctx, vec![egui::Event::Cut]);
+    let (go, gate) = channel();
+    app.job_gate = Some(gate);
+    app.act(&ctx, Act::RemoveBlank);
+    assert!(app.busy, "no task under way");
+    text_tab(&mut app, &ctx, &["A puffin"]);
+    assert_eq!(app.active, 1);
+    paste_keys(&mut app, &ty);
+    assert_eq!(app.tabs[1].page_count(), 1, "pasted while the task ran");
+    let said = toast(&app).expect("nothing said");
+    assert!(said.contains("Paste waits"), "{said}");
+    assert_eq!(app.tabs[0].cut_pages().len(), 1, "no longer cut");
+    go.send(()).unwrap();
+    wait_for(&mut app, &ctx, |a| !a.busy);
+    app.dialog = Dialog::None;
+    paste_keys(&mut app, &ty);
+    assert_eq!(app.tabs[1].page_count(), 2, "not pasted once it ended");
+    assert_eq!(app.tabs[0].page_count(), 2, "not taken out");
+}
+
 /// Pages with form fields cut in one tab and pasted in a form made for Adobe Reader alone
 /// (XFA) are asked about first. When the tab they were cut from is read again from its file
 /// while the question is open, the pages asked about are no longer its own: the answer

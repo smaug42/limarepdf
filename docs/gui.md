@@ -243,6 +243,11 @@ now** stops it, and its result is lost, while **Cancel** keeps LimarePDF open.
 If you close a document while one of these tasks is running for it, its message still shows when it ends, naming
 the document. For a task that changes the document, the message says its result was discarded.
 
+While a task changes a document, the commands that would change it too wait: they are greyed in its tab, saying
+"Waits until the task under way finishes.", and the inspector is greyed, saying changes wait. Other documents can
+be changed meanwhile; only another task waits for this one to end. Typing and drawing on the page still work, but a
+change made there means the task's result is discarded when it ends, and its message says so.
+
 Closing a tab behind the one you are reading leaves you where you are, also when it asks about unsaved changes
 first; closing the tab in front takes you to the next one, or the one before when it was the last.
 

@@ -1335,8 +1335,11 @@ const SPLIT_JOB: &str = "Split into files";
 /// Title of Replace all's review and messages (NEW-04b).
 const REPLACE_ALL: &str = "Replace all";
 
-/// Said when something is pasted while a task is under way.
+/// Said when something is pasted while a task changes the document.
 const PASTE_WAITS: &str = "Paste waits until the task under way finishes";
+
+/// Atop the inspector, greyed while a task changes the document (#444).
+const HELD_WAITS: &str = "Changes wait until the task under way finishes.";
 
 /// Ends what a job wrote, printed or failed with when its tab was closed meanwhile (PB-87).
 fn closed_meanwhile(name: &str) -> String {
@@ -1588,6 +1591,9 @@ struct Job {
     /// It writes files or prints: quitting waits for it to end. Any other job only changes
     /// the document, and quitting asks before stopping it.
     writes: bool,
+    /// The tab whose document it changes: changes to that document wait for it, as one
+    /// made meanwhile would throw its result away (#444).
+    holds: Option<u64>,
     /// Quit now was chosen while it ran: quitting, asked for again, asks again.
     stop_ok: bool,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -3168,6 +3174,7 @@ impl App {
             title,
             name,
             writes: writing,
+            holds: (!writing).then_some(tab),
             stop_ok: false,
             thread: Some(thread),
         });
@@ -3298,6 +3305,11 @@ impl App {
         }
     }
 
+    /// A task under way changes tab `id`'s document: changes to it wait (#444).
+    fn held(&self, id: u64) -> bool {
+        self.jobs.iter().any(|j| j.holds == Some(id))
+    }
+
     /// Job `id` ended: its thread is joined (it has sent its result).
     fn job_ended(&mut self, id: u64) {
         if let Some(k) = self.jobs.iter().position(|j| j.id == id) {
@@ -3360,6 +3372,7 @@ impl App {
             title: REPLACE_ALL,
             name,
             writes: false,
+            holds: Some(tab),
             stop_ok: false,
             thread: Some(thread),
         });
@@ -4060,6 +4073,7 @@ impl App {
             title: GATHER_JOB,
             name: file_said(&sheet),
             writes: true,
+            holds: None,
             stop_ok: false,
             thread: Some(thread),
         });
@@ -6295,11 +6309,13 @@ impl App {
     /// fields selected there, else the page in view, in one step, selected: on the page they
     /// came from 10 points further right and down each time, on another where they were.
     /// Fields of a password-protected document withdraw this one's recovery copies first, as
-    /// its pages do. Like the band's Paste, it waits for the task under way.
+    /// its pages do. Like the band's Paste, it waits for a task changing this document
+    /// (#444).
     fn paste_fields(&mut self, ctx: &egui::Context) {
         let i = self.active;
+        let waits = self.held(self.tabs[i].id);
         let t = &mut self.tabs[i];
-        if self.busy {
+        if waits {
             t.info = Some(PASTE_WAITS.into());
             return;
         }
@@ -6486,11 +6502,13 @@ impl App {
     /// and pasted in another moves; pages copied are added, each time. Their form fields
     /// join the document's, as Append PDFs joins them (#235); into a form made for Adobe
     /// Reader alone (XFA) they are asked about first. Like the band's Paste, it waits for
-    /// the task under way.
+    /// a task changing this document, or the one they were cut from (#444).
     fn paste_pages(&mut self, ctx: &egui::Context) {
         let i = self.active;
+        let cut_held = (self.tabs.iter()).any(|t| t.has_cut() && self.held(t.id));
+        let waits = cut_held || self.held(self.tabs[i].id);
         let t = &mut self.tabs[i];
-        if self.busy {
+        if waits {
             t.info = Some(PASTE_WAITS.into());
             return;
         }
@@ -8108,6 +8126,7 @@ impl App {
         };
         if let Some(t) = self.tabs.get(self.active) {
             t.fill_ctx(&mut c);
+            c.held = self.held(t.id);
             // Pages cut in another tab, or copied, are pasted here too (PF-48).
             c.cut = self.pages_to_paste();
             // In a text box with the keyboard, Undo and Redo are its typing's, as the keys;
@@ -8381,7 +8400,7 @@ impl App {
             .take_if(|&mut at| pasted || at < ctx.cumulative_frame_nr());
         let held = self.pages_to_paste();
         let fields_held = self.copied_fields.is_some();
-        let busy = self.busy;
+        let waits = (self.tabs.get(self.active)).is_some_and(|t| self.held(t.id));
         let Some(t) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -8402,7 +8421,7 @@ impl App {
         if let Some(image) = image {
             if t.organising() {
                 t.info = Some("To paste the picture, go back to the page view first".into());
-            } else if busy {
+            } else if waits {
                 t.info = Some(PASTE_WAITS.into());
             } else {
                 // The clipboard holds one thing: a picture copied after pages replaces them.
@@ -9498,6 +9517,11 @@ fn inspector_body(
     // Sections' contents a little in from their headers, as the workspace has them.
     ui.spacing_mut().indent = 10.0;
     theme::inspector_style(ui.style_mut());
+    // A task changes the document: nothing here changes it meanwhile (#444).
+    if c.held {
+        inspector::note(ui, HELD_WAITS);
+        ui.disable();
+    }
     t.guarded(|t| {
         if !t.ed.owns_panel() {
             apply = inspector::show(ui, t, c);

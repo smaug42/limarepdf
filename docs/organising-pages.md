@@ -88,8 +88,9 @@ To move pages a long way, or into another document, cut them and paste them wher
    selected, in one step that Undo takes back.
 
 Esc takes the cut back, and the pages stay selected; Esc again lets go of them. Pasting with no new place chosen
-changes nothing, and a message says what to do. Paste waits while a task is under way, such as recognising text:
-it is greyed, and Ctrl+V pastes nothing and says so.
+changes nothing, and a message says what to do. Paste waits while a task changes the document, such as
+recognising text: it is greyed, and Ctrl+V pastes nothing and says so. Pages cut from a document a task is
+changing aren't pasted until it ends either, and a message says so.
 
 To paste them into another document, go to its tab and paste there: the pages are added there and taken out of
 the document they were cut from, each change one step for Undo in its own document. Text you were still typing on

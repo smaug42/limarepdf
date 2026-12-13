@@ -422,10 +422,10 @@ fn a_stamped_scans_print_is_made_editable_where_clicked() {
     );
 }
 
-/// A picture's Make text editable while a task runs starts nothing, and a toast says to
-/// wait; the task under way goes on.
+/// A picture's Make text editable while a task changes its document waits: greyed in the
+/// inspector, which says so (#444), it starts nothing; the task under way goes on.
 #[test]
-fn make_text_editable_while_a_task_runs_is_refused() {
+fn make_text_editable_waits_while_a_task_runs() {
     let ctx = test_ctx();
     let mut app = tab_with(&ctx, picture_page());
     app.act(&ctx, Act::Tool(Tool::Select));
@@ -436,10 +436,15 @@ fn make_text_editable_while_a_task_runs_is_refused() {
     click_named(&mut app, &ctx, "Recognise text");
     assert!(app.busy, "nothing started");
     let jobs = app.jobs.len();
-    click_named(&mut app, &ctx, "Make text editable");
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let make = "Make text editable";
+    let greyed = (tree.nodes.iter()).any(|(_, n)| n.label() == Some(make) && n.is_disabled());
+    assert!(greyed, "{make} can be used");
+    let waits = "Changes wait until the task under way finishes.";
+    let said = (tree.nodes.iter()).any(|(_, n)| n.value() == Some(waits));
+    assert!(said, "the inspector doesn't say it waits");
+    click_named(&mut app, &ctx, make);
     assert_eq!(app.jobs.len(), jobs, "a second task started");
-    let said = toast(&app).expect("no toast");
-    assert!(said.contains("task under way"), "{said}");
     go.send(()).unwrap();
     task_done(&mut app, &ctx);
     assert!(recognised(&app), "the task under way stopped");

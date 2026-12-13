@@ -172,6 +172,11 @@
   adding and deleting a bookmark now draw no page, a comment deleted from the Comments list's menu and a change
   made from the Spelling view draw only their pages, and a task's result (Recognise text, Detect fields, Remove
   blank pages) leaves the view where it is, on the same page wherever it went (#443).
+- While a task changes a document (Recognise text, Detect fields, Remove blank pages, Replace all), the commands
+  that would change it too, Undo and the page commands among them, are greyed in its tab, saying they wait, and so
+  is the inspector. Before, Rotate, Delete pages, Undo and others could be used, and the task's result was then
+  thrown away, while Bold, Italic and the alignments were greyed in every tab. Other documents can now be changed
+  meanwhile ([Opening files](docs/gui.md#opening-files)) (#444).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).
