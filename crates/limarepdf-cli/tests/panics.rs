@@ -61,7 +61,7 @@ fn extreme_numbers_get_plain_answers() {
 }
 
 /// A panic while drawing, as hayro 0.8.0's renderer had on PDFBox 2363 at 150 dpi, ends in a plain
-/// error. No file is known to make hayro 0.9.0 panic, so core's test seam makes drawing panic in the
+/// error. No file is known to make hayro 0.10.0 panic, so core's test seam makes drawing panic in the
 /// program the tests build.
 #[test]
 fn a_panic_ends_in_a_plain_error() {

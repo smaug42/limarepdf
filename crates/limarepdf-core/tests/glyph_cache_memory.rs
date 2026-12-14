@@ -1,4 +1,4 @@
-//! The memory hayro 0.9's glyph cache keeps (PB-11, `passes`), measured by a counting
+//! The memory hayro 0.10's glyph cache keeps (PB-11, `passes`), measured by a counting
 //! allocator, in a file of its own as the count is the whole process's. hayro keeps a picture
 //! of every glyph it fills, at every size, for as long as its render cache, and has no way to
 //! let them go.

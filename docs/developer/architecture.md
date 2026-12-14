@@ -557,7 +557,7 @@ snapshot the check costs at most 2 ms on the 104 test files measured (0.06 ms on
 new fingerprint and is checked again; what LimarePDF writes never states more than its data holds, so only what a
 file brings needs it. None of the 1,080 test files that open has a picture left out. `tests/unfillable.rs`.
 
-The same copies leave out a tiling pattern hayro 0.9 can't tile (PB-11). hayro draws the pattern's cell into a tile
+The same copies leave out a tiling pattern hayro 0.10 can't tile (PB-11). hayro draws the pattern's cell into a tile
 once for each copy of the cell the tile overlaps, about the cell's size over the step plus two each way, then repeats
 the tile; each way the tile is the step long, or the canvas seen in the pattern's space if that is shorter, at the
 pattern's scale. A cell 100,000 units a side stepping 1 is drawn ten billion times (drawing ran past five minutes),
@@ -586,7 +586,7 @@ draws it at 50 MiB. None of the
 passes and 5,714 pixels long, turned (both pdf.js issue2177). `tests/patterns.rs`.
 
 In the same copies a shape filled with a pattern of a mesh shading (types 4 to 7: triangles or patches) is drawn as
-the shading itself (PB-11, `crates/limarepdf-core/src/mesh_fill.rs`). hayro 0.9 samples a mesh, for a fill with its
+the shading itself (PB-11, `crates/limarepdf-core/src/mesh_fill.rs`). hayro 0.10 samples a mesh, for a fill with its
 pattern, into a picture of all the shape covers on the pass, and keeps every such picture until the pass ends; for
 `sh` it samples only the mesh's bounds. pdf.js's bug1260585, a 3D plot converted from PostScript, fills its figure
 2,640 times with a pattern of one triangle each: 6.1 GB and 138 s at 288 dpi, now 111 MiB and 0.3 s, and without the
@@ -600,7 +600,7 @@ leaves out), a pattern with an `/ExtGState`, fills in Type 3 glyphs and in forms
 a stream two drawings share, which is drawn with the resources of each. `tests/mesh_fills.rs` draws each case both
 ways and finds them the same (a skewed shape's smoothed edges differ in 933 pixels of 1.9 million).
 
-hayro 0.9 draws an annotation whatever its `/OC` says: it checks only the Hidden and NoView flags, though it honours
+hayro 0.10 draws an annotation whatever its `/OC` says: it checks only the Hidden and NoView flags, though it honours
 a drawing's own `/OC` and marked content tagged with a layer. So a comment or field in a layer that's off showed
 in the app and in every picture of the page (PB-181; recorded, not filed upstream). The same copies
 (`snapshot_hiding`, `drawing_snapshot`) mark such an annotation Hidden, and `page_without` leaves it out
@@ -671,7 +671,7 @@ once per call, its program read with the decoding context the page is read with)
 the page show in that font; `Pdf::page_line_fonts` gives every line's at once, the page parsed and each font read
 once (the app reads a page's lines' fonts with it the first time one is selected). `LineFont::code` gives a character's
 code only when one reads as exactly that character (`FontCtx::decode_code`, and for Type 0 fonts `known_text`,
-which leaves out lopdf's last-resort guess), its glyph is found as hayro 0.9 finds it to draw (simple TrueType by
+which leaves out lopdf's last-resort guess), its glyph is found as hayro 0.10 finds it to draw (simple TrueType by
 the code's glyph name through (3,1), then (1,0) by Mac OS Roman's code, then the first glyph so named in `post`, or
 by code through (3,0) or (3,1) at 0, 0xF000, 0xF100 and 0xF200 when the descriptor's flags aren't nonsymbolic, an
 undefined flag counting as symbolic as hayro's `from_bits` does, the cmaps read as read-fonts reads them, a `DMAP`
@@ -3680,15 +3680,16 @@ form XObject, and per inline image.
   again (up to a third of a second each time on a heavy page; performance.md). It draws each piece in the
   font it will have: a kept embedded font in its own glyphs (its preview font), a kept unembedded one in the face
   LimarePDF's pages draw it in once kept (ENH-25, batch 45's 3b-1; `LineFont::stand_in`, `stand_in.rs`): hayro
-  0.9 draws a simple font it doesn't hold in one of its standard faces, the one its name is, else by a word in the
-  name ("helvetica", then "arial" or "sans", "courier", "mono", "times", "serif", in that order; bold by a
-  descriptor weight of 700 or "bold" or "demi", italic by a non-zero italic angle or "italic" or "oblique"), else
-  by the descriptor's serif flag, bold and italic by "Bold" and "Italic" in the PostScript name and the italic
-  flag (it reads no fixed-pitch flag or weight there), so the typing box draws the Liberation face of that
-  standard font; a CID font without such a word goes to `InstalledFonts::find` with hayro's question
-  (`InstalledQuery`: its names, style by name and character collection, the CMap's unless Identity, else
-  `/CIDSystemInfo`), drawn in what that finds (`typing_fonts`' `Candidate::Found`, a stand-in too), else the
-  standard face by the same rule. `tests/stand_in.rs` checks the rule against hayro's own drawing (each case's
+  0.10 draws a simple font it doesn't hold in one of its standard faces, the one its name is, else by a word in the
+  name ("helvetica", then "arial" or "sans", "courier", "mono", "times", "serif", in that order), else by the
+  descriptor's serif flag; bold by a descriptor weight of 700 or "bold", "demi", "black" or "heavy" in the name,
+  italic by a non-zero italic angle or "italic" or "oblique" in the name, the words in any case, and by the italic
+  flag too where no word gives the family (it reads no fixed-pitch flag), so the typing box draws the Liberation
+  face of that standard font; a CID font without such a word, or a Chinese, Japanese or Korean one whose only such
+  word is "sans", "mono", "serif" or "dingbats", goes to `InstalledFonts::find` with hayro's question
+  (`InstalledQuery`: its names, style as above from its descendant font's descriptor, and character collection,
+  the CMap's unless Identity, else `/CIDSystemInfo`), drawn in what that finds (`typing_fonts`' `Candidate::Found`,
+  a stand-in too), else the standard face by the same rule. `tests/stand_in.rs` checks the rule against hayro's own drawing (each case's
   page against a font hayro can take one way only, at the same widths, pixel for pixel). Symbol, ZapfDingbats
   and a line whose fonts aren't read yet keep the installed font of the name, else the Liberation face of its
   kind by the name. The installed family's font, or the

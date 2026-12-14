@@ -1,6 +1,6 @@
 //! The memory drawing a page filled many times with mesh patterns takes (PB-11,
 //! `mesh_fill.rs`), measured by a counting allocator, in a file of its own as the count is
-//! the whole process's. hayro 0.9 samples a mesh pattern into a picture of all a fill
+//! the whole process's. hayro 0.10 samples a mesh pattern into a picture of all a fill
 //! covers and holds each until the pass ends; drawn as `sh`, only the mesh's bounds.
 
 use limarepdf_core::render;

@@ -1168,7 +1168,7 @@ impl Pdf {
     }
 
     /// Whether annotation `annot` is in a layer `layers` hide, or a rule they make hide it
-    /// (`/OC`, ISO 32000-1, 12.5.2): it isn't shown then, as if hidden. hayro 0.9 draws it
+    /// (`/OC`, ISO 32000-1, 12.5.2): it isn't shown then, as if hidden. hayro 0.10 draws it
     /// all the same (PB-181), so the copies drawn mark it hidden.
     pub(crate) fn annot_layer_off(&self, annot: &Dictionary, layers: &mut Layers) -> bool {
         annot.get(b"OC").is_ok_and(|oc| self.oc_hidden(oc, layers))

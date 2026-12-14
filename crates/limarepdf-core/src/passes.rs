@@ -1,4 +1,4 @@
-//! How large the passes of the rasteriser a page is drawn in can be. hayro 0.9 holds what it
+//! How large the passes of the rasteriser a page is drawn in can be. hayro 0.10 holds what it
 //! draws until a pass ends. Most of that grows with what the pass covers, but some grows with
 //! the pass itself:
 //!
@@ -18,7 +18,7 @@
 //! that take at most [`PASS_BYTES`] more than its bitmap: 2171 in passes of 1024, 2.3 s and
 //! 465 MiB, and issue17190 in one, 5.3 s.
 //!
-//! The same weighing tells how much hayro 0.9's glyph cache takes for a page. hayro keeps a
+//! The same weighing tells how much hayro 0.10's glyph cache takes for a page. hayro keeps a
 //! picture, 4 bytes a pixel, of every glyph it fills, at every size and at up to 4 places
 //! within a pixel, for as long as its render cache, and has no way to let them go: a page of
 //! 20,000 letters each at a size of its own took 553 MB to draw at 96 dpi, against 113 MB with
@@ -56,7 +56,7 @@ pub const PASS_BYTES: f64 = (512u64 << 20) as f64;
 /// pdf.js's and PDFBox's tests weighs 3.5 MB at 96 dpi and 28 MB at 288.
 pub const GLYPH_BYTES: f64 = (128u64 << 20) as f64;
 
-/// Largest side in pixels of a glyph hayro 0.9 keeps a picture of.
+/// Largest side in pixels of a glyph hayro 0.10 keeps a picture of.
 const GLYPH_SIDE: f64 = 128.0;
 
 /// A region of at most this many pixels, none of its sides over [`PASS_SIDE`], is drawn in one
@@ -359,7 +359,7 @@ impl Weigh {
         if let Pattern::Tiling(t) = &**p {
             if self.seen.insert(t.cache_key()) {
                 self.tile += 1;
-                t.interpret(self, t.matrix, false);
+                t.interpret(self, t.matrix);
                 self.tile -= 1;
             }
         }
@@ -377,7 +377,7 @@ impl Weigh {
                 if let ShadingType::RadialAxial { .. } = &*s.shading.shading_type {
                     let e = s.encode();
                     if let EncodedShadingType::RadialAxial(g) = &e.shading_type {
-                        if g.as_svg_gradient(&e, at, f32::INFINITY).is_some() {
+                        if g.as_svg_gradient(&e, f32::INFINITY).is_some() {
                             return;
                         }
                     }
@@ -411,7 +411,14 @@ impl<'a> Device<'a> for Weigh {
 
     fn push_clip_path(&mut self, _: &ClipPath) {}
 
-    fn push_transparency_group(&mut self, _: f32, mask: Option<SoftMask<'a>>, _: BlendMode) {
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        mask: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
         self.mask(mask.as_ref());
     }
 

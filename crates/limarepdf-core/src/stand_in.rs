@@ -1,17 +1,19 @@
 //! What LimarePDF's pages draw a font in that the PDF names but doesn't hold (ENH-25), so
 //! that text typed in such a font shows in the face it will have once kept.
 //!
-//! The renderer is hayro 0.9's, and this follows its choice (`standard_font.rs`, `type1.rs`,
-//! `true_type.rs` and `cid.rs` in its hayro-font crate). A font is drawn in the standard font
-//! it is by name; else in one of the family a word in its name gives ("helvetica", then "arial" or
-//! "sans", "courier", "mono", "times", "serif", in that order), bold where its descriptor's
-//! weight is 700 or more or the name says "bold" or "demi", italic where its italic angle
-//! isn't 0 or the name says "italic" or "oblique". A simple font without such a word is
-//! drawn in Times where its descriptor's flags say serif, else Helvetica, bold where its
-//! PostScript name says "Bold" and italic where the flags or the name ("Italic") say so (its
-//! fixed-pitch flag and weight aren't read). A CID font without such a word goes to an
-//! installed font (`render.rs`, [`InstalledFonts::find`]), else to the standard font by
-//! the same rule, with no descriptor read (hayro looks for one on the Type 0 font itself).
+//! The renderer is hayro 0.10's, and this follows its choice (`standard_font.rs`, `type1.rs`,
+//! `true_type.rs`, `cid.rs` and `lib.rs` in its hayro-font crate). A font is drawn in the
+//! standard font it is by name; else in one of the family a word in its name gives
+//! ("helvetica", then "arial" or "sans", "courier", "mono", "times", "serif", in that order).
+//! Its style comes from its descriptor and its name, in any case: bold where the weight is
+//! 700 or more or the name says "bold", "demi", "black" or "heavy", italic where the italic
+//! angle isn't 0 or the name says "italic" or "oblique". A simple font without such a word
+//! is drawn in Times where its descriptor's flags say serif, else Helvetica, in that style,
+//! italic where the flags say so too (its fixed-pitch flag isn't read). A CID font without
+//! such a word goes to an installed font (`render.rs`, [`InstalledFonts::find`]), else to
+//! the standard font by the same rule, its descendant font's descriptor read; so does a
+//! Chinese, Japanese or Korean one whose name has only a word for a kind of face ("sans",
+//! "mono", "serif", "dingbats"), which their names often have.
 
 use crate::fonts::{Family, FontChoice};
 use crate::installed_fonts::{Found, InstalledFonts};
@@ -68,9 +70,9 @@ pub(crate) fn stand_in(doc: &Document, dict: &Dictionary) -> Option<StandIn> {
             if embedded(doc, desc) {
                 return None;
             }
-            match by_name(doc, dict, desc) {
+            match by_name(doc, dict, desc, false) {
                 Some(named) => named.map(StandIn::Standard),
-                None => Some(StandIn::Standard(by_flags(&query(doc, dict)))),
+                None => Some(StandIn::Standard(by_flags(&query(doc, dict, desc)))),
             }
         }
         b"Type0" => {
@@ -84,11 +86,21 @@ pub(crate) fn stand_in(doc: &Document, dict: &Dictionary) -> Option<StandIn> {
             if embedded(doc, desc) {
                 return None;
             }
-            if let Some(named) = by_name(doc, dict, desc) {
+            let collection = collection(doc, dict, first);
+            let cjk = collection.as_ref().is_some_and(|c| {
+                matches!(
+                    c.family,
+                    CidFamily::AdobeJapan1
+                        | CidFamily::AdobeGB1
+                        | CidFamily::AdobeCNS1
+                        | CidFamily::AdobeKorea1
+                )
+            });
+            if let Some(named) = by_name(doc, dict, desc, cjk) {
                 return named.map(StandIn::Standard);
             }
-            let mut q = query(doc, dict);
-            q.character_collection = collection(doc, dict, first);
+            let mut q = query(doc, dict, desc);
+            q.character_collection = collection;
             let standard = by_flags(&q);
             Some(StandIn::Installed(InstalledQuery(Arc::new(q)), standard))
         }
@@ -107,9 +119,15 @@ fn embedded(doc: &Document, desc: &Dictionary) -> bool {
 }
 
 /// The standard font a font is drawn in by its name: the one it is, else one of the family
-/// a word in it gives. `Some(None)` for Symbol and ZapfDingbats, which the bundled faces
+/// a word in it gives, but for a Chinese, Japanese or Korean font (`cjk`) not by a word for
+/// a kind of face alone. `Some(None)` for Symbol and ZapfDingbats, which the bundled faces
 /// don't draw.
-fn by_name(doc: &Document, dict: &Dictionary, desc: &Dictionary) -> Option<Option<FontChoice>> {
+fn by_name(
+    doc: &Document,
+    dict: &Dictionary,
+    desc: &Dictionary,
+    cjk: bool,
+) -> Option<Option<FontChoice>> {
     let base = name(doc, dict, b"BaseFont")?;
     let name = without_subset(std::str::from_utf8(base).ok()?);
     let choice = |family, bold, italic| {
@@ -137,23 +155,45 @@ fn by_name(doc: &Document, dict: &Dictionary, desc: &Dictionary) -> Option<Optio
         _ => {}
     }
     let lower = name.to_ascii_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
-    let weight = whole(number(doc, desc, b"FontWeight"));
-    let bold = weight.is_some_and(|w| w >= 700) || has(&["bold", "demi"]);
-    let angle = number(doc, desc, b"ItalicAngle");
-    let italic = angle.is_some_and(|a| a != 0.0) || has(&["italic", "oblique"]);
-    let family = if has(&["helvetica", "arial", "sans"]) {
-        Helvetica
-    } else if has(&["courier", "mono"]) {
-        Courier
-    } else if has(&["times", "serif"]) {
-        Times
-    } else if has(&["dingbats"]) {
-        return Some(None);
+    let has = |word: &str| lower.contains(word);
+    // The family, and whether only a word for a kind of face gives it.
+    let (family, kind_only) = if has("helvetica") || has("arial") {
+        (Some(Helvetica), false)
+    } else if has("sans") {
+        (Some(Helvetica), true)
+    } else if has("courier") {
+        (Some(Courier), false)
+    } else if has("mono") {
+        (Some(Courier), true)
+    } else if has("times") {
+        (Some(Times), false)
+    } else if has("serif") {
+        (Some(Times), true)
+    } else if has("dingbats") {
+        (None, true)
     } else {
         return None;
     };
+    if cjk && kind_only {
+        return None;
+    }
+    let Some(family) = family else {
+        return Some(None);
+    };
+    let (bold, italic) = style(doc, name, desc);
     choice(family, bold, italic)
+}
+
+/// Whether a font named `name` with the descriptor `desc` is bold and italic, as the
+/// renderer reads its name and descriptor: by its weight or a word in the name, in any case.
+fn style(doc: &Document, name: &str, desc: &Dictionary) -> (bool, bool) {
+    let lower = name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    let weight = whole(number(doc, desc, b"FontWeight"));
+    let bold = weight.is_some_and(|w| w >= 700) || has(&["bold", "demi", "black", "heavy"]);
+    let angle = number(doc, desc, b"ItalicAngle");
+    let italic = angle.is_some_and(|a| a != 0.0) || has(&["italic", "oblique"]);
+    (bold, italic)
 }
 
 /// The standard font a font without a family word in its name is drawn in: by the serif
@@ -170,34 +210,31 @@ fn by_flags(q: &FallbackFontQuery) -> FontChoice {
     }
 }
 
-/// The renderer's question about the font `dict`, read as it reads it: the names without a
-/// subset's tag, the family, weight and flags from a descriptor of the font's own (which a
-/// Type 0 font hasn't), bold and italic from "Bold" and "Italic" in the PostScript name too.
-fn query(doc: &Document, dict: &Dictionary) -> FallbackFontQuery {
+/// The renderer's question about the font `dict` with the descriptor `desc` (a CID font's
+/// is its descendant's), read as it reads it: the names without a subset's tag, the family,
+/// weight and flags from the descriptor, bold and italic by [`style`], italic by the flags
+/// too.
+fn query(doc: &Document, dict: &Dictionary, desc: &Dictionary) -> FallbackFontQuery {
     let text = |d: &Dictionary, key: &[u8]| {
         let n = name(doc, d, key)?;
         Some(without_subset(std::str::from_utf8(n).ok()?).to_string())
     };
-    let mut q = FallbackFontQuery {
-        post_script_name: text(dict, b"BaseFont"),
-        ..Default::default()
-    };
-    if let Some(desc) = sub_dict(doc, dict, b"FontDescriptor") {
-        q.font_name = text(dict, b"FontName");
-        q.font_family = name(doc, desc, b"FontFamily")
+    let post_script_name = text(dict, b"BaseFont");
+    let (bold, italic) = style(doc, post_script_name.as_deref().unwrap_or(""), desc);
+    let flags = whole(number(doc, desc, b"Flags")).unwrap_or(0);
+    FallbackFontQuery {
+        font_name: text(desc, b"FontName"),
+        font_family: name(doc, desc, b"FontFamily")
             .and_then(|n| std::str::from_utf8(n).ok())
-            .map(str::to_string);
-        q.font_weight = whole(number(doc, desc, b"FontWeight")).unwrap_or(400);
-        if let Some(flags) = whole(number(doc, desc, b"Flags")) {
-            q.is_serif = flags & (1 << 1) != 0;
-            q.is_italic = flags & (1 << 6) != 0;
-            q.is_small_cap = flags & (1 << 17) != 0;
-        }
+            .map(str::to_string),
+        font_weight: whole(number(doc, desc, b"FontWeight")).unwrap_or(400),
+        is_serif: flags & (1 << 1) != 0,
+        is_italic: italic || flags & (1 << 6) != 0,
+        is_bold: bold,
+        is_small_cap: flags & (1 << 17) != 0,
+        post_script_name,
+        ..Default::default()
     }
-    let ps = q.post_script_name.as_deref().unwrap_or("");
-    q.is_italic |= ps.contains("Italic");
-    q.is_bold |= ps.contains("Bold");
-    q
 }
 
 /// A CID font's character collection, as the renderer reads it: its CMap's, unless that is

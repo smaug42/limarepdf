@@ -305,8 +305,16 @@
   and a character falls back to an installed font (#411).
 - A word recognised beside a tick box or another mark with no letters in it, as on a scanned form, now ends at the
   word: before, its box reached over the mark, so searching and selecting highlighted the mark with it (#234).
+- Text in a font whose character map (CMap) is stored in the file and built on another through its `/UseCMap`
+  entry is drawn in its own characters. Before, it was drawn as crossed boxes, or, where the map's text named the
+  other too, as single letters, often the wrong ones. A map whose text alone names another stored in the file is
+  still drawn that way ([Known to be wrong](docs/rendering.md#known-to-be-wrong)).
 
 ### Changed
+
+- A font the PDF names but doesn't hold is drawn bold when its name says Black or Heavy. One whose name gives no
+  family to draw it in (Calibri, say) is also drawn bold when its weight is 700 or more, and italic when it leans.
+  Text typed in such a font shows in that face too. Before, all of these were drawn regular.
 
 - Filling in a form that has both ordinary fields and a part for Adobe Reader (an XFA part, as many government forms
   have) keeps that part and writes each answer into it, so Adobe Reader shows the same answers as other apps.

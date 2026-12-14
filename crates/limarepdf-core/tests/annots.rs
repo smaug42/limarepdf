@@ -578,7 +578,7 @@ fn layers_on(p: &mut Pdf) {
 
 /// An annotation in a layer that's off isn't shown: not in the page's picture, the app's,
 /// the one OCR reads or the one under text being edited, and the app neither draws nor
-/// picks it (PB-181: hayro 0.9 draws an annotation whatever its layer).
+/// picks it (PB-181: hayro 0.10 draws an annotation whatever its layer).
 #[test]
 fn an_annotation_in_a_layer_thats_off_isnt_shown() {
     let mut p = page();

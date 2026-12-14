@@ -6,7 +6,7 @@
 //! it as it reports any picture it can't decode ([`crate::render::Missing::Picture`]). The
 //! document keeps the picture as it is.
 //!
-//! So too tiling patterns hayro 0.9 can't tile (PB-11). It draws the pattern's cell into its
+//! So too tiling patterns hayro 0.10 can't tile (PB-11). It draws the pattern's cell into its
 //! tile once for each copy the tile overlaps (about the cell's size over the step, each way),
 //! and sizes the tile from the step or the area filled, whichever is less, in the pattern's
 //! space, where a skew makes that area grow: a cell 100,000 steps wide is drawn ten billion

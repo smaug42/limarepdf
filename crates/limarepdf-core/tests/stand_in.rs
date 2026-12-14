@@ -100,7 +100,8 @@ fn a_font_the_pdf_doesn_t_hold_is_drawn_in_the_standard_font_its_stand_in_names(
             Some(dictionary! { "Flags" => 34 }),
             choice(Times, false, true),
         ),
-        // No such word: by the serif flag, and "Bold" and "Italic" in the name.
+        // No such word: by the serif flag, bold by the weight or the name, italic by the
+        // angle, the italic flag or the name.
         (
             "TrueType",
             "Cambria",
@@ -111,7 +112,7 @@ fn a_font_the_pdf_doesn_t_hold_is_drawn_in_the_standard_font_its_stand_in_names(
             "TrueType",
             "Calibri",
             Some(dictionary! { "Flags" => 32, "FontWeight" => 700 }),
-            choice(Helvetica, false, false),
+            choice(Helvetica, true, false),
         ),
         (
             "TrueType",
@@ -132,6 +133,37 @@ fn a_font_the_pdf_doesn_t_hold_is_drawn_in_the_standard_font_its_stand_in_names(
             choice(Helvetica, false, false),
         ),
         ("TrueType", "Calibri", None, choice(Helvetica, false, false)),
+        // "Black" and "heavy" say bold too, and the words count in any case.
+        (
+            "TrueType",
+            "Arial-Black",
+            Some(dictionary! { "Flags" => 32 }),
+            choice(Helvetica, true, false),
+        ),
+        (
+            "TrueType",
+            "Calibri-Black",
+            None,
+            choice(Helvetica, true, false),
+        ),
+        (
+            "TrueType",
+            "CORBEL-HEAVY",
+            None,
+            choice(Helvetica, true, false),
+        ),
+        (
+            "TrueType",
+            "CORBEL-ITALIC",
+            None,
+            choice(Helvetica, false, true),
+        ),
+        (
+            "TrueType",
+            "Candara",
+            Some(dictionary! { "Flags" => 32, "ItalicAngle" => -11 }),
+            choice(Helvetica, false, true),
+        ),
     ];
     let mut faces = Vec::new();
     for (subtype, base, desc, want) in cases {
@@ -197,10 +229,11 @@ fn a_cid_font_the_pdf_doesn_t_hold_asks_for_an_installed_font() {
     let symbol = page_in("Type1", "Symbol", None);
     assert_eq!(line_font(&symbol).stand_in(), None);
 
-    let cid = |base: &str, encoding: &str| {
+    // Its descendant's descriptor has `flags`.
+    let cid_with = |base: &str, encoding: &str, flags: i64| {
         let mut pdf = page_in("TrueType", "Placeholder", None);
         let desc = pdf.doc.add_object(dictionary! {
-            "Type" => "FontDescriptor", "FontName" => base, "Flags" => 4,
+            "Type" => "FontDescriptor", "FontName" => base, "Flags" => flags,
         });
         let info = dictionary! {
             "Registry" => Object::string_literal("Adobe"),
@@ -226,14 +259,29 @@ fn a_cid_font_the_pdf_doesn_t_hold_asks_for_an_installed_font() {
         d_contents(&mut pdf, s);
         line_font(&pdf).stand_in().cloned()
     };
+    let cid = |base: &str, encoding: &str| cid_with(base, encoding, 4);
     let Some(StandIn::Installed(q, standard)) = cid("ABCDEF+MSMincho-Bold", "Identity-H") else {
         panic!("no question for an installed font");
     };
     assert_eq!(standard, choice(Family::Helvetica, true, false));
     let key = q.key();
-    for part in ["\"MSMincho-Bold\"", "AdobeJapan1", "true false"] {
+    // The descendant's descriptor names it too.
+    let names = "Some(\"MSMincho-Bold\") Some(\"MSMincho-Bold\")";
+    for part in [names, "AdobeJapan1", "true false"] {
         assert!(key.contains(part), "{key}");
     }
+    // Its serif flag says Times, where no installed font answers.
+    let Some(StandIn::Installed(_, standard)) = cid_with("MSMincho", "Identity-H", 6) else {
+        panic!("no question for an installed font");
+    };
+    assert_eq!(standard, choice(Family::Times, false, false));
+    // A Chinese, Japanese or Korean font whose name has only a word for a kind of face
+    // ("sans", "serif", "mono") asks for an installed font, not a standard one.
+    let Some(StandIn::Installed(q, standard)) = cid("SourceHanSans-Regular", "Identity-H") else {
+        panic!("no question for an installed font");
+    };
+    assert_eq!(standard, choice(Family::Helvetica, false, false));
+    assert!(q.key().contains("AdobeJapan1"), "{}", q.key());
     // A predefined CMap's own collection.
     let Some(StandIn::Installed(q, _)) = cid("KozMinPr6N-Regular", "UniGB-UCS2-H") else {
         panic!("no question for an installed font");

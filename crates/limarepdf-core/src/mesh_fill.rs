@@ -1,5 +1,5 @@
 //! Shapes filled with a shading made of triangles or patches (a mesh: shading types 4 to 7),
-//! drawn as the shading itself (PB-11). To fill a shape with a shading pattern, hayro 0.9
+//! drawn as the shading itself (PB-11). To fill a shape with a shading pattern, hayro 0.10
 //! samples the shading into a picture of all the shape covers on the pass, mesh or not, and
 //! holds the picture until the pass ends; `sh` samples only what the mesh covers. A figure
 //! converted from PostScript can paint each triangle of a shading as a pattern filling the

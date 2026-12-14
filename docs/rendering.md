@@ -107,7 +107,7 @@ other raster picture is drawn in as it is (the part of it that shows), so:
 
 ## Known to be wrong
 
-These come from hayro 0.9, the library that draws the pages:
+These come from hayro 0.10, the library that draws the pages:
 
 - Very thin lines aren't snapped to the pixel grid, so a hairline that falls between two rows of pixels is drawn as
   two light-grey rows instead of one solid row (poppler and Acrobat snap them).
@@ -120,11 +120,11 @@ These come from hayro 0.9, the library that draws the pages:
   These two rarely show: 20 of the 1,089 test files use such groups, and none of them looked wrong because of it
   next to poppler.
 - Shading patterns that carry their own graphics state aren't supported.
-- A character map (CMap) stored in the file and built on another is drawn right only when its text names the
-  other with `usecmap` and that one is predefined (such as `90ms-RKSJ-H`). Built on a CMap stored in the file, the
-  font can't be read and its codes are drawn as single-byte letters, often the wrong ones; named only by the
-  map's `/UseCMap` entry, the other map is ignored, and its characters are drawn as crossed boxes (a missing character). Text selection,
-  search and copying read these maps right, as poppler does.
+- A character map (CMap) stored in the file and built on another stored in the file is drawn wrong when only its
+  text names the other (with `usecmap`) and its `/UseCMap` entry doesn't: the font can't be read and its codes are
+  drawn as single-byte letters, often the wrong ones. Named by its `/UseCMap` entry, or in its text when the other
+  is predefined (such as `90ms-RKSJ-H`), it is drawn right. Text selection, search and copying read these maps
+  right in every case, as poppler does.
 - A code that a font's character map (CMap) leaves out is drawn as one byte, whatever the map's code ranges say,
   so in a font with two-byte codes the characters after it are drawn further along than poppler and pdf.js draw
   them. Text selection, search and redaction follow those readers; redaction also removes such text where
@@ -172,7 +172,7 @@ fonts installed on the computer.
   shown. Install a Japanese font, such as Noto Sans CJK JP, to read it."
 - **Other fonts that aren't embedded** (Calibri, Verdana, Wingdings as plain fonts) are drawn with the closest
   standard font, stretched to the widths the file gives, so lines keep their length but the letters look different.
-  Symbol fonts such as Wingdings come out as letters. hayro 0.9 picks these itself without asking LimarePDF, so
+  Symbol fonts such as Wingdings come out as letters. hayro 0.10 picks these itself without asking LimarePDF, so
   installed fonts can't be used for them yet.
 
 The installed fonts are listed the first time a document needs one, once per run of the app. With about 700 font
