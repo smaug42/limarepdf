@@ -3896,7 +3896,7 @@ from the RustCrypto project unless noted, all final releases:
 | `aes`, `cbc` | 0.9.4, 0.2.1 | ID file encryption |
 | `des`, `rc2` | 0.9.0 | reading older ID files only (3DES, RC2) |
 | `zeroize`, `subtle` | 1.9.2, 2.6.1 | wiping secrets, constant-time comparison |
-| `getrandom` | 0.4.3 | random numbers from the operating system (also the AES-256 file key and a protected file's ID when it has none, through `pkcs12::random`) |
+| `getrandom` | 0.4.4 | random numbers from the operating system (also the AES-256 file key and a protected file's ID when it has none, through `pkcs12::random`) |
 | `rpassword` | 7.5.5 | asking for passwords without showing them (command line; not RustCrypto) |
 
 `rsa` 0.10.0 refuses public keys shorter than 1,024 bits; `cms_check.rs` reads them itself, so a signature made
