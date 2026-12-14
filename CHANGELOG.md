@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.16.0] - 2026-12-14
 
 ### Added
 
@@ -315,7 +315,6 @@
 - A font the PDF names but doesn't hold is drawn bold when its name says Black or Heavy. One whose name gives no
   family to draw it in (Calibri, say) is also drawn bold when its weight is 700 or more, and italic when it leans.
   Text typed in such a font shows in that face too. Before, all of these were drawn regular.
-
 - Filling in a form that has both ordinary fields and a part for Adobe Reader (an XFA part, as many government forms
   have) keeps that part and writes each answer into it, so Adobe Reader shows the same answers as other apps.
   Before, the part was removed, and Adobe Reader showed the ordinary fields instead. A date or number field takes
@@ -331,6 +330,12 @@
 - Saving the whole file takes out a form's Reader usage rights, which no longer hold once the file changes, as
   Acrobat does. Before, they were kept, and Adobe Reader said the document had been changed and turned off what
   they allowed (#236).
+- The libraries LimarePDF is built from are updated to their latest versions, among them hayro 0.10, which draws
+  the pages. With it, lines that the letters of a Type 3 font draw take the page's line colour when the font takes
+  its colours from the page, as the PDF asks; before, they took its fill colour. A patch mesh shading with a patch
+  that folds over itself is now drawn with its far side on top, which it wasn't before
+  ([Known to be wrong](docs/rendering.md#known-to-be-wrong)).
+
 ## [0.15.0] - 2026-12-06
 
 ### Added
