@@ -3300,19 +3300,21 @@ pub fn context_buttons(
     }
 }
 
-/// Commands `list` in a menu, with a line above each that starts a run of its own in the
-/// registry (`Action::sep`), as the File menu's groups have.
+/// Commands `list` in a menu, with a line where the File menu has one between them
+/// ([`menu::line_between`]).
 pub fn menu_list<'a>(
     ui: &mut egui::Ui,
     list: impl IntoIterator<Item = &'a Action>,
     c: &Ctx,
     acts: &mut Vec<Act>,
 ) {
-    for (j, a) in list.into_iter().enumerate() {
-        if j > 0 && menu::line_before(a.act) {
+    let mut before = None;
+    for a in list {
+        if before.is_some_and(|b| menu::line_between(b, a.act)) {
             ui.separator();
         }
         menu_item(ui, a, c, acts);
+        before = Some(a.act);
     }
 }
 

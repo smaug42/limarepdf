@@ -2661,8 +2661,10 @@ when some pixel needs it), `pasted_rect` (96 pixels an inch, as Word sizes a scr
 half-inch margins or a tenth of a small page's side, centred on the page in view, `Tab::current`), `add_image`
 through `edit_pages` (one step), then the new object selected loose (`select_new`, the arrow kept, any other tool
 the read tool). The band's Paste (`pasteable` now true in the page view, as the clipboard can't be read ahead)
-with no pages held sends `RequestPaste` and keeps the frame in `App::paste_asked`; a later frame with no `Paste`
-or `PasteImage` says the clipboard holds nothing to paste here. Copy (`Act::Copy`, `copyable`'s `one_picture`)
+with no pages held sends `RequestPaste` and keeps the time in `App::paste_asked`; no `Paste` or `PasteImage` in
+`PASTE_WAIT` (a second, a repaint asked for at its end) says the clipboard holds nothing to paste here, and a
+paste coming after that takes the word away. One frame was waited before, and on X11 a picture came later, pasted
+under the word that nothing had (#463's click-through). Copy (`Act::Copy`, `copyable`'s `one_picture`)
 with one picture selected is `App::copy_picture`: core's `Pdf::picture_pixels` (`picture_bitmap`, the drawing
 `picture_png` makes for Save image as) on a thread, `Loaded::PictureCopied` carrying `App::picture_copies`'s
 number, then `ctx.copy_image`; Copy and Cut count `picture_copies` on, so a picture still being drawn when

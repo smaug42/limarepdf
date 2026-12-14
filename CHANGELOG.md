@@ -238,6 +238,10 @@
   A page the document doesn't have is said, the box kept to type again; Esc goes nowhere. Before, the page was a
   label, and the only ways to a page were scrolling, the thumbnails and bookmarks
   ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#453).
+- Paste with a picture on the clipboard no longer also says there's nothing on the clipboard to paste. On X11 the
+  picture came a few frames after Paste asked for it, and the word that nothing had come showed over the picture
+  pasted. Paste now waits up to a second, and a picture coming later still takes the word away
+  ([Add a picture](docs/content-editing.md#add-a-picture)).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

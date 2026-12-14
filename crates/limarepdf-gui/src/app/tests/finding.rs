@@ -76,11 +76,40 @@ fn in_page_box(tree: &TreeUpdate) -> bool {
     n.is_some_and(|(_, n)| n.label() == Some("Page") && n.role() == Role::TextInput)
 }
 
+/// #453, the click-through's find: the page box's text is level with "Page" and "of 2"
+/// beside it, in the middle of its box. Before, it was at the box's top, 4.5 points above
+/// them.
+#[test]
+fn the_page_box_is_level_with_the_words_beside_it() {
+    let ctx = test_ctx();
+    let mut app = app_with(&ctx, 1);
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let (bar, _) = page_box(&tree).expect("no page box");
+    let says = |text: &str| {
+        let mut runs = (tree.nodes.iter()).filter(|(_, n)| n.role() == Role::TextRun);
+        let run = runs.find(|(_, n)| n.value() == Some(text));
+        let run = run.and_then(|(_, n)| bounds(n));
+        run.unwrap_or_else(|| panic!("no {text}"))
+    };
+    let (page, typed, of) = (says("Page"), says("1"), says("of 2"));
+    let inside = bar.contains_rect(typed);
+    assert!(inside, "{typed:?} out of the box, {bar:?}");
+    // To a pixel (scale 1 here), as the text is put on whole pixels. Across, egui 0.38 says
+    // where centred text is half its width to the left of where it paints it, so the middle
+    // is seen in the click-through, not here.
+    for words in [page, of] {
+        let off = typed.center().y - words.center().y;
+        let level = off.abs() <= 0.5;
+        assert!(level, "the box's text {off} points below {words:?}");
+    }
+}
+
 /// #453: the status bar's page is a box to type a page in. Clicked, its text is selected:
 /// 27 and Enter go to the top of page 27, the keyboard back on the page. Go to page…
 /// (Ctrl+Shift+N) gives it the keyboard, its text selected: a page that doesn't exist says
-/// so and stays, selected to type again; Esc puts it back and goes nowhere. From Organise,
-/// it goes back to the page view first. Before, the page was a label.
+/// so and stays, selected to type again, and the word goes once a page is gone to (the
+/// click-through's find); Esc puts it back and goes nowhere. From Organise, it goes back to
+/// the page view first. Before, the page was a label.
 #[test]
 fn the_page_box_goes_to_the_page_typed() {
     let ctx = test_ctx();
@@ -119,6 +148,8 @@ fn the_page_box_goes_to_the_page_typed() {
     ty.key(&mut app, Key::Enter, egui::Modifiers::NONE);
     ty.pause(&mut app);
     assert_eq!(app.tabs[0].current, 2, "page 3");
+    let said = &app.status;
+    assert!(!said.starts_with("There's no page"), "still said: {said}");
 
     // Esc: nothing moves, and the box says the page again.
     ty.key(&mut app, Key::N, go);

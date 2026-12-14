@@ -1398,6 +1398,12 @@ fn named(label: &str) -> egui::WidgetInfo {
 const TOAST_SECONDS: f64 = 6.0;
 /// How long a toast offering a next step stays, in seconds: time to read it and choose.
 const TOAST_NEXT_SECONDS: f64 = 10.0;
+
+/// How long Paste waits for the system's clipboard before saying nothing came, in seconds:
+/// a picture takes several frames to come on X11 (#463's click-through), where one frame was
+/// waited and the picture came after the word that nothing had.
+const PASTE_WAIT: f64 = 1.0;
+const NOTHING_TO_PASTE: &str = "There's nothing on the clipboard to paste here";
 /// How long a toast waits while its tab is behind another, in seconds, and the least it
 /// shows for when that tab comes back to the front within the wait.
 const TOAST_AWAY: f64 = 30.0;
@@ -1480,9 +1486,9 @@ pub struct App {
     /// that its text is to be selected when next drawn.
     page_box: Option<String>,
     page_box_select: bool,
-    /// The frame in which Paste asked the system for its clipboard, waiting for what it
-    /// holds; nothing coming the next frame is said.
-    paste_asked: Option<u64>,
+    /// When Paste asked the system for its clipboard (egui input time), waiting for what it
+    /// holds; nothing coming in [`PASTE_WAIT`] is said.
+    paste_asked: Option<f64>,
     /// Redactions or hidden information to remove once the busy sign is shown.
     removing: Option<Removing>,
     /// The Undo and Redo buttons, as last drawn: a click on them leaves the keyboard in
@@ -5278,7 +5284,7 @@ impl App {
                     // view (`App::type_over`).
                     (None, Clip::Paste) => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-                        self.paste_asked = Some(ctx.cumulative_frame_nr());
+                        self.paste_asked = Some(ctx.input(|i| i.time));
                     }
                     // Pages are cut to paste elsewhere; the system's clipboard gets their
                     // names, so that the paste keys work wherever the clipboard was empty.
@@ -6591,6 +6597,10 @@ impl App {
         }
         t.ed.actions.push(EdAction::Delete(cut.page, vec![cut.id]));
         t.apply_actions(ctx);
+        // Undo's toast says what was done: cut, not deleted.
+        if t.notice.is_some() {
+            t.notice = Some("Cut the picture".into());
+        }
         "Cut the picture: paste it in this document or another app.".into()
     }
 
@@ -8495,12 +8505,20 @@ impl App {
                 _ => None,
             })
         });
-        // Paste asked the system for its clipboard last frame and nothing came.
+        // Paste asked the system for its clipboard and nothing came in the wait.
         let pasted = image.is_some()
             || ctx.input(|i| (i.events.iter()).any(|e| matches!(e, egui::Event::Paste(_))));
-        let asked = self
-            .paste_asked
-            .take_if(|&mut at| pasted || at < ctx.cumulative_frame_nr());
+        let now = ctx.input(|i| i.time);
+        let asked = (self.paste_asked).take_if(|&mut at| pasted || now - at >= PASTE_WAIT);
+        if let Some(at) = self.paste_asked {
+            let left = (PASTE_WAIT - (now - at)).max(0.0);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        // What comes later still is pasted all the same: the word that nothing came goes.
+        let here = self.tabs.get(self.active).map(|t| t.id);
+        if pasted {
+            (self.toasts).retain(|x| !(Some(x.tab) == here && x.text == NOTHING_TO_PASTE));
+        }
         let held = self.pages_to_paste();
         let fields_held = self.copied_fields.is_some();
         let waits = (self.tabs.get(self.active)).is_some_and(|t| self.held(t.id));
@@ -8508,7 +8526,7 @@ impl App {
             return;
         };
         if asked.is_some() && !pasted {
-            t.info = Some("There's nothing on the clipboard to paste here".into());
+            t.info = Some(NOTHING_TO_PASTE.into());
         }
         if image.is_some() && t.ed.typing_id().is_some() {
             t.info = Some(
@@ -9289,6 +9307,9 @@ fn side_name(side: Side) -> &'static str {
 /// The id of the status bar's page box ([`page_box`]), which Go to page… gives the keyboard.
 const PAGE_BOX: &str = "page-box";
 
+/// How the page box's word that a page isn't there starts, which going to a page takes away.
+const NO_PAGE: &str = "There's no page ";
+
 /// The status bar's page (#453): "Page", a box holding the page being read as the app calls
 /// it ([`Tab::page_name`]), then the count, with the page's label or number too where they
 /// differ (both always show). The box looks as the text beside it until pointed at or given
@@ -9357,7 +9378,10 @@ fn page_box(
             .text_color(colour)
             .desired_width(width)
             .frame(egui::Frame::NONE)
-            .margin(egui::Margin::symmetric(2, 0));
+            .margin(egui::Margin::symmetric(2, 0))
+            // In the middle of the box, a control's height (the style's alignment puts it at
+            // the top): level with the words beside it.
+            .align(egui::Align2::CENTER_CENTER);
         let r = ui.add(edit);
         dlg::set_name(&r, "Page");
         // Its frame, while pointed at or typed in.
@@ -9378,7 +9402,7 @@ fn page_box(
                     Some(p) => asked = Some(Ok(p)),
                     None => {
                         let (no, has) = (text.trim(), pages_said(count));
-                        let said = format!("There's no page {no}: this document has {has}.");
+                        let said = format!("{NO_PAGE}{no}: this document has {has}.");
                         asked = Some(Err(said));
                         *typed = Some(text);
                         *select = true;
@@ -10697,9 +10721,15 @@ impl eframe::App for App {
                 if planned_changed {
                     self.settings.save();
                 }
-                // A page typed in the page box (#453): gone to, or why not said.
+                // A page typed in the page box (#453): gone to, its own word that a page
+                // typed before wasn't there gone too (the click-through's find), or why not said.
                 match asked {
-                    Some(Ok(p)) => self.tabs[self.active].go_to(p),
+                    Some(Ok(p)) => {
+                        self.tabs[self.active].go_to(p);
+                        if self.status.starts_with(NO_PAGE) {
+                            self.status.clear();
+                        }
+                    }
                     Some(Err(said)) => self.status = said,
                     None => {}
                 }

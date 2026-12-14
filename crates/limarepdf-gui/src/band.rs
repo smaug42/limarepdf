@@ -1323,6 +1323,21 @@ mod tests {
         assert_eq!(menu[1..], views[..]);
     }
 
+    /// A band's menu draws the File menu's lines between commands of one of its submenus
+    /// only: Facing pages ▾ has one above Show cover page alone, the side panel's ▾ none.
+    /// Before, it had one between Form fields and Spelling, which follows a line in Review
+    /// (#461's click-through).
+    #[test]
+    fn a_bands_menu_has_lines_only_inside_one_submenu() {
+        use crate::menu::line_between;
+        assert!(line_between(Act::Layout(Layout::Single), Act::ToggleCover));
+        let side = view_button(Act::ToggleSide).menu;
+        for pair in side.windows(2) {
+            let (above, act) = (pair[0], pair[1]);
+            assert!(!line_between(above, act), "a line above {act:?}");
+        }
+    }
+
     /// A band of 5 groups where each folded one saves 40 points: 400 with none folded.
     fn need(folded: usize) -> f32 {
         400.0 - 40.0 * folded as f32

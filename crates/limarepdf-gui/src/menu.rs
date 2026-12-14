@@ -486,6 +486,20 @@ pub fn line_before(act: Act) -> bool {
     matches!(find(MENU, act, &mut Vec::new()), Some(Some(Sep)))
 }
 
+/// Whether a menu of other commands, such as a band's, draws a line between `before` and
+/// `act`: where the menu has one before `act`, `before` in the same submenu. One between
+/// groups of two submenus that a band's menu puts side by side means nothing there (View's
+/// Side panel ▾, from Form fields to Spelling: #461's click-through).
+pub fn line_between(before: Act, act: Act) -> bool {
+    let submenu = |a| {
+        path(a).map(|mut way| {
+            way.pop();
+            way
+        })
+    };
+    line_before(act) && submenu(before) == submenu(act)
+}
+
 /// The menu's submenus, in order, after File's own (Export).
 #[cfg(test)]
 pub fn submenus() -> Vec<&'static str> {

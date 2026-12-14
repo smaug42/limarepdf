@@ -160,7 +160,10 @@ fn a_picture_pasted_replaces_the_pages_copied() {
 }
 
 /// The band's Paste can be used in the page view with nothing to paste in LimarePDF: it asks
-/// the system for its clipboard, and says so when nothing it can paste comes.
+/// the system for its clipboard, and says so when nothing it can paste comes in a second. A
+/// picture coming a few frames later, as on X11, is pasted without the note; one coming
+/// later still takes it away (#463's click-through: one frame was waited, and the picture
+/// was pasted under the word that nothing had come).
 #[test]
 fn paste_asks_the_system_and_says_when_nothing_comes() {
     let png = render::encode(&halves(), ImageFormat::Png, 72.0).unwrap();
@@ -168,19 +171,32 @@ fn paste_asks_the_system_and_says_when_nothing_comes() {
     let mut c = Ctx::default();
     app.tabs[0].fill_ctx(&mut c);
     assert!((actions::get(Act::Paste).enabled)(&c), "Paste is greyed");
+    let nothing = "There's nothing on the clipboard to paste here";
+    // Frames without a clock: egui's time goes on a 60th of a second each.
+    let frames = |app: &mut App, n: usize| {
+        for _ in 0..n {
+            images_copied(app, &ctx, vec![]);
+        }
+    };
     app.act(&ctx, Act::Paste);
     assert!(app.paste_asked.is_some(), "the system wasn't asked");
-    images_copied(&mut app, &ctx, vec![]);
-    images_copied(&mut app, &ctx, vec![]);
+    frames(&mut app, 30);
+    assert!(app.paste_asked.is_some(), "the wait ended in half a second");
+    assert_eq!(note(&app), "", "said before the wait ended");
+    frames(&mut app, 40);
     assert!(app.paste_asked.is_none());
-    assert_eq!(note(&app), "There's nothing on the clipboard to paste here");
-    // A picture that comes is pasted, without the note.
-    app.toasts.clear();
-    app.act(&ctx, Act::Paste);
-    images_copied(&mut app, &ctx, vec![]);
+    assert_eq!(note(&app), nothing);
+    // Later still: pasted, the note gone.
     images_copied(&mut app, &ctx, paste(teal(40, 20)));
+    assert_eq!(note(&app), "", "the note stayed");
+    assert_eq!(pictures(&app).len(), 2, "the late picture wasn't pasted");
+    // A picture that comes in the wait is pasted, without the note.
+    app.act(&ctx, Act::Paste);
+    frames(&mut app, 5);
+    images_copied(&mut app, &ctx, paste(teal(40, 20)));
+    frames(&mut app, 70);
     assert_eq!(note(&app), "");
-    assert_eq!(pictures(&app).len(), 2, "the picture wasn't pasted");
+    assert_eq!(pictures(&app).len(), 3, "the picture wasn't pasted");
 }
 
 /// Ctrl+C with a picture selected puts it on the system's clipboard as it shows, without
@@ -233,8 +249,8 @@ fn click_menu_item(
 
 /// #463: a picture's right-click menu and floating toolbar have Cut and Copy first, as
 /// Word's have them. Copy there puts it on the clipboard as Ctrl+C does; Cut copies it, then
-/// deletes it in one undo step, as Ctrl+X now does too. Before, neither was in the menu or
-/// on the bar, and Ctrl+X was greyed for a picture.
+/// deletes it in one undo step, as Ctrl+X now does too, its toast with Undo saying it was cut.
+/// Before, neither was in the menu or on the bar, and Ctrl+X was greyed for a picture.
 #[test]
 fn a_pictures_menu_and_bar_cut_and_copy_it() {
     let png = render::encode(&halves(), ImageFormat::Png, 72.0).unwrap();
@@ -266,6 +282,8 @@ fn a_pictures_menu_and_bar_cut_and_copy_it() {
     settle(&mut app, &ctx);
     assert!(pictures(&app).is_empty(), "the picture stayed");
     assert!(app.status.starts_with("Cut the picture"), "{}", app.status);
+    // Undo's toast says it was cut, not deleted (the click-through's find).
+    assert_eq!(note(&app), "Cut the picture");
     assert_eq!(app.tabs[0].history().1, 1, "not one step");
     app.tabs[0].undo(&ctx);
     assert_eq!(pictures(&app).len(), 1, "Undo didn't bring it back");
