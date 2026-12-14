@@ -481,7 +481,12 @@ control egui gives up the keyboard (and marks it for the next control that asks)
 focus after a Tab, offers it to the first enabled focusable widget on the dialog's layer
 (`Memory::interested_in_focus`, which also clears egui's mark), or gives it outright when that is the only control
 (egui doesn't offer it back to the widget that just had it). The app's tests walk Tab through every question
-dialog and fail on a stop with no control.
+dialog and fail on a stop with no control. Messages and questions (`message`, `confirm`, `choose`) are drawn by
+`answered` (#459), whose `enter_presses` gives the button Enter presses once nothing is clicked: the first,
+`Look::Primary`, or the Cancel given when it is `Look::Danger` (none for `Look::Plain`); only while the dialog's
+layer was egui's top modal layer last frame (`Memory::top_modal_layer`), so the Enter that opened it answers
+nothing, with no popup open and no widget on its layer focused (one behind it may keep the keyboard), Enter consumed.
+The option dialogs (`modal`) keep Enter for their one field (`entered`).
 
 Damaged files are repaired in `crates/limarepdf-core/src/repair.rs` when lopdf reads a file with no pages, or had
 to rebuild its table itself (its own scan ignores `/Length`, so its result is kept only when the repair fails), or
@@ -1620,7 +1625,10 @@ which `Tab::refresh_marks_banner` counts once per revision; `why_not` gives thei
 is shared with the pane's greyed button).
 
 The Comments view (ENH-40, batch 42) is `tab/comments.rs`. `Tab::read_comments` reads `Pdf::annotations` once per
-revision (letting go of a selected comment no longer there); `Tab::shown_order` is `thread_order` filtered by
+revision. A selected comment no longer there is let go by `Tab::let_go_of_gone`, once per revision from the start
+of each frame, whichever side view is open, reading only its page's list (`Pdf::annotation_ids_on`; #465: the
+view's own check had left the inspector headed Comment, "Nothing selected.", while it was closed); `read_comments`
+calls it first. `Tab::shown_order` is `thread_order` filtered by
 thread (the comment decides type, author and page; the search looks in the whole thread and in the words a
 markup without a comment marks, read with `page_words` per page and kept in `Review::marked` for the revision),
 cached in `Review::order` against `Shown` (revision, filter, the page read for This page, the lowercased query).
@@ -2738,7 +2746,11 @@ finishes…", unless a save's busy sign shows); `close_step` keeps its `Closing`
 written, and doesn't quit while anything `quit_waits` counts is; `App::after_save` runs the first one ready at the
 end of `App::dialogs`, with no dialog open or waiting. `App::jobs` lists each job `spawn_job` and Replace all start
 (`Job`: number, title, document name, whether it writes files or prints, its thread), removed and joined when its
-result arrives. With nothing left to wait for, jobs that only change a document are asked about
+result arrives. While they run, the status bar's `App::task_sign` (#458) shows a spinner and each job's title,
+"Preparing the replacements…" for Replace all's, or the command of `App::appending` (the files read for Append PDFs
+or Insert PDF pages), "N tasks running…" for several, beside `App::status`: a job's start clears an older message
+and writes none, and its end leaves the messages said meanwhile (a save's, a copy's). Detect fields' job shows
+`Detecting::said` instead, and quitting `quit_sign`. With nothing left to wait for, jobs that only change a document are asked about
 (`stop_question`, `Dialog::ConfirmStopTasks`: Quit now or Cancel); those Quit now was chosen for (`Job::stop_ok`)
 aren't asked about again as quitting goes on, until quitting is asked for again (`ask_stopping_again`). A job whose
 tab was closed while it ran still shows its message, ended with the document's name (`for_closed`); one that only
@@ -2879,8 +2891,16 @@ changes, else by setting it directly and passing page labels and field highlight
 of `App::act`'s handlers do nothing with no document open. A message a change gives (recovery copies that couldn't
 be removed) is shown first and the window put back in `waiting`. The documents folder is `Settings::folder`
 (`documents_folder` in `settings.txt`); `App::start_folder` gives the folder a chooser starts in: beside a
-recovered copy's original, else beside the document's file, else the documents folder, when it still exists.
-`App::pick_folder`, like `pick_dictionaries`, never opens the system's chooser in tests (`tests::FOLDER`).
+recovered copy's original, else beside the document's file, else the documents folder, the first of
+`App::start_folders` still there (`App::first_there`). Every file chooser is made by `App::chooser_starting`
+(#464): `App::chooser_for(tab, folder)` for a document's files (no tab, as Open and Make a PDF from images, the
+documents folder), `chooser_starting(None)` for the app's own files (certificates, digital IDs, dictionaries,
+OCR languages), and `App::beside` for the sheet gathered forms go into. The editor, the inspector and the
+signing window have no `App`: each frame `App::ui` keeps the active tab's `start_folders` in egui's memory, and
+`app::chooser(ctx)` starts there. Each is shown through `App::save_as`, `pick_file`, `pick_files` or
+`pick_folder`, which never open the system's chooser in tests (`tests::SAVE_AS`, `PICK_FILE`, `PICK_FILES`,
+`FOLDER`), and `first_there` records where each started (`tests::STARTED_IN`). polish.rs's
+`every_file_chooser_is_made_in_one_place` keeps it so: `rfd::FileDialog` is made, and shown, in app.rs once.
 
 The floating toolbar (`Tab::floating_toolbar`, ENH-20) shows `actions::toolbar_items`: the right-click menu's
 commands that have icons, or, while a line is edited on the page (`Ctx::line_edit`), Bold, Italic | Cut, Copy,
@@ -3039,7 +3059,9 @@ annotation's line width, a text box's border): egui's `DragValue`, which did tha
 shape, so the revision moved under a quit question; a rule under 1 pt tall was made 1 pt tall with the next X
 typed. `Spin::mixed` shows nothing for objects whose values differ. Its width is that of the range's ends shown,
 so it doesn't change with the value. `spin.rs`'s `every_number_box_is_a_spin_box` fails when egui's `DragValue`
-appears anywhere else in the app's source, so a new box is a spin box too.
+appears anywhere else in the app's source, so a new box is a spin box too. What typing gives, and the note saying
+what was used, is `spin::Reading::take`'s, shared with the editor's font size box (`size_box`, a text box beside a
+list of the usual sizes), which shows its notes with `spin::post_note` and `show_note` (#456).
 
 A note or text box open for typing on the page (`Editor::writing`, drawn by `Editor::writing_ui`) closes on Esc,
 Ctrl+Enter or a click on the page outside it (a click on the page's own layer, outside the note's comment box). A
@@ -3832,7 +3854,9 @@ form XObject, and per inline image.
   they are) and turned upright for the EXIF or TIFF orientation by a `cm` from `imgs::orient_matrix` inside their
   box, as image pages, image watermarks and picture stamps are (`add_upright_image`). A replacement is fitted into
   the old box by its upright size. `image_dimensions` gives the upright size too, from the file's header; the app's
-  Image tool (`Tab::arm_image`) takes a click's box shape from it. A TIFF placed, previewed or made a signature
+  Image tool (`Tab::arm_image`) takes a click's box shape from it, and a drag's (#457): `Editor::page_ui` moves the
+  drag's corner to `fit_aspect`'s, the largest box of that shape inside the one dragged from its start, unless Alt
+  is held, so the box drawn as it is dragged is where the picture goes. A TIFF placed, previewed or made a signature
   picture is read to its first page only (`imgs::decode_first`); image pages (`insert_image_pages`) read every page
   on one `Work` of 2 GiB (`MOST_DECODED`; S1-08, M-06), each PNG or TIFF page charged its decoded size from its
   header before it is decoded and each JPEG its file's size, past which `PicturesTooLarge` refuses the lot.

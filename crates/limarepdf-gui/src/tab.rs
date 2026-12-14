@@ -353,6 +353,8 @@ pub struct Tab {
     /// Bumped on every change to `pdf`, so background work can tell whether its input
     /// is still current.
     pub revision: u64,
+    /// The revision [`Tab::let_go_of_gone`] last looked at.
+    gone_checked: u64,
     pub encryption: Option<Encryption>,
     /// The file holds digital signatures, so saving adds the edits after what was signed;
     /// cleared once a save had to write the file out in full, breaking them.
@@ -636,6 +638,7 @@ impl Tab {
             last_at: 0,
             saved_at: Some(0),
             revision: 0,
+            gone_checked: 0,
             encryption: None,
             signed,
             scrubbed: false,
@@ -2196,9 +2199,11 @@ impl Tab {
             Ok(())
         };
         if self.edit_pages(ctx, &pages, add) {
+            use crate::app::plural;
             self.notice = Some(format!(
-                "Marked {n} areas on {} pages for redaction; apply the marks to remove them",
-                pages.len()
+                "Marked {} on {} for redaction; apply the marks to remove them",
+                plural(n, "1 area", "{n} areas"),
+                plural(pages.len(), "1 page", "{n} pages")
             ));
         }
     }
@@ -2218,8 +2223,8 @@ impl Tab {
     }
 
     /// Ask for an image file and arm the image tool with it.
-    pub fn choose_image(&mut self) {
-        if let Some(bytes) = crate::editor::pick_image() {
+    pub fn choose_image(&mut self, ctx: &egui::Context) {
+        if let Some(bytes) = crate::editor::pick_image(ctx) {
             self.arm_image(bytes);
         }
     }
@@ -2313,6 +2318,22 @@ impl Tab {
         self.redo.clear();
         self.keep_to_budget();
         self.changed();
+    }
+
+    /// A selected comment the document no longer has, taken away by Undo say, is let go
+    /// once the document has changed, whichever side view is open, so the inspector shows
+    /// what is there (#465). Its page's list is read once a revision.
+    pub fn let_go_of_gone(&mut self) {
+        if self.gone_checked == self.revision {
+            return;
+        }
+        self.gone_checked = self.revision;
+        if let Some((page, id)) = self.ed.selection.annot() {
+            let listed = self.pdf.annotation_ids_on(&[page]);
+            if !listed.is_ok_and(|ids| ids.contains(&id)) {
+                self.ed.selection.clear_annot();
+            }
+        }
     }
 
     /// The document has changed: it is one of its own in the history, not the file (#394).
@@ -3615,8 +3636,9 @@ impl Tab {
     }
 
     /// Up to two banners above the pages: icon, text, the banner's button if it has one,
-    /// and a close button. A button's command is queued in `requested`.
-    fn banners_ui(&mut self, ui: &mut egui::Ui) {
+    /// and a close button. A button's command is queued in `requested`; a button is greyed
+    /// as its command is in `c`, its tip saying why (#466).
+    fn banners_ui(&mut self, ui: &mut egui::Ui, c: &Ctx) {
         self.refresh_marks_banner();
         self.banners_at = None;
         if self.banners.is_empty() {
@@ -3627,7 +3649,7 @@ impl Tab {
         let notices = egui::UiBuilder::new()
             .accessibility_role(role)
             .accessibility_label(label);
-        let shown = ui.scope_builder(notices, |ui| self.banner_rows(ui));
+        let shown = ui.scope_builder(notices, |ui| self.banner_rows(ui, c));
         self.banners_at = Some(shown.response.rect);
         if let Some(i) = shown.inner {
             self.dismiss(i);
@@ -3646,15 +3668,16 @@ impl Tab {
         self.banners.remove(i);
     }
 
-    /// The first two notices, each with its action and Dismiss. Returns the one dismissed.
-    fn banner_rows(&mut self, ui: &mut egui::Ui) -> Option<usize> {
+    /// The first two notices, each with its action, greyed as `c` has its command, and
+    /// Dismiss. Returns the one dismissed.
+    fn banner_rows(&mut self, ui: &mut egui::Ui, c: &Ctx) -> Option<usize> {
         let mut close = None;
         let dark = ui.visuals().dark_mode;
         for (i, b) in self.banners.iter().take(2).enumerate() {
             let top = if i == 0 { 12 } else { 6 };
             let tone = theme::tone(dark, b.tone);
-            let fill = tone.map_or(ui.visuals().selection.bg_fill, |c| {
-                c.gamma_multiply(if dark { 0.22 } else { 0.14 })
+            let fill = tone.map_or(ui.visuals().selection.bg_fill, |t| {
+                t.gamma_multiply(if dark { 0.22 } else { 0.14 })
             });
             egui::Frame::new()
                 .fill(fill)
@@ -3681,15 +3704,23 @@ impl Tab {
                         let last = ui.data(|d| d.get_temp(id));
                         let width = crate::dialogs::reading_order(ui, last, |ui| {
                             for &(label, act) in b.actions() {
+                                // As the menus have it; a command they don't list (Show
+                                // file) can always be used.
+                                let a = actions::ACTIONS.iter().find(|a| a.act == act);
+                                let on = a.is_none_or(|a| (a.enabled)(c));
                                 // Highlighting fields is a switch, as in View, showing
                                 // whether it is on.
-                                let clicked = if act == Act::ToggleFields {
-                                    let mut on = self.ed.form.highlight;
-                                    ui.checkbox(&mut on, label).clicked()
+                                let r = if act == Act::ToggleFields {
+                                    let mut shown = self.ed.form.highlight;
+                                    ui.add_enabled(on, egui::Checkbox::new(&mut shown, label))
                                 } else {
-                                    ui.button(label).clicked()
+                                    ui.add_enabled(on, egui::Button::new(label))
                                 };
-                                if clicked {
+                                if let Some(a) = a {
+                                    r.clone()
+                                        .on_disabled_hover_ui(|ui| actions::greyed_tip(ui, a, c));
+                                }
+                                if r.clicked() {
                                     self.requested.push(act);
                                 }
                             }
@@ -3754,7 +3785,7 @@ impl Tab {
         let dark = ui.visuals().dark_mode;
         let paper = self.paper();
 
-        self.banners_ui(ui);
+        self.banners_ui(ui, base);
         let zd = ui.input(|i| i.zoom_delta());
         if zd != 1.0 {
             self.set_zoom(self.zoom * zd);

@@ -114,6 +114,52 @@ fn typed(text: &str, suffix: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+/// How a box reads what is typed in it: its name, what follows the number, its range,
+/// whether it takes whole numbers only, and how it shows a number (without the suffix).
+pub(crate) struct Reading<'a> {
+    pub name: &'a str,
+    pub suffix: &'a str,
+    pub range: (f64, f64),
+    pub whole: bool,
+    pub number: &'a dyn Fn(f64) -> String,
+}
+
+impl Reading<'_> {
+    /// What `text`, typed and kept (Enter, or leaving the box), gives: the number to use,
+    /// the nearest allowed, and the note to show under the box when that isn't what was
+    /// typed, or when nothing could be read. `was` is the value as it was, `None` when the
+    /// box showed several. Every number box reads typing so: [`Spin`] and the font size box
+    /// (#456).
+    pub(crate) fn take(&self, text: &str, was: Option<f64>) -> (Option<f64>, Option<String>) {
+        let Reading {
+            name,
+            suffix,
+            range: (lo, hi),
+            whole,
+            number,
+        } = *self;
+        let range = format!("{} to {}{suffix}", number(lo), number(hi));
+        let Some(x) = typed(text, suffix) else {
+            let stays = match was {
+                None => "nothing was changed".to_string(),
+                Some(v) => format!("it stays at {}{suffix}", number(v)),
+            };
+            let note = format!("{name} takes a number from {range}, so {stays}.");
+            return (None, Some(note));
+        };
+        let v = if whole { x.round() } else { x }.clamp(lo, hi);
+        let used = format!("{}{suffix}", number(v));
+        let note = if x < lo || x > hi {
+            Some(format!("{name} can be {range}, so {used} was used."))
+        } else if v != x {
+            Some(format!("{name} takes whole numbers, so {used} was used."))
+        } else {
+            None
+        };
+        (Some(v), note)
+    }
+}
+
 impl<N: Numeric> Widget for Spin<'_, N> {
     fn ui(self, ui: &mut Ui) -> Response {
         let Spin {
@@ -209,26 +255,14 @@ impl<N: Numeric> Widget for Spin<'_, N> {
             let esc = ui.input(|i| i.key_pressed(Key::Escape));
             let left_empty = mixed && text.trim().is_empty();
             if !esc && !left_empty {
-                let range = format!("{} to {}{suffix}", written::<N>(lo), written::<N>(hi));
-                match typed(&text, suffix) {
-                    None => {
-                        let stays = match mixed {
-                            true => "nothing was changed".to_string(),
-                            false => format!("it stays at {}", shown(old)),
-                        };
-                        note = Some(format!("{name} takes a number from {range}, so {stays}."));
-                    }
-                    Some(x) => {
-                        let v = fit(x);
-                        let used = shown(v);
-                        if x < lo || x > hi {
-                            note = Some(format!("{name} can be {range}, so {used} was used."));
-                        } else if v != x {
-                            note = Some(format!("{name} takes whole numbers, so {used} was used."));
-                        }
-                        new = Some(v);
-                    }
-                }
+                let reading = Reading {
+                    name,
+                    suffix,
+                    range: (lo, hi),
+                    whole: N::INTEGRAL,
+                    number: &written::<N>,
+                };
+                (new, note) = reading.take(&text, (!mixed).then_some(old));
             }
             ui.data_mut(|d| d.remove::<String>(typing_id));
         } else if r.has_focus() {
@@ -310,8 +344,7 @@ impl<N: Numeric> Widget for Spin<'_, N> {
         }
 
         if let Some(n) = note {
-            let until = ui.input(|i| i.time) + NOTE_FOR;
-            ui.data_mut(|d| d.insert_temp(note_id, (n, until)));
+            post_note(ui, note_id, n);
         }
         show_note(ui, note_id, field);
         if !name.is_empty() {
@@ -321,9 +354,16 @@ impl<N: Numeric> Widget for Spin<'_, N> {
     }
 }
 
+/// Puts `note` under the box whose notes go by `note_id`, for a few seconds
+/// ([`show_note`]).
+pub(crate) fn post_note(ui: &Ui, note_id: egui::Id, note: String) {
+    let until = ui.input(|i| i.time) + NOTE_FOR;
+    ui.data_mut(|d| d.insert_temp(note_id, (note, until)));
+}
+
 /// The note under the box `field` saying what was used for what was typed, while it lasts;
 /// screen readers say it when it comes.
-fn show_note(ui: &Ui, note_id: egui::Id, field: Rect) {
+pub(crate) fn show_note(ui: &Ui, note_id: egui::Id, field: Rect) {
     let Some((note, until)) = ui.data(|d| d.get_temp::<(String, f64)>(note_id)) else {
         return;
     };

@@ -30,8 +30,9 @@ inspector, keyboard shortcuts and settings. For step-by-step help with a task, s
 - **The command band**, under the names: the buttons of the name you chose, in groups (see
   [The command band](#the-command-band)).
 - **Bottom:** what is selected or the tool in use (**Editing one line** while you edit a line on the page,
-  **Editing a paragraph** while you edit a paragraph), and
-  messages, at the left; at the right the page you are on (in Organise, how many pages are selected, such as
+  **Editing a paragraph** while you edit a paragraph), a task running in the background, with a spinner and its
+  name (such as **Recognise text…**) until it ends, and messages, at the left: a message said meanwhile, such as
+  a save's, shows beside the task's name, never in its place. At the right the page you are on (in Organise, how many pages are selected, such as
   "4 of 12 pages selected"), **Show planned features**, the view buttons **Page view** and **Organise pages**, and
   the zoom: − and + (Zoom out and Zoom in) with a slider between them (in windows 900 points wide or more), then
   the zoom level, such as "96%", which opens a menu of zoom and page layout (see
@@ -266,7 +267,10 @@ to save it, as Save As does.
 
 Save (Ctrl+S) writes the document over its file; Save As (Ctrl+Shift+S) writes a new file and leaves the original
 as it was. Your file is only changed when you save. Save As starts beside the document's file, or for a new
-document in the documents folder chosen in [Settings](#settings), where Open starts too.
+document in the documents folder chosen in [Settings](#settings), where Open and Make a PDF from images start
+too. Every other chooser for the document's files starts beside it as well: its text, a selection, page images
+and split files written, PDFs and pictures added to it, its signed copy, form data, and the pictures for a
+stamp, a watermark or a signature.
 
 Files are saved compactly: what the document no longer uses is left out, and a picture or font it holds twice
 (as merging files often leaves them) is kept once, so a saved file is often a little smaller than the one you
@@ -372,8 +376,11 @@ window, which takes no clicks or shortcuts until the dialog closes. Each names i
 acts on one. The button that does the task is highlighted, or red when what it does can't be taken back with Undo,
 or breaks signatures; on Windows and Linux it comes before Cancel, on macOS after. Esc is Cancel, except in a window
 holding work you would lose (a signature drawn, typed or chosen; a digital ID form; a signing form with something
-typed), where only Cancel closes it. A message's Copy button copies what it says, to pass on an error. Reasons and
-technical lists in a question are under Details.
+typed), where only Cancel closes it. In a message, Enter is OK; in a question, Enter presses the highlighted button
+(Save in Save changes?), or Cancel when that button is red (Quit now, Discard), as the system's own dialogs keep
+Cancel the default then. A button you reach with Tab takes Enter itself, and the Enter that opened a dialog
+answers nothing. A message's Copy button copies what it says, to pass on an error. Reasons and technical lists in
+a question are under Details.
 
 A dialog fits the window, also as it is resized: narrower in a narrow one, with smaller margins under 600 points
 wide, and in a short one its content scrolls while its buttons stay in view. A dialog opens centred and then stays
@@ -418,6 +425,9 @@ something to do and × to dismiss it. At most two show at a time.
 
 The password and scanned-pages notices go away by themselves once dealt with: after password security is applied,
 or after text has been recognised.
+
+A notice's button is greyed when its command can't be used just then, as in the menus, and pointing at it says
+why: while a task runs, the scan notice's Recognise text and Make text editable wait until it finishes.
 
 ## Recovery copies
 
@@ -576,7 +586,9 @@ under the same names, and in the command search (Ctrl+Shift+P).
 Boxes that take a number (Copies, a line's width, X and Y, a margin, a resolution) work as they do in word
 processors. Type a number and press Enter or leave the box; or step it with the **▲** and **▼** at its right, or
 with Up and Down while you are in it (Page Up and Page Down go ten steps). Dragging across a box selects its text
-and doesn't change the number. A unit after the number (`pt`, `%`) can be typed or left out. A number outside what
+and doesn't change the number. A unit after the number (`pt`, `%`) can be typed or left out, and a decimal comma
+works as a point (2,5 is 2.5; 1,000 is a thousand). The font size box reads what is typed the same way, and says
+the same notes. A number outside what
 the box allows is replaced by the nearest it does allow, and a note under the box says so for a few seconds, as
 when Copies is given 0: "Copies can be 1 to 999, so 1 was used." Something that isn't a number leaves the box as
 it was, with a note saying what it takes. Esc leaves the box without changing it.
@@ -618,6 +630,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, redo |
 | Ctrl+F | Find: Search results opens with the keyboard in its box; type, and the matches come once you pause |
 | Ctrl+H | Replace: Search results opens with Replace with, Replace and Replace all under its search box (Ctrl on a Mac too) |
+| Enter in a message or a question | OK in a message; the highlighted button in a question, or Cancel when that button is red ([Dialogs](#dialogs)) |
 | Enter, Shift+Enter in the search box | Next, previous match (Enter before the pause searches at once) |
 | F3, Shift+F3 (or Ctrl+G, Ctrl+Shift+G) | Next, previous match, wherever the keyboard is; with nothing searched, F3 opens Find |
 | Enter in Replace with, or Alt+R in Search results | Replace the current match and go on to the next (Alt+R as in Word; not on a Mac) |
@@ -659,6 +672,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Shift+click (read tool: pictures and shapes; arrow: any object) | Add an object to the selection or take it out |
 | Shift+drag (arrow) | Add what a rectangle holds to the selection |
 | Alt while dragging an object or one of its handles | Move or resize it freely, without snapping to the page or other objects |
+| Alt while dragging a picture's box (Insert > Image) | Stretch the picture to fill the box, in place of keeping its proportions ([Add a picture](content-editing.md#add-a-picture)) |
 | Esc | Cancel: close an open list, menu or colour picker (only that), cancel a move, resize, shape, pen stroke, selection rectangle, word selection or pages being dragged (only that), finish (and keep) new text, a line, a note, a text box or a form field being typed, take back pages cut, take away Organise's insertion bar, clear the selection, or leave a tool for the read tool. In a box of Edit > Font or the inspector (the font size, say) while typing is open on the page, it drops what was typed in the box and goes back to the typing |
 | Ctrl+B, Ctrl+I, Ctrl+U | Bold, Italic, Underline for the words selected with the read tool, or the lines selected with the arrow; in new text being typed (Add text) or a line being edited on the page, for the words selected there, or with nothing selected, the word at the caret, or what is typed next between words |
 | ⌘⇧X (on a Mac only) | Strikethrough, for the same text as Ctrl+U, as in Word for Mac. On Windows and Linux it has no key, as in Word: use the Font group's **S**, the right-click menu or the command search |
@@ -713,8 +727,8 @@ menus and the command band where they were.
   changes ([Recovery copies](#recovery-copies)).
 - **Appearance:** theme, accent colour, page colours and Recolour pictures too, Minimal interface, Compact
   commands, Show planned features, and Selection controls on the right.
-- **Pages:** the page layout new documents open in (and the one in front), Show cover page alone, Use the
-  document's page labels, and Highlight fields.
+- **Pages:** the page layout new documents open in and Show cover page alone (changing either there changes the
+  document in front too, as View's commands do), Use the document's page labels, and Highlight fields.
 - **Editing:** editing page text a paragraph at a time, Snap to objects, your name and the date on stamps, Check
   spelling as you type, the spelling language, and Add a dictionary… ([Checking spelling](spelling.md)).
 

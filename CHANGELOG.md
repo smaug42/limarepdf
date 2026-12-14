@@ -238,6 +238,43 @@
   A page the document doesn't have is said, the box kept to type again; Esc goes nowhere. Before, the page was a
   label, and the only ways to a page were scrolling, the thumbnails and bookmarks
   ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#453).
+- Undo after adding a comment (a note, a rectangle, a text box) leaves the inspector showing the document. Before,
+  unless the Comments view was open, it stayed headed Comment, saying "Nothing selected.", until something else
+  was clicked (#465).
+- Check spelling as you type, the spelling language and Add a dictionary… work with no document open, as in
+  Settings; before, the first and last were greyed and none did anything
+  ([Checking spelling](docs/spelling.md)). A notice's button is greyed as its command is in the menus, saying why:
+  the scan notice's Make text editable, which could be clicked while a task ran and did nothing, now waits for
+  it, as Recognise text does ([Notices about the document](docs/gui.md#notices-about-the-document)) (#466).
+- Changing a setting in Settings no longer makes the page layout of the document in front the default for
+  documents opened later. Settings shows the default layout, and changing the layout there changes it and the
+  document in front, as View's commands do; before, any change there saved the front document's layout, even one
+  from the file's own opening view ([Page layout](docs/reading-and-finding.md#page-layout)) (#450).
+- The font size box takes a size typed with a decimal comma, such as 10,5, as the number boxes do. Before, the
+  size stayed as it was, with nothing said. A note under the box now says when what was typed isn't a size, or is
+  larger or smaller than the box takes, as the number boxes' notes do
+  ([Change size, font and colour](docs/content-editing.md#change-size-font-and-colour)) (#456).
+- A file that can't be opened, appended or inserted is named once, with why in plain words, such as "the file
+  isn't there any more" for a recent file that was moved. Before, the message named its path twice, then the
+  system's words ("reading …: No such file or directory (os error 2)"). Marking one search match for redaction
+  says "Marked 1 area on 1 page", not "1 areas on 1 pages" (#467).
+- Every file chooser for a document's files starts beside its file, as Save As does: Export as text, Save
+  selection, Export pages as images, Split, Append PDFs, Insert PDF pages, Insert images, Replace image, a
+  picture to place, a stamp's or a watermark's picture and a signature's image. Make a PDF from images starts in
+  the documents folder, as Open does. Before, these started wherever the system's chooser chose
+  ([Saving](docs/gui.md#saving)) (#464).
+- A task running in the background (Recognise text, Reduce file size, Split, Export pages as images, Print, Replace
+  all, Append PDFs and others) shows a spinner and its name in the status bar until it ends, beside any message
+  said meanwhile. Before, its name was the status bar's message, and the next one, such as a save's or a copy's,
+  took its place, leaving no sign that it was still running ([The window](docs/gui.md#the-window)) (#458).
+- A picture placed by dragging a box keeps its proportions: it is as large as fits in the box, from the corner the
+  drag started at, and the box shows its shape as you drag. Alt stretches it to fill the box. Before, it was
+  stretched to whatever box was dragged, so a photo or logo dragged a little too wide came out squashed
+  ([Add a picture](docs/content-editing.md#add-a-picture)) (#457).
+- Enter answers messages and questions, as on every desktop: OK in a message, the highlighted button in a question
+  (Save in Save changes?), or Cancel when that button is red (Quit now, Discard). A button reached with Tab takes
+  Enter itself, and the Enter that opened a dialog answers nothing. Before, Enter did nothing in them
+  ([Dialogs](docs/gui.md#dialogs)) (#459).
 - Paste with a picture on the clipboard no longer also says there's nothing on the clipboard to paste. On X11 the
   picture came a few frames after Paste asked for it, and the word that nothing had come showed over the picture
   pasted. Paste now waits up to a second, and a picture coming later still takes the word away

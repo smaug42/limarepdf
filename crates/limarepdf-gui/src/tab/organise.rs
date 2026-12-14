@@ -389,7 +389,7 @@ impl Tab {
         let ctx = ui.ctx().clone();
         self.collect(&ctx);
         self.poll_search(&ctx);
-        self.banners_ui(ui);
+        self.banners_ui(ui, base);
         let zd = ui.input(|i| i.zoom_delta());
         if zd != 1.0 && ui.ui_contains_pointer() {
             self.zoom_grid(self.grid_zoom * zd);

@@ -417,6 +417,8 @@ pub const LEFT_OUT: &[(Act, &str)] = &[
     (Act::NextRegion, "View"),
     (Act::PrevRegion, "View"),
     (Act::ToggleRecovery, "File"),
+    // The scan notice's, the OCR section's for the pages chosen (#466).
+    (Act::OcrToText, "Pages"),
 ];
 
 /// The submenus' names on the way to `act` in `entries`, and the entry before it there.

@@ -62,6 +62,19 @@ fn is_form_data(p: &Path) -> bool {
         .is_some()
 }
 
+/// Where egui's memory keeps the folders a chooser for the document in front starts in, put
+/// there each frame ([`App::start_folders`]) for [`chooser`].
+const CHOOSER_START: &str = "chooser-start";
+
+/// A file chooser for the files of the document in front, starting beside it, else in the
+/// documents folder, as the app's own do ([`App::start_folder`], #464): for the choosers the
+/// editor, the inspector and the signing window open, which have no [`App`] to ask.
+pub(crate) fn chooser(ctx: &egui::Context) -> rfd::FileDialog {
+    let start = egui::Id::unique(CHOOSER_START);
+    let folders: Vec<PathBuf> = ctx.data(|d| d.get_temp(start)).unwrap_or_default();
+    App::chooser_starting(App::first_there(&folders))
+}
+
 /// The titles of Import and Export form data's messages (#233).
 const FORM_DATA_IN: &str = "Import form data";
 const FORM_DATA_OUT: &str = "Export form data";
@@ -215,6 +228,28 @@ enum AppendStop {
 /// not its words, which can be a file name with "password" in it (L-04).
 fn needs_password(e: &anyhow::Error) -> bool {
     e.downcast_ref::<limarepdf_core::NeedsPassword>().is_some()
+}
+
+/// What opening or adding the file at `path` failed with, `e`, for a message: the file
+/// named once, then why, in plain words when it isn't there, is a folder or can't be read;
+/// else the error's own words, without the "reading PATH" core puts before a read's (#467).
+fn unreadable(path: &Path, e: &anyhow::Error) -> String {
+    use std::io::ErrorKind;
+    let io = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>());
+    let why = match io.map(std::io::Error::kind) {
+        _ if path.is_dir() => "it's a folder, not a file".to_string(),
+        Some(ErrorKind::NotFound) => {
+            "the file isn't there any more; it may have been moved, renamed or deleted".into()
+        }
+        Some(ErrorKind::PermissionDenied) => "LimarePDF isn't allowed to read it".into(),
+        Some(_) => io.map(ToString::to_string).unwrap_or_default(),
+        None => format!("{e:#}"),
+    };
+    let stop = match why.ends_with(['.', '!', '?']) {
+        true => "",
+        false => ".",
+    };
+    format!("{}: {why}{stop}", path.display())
 }
 
 /// What a password prompt says when asked again.
@@ -1595,6 +1630,9 @@ pub struct App {
     /// The number of the last background job started, and those running (PB-88).
     jobs_made: u64,
     jobs: Vec<Job>,
+    /// The command whose files are being read to add to a tab (Append PDFs, Insert PDF
+    /// pages), while they are: the status bar shows it (#458).
+    appending: Option<&'static str>,
     /// Detect fields' job, while it runs (#234).
     detecting: Option<Detecting>,
     /// Gather form data's job, while it runs (#428).
@@ -1745,6 +1783,7 @@ impl App {
             destinations: Destinations::default(),
             jobs_made: 0,
             jobs: Vec::new(),
+            appending: None,
             detecting: None,
             gathering: None,
             #[cfg(test)]
@@ -1848,9 +1887,8 @@ impl App {
             timing::mark("open start", || path.display().to_string());
             type Read = (Pdf, Option<Arc<[u8]>>, disk::Version);
             let open = || -> limarepdf_core::Result<Read> {
-                use anyhow::Context as _;
-                let (bytes, version) =
-                    disk::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                // The message names the file (`unreadable`).
+                let (bytes, version) = disk::read(&path)?;
                 let pdf = Pdf::from_bytes(&bytes, password.as_deref())?;
                 // Signed files keep their bytes, to check and for View signed version.
                 let signed = pdf.has_signature_fields().then(|| Arc::from(bytes));
@@ -1871,7 +1909,6 @@ impl App {
                     into,
                 },
                 Err(e) => {
-                    let s = format!("{e:#}");
                     if needs_password(&e) {
                         Loaded::NeedPassword {
                             path,
@@ -1880,7 +1917,7 @@ impl App {
                             into,
                         }
                     } else {
-                        let text = format!("{}: {s}", path.display());
+                        let text = unreadable(&path, &e);
                         Loaded::Err(path, text)
                     }
                 }
@@ -2143,7 +2180,7 @@ impl App {
     /// Asks for a certificate file and what to trust it as.
     fn add_certificate_file(&mut self) {
         let Some(file) = Self::pick_file(
-            rfd::FileDialog::new()
+            Self::chooser_starting(None)
                 .add_filter("Certificates", &["cer", "crt", "pem", "der", "p7c", "p7b"]),
         ) else {
             return;
@@ -2446,11 +2483,9 @@ impl App {
             w.error = Some("The document's tab was closed.".into());
             return None;
         };
-        let mut d = Self::pdf_dialog().set_file_name(format!("{}-signed.pdf", t.stem("document")));
-        if let Some(dir) = t.path.as_ref().and_then(|p| p.parent()) {
-            d = d.set_directory(dir);
-        }
-        let chosen = Self::save_as(d)?;
+        let d = Self::pdf_dialog(Some(t), self.settings.folder.as_deref());
+        let name = format!("{}-signed.pdf", t.stem("document"));
+        let chosen = Self::save_as(d.set_file_name(name))?;
         // Never over a file the chooser didn't ask about (PB-205), another tab's file or one
         // being written (S1-03), nor over this tab's own when something else changed it
         // since (BUG-06).
@@ -2738,7 +2773,7 @@ impl App {
                 }
                 Loaded::Append(a, stop) => {
                     self.busy = false;
-                    self.status.clear();
+                    self.appending = None;
                     let again = a.files.iter().any(|f| self.retrying.as_ref() == Some(f));
                     if again {
                         self.retrying = None;
@@ -2771,7 +2806,6 @@ impl App {
                     result,
                 } => {
                     self.busy = false;
-                    self.status.clear();
                     self.destinations.release(Owner::Job { id: job });
                     self.job_ended(job);
                     // Detect fields cancelled: said in the status bar, nothing changed.
@@ -2865,7 +2899,6 @@ impl App {
                     result,
                 } => {
                     self.busy = false;
-                    self.status.clear();
                     self.job_ended(job);
                     let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) else {
                         let text = match result {
@@ -2941,42 +2974,34 @@ impl App {
         self.next_dialog();
     }
 
-    fn pdf_dialog() -> rfd::FileDialog {
-        rfd::FileDialog::new().add_filter("PDF documents", &["pdf"])
+    /// A chooser of PDF documents for `tab` (see [`Self::chooser_for`]).
+    fn pdf_dialog(tab: Option<&Tab>, folder: Option<&Path>) -> rfd::FileDialog {
+        Self::chooser_for(tab, folder).add_filter("PDF documents", &["pdf"])
     }
 
-    /// Ask for image files. Returned sorted by path, since scans are usually numbered.
-    fn pick_images() -> Option<Vec<PathBuf>> {
-        let mut files = rfd::FileDialog::new()
-            .add_filter("Images (PNG, JPEG, TIFF)", &IMAGE_EXTS)
-            .pick_files()?;
+    /// Ask for image files, starting where [`Self::chooser_for`] says. Returned sorted by
+    /// path, since scans are usually numbered.
+    fn pick_images(tab: Option<&Tab>, folder: Option<&Path>) -> Option<Vec<PathBuf>> {
+        let d = Self::chooser_for(tab, folder);
+        let mut files = Self::pick_files(d.add_filter("Images (PNG, JPEG, TIFF)", &IMAGE_EXTS))?;
         files.sort();
         Some(files)
     }
 
     /// Dictionary files to add: LibreOffice dictionary extensions, or Hunspell's `.dic` and
-    /// `.aff` files. Never the system's chooser in tests.
-    #[cfg(not(test))]
+    /// `.aff` files. Never the system's chooser in tests ([`Self::pick_files`]).
     fn pick_dictionaries() -> Option<Vec<PathBuf>> {
-        rfd::FileDialog::new()
-            .add_filter(
-                "Spelling dictionaries (.oxt, .dic, .aff)",
-                &["oxt", "dic", "aff"],
-            )
-            .pick_files()
-    }
-
-    #[cfg(test)]
-    fn pick_dictionaries() -> Option<Vec<PathBuf>> {
-        None
+        Self::pick_files(Self::chooser_starting(None).add_filter(
+            "Spelling dictionaries (.oxt, .dic, .aff)",
+            &["oxt", "dic", "aff"],
+        ))
     }
 
     /// A language file for OCR to add. Never the system's chooser in tests.
     #[cfg(not(test))]
     fn pick_ocr_language() -> Option<PathBuf> {
-        rfd::FileDialog::new()
-            .add_filter("OCR language files (.onnx)", &["onnx"])
-            .pick_file()
+        let d = Self::chooser_starting(None);
+        Self::pick_file(d.add_filter("OCR language files (.onnx)", &["onnx"]))
     }
 
     #[cfg(test)]
@@ -3235,7 +3260,9 @@ impl App {
             thread: Some(thread),
         });
         self.busy = true;
-        self.status = format!("{title}…");
+        // The status bar shows it beside what is said meanwhile (#458); an older message
+        // would read as said since.
+        self.status.clear();
     }
 
     /// Whether OCR reads the language chosen, its file looked for again (a file may have
@@ -3433,7 +3460,8 @@ impl App {
             thread: Some(thread),
         });
         self.busy = true;
-        self.status = "Preparing the replacements…".into();
+        // Shown as spawn_job's are (#458).
+        self.status.clear();
     }
 
     /// Looks for the printers on a background thread, returning the search's number: those
@@ -3540,13 +3568,10 @@ impl App {
             PictureFormat::Png => &["png"],
         };
         let name = format!("{}-page-{}-image.{ext}", t.stem("document"), page + 1);
-        let mut d = rfd::FileDialog::new()
+        let d = Self::chooser_for(Some(t), self.settings.folder.as_deref())
             .set_title("Save image as")
             .add_filter(format.name(), kinds)
             .set_file_name(name);
-        if let Some(dir) = Self::start_folder(Some(t), self.settings.folder.as_deref()) {
-            d = d.set_directory(dir);
-        }
         let Some(chosen) = Self::save_as(d) else {
             return;
         };
@@ -3601,10 +3626,9 @@ impl App {
             );
             return;
         }
-        let start = Self::start_folder(Some(t), self.settings.folder.as_deref());
+        let d = Self::chooser_for(Some(t), self.settings.folder.as_deref());
         let asked = Asked::of(t);
-        let title = "Choose a folder for the pictures";
-        let Some(dir) = Self::pick_folder(title, start.as_deref()) else {
+        let Some(dir) = Self::pick_folder(d.set_title("Choose a folder for the pictures")) else {
             return;
         };
         let to = PicturesTo { dir, stem };
@@ -3672,7 +3696,7 @@ impl App {
             return;
         }
         let Some(chosen) = Self::save_as(
-            rfd::FileDialog::new()
+            Self::chooser_for(Some(t), self.settings.folder.as_deref())
                 .add_filter("Text", &["txt"])
                 .set_file_name(format!("{}.txt", t.stem("document"))),
         ) else {
@@ -3721,13 +3745,10 @@ impl App {
     /// the file a button names, `named`, if it names one (#401).
     fn choose_form_data(&mut self, ctx: &egui::Context, named: Option<&str>) {
         let t = &self.tabs[self.active];
-        let mut d = rfd::FileDialog::new().add_filter(
+        let mut d = Self::chooser_for(Some(t), self.settings.folder.as_deref()).add_filter(
             "Form data (FDF, XFDF, CSV, tab-delimited text)",
             &["fdf", "xfdf", "csv", "txt"],
         );
-        if let Some(dir) = Self::start_folder(Some(t), self.settings.folder.as_deref()) {
-            d = d.set_directory(dir);
-        }
         // The file a button names (#401), by its name alone: the chooser starts there.
         let named = named.and_then(|n| Path::new(n.trim()).file_name()?.to_str());
         if let Some(name) = named.filter(|n| !n.is_empty()) {
@@ -3937,17 +3958,14 @@ impl App {
             }
         };
         let last = self.settings.form_data_format;
-        let mut d = rfd::FileDialog::new();
+        let mut d = Self::chooser_for(Some(t), self.settings.folder.as_deref());
         // The last written first, then the rest.
         use DataFormat::{Csv, Fdf, Text, Xfdf};
         let all = [Fdf, Xfdf, Csv, Text];
         for f in std::iter::once(last).chain(all.into_iter().filter(|&f| f != last)) {
             d = d.add_filter(data_filter(f), &[f.extension()]);
         }
-        let mut d = d.set_file_name(format!("{}.{}", t.stem("form"), last.extension()));
-        if let Some(dir) = Self::start_folder(Some(t), self.settings.folder.as_deref()) {
-            d = d.set_directory(dir);
-        }
+        let d = d.set_file_name(format!("{}.{}", t.stem("form"), last.extension()));
         let Some(chosen) = Self::save_as(d) else {
             return;
         };
@@ -4013,20 +4031,17 @@ impl App {
     /// files), then whether into a new sheet or one to add to.
     fn choose_forms_to_gather(&mut self) {
         let t = self.tabs.get(self.active);
-        let mut d = rfd::FileDialog::new()
+        let d = Self::chooser_for(t, self.settings.folder.as_deref())
             .add_filter("Filled-in forms (PDF, FDF, XFDF)", &["pdf", "fdf", "xfdf"]);
-        if let Some(dir) = Self::start_folder(t, self.settings.folder.as_deref()) {
-            d = d.set_directory(dir);
-        }
         if let Some(files) = Self::pick_files(d).filter(|f| !f.is_empty()) {
             self.dialog = Dialog::GatherInto(files);
         }
     }
 
-    /// The folder a sheet for `files` is chosen in: the first's.
-    fn beside(files: &[PathBuf]) -> Option<&Path> {
-        let folder = files.first().and_then(|f| f.parent());
-        folder.filter(|d| d.is_dir())
+    /// A chooser of a sheet for `files`, starting in the first's folder.
+    fn beside(files: &[PathBuf]) -> rfd::FileDialog {
+        let folder = files.first().and_then(|f| Some(f.parent()?.to_path_buf()));
+        Self::chooser_starting(Self::first_there(folder.as_slice()))
     }
 
     /// The new sheet to gather `files` into, chosen in the save chooser, then gathering
@@ -4037,13 +4052,10 @@ impl App {
             DataFormat::Text => (DataFormat::Text, DataFormat::Csv),
             _ => (DataFormat::Csv, DataFormat::Text),
         };
-        let mut d = rfd::FileDialog::new()
+        let d = Self::beside(&files)
             .add_filter(data_filter(first), &[first.extension()])
             .add_filter(data_filter(other), &[other.extension()])
             .set_file_name(format!("form data.{}", first.extension()));
-        if let Some(dir) = Self::beside(&files) {
-            d = d.set_directory(dir);
-        }
         let Some(chosen) = Self::save_as(d) else {
             return;
         };
@@ -4055,11 +4067,8 @@ impl App {
 
     /// The sheet to add `files`' rows to, chosen, then gathering started.
     fn gather_onto(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
-        let mut d =
-            rfd::FileDialog::new().add_filter("Sheets (CSV, tab-delimited text)", &["csv", "txt"]);
-        if let Some(dir) = Self::beside(&files) {
-            d = d.set_directory(dir);
-        }
+        let sheets = ["csv", "txt"];
+        let d = Self::beside(&files).add_filter("Sheets (CSV, tab-delimited text)", &sheets);
         if let Some(path) = Self::pick_file(d) {
             self.start_gathering(ctx, files, path, false);
         }
@@ -4217,7 +4226,7 @@ impl App {
             _ => ("PDF", "pdf"),
         };
         let Some(chosen) = Self::save_as(
-            rfd::FileDialog::new()
+            Self::chooser_for(Some(t), self.settings.folder.as_deref())
                 .add_filter(filter, &[ext])
                 .set_file_name(format!("{} (selection).{ext}", t.stem("document"))),
         ) else {
@@ -4383,14 +4392,11 @@ impl App {
                 return Some(Ok(p.clone()));
             }
         }
-        let mut d = Self::pdf_dialog();
+        let mut d = Self::pdf_dialog(Some(tab), folder);
         if let Some(n) = tab.path.as_ref().and_then(|p| p.file_name()) {
             d = d.set_file_name(n.to_string_lossy());
         } else if let Some(l) = &tab.label {
             d = d.set_file_name(format!("{l}.pdf"));
-        }
-        if let Some(dir) = Self::start_folder(Some(tab), folder) {
-            d = d.set_directory(dir);
         }
         Self::save_as(d).map(|p| Self::with_extension(p, "pdf"))
     }
@@ -4400,15 +4406,44 @@ impl App {
     /// documents folder set in Settings (`folder`, ENH-49), which is where Open starts
     /// (`tab` none); else the system chooser's own choice (`None`).
     fn start_folder(tab: Option<&Tab>, folder: Option<&Path>) -> Option<PathBuf> {
+        Self::first_there(&Self::start_folders(tab, folder))
+    }
+
+    /// The folders [`Self::start_folder`] looks in, in turn, whether they are there or not.
+    fn start_folders(tab: Option<&Tab>, folder: Option<&Path>) -> Vec<PathBuf> {
         let original = tab.and_then(|t| t.recovered.as_ref()?.original.as_deref());
         let own = tab.and_then(|t| t.path.as_deref());
         let beside = [original, own]
             .into_iter()
             .flatten()
             .filter_map(Path::parent);
-        (beside.chain(folder))
-            .find(|d| d.is_dir())
-            .map(Path::to_path_buf)
+        beside.chain(folder).map(Path::to_path_buf).collect()
+    }
+
+    /// The first of `folders` that is there: where a file chooser starts. Tests see each
+    /// in [`tests::STARTED_IN`] (#464).
+    fn first_there(folders: &[PathBuf]) -> Option<PathBuf> {
+        let there = folders.iter().find(|d| d.is_dir()).cloned();
+        #[cfg(test)]
+        tests::STARTED_IN.with(|s| s.borrow_mut().push(there.clone()));
+        there
+    }
+
+    /// A file chooser for `tab`'s files, starting where [`Self::start_folder`] says; with no
+    /// tab, as Open, in the documents folder (#464).
+    fn chooser_for(tab: Option<&Tab>, folder: Option<&Path>) -> rfd::FileDialog {
+        Self::chooser_starting(Self::start_folder(tab, folder))
+    }
+
+    /// A file chooser starting in `start`, or where the system's chooser chooses: the only
+    /// place one is made, so that each says where it starts (#464). Shown through
+    /// [`Self::save_as`], [`Self::pick_file`], [`Self::pick_files`] or [`Self::pick_folder`].
+    pub(crate) fn chooser_starting(start: Option<PathBuf>) -> rfd::FileDialog {
+        let d = rfd::FileDialog::new();
+        match start {
+            Some(dir) => d.set_directory(dir),
+            None => d,
+        }
     }
 
     /// The file the user picks in the save chooser `d`, if any.
@@ -4459,13 +4494,13 @@ impl App {
 
     /// The file the user picks to open in the chooser `d`, if any.
     #[cfg(not(test))]
-    fn pick_file(d: rfd::FileDialog) -> Option<PathBuf> {
+    pub(crate) fn pick_file(d: rfd::FileDialog) -> Option<PathBuf> {
         d.pick_file()
     }
 
     /// Tests get the file [`tests::PICK_FILE`] holds, or nothing (see [`Self::save_as`]).
     #[cfg(test)]
-    fn pick_file(_: rfd::FileDialog) -> Option<PathBuf> {
+    pub(crate) fn pick_file(_: rfd::FileDialog) -> Option<PathBuf> {
         tests::PICK_FILE.with(std::cell::Cell::take)
     }
 
@@ -4681,10 +4716,7 @@ impl App {
         }
         match a {
             Act::Open => {
-                let mut d = Self::pdf_dialog();
-                if let Some(dir) = Self::start_folder(None, self.settings.folder.as_deref()) {
-                    d = d.set_directory(dir);
-                }
+                let d = Self::pdf_dialog(None, self.settings.folder.as_deref());
                 if let Some(files) = Self::pick_files(d) {
                     for f in files {
                         self.spawn_open(ctx, f, None, None);
@@ -4698,8 +4730,9 @@ impl App {
             }
             Act::ClearRecent => self.recent.clear(),
             Act::NewBlank => self.new_blank(ctx),
+            // A new document, as Open: in the documents folder.
             Act::NewFromImages => {
-                if let Some(files) = Self::pick_images() {
+                if let Some(files) = Self::pick_images(None, self.settings.folder.as_deref()) {
                     self.new_from_images(ctx, &files);
                 }
             }
@@ -4707,7 +4740,8 @@ impl App {
                 self.save_again(a == Act::SaveAs);
             }
             // Reading the file again, or replacing the tab with a signed one, waits for the
-            // tab's save (its commands are off meanwhile; a banner's Reload isn't).
+            // tab's save (its commands, and since #466 its notices' buttons, are off
+            // meanwhile: this answers one asked for otherwise).
             Act::Reload | Act::SignDigital | Act::Certify | Act::DigitalPlaced
                 if has && self.saving(self.tabs[self.active].id) =>
             {
@@ -5000,15 +5034,8 @@ impl App {
             Act::TrustedCertificates => self.trusted = Some(TrustedWindow::load()),
             // Of other files than any open (#428).
             Act::GatherFormData => self.choose_forms_to_gather(),
-            _ if !has => {}
-            Act::PageLabels => self.reveal_labels(),
-            Act::PagesView => self.show_view(Side::Pages),
-            Act::SearchView => self.show_view(Side::Search),
-            Act::Bookmarks => self.show_view(Side::Bookmarks),
-            Act::Comments => self.show_view(Side::Comments),
-            Act::FormFieldsView => self.show_view(Side::FormFields),
-            Act::Spelling => self.show_view(Side::Spelling),
-            // For every document, and remembered between runs.
+            // For every document, and remembered between runs: with no document too, as
+            // in the Settings window (#466).
             Act::SpellAsYouType => {
                 self.settings.spelling = !self.settings.spelling;
                 self.settings.save();
@@ -5025,6 +5052,14 @@ impl App {
                     self.add_dictionaries(ctx, &files);
                 }
             }
+            _ if !has => {}
+            Act::PageLabels => self.reveal_labels(),
+            Act::PagesView => self.show_view(Side::Pages),
+            Act::SearchView => self.show_view(Side::Search),
+            Act::Bookmarks => self.show_view(Side::Bookmarks),
+            Act::Comments => self.show_view(Side::Comments),
+            Act::FormFieldsView => self.show_view(Side::FormFields),
+            Act::Spelling => self.show_view(Side::Spelling),
             Act::PrevComment | Act::NextComment => {
                 let t = &mut self.tabs[self.active];
                 if let Some(said) = t.step_comment(a == Act::NextComment) {
@@ -5094,7 +5129,7 @@ impl App {
             Act::Tool(tool) if tool != Tool::Read && self.tabs[self.active].ed.tool == tool => {
                 self.tabs[self.active].ed.set_tool(Tool::Read)
             }
-            Act::Tool(Tool::Image) => self.tabs[self.active].choose_image(),
+            Act::Tool(Tool::Image) => self.tabs[self.active].choose_image(ctx),
             Act::Tool(tool) => self.tabs[self.active].ed.set_tool(tool),
             Act::SelectAllText => {
                 let t = &mut self.tabs[self.active];
@@ -5497,19 +5532,20 @@ impl App {
                 let size = t.sizes.get(at.saturating_sub(1)).copied();
                 self.insert_blank(ctx, at, size.unwrap_or((612.0, 792.0)));
             }
-            Act::Merge => {
-                if let Some(files) = Self::pdf_dialog().pick_files() {
-                    self.merge_files(ctx, &files);
-                }
-            }
-            Act::InsertPdf => {
-                if let Some(files) = Self::pdf_dialog().pick_files() {
-                    self.insert_files(ctx, &files);
+            Act::Merge | Act::InsertPdf => {
+                let t = &self.tabs[self.active];
+                let d = Self::pdf_dialog(Some(t), self.settings.folder.as_deref());
+                match Self::pick_files(d) {
+                    Some(files) if a == Act::Merge => self.merge_files(ctx, &files),
+                    Some(files) => self.insert_files(ctx, &files),
+                    None => {}
                 }
             }
             Act::MovePages(to) => self.tabs[self.active].move_pages(ctx, to),
             Act::InsertImages => {
-                let Some(files) = Self::pick_images() else {
+                let t = &self.tabs[self.active];
+                let folder = self.settings.folder.as_deref();
+                let Some(files) = Self::pick_images(Some(t), folder) else {
                     return;
                 };
                 let Some(data) = self.read_images(&files) else {
@@ -5588,7 +5624,7 @@ impl App {
                          it can be moved, resized or deleted, but not replaced."
                             .into(),
                     );
-                } else if let Some(bytes) = crate::editor::pick_image() {
+                } else if let Some(bytes) = crate::editor::pick_image(ctx) {
                     t.ed.actions.push(EdAction::ReplaceImage(page, id, bytes));
                 }
             }
@@ -5671,15 +5707,10 @@ impl App {
         }
     }
 
-    /// Open the inspector, as the user's choice.
-    /// Paragraph editing on or off (Edit > Text flow's Paragraph, the inspector's Editing
-    /// row, the menus and the command search; NEW-01), for every tab and remembered between
-    /// runs; the text being edited in the tab in front follows ([`Editor::set_paragraph`]).
-    /// What the Settings window shows: the settings as they are, the page layout the active
-    /// document's, as View's.
+    /// What the Settings window shows: the settings as they are, the page layout the one new
+    /// documents open in.
     fn prefs(&self, ctx: &egui::Context) -> dlg::Prefs {
         let s = &self.settings;
-        let tab = self.tabs.get(self.active);
         let (languages, language) = language_names(ctx);
         dlg::Prefs {
             name: s.author(),
@@ -5693,8 +5724,9 @@ impl App {
             compact: s.compact_commands,
             planned: s.show_planned,
             docked: s.controls_docked,
-            layout: tab.map_or(s.layout, |t| t.layout),
-            cover: tab.map_or(s.cover, |t| t.cover),
+            // The default, not the tab in front's, which may be the document's own (#450).
+            layout: s.layout,
+            cover: s.cover,
             page_labels: s.page_labels,
             fields: s.fields_shown,
             paragraphs: s.paragraphs,
@@ -5734,7 +5766,10 @@ impl App {
         if p.minimal != was.minimal {
             self.act(ctx, Act::ToggleMinimal);
         }
+        // Changed here, the default and the document in front change, as View's commands
+        // change them; otherwise both stay (#450).
         if (p.layout, p.cover) != (was.layout, was.cover) {
+            (self.settings.layout, self.settings.cover) = (p.layout, p.cover);
             if let Some(t) = self.tabs.get_mut(self.active) {
                 (t.layout, t.cover) = (p.layout, p.cover);
                 t.go_to(t.current);
@@ -5756,7 +5791,6 @@ impl App {
         s.compact_commands = p.compact;
         s.show_planned = p.planned;
         s.controls_docked = p.docked;
-        (s.layout, s.cover) = (p.layout, p.cover);
         s.page_labels = p.page_labels;
         s.fields_shown = p.fields;
         s.snap = p.snap;
@@ -5769,22 +5803,21 @@ impl App {
         self.settings.save();
     }
 
-    /// The folder the user picks in a chooser called `title`, starting in `start`. Never the
-    /// system's chooser in tests.
+    /// The folder the user picks in the chooser `d`, if any.
     #[cfg(not(test))]
-    fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
-        let mut d = rfd::FileDialog::new().set_title(title);
-        if let Some(dir) = start.filter(|d| d.is_dir()) {
-            d = d.set_directory(dir);
-        }
+    fn pick_folder(d: rfd::FileDialog) -> Option<PathBuf> {
         d.pick_folder()
     }
 
+    /// Tests get the folder [`tests::FOLDER`] holds, or nothing (see [`Self::save_as`]).
     #[cfg(test)]
-    fn pick_folder(_: &str, _: Option<&Path>) -> Option<PathBuf> {
+    fn pick_folder(_: rfd::FileDialog) -> Option<PathBuf> {
         tests::FOLDER.with(std::cell::Cell::take)
     }
 
+    /// Paragraph editing on or off (Edit > Text flow's Paragraph, the inspector's Editing
+    /// row, the menus and the command search; NEW-01), for every tab and remembered between
+    /// runs; the text being edited in the tab in front follows ([`Editor::set_paragraph`]).
     fn set_paragraphs(&mut self, on: bool) {
         self.settings.paragraphs = on;
         self.settings.save();
@@ -5796,6 +5829,7 @@ impl App {
         }
     }
 
+    /// Open the inspector, as the user's choice.
     fn open_inspector(&mut self) {
         self.inspector.set_open(true);
         self.keep_panels();
@@ -6169,8 +6203,8 @@ impl App {
         mut password: Option<String>,
     ) {
         let what = match a.to {
-            PagesGo::End => "Append PDFs…",
-            PagesGo::After(_) => "Insert PDF pages…",
+            PagesGo::End => "Append PDFs",
+            PagesGo::After(_) => "Insert PDF pages",
         };
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -6180,11 +6214,10 @@ impl App {
                 match crate::guard(|| Pdf::open(&f, given.as_deref())) {
                     Ok(d) => a.read.push(Some(d)),
                     Err(e) => {
-                        let s = format!("{e:#}");
                         stop = Some(if needs_password(&e) {
                             AppendStop::Password(given.map(|_| INCORRECT_PASSWORD.into()))
                         } else {
-                            AppendStop::Failed(format!("{}: {s}", f.display()))
+                            AppendStop::Failed(unreadable(&f, &e))
                         });
                         break;
                     }
@@ -6194,7 +6227,9 @@ impl App {
             ctx.request_repaint();
         });
         self.busy = true;
-        self.status = what.into();
+        // Shown as spawn_job's are (#458).
+        self.appending = Some(what);
+        self.status.clear();
     }
 
     /// Adds the pages of the files read for `a` to its tab, where they go, in one step. Pages
@@ -6905,7 +6940,9 @@ impl App {
                     }
                 };
                 let stem = t.stem("page");
-                let Some(dir) = Self::pick_folder("Choose a folder for the images", None) else {
+                let d = Self::chooser_for(Some(&*t), self.settings.folder.as_deref());
+                let Some(dir) = Self::pick_folder(d.set_title("Choose a folder for the images"))
+                else {
                     return;
                 };
                 let e = ImageExport {
@@ -6937,7 +6974,9 @@ impl App {
                 } else {
                     SplitBy::Every(f.split.max(1))
                 };
-                let Some(dir) = Self::pick_folder("Choose output folder", None) else {
+                let t = &self.tabs[active];
+                let d = Self::chooser_for(Some(t), self.settings.folder.as_deref());
+                let Some(dir) = Self::pick_folder(d.set_title("Choose output folder")) else {
                     return;
                 };
                 let stem = self.tabs[active].stem("part");
@@ -7081,6 +7120,24 @@ impl App {
             ),
         };
         Some(Dialog::ConfirmStopTasks(text, asked))
+    }
+
+    /// The status bar's sign of the tasks running in the background, shown with a spinner
+    /// beside what else it says until they end (#458): a job by its title, Replace all's
+    /// preparation, the files read for Append PDFs or Insert PDF pages. Detect fields says
+    /// how far it has come instead, and quitting what it waits for.
+    fn task_sign(&self) -> Option<String> {
+        let jobs = self.jobs.iter().filter(|j| j.title != DETECT_JOB);
+        let mut running: Vec<String> = (jobs.map(|j| j.title).chain(self.appending))
+            .map(|title| match title {
+                REPLACE_ALL => "Preparing the replacements…".into(),
+                title => format!("{title}…"),
+            })
+            .collect();
+        match running.len() {
+            0 | 1 => running.pop(),
+            n => Some(format!("{n} tasks running…")),
+        }
     }
 
     /// The status bar's text while quitting waits for jobs or signing; a save being
@@ -7238,7 +7295,8 @@ impl App {
                 match out {
                     dlg::SettingsOut::ChooseFolder => {
                         let start = p.folder.clone().or_else(|| self.settings.folder.clone());
-                        if let Some(dir) = Self::pick_folder("Documents folder", start.as_deref()) {
+                        let d = Self::chooser_starting(Self::first_there(start.as_slice()));
+                        if let Some(dir) = Self::pick_folder(d.set_title("Documents folder")) {
                             p.folder = Some(dir);
                         }
                     }
@@ -10143,10 +10201,16 @@ impl eframe::App for App {
         for t in &mut self.tabs {
             t.set_colours(colours);
         }
-        // Words selected with the read tool, ready for the inspector to restyle.
+        // Words selected with the read tool, ready for the inspector to restyle; a comment
+        // selected and gone let go (#465).
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.guarded(|t| t.ed.sync_chosen(&t.pdf));
+            t.let_go_of_gone();
         }
+        // Where the choosers the editor, inspector and signing window open start (#464).
+        let folder = self.settings.folder.as_deref();
+        let start = Self::start_folders(self.tabs.get(self.active), folder);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CHOOSER_START), start));
 
         // Files dropped onto the window.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -10615,6 +10679,7 @@ impl eframe::App for App {
                 let busy = self.busy_sign();
                 let removing = self.removing.as_ref().map(Removing::sign);
                 let quitting = self.quit_sign();
+                let tasks = self.task_sign();
                 // Detect fields under way (#234), or Gather form data (#428): how far it has
                 // come, and its Cancel.
                 let detecting = (self.detecting.as_ref())
@@ -10652,8 +10717,16 @@ impl eframe::App for App {
                     } else if let Some((text, ..)) = &detecting {
                         ui.add(egui::Spinner::new().size(12.0));
                         said.push(text.clone());
-                    } else if !self.status.is_empty() {
-                        said.push(self.status.clone());
+                    } else {
+                        // A task running, beside the messages said meanwhile, which never
+                        // take its place (#458).
+                        if let Some(text) = &tasks {
+                            ui.add(egui::Spinner::new().size(12.0));
+                            said.push(text.clone());
+                        }
+                        if !self.status.is_empty() {
+                            said.push(self.status.clone());
+                        }
                     }
                     // The busy sign while a save is written.
                     if let Some((n, text)) = &busy {
@@ -11177,7 +11250,7 @@ fn saved(written: &limarepdf_core::Result<()>) -> &'static str {
 }
 
 /// `one` when `n` is 1, else `many` with `{n}` replaced by the number.
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         one.to_string()
     } else {
@@ -11301,6 +11374,7 @@ mod tests {
     mod organise;
     mod overflow;
     mod paragraphs;
+    mod polish;
     mod redact_marks;
     mod reduce;
     mod replace;
@@ -11337,6 +11411,10 @@ mod tests {
         /// The files the open chooser gives next, once (see [`App::pick_files`]).
         pub(super) static PICK_FILES: std::cell::Cell<Option<Vec<PathBuf>>> =
             const { std::cell::Cell::new(None) };
+        /// The folder each file chooser asked started in, `None` for the system chooser's
+        /// own choice (see [`App::first_there`]).
+        pub(super) static STARTED_IN: std::cell::RefCell<Vec<Option<PathBuf>>> =
+            const { std::cell::RefCell::new(Vec::new()) };
         /// The emails a send button's Save and email wrote, with the files whose folders
         /// were shown (see [`email_with_folder`]).
         pub(super) static EMAILED: std::cell::RefCell<Vec<(String, PathBuf)>> =
@@ -12013,10 +12091,11 @@ mod tests {
         assert_eq!(f6(&mut app, &ctx, true).as_deref(), doc);
         assert_eq!(f6(&mut app, &ctx, false).as_deref(), Some("Open"));
 
-        // A notice is a region of its own, between the commands and navigation.
-        app.tabs[0].show_banner(crate::banners::changed_on_disk());
+        // A notice is a region of its own, between the commands and navigation. (Its
+        // button greyed as its command, #466: one an untitled document can use.)
+        app.tabs[0].show_banner(crate::banners::recovered("10:00", false));
         settled_at(&mut app, &ctx, 1400.0);
-        assert_eq!(f6(&mut app, &ctx, false).as_deref(), Some("Reload"));
+        assert_eq!(f6(&mut app, &ctx, false).as_deref(), Some("Save as…"));
         assert_eq!(f6(&mut app, &ctx, false).as_deref(), side);
     }
 
@@ -15951,13 +16030,24 @@ mod tests {
         to: (f32, f32),
         shift: bool,
     ) {
-        let (min, k) = page_on_screen(app, ctx);
-        let at = |(x, y): (f32, f32)| min + egui::vec2(x, y) * k;
-        let (a, b) = (at(from), at(to));
         let m = match shift {
             true => egui::Modifiers::SHIFT,
             false => egui::Modifiers::NONE,
         };
+        drag_page_held(app, ctx, from, to, m);
+    }
+
+    /// [`drag_page`] with the keys `m` held (Alt, say).
+    fn drag_page_held(
+        app: &mut App,
+        ctx: &egui::Context,
+        from: (f32, f32),
+        to: (f32, f32),
+        m: egui::Modifiers,
+    ) {
+        let (min, k) = page_on_screen(app, ctx);
+        let at = |(x, y): (f32, f32)| min + egui::vec2(x, y) * k;
+        let (a, b) = (at(from), at(to));
         window_held(app, ctx, vec![egui::Event::PointerMoved(a)], m);
         window_held(app, ctx, vec![press(a, true)], m);
         for i in 1..=4 {
@@ -17769,13 +17859,22 @@ mod tests {
                 if let Some(id) = ctx.memory(|m| m.focused()) {
                     ctx.memory_mut(|m| m.surrender_focus(id));
                 }
+                // No dialog the frame before, as when one opens.
+                dialog_frame(&mut app, &ctx, size, scale, vec![]);
                 app.dialog = dialog;
                 // Enter in their field answers them, as in Word's Insert Hyperlink.
                 let one_field = matches!(
                     app.dialog,
                     Dialog::Password(..) | Dialog::CommentName(_) | Dialog::Link(..)
                 );
-                let mut tree = dialog_frame(&mut app, &ctx, size, scale, vec![]);
+                // The Enter that opens a dialog answers nothing; once it shows, Enter answers
+                // a message or a question (#459, polish.rs's
+                // `enter_answers_messages_and_questions`).
+                let opening = (!one_field).then(|| key(Key::Enter));
+                let mut tree = dialog_frame(&mut app, &ctx, size, scale, Vec::from_iter(opening));
+                if !one_field {
+                    assert!(!matches!(app.dialog, Dialog::None), "{at}: Enter answered");
+                }
                 for _ in 0..4 {
                     tree = dialog_frame(&mut app, &ctx, size, scale, vec![]);
                 }
@@ -17811,10 +17910,6 @@ mod tests {
                 }
                 assert_eq!(dlg::unclear_names(&tree), [""; 0], "{at}");
 
-                if !one_field {
-                    dialog_frame(&mut app, &ctx, size, scale, vec![key(Key::Enter)]);
-                    assert!(!matches!(app.dialog, Dialog::None), "{at}: Enter answered");
-                }
                 let mut reached = Vec::new();
                 // Settings' twenty choices come before its Close.
                 let presses = match app.dialog {

@@ -992,16 +992,10 @@ fn size_text(v: f32) -> String {
     format!("{v}")
 }
 
-/// A size typed in the size box, kept within `range`; `None` if it isn't a number.
-fn parse_size(s: &str, range: &std::ops::RangeInclusive<f32>) -> Option<f32> {
-    let v: f32 = s.trim().trim_end_matches("pt").trim().parse().ok()?;
-    v.is_finite().then(|| v.clamp(*range.start(), *range.end()))
-}
-
 /// The font size: a box showing the exact size, which can be typed in (Enter or leaving it
 /// keeps it), and a list of the usual sizes beside it. Returns true when a size was chosen.
 /// Going into the box and out again without typing changes nothing; text that isn't a
-/// number leaves the size as it was.
+/// number leaves the size as it was, a note under the box saying so.
 fn size_ui(ui: &mut egui::Ui, size: &mut f32, range: std::ops::RangeInclusive<f32>) -> bool {
     let chosen = size_box(ui, Some(*size), range);
     ui.label("pt");
@@ -1034,11 +1028,28 @@ fn size_box(
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Font size"));
     let edited = typed.is_some() || r.changed();
     let mut chosen = None;
-    // Esc drops what was typed.
+    // Esc drops what was typed; for text in several sizes, so does leaving the box empty.
     let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if r.lost_focus() && edited && !esc {
-        chosen = parse_size(&text, &range).filter(|v| Some(*v) != size);
+    let left_empty = size.is_none() && text.trim().is_empty();
+    let note_id = id.with("note");
+    if r.lost_focus() && edited && !esc && !left_empty {
+        // Read as the number boxes read what is typed, a decimal comma too, saying what
+        // was used when it isn't what was typed (#456).
+        let number = |v: f64| size_text(v as f32);
+        let reading = crate::spin::Reading {
+            name: "Font size",
+            suffix: " pt",
+            range: (f64::from(*range.start()), f64::from(*range.end())),
+            whole: false,
+            number: &number,
+        };
+        let (v, note) = reading.take(&text, size.map(f64::from));
+        chosen = v.map(|v| v as f32).filter(|v| Some(*v) != size);
+        if let Some(note) = note {
+            crate::spin::post_note(ui, note_id, note);
+        }
     }
+    crate::spin::show_note(ui, note_id, r.rect);
     // While typing, the box keeps what is typed; otherwise it shows the size.
     if r.has_focus() && edited {
         ui.data_mut(|d| d.insert_temp(id, text));
@@ -2286,6 +2297,20 @@ fn constrain(tool: Tool, a: Pos2, b: Pos2) -> Pos2 {
         }
         _ => b,
     }
+}
+
+/// The corner across from `a` of the largest box of `aspect` (width over height) inside the
+/// box from `a` to `b`: where a picture dragged from `a` to `b` goes, its proportions kept
+/// (#457).
+fn fit_aspect(a: Pos2, b: Pos2, aspect: f32) -> Pos2 {
+    let (d, aspect) = (b - a, aspect.max(0.01));
+    let (w, h) = (d.x.abs(), d.y.abs());
+    let (w, h) = if w > h * aspect {
+        (h * aspect, h)
+    } else {
+        (w, w / aspect)
+    };
+    a + Vec2::new(w * d.x.signum(), h * d.y.signum())
 }
 
 /// What an annotation listed past the budget for reading them shows for its text
@@ -5591,12 +5616,19 @@ impl Editor {
                         });
                     }
                 }
+                // A picture keeps its proportions in the box dragged; Alt stretches it to fill
+                // the box (#457).
+                let picture = (self.pending_image.as_ref())
+                    .filter(|_| self.tool == Tool::Image && !keys.1)
+                    .map(|&(_, aspect)| aspect);
                 if resp.dragged() {
                     if let (Some(d), Some(pos)) = (self.draw.as_mut(), resp.interact_pointer_pos())
                     {
                         if d.page == page {
                             d.cur = to_pt(pos);
-                            if shift {
+                            if let Some(aspect) = picture {
+                                d.cur = fit_aspect(d.start, d.cur, aspect);
+                            } else if shift {
                                 d.cur = constrain(self.tool, d.start, d.cur);
                             }
                         }
@@ -7849,7 +7881,7 @@ impl Editor {
             }
         }
         if ui.button("Choose a picture…").clicked() {
-            if let Some(path) = pick_image_path() {
+            if let Some(path) = pick_image_path(ui.ctx()) {
                 self.stamp_pictures.retain(|p| *p != path);
                 self.stamp_pictures.insert(0, path.clone());
                 self.stamp_pictures
@@ -8177,7 +8209,7 @@ impl Editor {
                     if obj.inline {
                         note(ui, "Inline image: can't be replaced.");
                     } else if theme::glyph_button(ui, icon::IMAGE, "Replace image…").clicked() {
-                        if let Some(bytes) = pick_image() {
+                        if let Some(bytes) = pick_image(ui.ctx()) {
                             self.actions.push(Action::ReplaceImage(page, id, bytes));
                         }
                     }
@@ -8375,20 +8407,37 @@ fn line_width<'a>(
 }
 
 /// Ask for an image file and return its bytes if it can be decoded.
-pub fn pick_image() -> Option<Vec<u8>> {
-    std::fs::read(pick_image_path()?).ok()
+pub fn pick_image(ctx: &egui::Context) -> Option<Vec<u8>> {
+    std::fs::read(pick_image_path(ctx)?).ok()
 }
 
-pub fn pick_image_path() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .add_filter("Images", &["png", "jpg", "jpeg"])
-        .pick_file()
+/// Ask for an image file, starting beside the document (#464).
+pub fn pick_image_path(ctx: &egui::Context) -> Option<PathBuf> {
+    let d = crate::app::chooser(ctx).add_filter("Images", &["png", "jpg", "jpeg"]);
+    crate::app::App::pick_file(d)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use limarepdf_core::Family;
+
+    /// #457: a picture's box, fitted inside the box dragged in any direction, from the
+    /// drag's start: as high as a wide box, as wide as a tall one.
+    #[test]
+    fn a_dragged_pictures_box_fits_inside_the_drag() {
+        let at = |x, y| Pos2::new(x, y);
+        let fits = [
+            ((at(0.0, 0.0), at(300.0, 100.0)), at(200.0, 100.0)),
+            ((at(300.0, 300.0), at(0.0, 200.0)), at(100.0, 200.0)),
+            ((at(0.0, 0.0), at(100.0, 300.0)), at(100.0, 50.0)),
+            ((at(50.0, 50.0), at(-50.0, 350.0)), at(-50.0, 100.0)),
+        ];
+        for ((a, b), want) in fits {
+            let got = fit_aspect(a, b, 2.0);
+            assert!((got - want).length() < 0.01, "{a:?} to {b:?}: {got:?}");
+        }
+    }
 
     /// BUG-38: egui's pickers show a PDF colour as the page does, and give back the
     /// value they show.
@@ -8798,14 +8847,25 @@ mod tests {
         // Not rounded, to a listed size or to two places.
         assert_eq!(size_text(11.333), "11.333");
         assert_eq!(size_text(10.126), "10.126");
-        let range = 1.0..=400.0;
-        assert_eq!(parse_size(" 13.5 ", &range), Some(13.5));
-        assert_eq!(parse_size("9pt", &range), Some(9.0));
-        assert_eq!(parse_size("9 pt", &range), Some(9.0));
-        assert_eq!(parse_size("1000", &range), Some(400.0));
-        assert_eq!(parse_size("0", &range), Some(1.0));
-        assert_eq!(parse_size("big", &range), None);
-        assert_eq!(parse_size("NaN", &range), None);
+        // Typed, as the size box reads it (`spin::Reading`).
+        let number = |v: f64| size_text(v as f32);
+        let reading = crate::spin::Reading {
+            name: "Font size",
+            suffix: " pt",
+            range: (1.0, 400.0),
+            whole: false,
+            number: &number,
+        };
+        let read = |text: &str| reading.take(text, Some(12.0)).0;
+        assert_eq!(read(" 13.5 "), Some(13.5));
+        assert_eq!(read("9pt"), Some(9.0));
+        assert_eq!(read("9 pt"), Some(9.0));
+        assert_eq!(read("9 PT"), Some(9.0));
+        assert_eq!(read("10,5"), Some(10.5));
+        assert_eq!(read("1000"), Some(400.0));
+        assert_eq!(read("0"), Some(1.0));
+        assert_eq!(read("big"), None);
+        assert_eq!(read("NaN"), None);
     }
 
     /// Draws the size box for a frame with `events`, after putting the keyboard in it
@@ -8816,6 +8876,16 @@ mod tests {
         focus: Option<bool>,
         events: Vec<egui::Event>,
     ) -> bool {
+        size_run(ctx, size, focus, events).0
+    }
+
+    /// [`size_frame`], with what the frame gave screen readers.
+    fn size_run(
+        ctx: &egui::Context,
+        size: &mut f32,
+        focus: Option<bool>,
+        events: Vec<egui::Event>,
+    ) -> (bool, Option<egui::accesskit::TreeUpdate>) {
         let id = egui::Id::unique("size test");
         let field = ctx.data(|d| d.get_temp::<egui::Id>(id));
         match (focus, field) {
@@ -8835,7 +8905,48 @@ mod tests {
             });
         });
         out.textures_delta.clear();
-        chosen
+        (chosen, out.platform_output.accesskit_update)
+    }
+
+    /// #456: a size typed with a decimal comma is read as with a point, and text that
+    /// isn't a size, or a size out of range, is said in a note under the box, as the
+    /// number boxes say it.
+    #[test]
+    fn the_size_box_takes_a_decimal_comma_and_says_what_it_cant_use() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut size = 12.0_f32;
+        let all = key(egui::Key::A, egui::Modifiers::COMMAND);
+        let enter = key(egui::Key::Enter, egui::Modifiers::NONE);
+        let type_in = |size: &mut f32, text: &str| {
+            size_frame(&ctx, size, None, vec![]);
+            size_frame(&ctx, size, Some(true), vec![]);
+            let typed = vec![all.clone(), egui::Event::Text(text.into())];
+            size_frame(&ctx, size, None, typed);
+            size_frame(&ctx, size, None, vec![enter.clone()]);
+            let (_, tree) = size_run(&ctx, size, None, vec![]);
+            let tree = tree.expect("the widgets");
+            let live = |n: &egui::accesskit::Node| n.live() == Some(egui::accesskit::Live::Polite);
+            let note = tree.nodes.iter().find(|(_, n)| live(n));
+            note.and_then(|(_, n)| n.value().map(str::to_string))
+        };
+        assert_eq!(type_in(&mut size, "10,5"), None);
+        assert_eq!(size, 10.5);
+        assert_eq!(type_in(&mut size, "9.5 pt"), None);
+        assert_eq!(size, 9.5);
+        let note = type_in(&mut size, "abc");
+        assert_eq!(size, 9.5);
+        assert_eq!(
+            note.as_deref(),
+            Some("Font size takes a number from 1 to 400 pt, so it stays at 9.5 pt.")
+        );
+        let note = type_in(&mut size, "1000");
+        assert_eq!(size, 400.0);
+        assert_eq!(
+            note.as_deref(),
+            Some("Font size can be 1 to 400 pt, so 400 pt was used.")
+        );
     }
 
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {

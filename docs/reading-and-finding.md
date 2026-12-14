@@ -45,7 +45,8 @@ laid out:
 - **Single page:** one page at a time. A wheel step past the page's top or bottom turns the page.
 
 The choice changes the document you are viewing, and is remembered for documents opened later. A document that
-sets its own [opening view](gui.md#opening-view) opens in its layout instead.
+sets its own [opening view](gui.md#opening-view) opens in its layout instead, which isn't remembered.
+[Settings](gui.md#settings) shows the layout remembered, and changing something else there leaves it as it is.
 
 ### Page colours for reading
 

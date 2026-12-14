@@ -96,16 +96,12 @@ impl Tab {
     }
 
     /// Read the annotations again after the document changed. A selected one no longer
-    /// there is let go.
+    /// there is let go first ([`Tab::let_go_of_gone`], whichever view is open).
     fn read_comments(&mut self) {
         let rev = self.revision;
         if self.comments.as_ref().is_none_or(|(r, _)| *r != rev) {
-            let list = self.pdf.annotations();
-            let gone = |(_, id)| !list.iter().any(|a| a.id == id);
-            if self.ed.selection.annot().is_some_and(gone) {
-                self.ed.selection.clear_annot();
-            }
-            self.comments = Some((rev, list));
+            self.let_go_of_gone();
+            self.comments = Some((rev, self.pdf.annotations()));
         }
     }
 
