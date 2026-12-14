@@ -492,8 +492,10 @@ when you press Enter, leave its box or step it with its ▲ and ▼ ([number box
 when its picker closes. Each is one undo step.
 
 The font size box shows the exact size, which isn't rounded to a listed one (10.126 shows as 10.126). Type any
-size, or pick one from the list beside it. Going into the box and out again without typing changes nothing, and
-text that isn't a size leaves the size as it was.
+size, with a decimal point or comma (10.5 or 10,5), or pick one from the list beside it. Going into the box and
+out again without typing changes nothing. Text that isn't a size leaves the size as it was, and a size larger
+or smaller than the box takes is brought to the nearest it does; a note under the box says so, as the
+[number boxes](gui.md#number-boxes) do.
 
 ## After you put something down
 

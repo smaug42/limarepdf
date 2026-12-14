@@ -3039,7 +3039,9 @@ annotation's line width, a text box's border): egui's `DragValue`, which did tha
 shape, so the revision moved under a quit question; a rule under 1 pt tall was made 1 pt tall with the next X
 typed. `Spin::mixed` shows nothing for objects whose values differ. Its width is that of the range's ends shown,
 so it doesn't change with the value. `spin.rs`'s `every_number_box_is_a_spin_box` fails when egui's `DragValue`
-appears anywhere else in the app's source, so a new box is a spin box too.
+appears anywhere else in the app's source, so a new box is a spin box too. What typing gives, and the note saying
+what was used, is `spin::Reading::take`'s, shared with the editor's font size box (`size_box`, a text box beside a
+list of the usual sizes), which shows its notes with `spin::post_note` and `show_note` (#456).
 
 A note or text box open for typing on the page (`Editor::writing`, drawn by `Editor::writing_ui`) closes on Esc,
 Ctrl+Enter or a click on the page outside it (a click on the page's own layer, outside the note's comment box). A

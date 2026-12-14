@@ -576,7 +576,9 @@ under the same names, and in the command search (Ctrl+Shift+P).
 Boxes that take a number (Copies, a line's width, X and Y, a margin, a resolution) work as they do in word
 processors. Type a number and press Enter or leave the box; or step it with the **▲** and **▼** at its right, or
 with Up and Down while you are in it (Page Up and Page Down go ten steps). Dragging across a box selects its text
-and doesn't change the number. A unit after the number (`pt`, `%`) can be typed or left out. A number outside what
+and doesn't change the number. A unit after the number (`pt`, `%`) can be typed or left out, and a decimal comma
+works as a point (2,5 is 2.5; 1,000 is a thousand). The font size box reads what is typed the same way, and says
+the same notes. A number outside what
 the box allows is replaced by the nearest it does allow, and a note under the box says so for a few seconds, as
 when Copies is given 0: "Copies can be 1 to 999, so 1 was used." Something that isn't a number leaves the box as
 it was, with a note saying what it takes. Esc leaves the box without changing it.

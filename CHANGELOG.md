@@ -238,6 +238,10 @@
   A page the document doesn't have is said, the box kept to type again; Esc goes nowhere. Before, the page was a
   label, and the only ways to a page were scrolling, the thumbnails and bookmarks
   ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#453).
+- The font size box takes a size typed with a decimal comma, such as 10,5, as the number boxes do. Before, the
+  size stayed as it was, with nothing said. A note under the box now says when what was typed isn't a size, or is
+  larger or smaller than the box takes, as the number boxes' notes do
+  ([Change size, font and colour](docs/content-editing.md#change-size-font-and-colour)) (#456).
 - A file that can't be opened, appended or inserted is named once, with why in plain words, such as "the file
   isn't there any more" for a recent file that was moved. Before, the message named its path twice, then the
   system's words ("reading …: No such file or directory (os error 2)"). Marking one search match for redaction
