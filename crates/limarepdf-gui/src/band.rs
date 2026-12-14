@@ -1666,7 +1666,8 @@ mod tests {
         // and sign's own menus; what acts on a selection, a paragraph's marked hyphen or
         // a word marked uncertain, in its right-click menu and floating bar; Search results' Replace beside
         // its field and its arrows (Find next and previous); the status bar's page box (Go
-        // to page…, #453); and keys. Each is in the File menu's groups too.
+        // to page…, #453); the scan notice's Make text editable (#466); and keys. Each but
+        // the notice's is in the File menu's groups too.
         let elsewhere = |a: Act| {
             crate::menu::category(a) == "File"
                 || matches!(
@@ -1680,6 +1681,7 @@ mod tests {
                         | Act::Mark(_)
                         | Act::CreateSign(_)
                         | Act::FinishSigning
+                        | Act::OcrToText
                         | Act::PrintSelection
                         | Act::SaveSelection
                         | Act::CopyObjectText

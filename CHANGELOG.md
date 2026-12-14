@@ -238,6 +238,11 @@
   A page the document doesn't have is said, the box kept to type again; Esc goes nowhere. Before, the page was a
   label, and the only ways to a page were scrolling, the thumbnails and bookmarks
   ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#453).
+- Check spelling as you type, the spelling language and Add a dictionary… work with no document open, as in
+  Settings; before, the first and last were greyed and none did anything
+  ([Checking spelling](docs/spelling.md)). A notice's button is greyed as its command is in the menus, saying why:
+  the scan notice's Make text editable, which could be clicked while a task ran and did nothing, now waits for
+  it, as Recognise text does ([Notices about the document](docs/gui.md#notices-about-the-document)) (#466).
 - Changing a setting in Settings no longer makes the page layout of the document in front the default for
   documents opened later. Settings shows the default layout, and changing the layout there changes it and the
   document in front, as View's commands do; before, any change there saved the front document's layout, even one

@@ -419,6 +419,9 @@ something to do and × to dismiss it. At most two show at a time.
 The password and scanned-pages notices go away by themselves once dealt with: after password security is applied,
 or after text has been recognised.
 
+A notice's button is greyed when its command can't be used just then, as in the menus, and pointing at it says
+why: while a task runs, the scan notice's Recognise text and Make text editable wait until it finishes.
+
 ## Recovery copies
 
 While you work, LimarePDF keeps a private copy of each document with unsaved changes, so that if it stops without

@@ -28,7 +28,8 @@ LimarePDF leaves out, as word processors do, words in capitals ("PDF"), words wi
 ("3rd"), and web, email and file addresses.
 
 To stop the marks, turn off **Review > Spelling ▾ > Check spelling as you type**. The choice is
-remembered.
+remembered, and can be made with no document open, as the language and Add a dictionary… can (also in
+[Settings](gui.md#settings)).
 
 ## Go through the document
 

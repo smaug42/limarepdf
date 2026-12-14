@@ -3617,8 +3617,9 @@ impl Tab {
     }
 
     /// Up to two banners above the pages: icon, text, the banner's button if it has one,
-    /// and a close button. A button's command is queued in `requested`.
-    fn banners_ui(&mut self, ui: &mut egui::Ui) {
+    /// and a close button. A button's command is queued in `requested`; a button is greyed
+    /// as its command is in `c`, its tip saying why (#466).
+    fn banners_ui(&mut self, ui: &mut egui::Ui, c: &Ctx) {
         self.refresh_marks_banner();
         self.banners_at = None;
         if self.banners.is_empty() {
@@ -3629,7 +3630,7 @@ impl Tab {
         let notices = egui::UiBuilder::new()
             .accessibility_role(role)
             .accessibility_label(label);
-        let shown = ui.scope_builder(notices, |ui| self.banner_rows(ui));
+        let shown = ui.scope_builder(notices, |ui| self.banner_rows(ui, c));
         self.banners_at = Some(shown.response.rect);
         if let Some(i) = shown.inner {
             self.dismiss(i);
@@ -3648,15 +3649,16 @@ impl Tab {
         self.banners.remove(i);
     }
 
-    /// The first two notices, each with its action and Dismiss. Returns the one dismissed.
-    fn banner_rows(&mut self, ui: &mut egui::Ui) -> Option<usize> {
+    /// The first two notices, each with its action, greyed as `c` has its command, and
+    /// Dismiss. Returns the one dismissed.
+    fn banner_rows(&mut self, ui: &mut egui::Ui, c: &Ctx) -> Option<usize> {
         let mut close = None;
         let dark = ui.visuals().dark_mode;
         for (i, b) in self.banners.iter().take(2).enumerate() {
             let top = if i == 0 { 12 } else { 6 };
             let tone = theme::tone(dark, b.tone);
-            let fill = tone.map_or(ui.visuals().selection.bg_fill, |c| {
-                c.gamma_multiply(if dark { 0.22 } else { 0.14 })
+            let fill = tone.map_or(ui.visuals().selection.bg_fill, |t| {
+                t.gamma_multiply(if dark { 0.22 } else { 0.14 })
             });
             egui::Frame::new()
                 .fill(fill)
@@ -3683,15 +3685,23 @@ impl Tab {
                         let last = ui.data(|d| d.get_temp(id));
                         let width = crate::dialogs::reading_order(ui, last, |ui| {
                             for &(label, act) in b.actions() {
+                                // As the menus have it; a command they don't list (Show
+                                // file) can always be used.
+                                let a = actions::ACTIONS.iter().find(|a| a.act == act);
+                                let on = a.is_none_or(|a| (a.enabled)(c));
                                 // Highlighting fields is a switch, as in View, showing
                                 // whether it is on.
-                                let clicked = if act == Act::ToggleFields {
-                                    let mut on = self.ed.form.highlight;
-                                    ui.checkbox(&mut on, label).clicked()
+                                let r = if act == Act::ToggleFields {
+                                    let mut shown = self.ed.form.highlight;
+                                    ui.add_enabled(on, egui::Checkbox::new(&mut shown, label))
                                 } else {
-                                    ui.button(label).clicked()
+                                    ui.add_enabled(on, egui::Button::new(label))
                                 };
-                                if clicked {
+                                if let Some(a) = a {
+                                    r.clone()
+                                        .on_disabled_hover_ui(|ui| actions::greyed_tip(ui, a, c));
+                                }
+                                if r.clicked() {
                                     self.requested.push(act);
                                 }
                             }
@@ -3756,7 +3766,7 @@ impl Tab {
         let dark = ui.visuals().dark_mode;
         let paper = self.paper();
 
-        self.banners_ui(ui);
+        self.banners_ui(ui, base);
         let zd = ui.input(|i| i.zoom_delta());
         if zd != 1.0 {
             self.set_zoom(self.zoom * zd);

@@ -2975,20 +2975,12 @@ impl App {
     }
 
     /// Dictionary files to add: LibreOffice dictionary extensions, or Hunspell's `.dic` and
-    /// `.aff` files. Never the system's chooser in tests.
-    #[cfg(not(test))]
+    /// `.aff` files. Never the system's chooser in tests ([`Self::pick_files`]).
     fn pick_dictionaries() -> Option<Vec<PathBuf>> {
-        rfd::FileDialog::new()
-            .add_filter(
-                "Spelling dictionaries (.oxt, .dic, .aff)",
-                &["oxt", "dic", "aff"],
-            )
-            .pick_files()
-    }
-
-    #[cfg(test)]
-    fn pick_dictionaries() -> Option<Vec<PathBuf>> {
-        None
+        Self::pick_files(rfd::FileDialog::new().add_filter(
+            "Spelling dictionaries (.oxt, .dic, .aff)",
+            &["oxt", "dic", "aff"],
+        ))
     }
 
     /// A language file for OCR to add. Never the system's chooser in tests.
@@ -4727,7 +4719,8 @@ impl App {
                 self.save_again(a == Act::SaveAs);
             }
             // Reading the file again, or replacing the tab with a signed one, waits for the
-            // tab's save (its commands are off meanwhile; a banner's Reload isn't).
+            // tab's save (its commands, and since #466 its notices' buttons, are off
+            // meanwhile: this answers one asked for otherwise).
             Act::Reload | Act::SignDigital | Act::Certify | Act::DigitalPlaced
                 if has && self.saving(self.tabs[self.active].id) =>
             {
@@ -5020,15 +5013,8 @@ impl App {
             Act::TrustedCertificates => self.trusted = Some(TrustedWindow::load()),
             // Of other files than any open (#428).
             Act::GatherFormData => self.choose_forms_to_gather(),
-            _ if !has => {}
-            Act::PageLabels => self.reveal_labels(),
-            Act::PagesView => self.show_view(Side::Pages),
-            Act::SearchView => self.show_view(Side::Search),
-            Act::Bookmarks => self.show_view(Side::Bookmarks),
-            Act::Comments => self.show_view(Side::Comments),
-            Act::FormFieldsView => self.show_view(Side::FormFields),
-            Act::Spelling => self.show_view(Side::Spelling),
-            // For every document, and remembered between runs.
+            // For every document, and remembered between runs: with no document too, as
+            // in the Settings window (#466).
             Act::SpellAsYouType => {
                 self.settings.spelling = !self.settings.spelling;
                 self.settings.save();
@@ -5045,6 +5031,14 @@ impl App {
                     self.add_dictionaries(ctx, &files);
                 }
             }
+            _ if !has => {}
+            Act::PageLabels => self.reveal_labels(),
+            Act::PagesView => self.show_view(Side::Pages),
+            Act::SearchView => self.show_view(Side::Search),
+            Act::Bookmarks => self.show_view(Side::Bookmarks),
+            Act::Comments => self.show_view(Side::Comments),
+            Act::FormFieldsView => self.show_view(Side::FormFields),
+            Act::Spelling => self.show_view(Side::Spelling),
             Act::PrevComment | Act::NextComment => {
                 let t = &mut self.tabs[self.active];
                 if let Some(said) = t.step_comment(a == Act::NextComment) {
@@ -12035,10 +12029,11 @@ mod tests {
         assert_eq!(f6(&mut app, &ctx, true).as_deref(), doc);
         assert_eq!(f6(&mut app, &ctx, false).as_deref(), Some("Open"));
 
-        // A notice is a region of its own, between the commands and navigation.
-        app.tabs[0].show_banner(crate::banners::changed_on_disk());
+        // A notice is a region of its own, between the commands and navigation. (Its
+        // button greyed as its command, #466: one an untitled document can use.)
+        app.tabs[0].show_banner(crate::banners::recovered("10:00", false));
         settled_at(&mut app, &ctx, 1400.0);
-        assert_eq!(f6(&mut app, &ctx, false).as_deref(), Some("Reload"));
+        assert_eq!(f6(&mut app, &ctx, false).as_deref(), Some("Save as…"));
         assert_eq!(f6(&mut app, &ctx, false).as_deref(), side);
     }
 

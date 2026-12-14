@@ -1832,9 +1832,11 @@ pub static ACTIONS: &[Action] = &[
                fields.",
         ..BASE
     },
+    // The app's settings, with no document too, as in the Settings window (#466).
     Action {
         act: Act::SpellAsYouType,
         label: "Check spelling as you type",
+        enabled: always,
         checked: Some(|c| c.spelling),
         hint: "Mark the words spelt wrongly in the text you type.",
         ..BASE
@@ -1842,6 +1844,7 @@ pub static ACTIONS: &[Action] = &[
     Action {
         act: Act::AddDictionary,
         label: "Add a dictionary…",
+        enabled: always,
         hint: "Add a spelling dictionary for another language: a LibreOffice dictionary \
                extension (.oxt), or a Hunspell dictionary's two files (.dic and .aff).",
         ..BASE
@@ -2360,6 +2363,17 @@ pub static ACTIONS: &[Action] = &[
         act: Act::Ocr,
         label: "Recognise text (OCR)…",
         enabled: idle,
+        ..BASE
+    },
+    // The scan notice's button, for every page: greyed as Recognise text is (#466); the
+    // OCR section makes the pages chosen editable.
+    Action {
+        act: Act::OcrToText,
+        label: "Make text editable",
+        enabled: idle,
+        hint: "Recognise the text of every scanned page and write it as text you can edit, in \
+               place of the picture of it.",
+        palette: false,
         ..BASE
     },
     Action {
