@@ -2299,6 +2299,20 @@ fn constrain(tool: Tool, a: Pos2, b: Pos2) -> Pos2 {
     }
 }
 
+/// The corner across from `a` of the largest box of `aspect` (width over height) inside the
+/// box from `a` to `b`: where a picture dragged from `a` to `b` goes, its proportions kept
+/// (#457).
+fn fit_aspect(a: Pos2, b: Pos2, aspect: f32) -> Pos2 {
+    let (d, aspect) = (b - a, aspect.max(0.01));
+    let (w, h) = (d.x.abs(), d.y.abs());
+    let (w, h) = if w > h * aspect {
+        (h * aspect, h)
+    } else {
+        (w, w / aspect)
+    };
+    a + Vec2::new(w * d.x.signum(), h * d.y.signum())
+}
+
 /// What an annotation listed past the budget for reading them shows for its text
 /// ([`Annot::unread`]).
 pub const TOO_LARGE: &str = "Too large to show";
@@ -5602,12 +5616,19 @@ impl Editor {
                         });
                     }
                 }
+                // A picture keeps its proportions in the box dragged; Alt stretches it to fill
+                // the box (#457).
+                let picture = (self.pending_image.as_ref())
+                    .filter(|_| self.tool == Tool::Image && !keys.1)
+                    .map(|&(_, aspect)| aspect);
                 if resp.dragged() {
                     if let (Some(d), Some(pos)) = (self.draw.as_mut(), resp.interact_pointer_pos())
                     {
                         if d.page == page {
                             d.cur = to_pt(pos);
-                            if shift {
+                            if let Some(aspect) = picture {
+                                d.cur = fit_aspect(d.start, d.cur, aspect);
+                            } else if shift {
                                 d.cur = constrain(self.tool, d.start, d.cur);
                             }
                         }
@@ -8400,6 +8421,23 @@ pub fn pick_image_path(ctx: &egui::Context) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use limarepdf_core::Family;
+
+    /// #457: a picture's box, fitted inside the box dragged in any direction, from the
+    /// drag's start: as high as a wide box, as wide as a tall one.
+    #[test]
+    fn a_dragged_pictures_box_fits_inside_the_drag() {
+        let at = |x, y| Pos2::new(x, y);
+        let fits = [
+            ((at(0.0, 0.0), at(300.0, 100.0)), at(200.0, 100.0)),
+            ((at(300.0, 300.0), at(0.0, 200.0)), at(100.0, 200.0)),
+            ((at(0.0, 0.0), at(100.0, 300.0)), at(100.0, 50.0)),
+            ((at(50.0, 50.0), at(-50.0, 350.0)), at(-50.0, 100.0)),
+        ];
+        for ((a, b), want) in fits {
+            let got = fit_aspect(a, b, 2.0);
+            assert!((got - want).length() < 0.01, "{a:?} to {b:?}: {got:?}");
+        }
+    }
 
     /// BUG-38: egui's pickers show a PDF colour as the page does, and give back the
     /// value they show.

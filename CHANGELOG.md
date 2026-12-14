@@ -267,6 +267,10 @@
   all, Append PDFs and others) shows a spinner and its name in the status bar until it ends, beside any message
   said meanwhile. Before, its name was the status bar's message, and the next one, such as a save's or a copy's,
   took its place, leaving no sign that it was still running ([The window](docs/gui.md#the-window)) (#458).
+- A picture placed by dragging a box keeps its proportions: it is as large as fits in the box, from the corner the
+  drag started at, and the box shows its shape as you drag. Alt stretches it to fill the box. Before, it was
+  stretched to whatever box was dragged, so a photo or logo dragged a little too wide came out squashed
+  ([Add a picture](docs/content-editing.md#add-a-picture)) (#457).
 - Paste with a picture on the clipboard no longer also says there's nothing on the clipboard to paste. On X11 the
   picture came a few frames after Paste asked for it, and the word that nothing had come showed over the picture
   pasted. Paste now waits up to a second, and a picture coming later still takes the word away

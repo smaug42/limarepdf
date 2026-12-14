@@ -3849,7 +3849,9 @@ form XObject, and per inline image.
   they are) and turned upright for the EXIF or TIFF orientation by a `cm` from `imgs::orient_matrix` inside their
   box, as image pages, image watermarks and picture stamps are (`add_upright_image`). A replacement is fitted into
   the old box by its upright size. `image_dimensions` gives the upright size too, from the file's header; the app's
-  Image tool (`Tab::arm_image`) takes a click's box shape from it. A TIFF placed, previewed or made a signature
+  Image tool (`Tab::arm_image`) takes a click's box shape from it, and a drag's (#457): `Editor::page_ui` moves the
+  drag's corner to `fit_aspect`'s, the largest box of that shape inside the one dragged from its start, unless Alt
+  is held, so the box drawn as it is dragged is where the picture goes. A TIFF placed, previewed or made a signature
   picture is read to its first page only (`imgs::decode_first`); image pages (`insert_image_pages`) read every page
   on one `Work` of 2 GiB (`MOST_DECODED`; S1-08, M-06), each PNG or TIFF page charged its decoded size from its
   header before it is decoded and each JPEG its file's size, past which `PicturesTooLarge` refuses the lot.

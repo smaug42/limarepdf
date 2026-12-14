@@ -294,6 +294,39 @@ fn a_running_tasks_sign_stays_beside_other_messages() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// #457: a picture placed by dragging a box keeps its proportions, as large as fits in the
+/// box, from the corner the drag started at, and Alt stretches it to fill the box; a
+/// shape's Shift is no picture's. Before, it was stretched to the box: a 4:3 picture
+/// dragged 300 by 100 points was placed 300 by 100.
+#[test]
+fn a_picture_placed_by_a_drag_keeps_its_proportions() {
+    use limarepdf_core::render::{encode, Bitmap, ImageFormat};
+    let ctx = test_ctx();
+    let bitmap = Bitmap {
+        width: 40,
+        height: 30,
+        rgba: [0, 120, 200, 255].repeat(40 * 30),
+    };
+    let png = encode(&bitmap, ImageFormat::Png, 72.0).unwrap();
+    let kept = [100.0, 100.0, 100.0 + 100.0 * 4.0 / 3.0, 200.0];
+    let held = [
+        (egui::Modifiers::NONE, kept),
+        (egui::Modifiers::SHIFT, kept),
+        (egui::Modifiers::ALT, [100.0, 100.0, 400.0, 200.0]),
+    ];
+    for (keys, want) in held {
+        let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+        pages_tab(&mut app, &ctx, 1);
+        app.tabs[0].arm_image(png.clone());
+        drag_page_held(&mut app, &ctx, (100.0, 100.0), (400.0, 200.0), keys);
+        let objs = app.tabs[0].pdf.page_objects(0).unwrap();
+        let image = limarepdf_core::ObjectKind::Image;
+        let placed = (objs.iter().find(|o| o.kind == image)).expect("nothing placed");
+        let near = (placed.bbox.iter().zip(want)).all(|(got, w)| (got - w).abs() < 0.5);
+        assert!(near, "{keys:?}: {:?}, not {want:?}", placed.bbox);
+    }
+}
+
 /// #467: a file that can't be read is named once, saying why in plain words, opened or
 /// appended; not "PATH: reading PATH: No such file or directory (os error 2)".
 #[test]

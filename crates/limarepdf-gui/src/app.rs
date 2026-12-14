@@ -16030,13 +16030,24 @@ mod tests {
         to: (f32, f32),
         shift: bool,
     ) {
-        let (min, k) = page_on_screen(app, ctx);
-        let at = |(x, y): (f32, f32)| min + egui::vec2(x, y) * k;
-        let (a, b) = (at(from), at(to));
         let m = match shift {
             true => egui::Modifiers::SHIFT,
             false => egui::Modifiers::NONE,
         };
+        drag_page_held(app, ctx, from, to, m);
+    }
+
+    /// [`drag_page`] with the keys `m` held (Alt, say).
+    fn drag_page_held(
+        app: &mut App,
+        ctx: &egui::Context,
+        from: (f32, f32),
+        to: (f32, f32),
+        m: egui::Modifiers,
+    ) {
+        let (min, k) = page_on_screen(app, ctx);
+        let at = |(x, y): (f32, f32)| min + egui::vec2(x, y) * k;
+        let (a, b) = (at(from), at(to));
         window_held(app, ctx, vec![egui::Event::PointerMoved(a)], m);
         window_held(app, ctx, vec![press(a, true)], m);
         for i in 1..=4 {

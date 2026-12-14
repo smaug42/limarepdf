@@ -342,9 +342,11 @@ To put the same text on every page, such as page numbers or DRAFT, use
 ## Add a picture
 
 1. Pick **Insert > Image**, and choose a PNG, JPEG or TIFF file.
-2. Drag a box on the page where it goes.
+2. Drag a box on the page where it goes, or click to place it 200 points wide.
 
-A photo shows upright, the way it was taken, even when the camera or phone was turned.
+The picture keeps its proportions, as in Word: it is as large as fits in the box you drag, from the corner where
+you started, and the box shows its shape as you drag. Hold **Alt** (Option on a Mac) while you drag to stretch it
+to fill the box instead. A photo shows upright, the way it was taken, even when the camera or phone was turned.
 
 To paste a picture or a screenshot copied in another app, press **Ctrl+V** (⌘V on a Mac), or choose **Paste**
 in **Edit** in the band, with nothing being typed. As in Word and PowerPoint, it goes in the middle of the page in
