@@ -120,6 +120,9 @@ These come from hayro 0.10, the library that draws the pages:
   These two rarely show: 20 of the 1,089 test files use such groups, and none of them looked wrong because of it
   next to poppler.
 - Shading patterns that carry their own graphics state aren't supported.
+- A patch mesh shading (types 6 and 7) with a patch that folds over itself is drawn with the patch's far side on
+  top, where poppler draws its near side. Before hayro 0.10 these were drawn as poppler draws them; one test file
+  of the 1,089 shows it.
 - A character map (CMap) stored in the file and built on another stored in the file is drawn wrong when only its
   text names the other (with `usecmap`) and its `/UseCMap` entry doesn't: the font can't be read and its codes are
   drawn as single-byte letters, often the wrong ones. Named by its `/UseCMap` entry, or in its text when the other

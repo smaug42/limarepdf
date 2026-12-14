@@ -3,7 +3,7 @@
 Every feature's status in detail, with its limits, what doesn't work yet and what is planned, for testers and
 people working on LimarePDF. The user guide's [Features](../features.md) is the short summary.
 
-**Status: 0.15, for testing.** Most testing has been on Linux. Annotations can be viewed, moved, deleted and flattened;
+**Status: 0.16, for testing.** Most testing has been on Linux. Annotations can be viewed, moved, deleted and flattened;
 text can be highlighted and marked; notes, text boxes, shapes, lines, freehand drawings and replies added. Content
 can be redacted for good, and documents filled in and signed with a picture of your signature. Digital signatures
 can be checked, made with your own or an imported digital ID, certified, and kept valid when a signed document is
@@ -521,7 +521,8 @@ pool of features other PDF tools have is in [ideas.md](ideas.md).
 
 Done for now (see the Rendering row above). Left for a later round:
 
-- **hayro's own gaps** (knockout and non-isolated transparency groups, thin-line snapping, some shadings, CMaps
+- **hayro's own gaps** (knockout and non-isolated transparency groups, thin-line snapping, some shadings, patch
+  meshes that fold over themselves (since hayro 0.10), CMaps
   stored in the file and built on another one that only their text names, and installed fonts for plain fonts that
   aren't embedded, which hayro doesn't ask for yet), listed in [Known to be wrong](../rendering.md#known-to-be-wrong). They are documented here and in the build plan,
   and not reported to hayro. The transparency groups can't be fixed in LimarePDF for now: since 0.10 hayro tells a
