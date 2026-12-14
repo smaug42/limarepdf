@@ -17859,13 +17859,22 @@ mod tests {
                 if let Some(id) = ctx.memory(|m| m.focused()) {
                     ctx.memory_mut(|m| m.surrender_focus(id));
                 }
+                // No dialog the frame before, as when one opens.
+                dialog_frame(&mut app, &ctx, size, scale, vec![]);
                 app.dialog = dialog;
                 // Enter in their field answers them, as in Word's Insert Hyperlink.
                 let one_field = matches!(
                     app.dialog,
                     Dialog::Password(..) | Dialog::CommentName(_) | Dialog::Link(..)
                 );
-                let mut tree = dialog_frame(&mut app, &ctx, size, scale, vec![]);
+                // The Enter that opens a dialog answers nothing; once it shows, Enter answers
+                // a message or a question (#459, polish.rs's
+                // `enter_answers_messages_and_questions`).
+                let opening = (!one_field).then(|| key(Key::Enter));
+                let mut tree = dialog_frame(&mut app, &ctx, size, scale, Vec::from_iter(opening));
+                if !one_field {
+                    assert!(!matches!(app.dialog, Dialog::None), "{at}: Enter answered");
+                }
                 for _ in 0..4 {
                     tree = dialog_frame(&mut app, &ctx, size, scale, vec![]);
                 }
@@ -17901,10 +17910,6 @@ mod tests {
                 }
                 assert_eq!(dlg::unclear_names(&tree), [""; 0], "{at}");
 
-                if !one_field {
-                    dialog_frame(&mut app, &ctx, size, scale, vec![key(Key::Enter)]);
-                    assert!(!matches!(app.dialog, Dialog::None), "{at}: Enter answered");
-                }
                 let mut reached = Vec::new();
                 // Settings' twenty choices come before its Close.
                 let presses = match app.dialog {

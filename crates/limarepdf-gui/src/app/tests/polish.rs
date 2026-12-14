@@ -327,6 +327,67 @@ fn a_picture_placed_by_a_drag_keeps_its_proportions() {
     }
 }
 
+/// #459: Enter answers a message, and a question whose main button is safe, once it shows:
+/// it closes an error message and saves in "Save changes?". In a question whose main
+/// button loses work, "Quit now?", it cancels. The Enter that opened one answers nothing,
+/// and a button Tab reached takes Enter itself. Before, Enter did nothing in any of them.
+#[test]
+fn enter_answers_messages_and_questions() {
+    let ctx = test_ctx();
+    let key = |k| vec![key_with(k, egui::Modifiers::NONE)];
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let full = || Dialog::Message("Export failed".into(), "The disk is full.".into());
+    app.dialog = full();
+    window(&mut app, &ctx, 1400.0, key(Key::Enter));
+    let open = matches!(app.dialog, Dialog::Message(..));
+    assert!(open, "the Enter that opened the message closed it");
+    settle(&mut app, &ctx);
+    window(&mut app, &ctx, 1400.0, key(Key::Enter));
+    let closed = matches!(app.dialog, Dialog::None);
+    assert!(closed, "Enter left the message open");
+    // Copy, reached by Tab, is what Enter presses then.
+    app.dialog = full();
+    settle(&mut app, &ctx);
+    for _ in 0..4 {
+        let tree = window(&mut app, &ctx, 1400.0, key(Key::Tab));
+        if focused_name(&ctx, &tree).as_deref() == Some("Copy") {
+            break;
+        }
+    }
+    window(&mut app, &ctx, 1400.0, key(Key::Enter));
+    let open = matches!(app.dialog, Dialog::Message(..));
+    assert!(open, "Enter on Copy pressed OK");
+    window(&mut app, &ctx, 1400.0, key(Key::Escape));
+
+    let dir = test_dir("enter-answers");
+    app.act(&ctx, Act::NewBlank);
+    assert!(app.tabs[0].edit(&ctx, |p| p.insert_blank(1, 612.0, 792.0)));
+    app.close_asking(0);
+    let asked = matches!(app.dialog, Dialog::ConfirmClose(..));
+    assert!(asked, "it didn't ask about saving");
+    settle(&mut app, &ctx);
+    SAVE_AS.with(|s| s.set(Some(dir.join("new"))));
+    window(&mut app, &ctx, 1400.0, key(Key::Enter));
+    saves_done(&mut app, &ctx);
+    assert!(dir.join("new.pdf").exists(), "Enter didn't save");
+    assert!(app.tabs.is_empty(), "not closed");
+
+    pages_tab(&mut app, &ctx, 2);
+    let (go, gate) = channel();
+    app.job_gate = Some(gate);
+    app.act(&ctx, Act::RemoveBlank);
+    app.act(&ctx, Act::Quit);
+    let asked = matches!(app.dialog, Dialog::ConfirmStopTasks(..));
+    assert!(asked, "it didn't ask about the task");
+    settle(&mut app, &ctx);
+    window(&mut app, &ctx, 1400.0, key(Key::Enter));
+    assert!(matches!(app.dialog, Dialog::None), "Enter didn't cancel");
+    assert!(!app.quit_ok && !app.jobs.is_empty(), "Enter quit");
+    go.send(()).unwrap();
+    wait_for(&mut app, &ctx, |a| a.jobs.is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// #467: a file that can't be read is named once, saying why in plain words, opened or
 /// appended; not "PATH: reading PATH: No such file or directory (os error 2)".
 #[test]

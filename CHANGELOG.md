@@ -271,6 +271,10 @@
   drag started at, and the box shows its shape as you drag. Alt stretches it to fill the box. Before, it was
   stretched to whatever box was dragged, so a photo or logo dragged a little too wide came out squashed
   ([Add a picture](docs/content-editing.md#add-a-picture)) (#457).
+- Enter answers messages and questions, as on every desktop: OK in a message, the highlighted button in a question
+  (Save in Save changes?), or Cancel when that button is red (Quit now, Discard). A button reached with Tab takes
+  Enter itself, and the Enter that opened a dialog answers nothing. Before, Enter did nothing in them
+  ([Dialogs](docs/gui.md#dialogs)) (#459).
 - Paste with a picture on the clipboard no longer also says there's nothing on the clipboard to paste. On X11 the
   picture came a few frames after Paste asked for it, and the word that nothing had come showed over the picture
   pasted. Paste now waits up to a second, and a picture coming later still takes the word away

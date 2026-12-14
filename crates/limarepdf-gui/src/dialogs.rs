@@ -2427,23 +2427,59 @@ pub fn settings(ctx: &Context, p: &mut Prefs) -> SettingsOut {
     out
 }
 
+/// A message or a question with nothing to fill in (#459): `body`, then `buttons` in the
+/// footer. Returns the index of the one clicked, or pressed by Enter ([`enter_presses`],
+/// `cancel` being its Cancel), and whether Esc closed it.
+fn answered(
+    ctx: &Context,
+    shell: Shell,
+    buttons: &[Btn],
+    cancel: Option<usize>,
+    body: impl FnOnce(&mut Ui),
+) -> (Option<usize>, bool) {
+    shell.show(ctx, |ui| {
+        content(ui, body);
+        footer(ui, None, buttons).or_else(|| enter_presses(ui, buttons, cancel))
+    })
+}
+
+/// The button Enter presses in [`answered`]'s dialog, as on every desktop: the completion
+/// action, `buttons[0]`, or Cancel, `cancel`, when that action loses work or breaks
+/// signatures ([`Look::Danger`]), as the platform's own dialogs keep Cancel the default then.
+/// Only once the dialog was on top last frame, so the Enter that opened it answers nothing,
+/// with no list open and nothing in it holding the keyboard: a button Tab reached takes
+/// Enter itself, and so does Details.
+fn enter_presses(ui: &Ui, buttons: &[Btn], cancel: Option<usize>) -> Option<usize> {
+    let press = match buttons.first().filter(|b| b.enabled)?.look {
+        Look::Primary => 0,
+        Look::Danger => cancel?,
+        Look::Plain => return None,
+    };
+    let (ctx, layer) = (ui.ctx(), ui.layer_id());
+    let on_top = ctx.memory(|m| m.top_modal_layer()) == Some(layer);
+    let held = ctx.memory(|m| m.focused()).is_some_and(|id| {
+        ctx.viewport(|v| v.this_pass.widgets.get_layer(layer).any(|w| w.id == id))
+    });
+    let free = on_top && !held && !egui::Popup::is_any_open(ctx);
+    let enter = free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+    enter.then_some(press)
+}
+
 /// A message, with OK, and Copy for passing on what it says (an error's details, say).
 pub fn message(ctx: &Context, title: &str, text: &str) -> Outcome {
-    let (out, esc) = Shell::new(title).show(ctx, |ui| {
-        content(ui, |ui| ui.add(egui::Label::new(text).wrap()));
-        match footer(ui, None, &[Btn::primary("OK"), Btn::plain("Copy")]) {
-            Some(0) => Outcome::Cancel,
-            Some(_) => {
-                ui.ctx().copy_text(format!("{title}\n\n{text}"));
-                Outcome::Open
-            }
-            None => Outcome::Open,
-        }
+    let buttons = [Btn::primary("OK"), Btn::plain("Copy")];
+    let (out, esc) = answered(ctx, Shell::new(title), &buttons, None, |ui| {
+        ui.add(egui::Label::new(text).wrap());
     });
-    if esc {
-        return Outcome::Cancel;
+    match out {
+        _ if esc => Outcome::Cancel,
+        Some(0) => Outcome::Cancel,
+        Some(_) => {
+            ctx.copy_text(format!("{title}\n\n{text}"));
+            Outcome::Open
+        }
+        None => Outcome::Open,
     }
-    out
 }
 
 /// A question: the task as its title, the document it is about, what happens, and the
@@ -2481,7 +2517,8 @@ impl<'a> Ask<'a> {
 
 pub fn confirm(ctx: &Context, a: Ask) -> Outcome {
     let shell = Shell::new(a.title).file(a.file);
-    modal(ctx, shell, a.yes, true, |ui| {
+    let buttons = [a.yes, Btn::cancel()];
+    let (out, esc) = answered(ctx, shell, &buttons, Some(1), |ui| {
         ui.add(egui::Label::new(a.text).wrap());
         if let Some(d) = a.details {
             ui.add_space(4.0);
@@ -2489,8 +2526,13 @@ pub fn confirm(ctx: &Context, a: Ask) -> Outcome {
                 ui.add(egui::Label::new(d).wrap());
             });
         }
-        false
-    })
+    });
+    match out {
+        _ if esc => Outcome::Cancel,
+        Some(0) => Outcome::Apply,
+        Some(_) => Outcome::Cancel,
+        None => Outcome::Open,
+    }
 }
 
 // ------------------------------------------------------------------ links
@@ -2917,7 +2959,7 @@ pub enum Choice {
 }
 
 /// A question with two answers, `first` the safer one, and Cancel when `cancel`; Esc
-/// cancels.
+/// cancels, and Enter answers as [`enter_presses`] says.
 pub fn choose(
     ctx: &Context,
     shell: Shell,
@@ -2926,23 +2968,20 @@ pub fn choose(
     second: Btn,
     cancel: bool,
 ) -> Choice {
-    let (out, esc) = shell.show(ctx, |ui| {
-        content(ui, |ui| ui.add(egui::Label::new(text).wrap()));
-        let mut buttons = vec![first, second];
-        if cancel {
-            buttons.push(Btn::cancel());
-        }
-        match footer(ui, None, &buttons) {
-            Some(0) => Choice::First,
-            Some(1) => Choice::Second,
-            Some(_) => Choice::Cancel,
-            None => Choice::Open,
-        }
-    });
-    if esc {
-        return Choice::Cancel;
+    let mut buttons = vec![first, second];
+    if cancel {
+        buttons.push(Btn::cancel());
     }
-    out
+    let (out, esc) = answered(ctx, shell, &buttons, cancel.then_some(2), |ui| {
+        ui.add(egui::Label::new(text).wrap());
+    });
+    match out {
+        _ if esc => Choice::Cancel,
+        Some(0) => Choice::First,
+        Some(1) => Choice::Second,
+        Some(_) => Choice::Cancel,
+        None => Choice::Open,
+    }
 }
 
 #[cfg(test)]

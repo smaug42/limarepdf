@@ -376,8 +376,11 @@ window, which takes no clicks or shortcuts until the dialog closes. Each names i
 acts on one. The button that does the task is highlighted, or red when what it does can't be taken back with Undo,
 or breaks signatures; on Windows and Linux it comes before Cancel, on macOS after. Esc is Cancel, except in a window
 holding work you would lose (a signature drawn, typed or chosen; a digital ID form; a signing form with something
-typed), where only Cancel closes it. A message's Copy button copies what it says, to pass on an error. Reasons and
-technical lists in a question are under Details.
+typed), where only Cancel closes it. In a message, Enter is OK; in a question, Enter presses the highlighted button
+(Save in Save changes?), or Cancel when that button is red (Quit now, Discard), as the system's own dialogs keep
+Cancel the default then. A button you reach with Tab takes Enter itself, and the Enter that opened a dialog
+answers nothing. A message's Copy button copies what it says, to pass on an error. Reasons and technical lists in
+a question are under Details.
 
 A dialog fits the window, also as it is resized: narrower in a narrow one, with smaller margins under 600 points
 wide, and in a short one its content scrolls while its buttons stay in view. A dialog opens centred and then stays
@@ -627,6 +630,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, redo |
 | Ctrl+F | Find: Search results opens with the keyboard in its box; type, and the matches come once you pause |
 | Ctrl+H | Replace: Search results opens with Replace with, Replace and Replace all under its search box (Ctrl on a Mac too) |
+| Enter in a message or a question | OK in a message; the highlighted button in a question, or Cancel when that button is red ([Dialogs](#dialogs)) |
 | Enter, Shift+Enter in the search box | Next, previous match (Enter before the pause searches at once) |
 | F3, Shift+F3 (or Ctrl+G, Ctrl+Shift+G) | Next, previous match, wherever the keyboard is; with nothing searched, F3 opens Find |
 | Enter in Replace with, or Alt+R in Search results | Replace the current match and go on to the next (Alt+R as in Word; not on a Mac) |

@@ -481,7 +481,12 @@ control egui gives up the keyboard (and marks it for the next control that asks)
 focus after a Tab, offers it to the first enabled focusable widget on the dialog's layer
 (`Memory::interested_in_focus`, which also clears egui's mark), or gives it outright when that is the only control
 (egui doesn't offer it back to the widget that just had it). The app's tests walk Tab through every question
-dialog and fail on a stop with no control.
+dialog and fail on a stop with no control. Messages and questions (`message`, `confirm`, `choose`) are drawn by
+`answered` (#459), whose `enter_presses` gives the button Enter presses once nothing is clicked: the first,
+`Look::Primary`, or the Cancel given when it is `Look::Danger` (none for `Look::Plain`); only while the dialog's
+layer was egui's top modal layer last frame (`Memory::top_modal_layer`), so the Enter that opened it answers
+nothing, with no popup open and no widget on its layer focused (one behind it may keep the keyboard), Enter consumed.
+The option dialogs (`modal`) keep Enter for their one field (`entered`).
 
 Damaged files are repaired in `crates/limarepdf-core/src/repair.rs` when lopdf reads a file with no pages, or had
 to rebuild its table itself (its own scan ignores `/Length`, so its result is kept only when the repair fails), or
