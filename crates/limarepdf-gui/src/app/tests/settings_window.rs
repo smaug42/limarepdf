@@ -108,6 +108,76 @@ fn each_change_takes_effect_at_once_and_is_kept() {
     assert!(p.compact && !p.planned);
 }
 
+/// #450: Settings' Page layout is the one new documents open in. A document in front with
+/// its own opening view (Single page), or one set to another in View, doesn't make it so
+/// when something else changes in the window; changing it there changes the default and
+/// the document in front, as View's command does.
+#[test]
+fn the_default_layout_changes_only_when_changed_in_settings() {
+    use limarepdf_core::{OpenLayout, ViewPrefs};
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    theme::install(&ctx);
+    let (mut app, file) = settings_app("settings-layout");
+    assert_eq!(app.settings.layout, Layout::Continuous);
+    // A document whose opening view asks for Single page.
+    let mut pdf = Pdf::new();
+    pdf.insert_blank(0, 612.0, 792.0).unwrap();
+    let single = ViewPrefs {
+        layout: Some(OpenLayout::Single),
+        ..Default::default()
+    };
+    pdf.set_view_prefs(&single).unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    assert_eq!(app.tabs[0].layout, Layout::Single);
+    app.act(&ctx, Act::Settings);
+    prefs(&mut app).theme = egui::ThemePreference::Dark;
+    frame(&mut app, &ctx);
+    assert_eq!(
+        app.settings.layout,
+        Layout::Continuous,
+        "the document's own layout became the default"
+    );
+    assert_eq!(
+        Settings::from_file(Some(file.clone())).layout,
+        Layout::Continuous
+    );
+    assert_eq!(app.tabs[0].layout, Layout::Single);
+    assert_eq!(
+        prefs(&mut app).layout,
+        Layout::Continuous,
+        "not the default shown"
+    );
+    // Changed there: the default and the document in front, kept.
+    prefs(&mut app).layout = Layout::Facing;
+    frame(&mut app, &ctx);
+    assert_eq!(app.settings.layout, Layout::Facing);
+    assert_eq!(app.tabs[0].layout, Layout::Facing);
+    assert_eq!(
+        Settings::from_file(Some(file.clone())).layout,
+        Layout::Facing
+    );
+    click(&mut app, &ctx, "Close");
+
+    // Tab A set to Facing in View (the default too), tab B in Continuous in front.
+    let mut pdf = Pdf::new();
+    pdf.insert_blank(0, 612.0, 792.0).unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    app.active = 1;
+    app.tabs[1].layout = Layout::Continuous;
+    app.act(&ctx, Act::Settings);
+    assert_eq!(prefs(&mut app).layout, Layout::Facing);
+    prefs(&mut app).name = "Jane Doe".into();
+    frame(&mut app, &ctx);
+    assert_eq!(
+        app.settings.layout,
+        Layout::Facing,
+        "the front tab's became the default"
+    );
+    assert_eq!(app.tabs[1].layout, Layout::Continuous);
+    assert_eq!(app.tabs[0].layout, Layout::Facing);
+}
+
 /// Open and Save As start in the documents folder set in Settings, as Word's default file
 /// location; Save As starts beside the document's own file when it has one.
 #[test]

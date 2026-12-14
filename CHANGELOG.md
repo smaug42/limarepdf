@@ -238,6 +238,10 @@
   A page the document doesn't have is said, the box kept to type again; Esc goes nowhere. Before, the page was a
   label, and the only ways to a page were scrolling, the thumbnails and bookmarks
   ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#453).
+- Changing a setting in Settings no longer makes the page layout of the document in front the default for
+  documents opened later. Settings shows the default layout, and changing the layout there changes it and the
+  document in front, as View's commands do; before, any change there saved the front document's layout, even one
+  from the file's own opening view ([Page layout](docs/reading-and-finding.md#page-layout)) (#450).
 - The font size box takes a size typed with a decimal comma, such as 10,5, as the number boxes do. Before, the
   size stayed as it was, with nothing said. A note under the box now says when what was typed isn't a size, or is
   larger or smaller than the box takes, as the number boxes' notes do

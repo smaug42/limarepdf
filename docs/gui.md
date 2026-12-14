@@ -715,8 +715,8 @@ menus and the command band where they were.
   changes ([Recovery copies](#recovery-copies)).
 - **Appearance:** theme, accent colour, page colours and Recolour pictures too, Minimal interface, Compact
   commands, Show planned features, and Selection controls on the right.
-- **Pages:** the page layout new documents open in (and the one in front), Show cover page alone, Use the
-  document's page labels, and Highlight fields.
+- **Pages:** the page layout new documents open in and Show cover page alone (changing either there changes the
+  document in front too, as View's commands do), Use the document's page labels, and Highlight fields.
 - **Editing:** editing page text a paragraph at a time, Snap to objects, your name and the date on stamps, Check
   spelling as you type, the spelling language, and Add a dictionary… ([Checking spelling](spelling.md)).
 

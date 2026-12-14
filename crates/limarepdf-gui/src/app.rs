@@ -5691,15 +5691,10 @@ impl App {
         }
     }
 
-    /// Open the inspector, as the user's choice.
-    /// Paragraph editing on or off (Edit > Text flow's Paragraph, the inspector's Editing
-    /// row, the menus and the command search; NEW-01), for every tab and remembered between
-    /// runs; the text being edited in the tab in front follows ([`Editor::set_paragraph`]).
-    /// What the Settings window shows: the settings as they are, the page layout the active
-    /// document's, as View's.
+    /// What the Settings window shows: the settings as they are, the page layout the one new
+    /// documents open in.
     fn prefs(&self, ctx: &egui::Context) -> dlg::Prefs {
         let s = &self.settings;
-        let tab = self.tabs.get(self.active);
         let (languages, language) = language_names(ctx);
         dlg::Prefs {
             name: s.author(),
@@ -5713,8 +5708,9 @@ impl App {
             compact: s.compact_commands,
             planned: s.show_planned,
             docked: s.controls_docked,
-            layout: tab.map_or(s.layout, |t| t.layout),
-            cover: tab.map_or(s.cover, |t| t.cover),
+            // The default, not the tab in front's, which may be the document's own (#450).
+            layout: s.layout,
+            cover: s.cover,
             page_labels: s.page_labels,
             fields: s.fields_shown,
             paragraphs: s.paragraphs,
@@ -5754,7 +5750,10 @@ impl App {
         if p.minimal != was.minimal {
             self.act(ctx, Act::ToggleMinimal);
         }
+        // Changed here, the default and the document in front change, as View's commands
+        // change them; otherwise both stay (#450).
         if (p.layout, p.cover) != (was.layout, was.cover) {
+            (self.settings.layout, self.settings.cover) = (p.layout, p.cover);
             if let Some(t) = self.tabs.get_mut(self.active) {
                 (t.layout, t.cover) = (p.layout, p.cover);
                 t.go_to(t.current);
@@ -5776,7 +5775,6 @@ impl App {
         s.compact_commands = p.compact;
         s.show_planned = p.planned;
         s.controls_docked = p.docked;
-        (s.layout, s.cover) = (p.layout, p.cover);
         s.page_labels = p.page_labels;
         s.fields_shown = p.fields;
         s.snap = p.snap;
@@ -5805,6 +5803,9 @@ impl App {
         tests::FOLDER.with(std::cell::Cell::take)
     }
 
+    /// Paragraph editing on or off (Edit > Text flow's Paragraph, the inspector's Editing
+    /// row, the menus and the command search; NEW-01), for every tab and remembered between
+    /// runs; the text being edited in the tab in front follows ([`Editor::set_paragraph`]).
     fn set_paragraphs(&mut self, on: bool) {
         self.settings.paragraphs = on;
         self.settings.save();
@@ -5816,6 +5817,7 @@ impl App {
         }
     }
 
+    /// Open the inspector, as the user's choice.
     fn open_inspector(&mut self) {
         self.inspector.set_open(true);
         self.keep_panels();
