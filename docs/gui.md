@@ -266,7 +266,10 @@ to save it, as Save As does.
 
 Save (Ctrl+S) writes the document over its file; Save As (Ctrl+Shift+S) writes a new file and leaves the original
 as it was. Your file is only changed when you save. Save As starts beside the document's file, or for a new
-document in the documents folder chosen in [Settings](#settings), where Open starts too.
+document in the documents folder chosen in [Settings](#settings), where Open and Make a PDF from images start
+too. Every other chooser for the document's files starts beside it as well: its text, a selection, page images
+and split files written, PDFs and pictures added to it, its signed copy, form data, and the pictures for a
+stamp, a watermark or a signature.
 
 Files are saved compactly: what the document no longer uses is left out, and a picture or font it holds twice
 (as merging files often leaves them) is kept once, so a saved file is often a little smaller than the one you

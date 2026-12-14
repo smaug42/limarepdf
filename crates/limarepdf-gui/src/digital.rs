@@ -622,10 +622,9 @@ impl IdsWindow {
                 self.note = None;
             }
             Some(1) => {
-                if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Digital IDs", &["p12", "pfx"])
-                    .pick_file()
-                {
+                let d = crate::app::App::chooser_starting(None);
+                let d = d.add_filter("Digital IDs", &["p12", "pfx"]);
+                if let Some(file) = crate::app::App::pick_file(d) {
                     self.page = Page::Import(ImportForm {
                         file,
                         password: Secret::default(),
@@ -1161,7 +1160,7 @@ impl IdsWindow {
 /// extension makes one already there (PB-205).
 fn save_path(f: &mut ExportForm, ext: &str, kind: &str) -> Option<PathBuf> {
     let chosen = crate::app::App::save_as(
-        rfd::FileDialog::new()
+        crate::app::App::chooser_starting(None)
             .add_filter(kind, &[ext])
             .set_file_name(format!("{}.{ext}", f.id.name)),
     )?;

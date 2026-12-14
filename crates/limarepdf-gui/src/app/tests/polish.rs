@@ -134,6 +134,119 @@ fn marking_for_redaction_says_one_area_and_one_page() {
     );
 }
 
+/// #464: every chooser for a document's files starts beside its file, as Save As does:
+/// its text, a selection, page images and split files written, PDFs and pictures added to
+/// it, its signed copy and a watermark's picture. Open and Make a PDF from images start in
+/// the documents folder. Before, Export as text, Save selection, Export pages as images,
+/// Split, Append PDFs, Insert PDF pages, Insert images and Make a PDF from images started
+/// where the system's chooser chose.
+#[test]
+fn choosers_for_a_documents_files_start_beside_it() {
+    let ctx = test_ctx();
+    ctx.enable_accesskit();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let dir = test_dir("choosers-beside");
+    let docs = test_dir("choosers-documents");
+    app.settings.folder = Some(docs.clone());
+    let mut pdf = Pdf::new();
+    pdf.insert_blank(0, 612.0, 792.0).unwrap();
+    let font = FontChoice::default();
+    (pdf.add_text(0, (72.0, 700.0), "A walrus", font, 20.0, [0.0; 3])).unwrap();
+    let file = dir.join("walrus.pdf");
+    pdf.save(&file).unwrap();
+    open_and_wait(&mut app, &ctx, &file, 1);
+    settle(&mut app, &ctx);
+    STARTED_IN.with(|s| s.take());
+    let asked = |what: &str, folder: &Path| {
+        let started = STARTED_IN.with(|s| s.take());
+        assert_eq!(started, vec![Some(folder.to_path_buf())], "{what}");
+    };
+    app.export_text();
+    asked("Export as text", &dir);
+    let t = &mut app.tabs[0];
+    t.ed.select_all_words(&t.pdf, 0);
+    app.save_selection(dlg::Layout::TextFile);
+    asked("Save selection", &dir);
+    app.apply_panel(&ctx, Apply::Export);
+    asked("Export pages as images", &dir);
+    app.apply_panel(&ctx, Apply::Split);
+    asked("Split into files", &dir);
+    let added = [
+        (Act::Merge, "Append PDFs"),
+        (Act::InsertPdf, "Insert PDF pages"),
+        (Act::InsertImages, "Insert images"),
+        (Act::Tool(Tool::Image), "the picture tool"),
+        (Act::SaveAs, "Save as"),
+    ];
+    for (a, what) in added {
+        app.act(&ctx, a);
+        asked(what, &dir);
+    }
+    let t = &app.tabs[0];
+    let place = SignPlace::NewBox {
+        page: 0,
+        rect: [72.0, 72.0, 272.0, 132.0],
+    };
+    let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
+    assert!(app.sign_destination(&mut w).is_none(), "signed");
+    asked("the signed copy", &dir);
+    // Chosen in the inspector, which has no App to ask.
+    app.act(&ctx, Act::Watermark);
+    app.tabs[0].forms.wm.picture = true;
+    click_named(&mut app, &ctx, "Choose…");
+    asked("a watermark's picture", &dir);
+    let new = [
+        (Act::Open, "Open"),
+        (Act::NewFromImages, "Make a PDF from images"),
+    ];
+    for (a, what) in new {
+        app.act(&ctx, a);
+        asked(what, &docs);
+    }
+    for d in [dir, docs] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// #464: every file chooser is made in one place, [`App::chooser_starting`], which says
+/// where it starts, and shown through the stand-ins tests answer ([`App::save_as`],
+/// [`App::pick_file`], [`App::pick_files`], [`App::pick_folder`]). One made anywhere else
+/// would start where the system's chooser chose, and open on the desktop in a test.
+#[test]
+fn every_file_chooser_is_made_in_one_place() {
+    let calls = [
+        concat!("FileDialog", "::new()"),
+        concat!(".save_", "file()"),
+        concat!(".pick_", "file()"),
+        concat!(".pick_", "files()"),
+        concat!(".pick_", "folder()"),
+    ];
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    let mut dirs = vec![src.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let name = path.strip_prefix(&src).unwrap().display().to_string();
+                for call in calls {
+                    let n = text.matches(call).count();
+                    if n > 0 {
+                        found.push((name.clone(), call, n));
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    let mut once: Vec<_> = calls.map(|c| ("app.rs".to_string(), c, 1)).into();
+    once.sort();
+    assert_eq!(found, once);
+}
+
 /// #467: a file that can't be read is named once, saying why in plain words, opened or
 /// appended; not "PATH: reading PATH: No such file or directory (os error 2)".
 #[test]

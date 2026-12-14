@@ -1757,10 +1757,9 @@ fn watermark_ui(ui: &mut Ui, scope: egui::Id, s: &mut Wm, linked: bool) -> Press
             ui.label("Picture");
             ui.horizontal(|ui| {
                 if ui.button("Choose…").clicked() {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Images (PNG, JPEG, TIFF)", &IMAGE_EXTS)
-                        .pick_file()
-                    {
+                    let d = crate::app::chooser(ui.ctx());
+                    let d = d.add_filter("Images (PNG, JPEG, TIFF)", &IMAGE_EXTS);
+                    if let Some(p) = crate::app::App::pick_file(d) {
                         s.image = Some(p);
                     }
                 }

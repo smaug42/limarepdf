@@ -7860,7 +7860,7 @@ impl Editor {
             }
         }
         if ui.button("Choose a picture…").clicked() {
-            if let Some(path) = pick_image_path() {
+            if let Some(path) = pick_image_path(ui.ctx()) {
                 self.stamp_pictures.retain(|p| *p != path);
                 self.stamp_pictures.insert(0, path.clone());
                 self.stamp_pictures
@@ -8188,7 +8188,7 @@ impl Editor {
                     if obj.inline {
                         note(ui, "Inline image: can't be replaced.");
                     } else if theme::glyph_button(ui, icon::IMAGE, "Replace image…").clicked() {
-                        if let Some(bytes) = pick_image() {
+                        if let Some(bytes) = pick_image(ui.ctx()) {
                             self.actions.push(Action::ReplaceImage(page, id, bytes));
                         }
                     }
@@ -8386,14 +8386,14 @@ fn line_width<'a>(
 }
 
 /// Ask for an image file and return its bytes if it can be decoded.
-pub fn pick_image() -> Option<Vec<u8>> {
-    std::fs::read(pick_image_path()?).ok()
+pub fn pick_image(ctx: &egui::Context) -> Option<Vec<u8>> {
+    std::fs::read(pick_image_path(ctx)?).ok()
 }
 
-pub fn pick_image_path() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .add_filter("Images", &["png", "jpg", "jpeg"])
-        .pick_file()
+/// Ask for an image file, starting beside the document (#464).
+pub fn pick_image_path(ctx: &egui::Context) -> Option<PathBuf> {
+    let d = crate::app::chooser(ctx).add_filter("Images", &["png", "jpg", "jpeg"]);
+    crate::app::App::pick_file(d)
 }
 
 #[cfg(test)]

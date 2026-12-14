@@ -718,10 +718,9 @@ impl Create {
     fn picture(&mut self, ui: &mut egui::Ui, previews: &mut Previews, color: InkColor) {
         ui.horizontal(|ui| {
             if ui.button("Choose an image…").clicked() {
-                if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff"])
-                    .pick_file()
-                {
+                let d = crate::app::chooser(ui.ctx());
+                let d = d.add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff"]);
+                if let Some(p) = crate::app::App::pick_file(d) {
                     self.picture = Some(p);
                     self.crop = None;
                     self.drag = None;

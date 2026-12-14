@@ -2882,8 +2882,16 @@ changes, else by setting it directly and passing page labels and field highlight
 of `App::act`'s handlers do nothing with no document open. A message a change gives (recovery copies that couldn't
 be removed) is shown first and the window put back in `waiting`. The documents folder is `Settings::folder`
 (`documents_folder` in `settings.txt`); `App::start_folder` gives the folder a chooser starts in: beside a
-recovered copy's original, else beside the document's file, else the documents folder, when it still exists.
-`App::pick_folder`, like `pick_dictionaries`, never opens the system's chooser in tests (`tests::FOLDER`).
+recovered copy's original, else beside the document's file, else the documents folder, the first of
+`App::start_folders` still there (`App::first_there`). Every file chooser is made by `App::chooser_starting`
+(#464): `App::chooser_for(tab, folder)` for a document's files (no tab, as Open and Make a PDF from images, the
+documents folder), `chooser_starting(None)` for the app's own files (certificates, digital IDs, dictionaries,
+OCR languages), and `App::beside` for the sheet gathered forms go into. The editor, the inspector and the
+signing window have no `App`: each frame `App::ui` keeps the active tab's `start_folders` in egui's memory, and
+`app::chooser(ctx)` starts there. Each is shown through `App::save_as`, `pick_file`, `pick_files` or
+`pick_folder`, which never open the system's chooser in tests (`tests::SAVE_AS`, `PICK_FILE`, `PICK_FILES`,
+`FOLDER`), and `first_there` records where each started (`tests::STARTED_IN`). polish.rs's
+`every_file_chooser_is_made_in_one_place` keeps it so: `rfd::FileDialog` is made, and shown, in app.rs once.
 
 The floating toolbar (`Tab::floating_toolbar`, ENH-20) shows `actions::toolbar_items`: the right-click menu's
 commands that have icons, or, while a line is edited on the page (`Ctx::line_edit`), Bold, Italic | Cut, Copy,

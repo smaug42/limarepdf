@@ -258,6 +258,11 @@
   isn't there any more" for a recent file that was moved. Before, the message named its path twice, then the
   system's words ("reading …: No such file or directory (os error 2)"). Marking one search match for redaction
   says "Marked 1 area on 1 page", not "1 areas on 1 pages" (#467).
+- Every file chooser for a document's files starts beside its file, as Save As does: Export as text, Save
+  selection, Export pages as images, Split, Append PDFs, Insert PDF pages, Insert images, Replace image, a
+  picture to place, a stamp's or a watermark's picture and a signature's image. Make a PDF from images starts in
+  the documents folder, as Open does. Before, these started wherever the system's chooser chose
+  ([Saving](docs/gui.md#saving)) (#464).
 - Paste with a picture on the clipboard no longer also says there's nothing on the clipboard to paste. On X11 the
   picture came a few frames after Paste asked for it, and the word that nothing had come showed over the picture
   pasted. Paste now waits up to a second, and a picture coming later still takes the word away

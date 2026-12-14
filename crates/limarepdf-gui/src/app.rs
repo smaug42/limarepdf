@@ -62,6 +62,19 @@ fn is_form_data(p: &Path) -> bool {
         .is_some()
 }
 
+/// Where egui's memory keeps the folders a chooser for the document in front starts in, put
+/// there each frame ([`App::start_folders`]) for [`chooser`].
+const CHOOSER_START: &str = "chooser-start";
+
+/// A file chooser for the files of the document in front, starting beside it, else in the
+/// documents folder, as the app's own do ([`App::start_folder`], #464): for the choosers the
+/// editor, the inspector and the signing window open, which have no [`App`] to ask.
+pub(crate) fn chooser(ctx: &egui::Context) -> rfd::FileDialog {
+    let start = egui::Id::unique(CHOOSER_START);
+    let folders: Vec<PathBuf> = ctx.data(|d| d.get_temp(start)).unwrap_or_default();
+    App::chooser_starting(App::first_there(&folders))
+}
+
 /// The titles of Import and Export form data's messages (#233).
 const FORM_DATA_IN: &str = "Import form data";
 const FORM_DATA_OUT: &str = "Export form data";
@@ -2163,7 +2176,7 @@ impl App {
     /// Asks for a certificate file and what to trust it as.
     fn add_certificate_file(&mut self) {
         let Some(file) = Self::pick_file(
-            rfd::FileDialog::new()
+            Self::chooser_starting(None)
                 .add_filter("Certificates", &["cer", "crt", "pem", "der", "p7c", "p7b"]),
         ) else {
             return;
@@ -2466,11 +2479,9 @@ impl App {
             w.error = Some("The document's tab was closed.".into());
             return None;
         };
-        let mut d = Self::pdf_dialog().set_file_name(format!("{}-signed.pdf", t.stem("document")));
-        if let Some(dir) = t.path.as_ref().and_then(|p| p.parent()) {
-            d = d.set_directory(dir);
-        }
-        let chosen = Self::save_as(d)?;
+        let d = Self::pdf_dialog(Some(t), self.settings.folder.as_deref());
+        let name = format!("{}-signed.pdf", t.stem("document"));
+        let chosen = Self::save_as(d.set_file_name(name))?;
         // Never over a file the chooser didn't ask about (PB-205), another tab's file or one
         // being written (S1-03), nor over this tab's own when something else changed it
         // since (BUG-06).
@@ -2961,15 +2972,16 @@ impl App {
         self.next_dialog();
     }
 
-    fn pdf_dialog() -> rfd::FileDialog {
-        rfd::FileDialog::new().add_filter("PDF documents", &["pdf"])
+    /// A chooser of PDF documents for `tab` (see [`Self::chooser_for`]).
+    fn pdf_dialog(tab: Option<&Tab>, folder: Option<&Path>) -> rfd::FileDialog {
+        Self::chooser_for(tab, folder).add_filter("PDF documents", &["pdf"])
     }
 
-    /// Ask for image files. Returned sorted by path, since scans are usually numbered.
-    fn pick_images() -> Option<Vec<PathBuf>> {
-        let mut files = rfd::FileDialog::new()
-            .add_filter("Images (PNG, JPEG, TIFF)", &IMAGE_EXTS)
-            .pick_files()?;
+    /// Ask for image files, starting where [`Self::chooser_for`] says. Returned sorted by
+    /// path, since scans are usually numbered.
+    fn pick_images(tab: Option<&Tab>, folder: Option<&Path>) -> Option<Vec<PathBuf>> {
+        let d = Self::chooser_for(tab, folder);
+        let mut files = Self::pick_files(d.add_filter("Images (PNG, JPEG, TIFF)", &IMAGE_EXTS))?;
         files.sort();
         Some(files)
     }
@@ -2977,7 +2989,7 @@ impl App {
     /// Dictionary files to add: LibreOffice dictionary extensions, or Hunspell's `.dic` and
     /// `.aff` files. Never the system's chooser in tests ([`Self::pick_files`]).
     fn pick_dictionaries() -> Option<Vec<PathBuf>> {
-        Self::pick_files(rfd::FileDialog::new().add_filter(
+        Self::pick_files(Self::chooser_starting(None).add_filter(
             "Spelling dictionaries (.oxt, .dic, .aff)",
             &["oxt", "dic", "aff"],
         ))
@@ -2986,9 +2998,8 @@ impl App {
     /// A language file for OCR to add. Never the system's chooser in tests.
     #[cfg(not(test))]
     fn pick_ocr_language() -> Option<PathBuf> {
-        rfd::FileDialog::new()
-            .add_filter("OCR language files (.onnx)", &["onnx"])
-            .pick_file()
+        let d = Self::chooser_starting(None);
+        Self::pick_file(d.add_filter("OCR language files (.onnx)", &["onnx"]))
     }
 
     #[cfg(test)]
@@ -3552,13 +3563,10 @@ impl App {
             PictureFormat::Png => &["png"],
         };
         let name = format!("{}-page-{}-image.{ext}", t.stem("document"), page + 1);
-        let mut d = rfd::FileDialog::new()
+        let d = Self::chooser_for(Some(t), self.settings.folder.as_deref())
             .set_title("Save image as")
             .add_filter(format.name(), kinds)
             .set_file_name(name);
-        if let Some(dir) = Self::start_folder(Some(t), self.settings.folder.as_deref()) {
-            d = d.set_directory(dir);
-        }
         let Some(chosen) = Self::save_as(d) else {
             return;
         };
@@ -3613,10 +3621,9 @@ impl App {
             );
             return;
         }
-        let start = Self::start_folder(Some(t), self.settings.folder.as_deref());
+        let d = Self::chooser_for(Some(t), self.settings.folder.as_deref());
         let asked = Asked::of(t);
-        let title = "Choose a folder for the pictures";
-        let Some(dir) = Self::pick_folder(title, start.as_deref()) else {
+        let Some(dir) = Self::pick_folder(d.set_title("Choose a folder for the pictures")) else {
             return;
         };
         let to = PicturesTo { dir, stem };
@@ -3684,7 +3691,7 @@ impl App {
             return;
         }
         let Some(chosen) = Self::save_as(
-            rfd::FileDialog::new()
+            Self::chooser_for(Some(t), self.settings.folder.as_deref())
                 .add_filter("Text", &["txt"])
                 .set_file_name(format!("{}.txt", t.stem("document"))),
         ) else {
@@ -3733,13 +3740,10 @@ impl App {
     /// the file a button names, `named`, if it names one (#401).
     fn choose_form_data(&mut self, ctx: &egui::Context, named: Option<&str>) {
         let t = &self.tabs[self.active];
-        let mut d = rfd::FileDialog::new().add_filter(
+        let mut d = Self::chooser_for(Some(t), self.settings.folder.as_deref()).add_filter(
             "Form data (FDF, XFDF, CSV, tab-delimited text)",
             &["fdf", "xfdf", "csv", "txt"],
         );
-        if let Some(dir) = Self::start_folder(Some(t), self.settings.folder.as_deref()) {
-            d = d.set_directory(dir);
-        }
         // The file a button names (#401), by its name alone: the chooser starts there.
         let named = named.and_then(|n| Path::new(n.trim()).file_name()?.to_str());
         if let Some(name) = named.filter(|n| !n.is_empty()) {
@@ -3949,17 +3953,14 @@ impl App {
             }
         };
         let last = self.settings.form_data_format;
-        let mut d = rfd::FileDialog::new();
+        let mut d = Self::chooser_for(Some(t), self.settings.folder.as_deref());
         // The last written first, then the rest.
         use DataFormat::{Csv, Fdf, Text, Xfdf};
         let all = [Fdf, Xfdf, Csv, Text];
         for f in std::iter::once(last).chain(all.into_iter().filter(|&f| f != last)) {
             d = d.add_filter(data_filter(f), &[f.extension()]);
         }
-        let mut d = d.set_file_name(format!("{}.{}", t.stem("form"), last.extension()));
-        if let Some(dir) = Self::start_folder(Some(t), self.settings.folder.as_deref()) {
-            d = d.set_directory(dir);
-        }
+        let d = d.set_file_name(format!("{}.{}", t.stem("form"), last.extension()));
         let Some(chosen) = Self::save_as(d) else {
             return;
         };
@@ -4025,20 +4026,17 @@ impl App {
     /// files), then whether into a new sheet or one to add to.
     fn choose_forms_to_gather(&mut self) {
         let t = self.tabs.get(self.active);
-        let mut d = rfd::FileDialog::new()
+        let d = Self::chooser_for(t, self.settings.folder.as_deref())
             .add_filter("Filled-in forms (PDF, FDF, XFDF)", &["pdf", "fdf", "xfdf"]);
-        if let Some(dir) = Self::start_folder(t, self.settings.folder.as_deref()) {
-            d = d.set_directory(dir);
-        }
         if let Some(files) = Self::pick_files(d).filter(|f| !f.is_empty()) {
             self.dialog = Dialog::GatherInto(files);
         }
     }
 
-    /// The folder a sheet for `files` is chosen in: the first's.
-    fn beside(files: &[PathBuf]) -> Option<&Path> {
-        let folder = files.first().and_then(|f| f.parent());
-        folder.filter(|d| d.is_dir())
+    /// A chooser of a sheet for `files`, starting in the first's folder.
+    fn beside(files: &[PathBuf]) -> rfd::FileDialog {
+        let folder = files.first().and_then(|f| Some(f.parent()?.to_path_buf()));
+        Self::chooser_starting(Self::first_there(folder.as_slice()))
     }
 
     /// The new sheet to gather `files` into, chosen in the save chooser, then gathering
@@ -4049,13 +4047,10 @@ impl App {
             DataFormat::Text => (DataFormat::Text, DataFormat::Csv),
             _ => (DataFormat::Csv, DataFormat::Text),
         };
-        let mut d = rfd::FileDialog::new()
+        let d = Self::beside(&files)
             .add_filter(data_filter(first), &[first.extension()])
             .add_filter(data_filter(other), &[other.extension()])
             .set_file_name(format!("form data.{}", first.extension()));
-        if let Some(dir) = Self::beside(&files) {
-            d = d.set_directory(dir);
-        }
         let Some(chosen) = Self::save_as(d) else {
             return;
         };
@@ -4067,11 +4062,8 @@ impl App {
 
     /// The sheet to add `files`' rows to, chosen, then gathering started.
     fn gather_onto(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
-        let mut d =
-            rfd::FileDialog::new().add_filter("Sheets (CSV, tab-delimited text)", &["csv", "txt"]);
-        if let Some(dir) = Self::beside(&files) {
-            d = d.set_directory(dir);
-        }
+        let sheets = ["csv", "txt"];
+        let d = Self::beside(&files).add_filter("Sheets (CSV, tab-delimited text)", &sheets);
         if let Some(path) = Self::pick_file(d) {
             self.start_gathering(ctx, files, path, false);
         }
@@ -4229,7 +4221,7 @@ impl App {
             _ => ("PDF", "pdf"),
         };
         let Some(chosen) = Self::save_as(
-            rfd::FileDialog::new()
+            Self::chooser_for(Some(t), self.settings.folder.as_deref())
                 .add_filter(filter, &[ext])
                 .set_file_name(format!("{} (selection).{ext}", t.stem("document"))),
         ) else {
@@ -4395,14 +4387,11 @@ impl App {
                 return Some(Ok(p.clone()));
             }
         }
-        let mut d = Self::pdf_dialog();
+        let mut d = Self::pdf_dialog(Some(tab), folder);
         if let Some(n) = tab.path.as_ref().and_then(|p| p.file_name()) {
             d = d.set_file_name(n.to_string_lossy());
         } else if let Some(l) = &tab.label {
             d = d.set_file_name(format!("{l}.pdf"));
-        }
-        if let Some(dir) = Self::start_folder(Some(tab), folder) {
-            d = d.set_directory(dir);
         }
         Self::save_as(d).map(|p| Self::with_extension(p, "pdf"))
     }
@@ -4412,15 +4401,44 @@ impl App {
     /// documents folder set in Settings (`folder`, ENH-49), which is where Open starts
     /// (`tab` none); else the system chooser's own choice (`None`).
     fn start_folder(tab: Option<&Tab>, folder: Option<&Path>) -> Option<PathBuf> {
+        Self::first_there(&Self::start_folders(tab, folder))
+    }
+
+    /// The folders [`Self::start_folder`] looks in, in turn, whether they are there or not.
+    fn start_folders(tab: Option<&Tab>, folder: Option<&Path>) -> Vec<PathBuf> {
         let original = tab.and_then(|t| t.recovered.as_ref()?.original.as_deref());
         let own = tab.and_then(|t| t.path.as_deref());
         let beside = [original, own]
             .into_iter()
             .flatten()
             .filter_map(Path::parent);
-        (beside.chain(folder))
-            .find(|d| d.is_dir())
-            .map(Path::to_path_buf)
+        beside.chain(folder).map(Path::to_path_buf).collect()
+    }
+
+    /// The first of `folders` that is there: where a file chooser starts. Tests see each
+    /// in [`tests::STARTED_IN`] (#464).
+    fn first_there(folders: &[PathBuf]) -> Option<PathBuf> {
+        let there = folders.iter().find(|d| d.is_dir()).cloned();
+        #[cfg(test)]
+        tests::STARTED_IN.with(|s| s.borrow_mut().push(there.clone()));
+        there
+    }
+
+    /// A file chooser for `tab`'s files, starting where [`Self::start_folder`] says; with no
+    /// tab, as Open, in the documents folder (#464).
+    fn chooser_for(tab: Option<&Tab>, folder: Option<&Path>) -> rfd::FileDialog {
+        Self::chooser_starting(Self::start_folder(tab, folder))
+    }
+
+    /// A file chooser starting in `start`, or where the system's chooser chooses: the only
+    /// place one is made, so that each says where it starts (#464). Shown through
+    /// [`Self::save_as`], [`Self::pick_file`], [`Self::pick_files`] or [`Self::pick_folder`].
+    pub(crate) fn chooser_starting(start: Option<PathBuf>) -> rfd::FileDialog {
+        let d = rfd::FileDialog::new();
+        match start {
+            Some(dir) => d.set_directory(dir),
+            None => d,
+        }
     }
 
     /// The file the user picks in the save chooser `d`, if any.
@@ -4471,13 +4489,13 @@ impl App {
 
     /// The file the user picks to open in the chooser `d`, if any.
     #[cfg(not(test))]
-    fn pick_file(d: rfd::FileDialog) -> Option<PathBuf> {
+    pub(crate) fn pick_file(d: rfd::FileDialog) -> Option<PathBuf> {
         d.pick_file()
     }
 
     /// Tests get the file [`tests::PICK_FILE`] holds, or nothing (see [`Self::save_as`]).
     #[cfg(test)]
-    fn pick_file(_: rfd::FileDialog) -> Option<PathBuf> {
+    pub(crate) fn pick_file(_: rfd::FileDialog) -> Option<PathBuf> {
         tests::PICK_FILE.with(std::cell::Cell::take)
     }
 
@@ -4693,10 +4711,7 @@ impl App {
         }
         match a {
             Act::Open => {
-                let mut d = Self::pdf_dialog();
-                if let Some(dir) = Self::start_folder(None, self.settings.folder.as_deref()) {
-                    d = d.set_directory(dir);
-                }
+                let d = Self::pdf_dialog(None, self.settings.folder.as_deref());
                 if let Some(files) = Self::pick_files(d) {
                     for f in files {
                         self.spawn_open(ctx, f, None, None);
@@ -4710,8 +4725,9 @@ impl App {
             }
             Act::ClearRecent => self.recent.clear(),
             Act::NewBlank => self.new_blank(ctx),
+            // A new document, as Open: in the documents folder.
             Act::NewFromImages => {
-                if let Some(files) = Self::pick_images() {
+                if let Some(files) = Self::pick_images(None, self.settings.folder.as_deref()) {
                     self.new_from_images(ctx, &files);
                 }
             }
@@ -5108,7 +5124,7 @@ impl App {
             Act::Tool(tool) if tool != Tool::Read && self.tabs[self.active].ed.tool == tool => {
                 self.tabs[self.active].ed.set_tool(Tool::Read)
             }
-            Act::Tool(Tool::Image) => self.tabs[self.active].choose_image(),
+            Act::Tool(Tool::Image) => self.tabs[self.active].choose_image(ctx),
             Act::Tool(tool) => self.tabs[self.active].ed.set_tool(tool),
             Act::SelectAllText => {
                 let t = &mut self.tabs[self.active];
@@ -5511,19 +5527,20 @@ impl App {
                 let size = t.sizes.get(at.saturating_sub(1)).copied();
                 self.insert_blank(ctx, at, size.unwrap_or((612.0, 792.0)));
             }
-            Act::Merge => {
-                if let Some(files) = Self::pdf_dialog().pick_files() {
-                    self.merge_files(ctx, &files);
-                }
-            }
-            Act::InsertPdf => {
-                if let Some(files) = Self::pdf_dialog().pick_files() {
-                    self.insert_files(ctx, &files);
+            Act::Merge | Act::InsertPdf => {
+                let t = &self.tabs[self.active];
+                let d = Self::pdf_dialog(Some(t), self.settings.folder.as_deref());
+                match Self::pick_files(d) {
+                    Some(files) if a == Act::Merge => self.merge_files(ctx, &files),
+                    Some(files) => self.insert_files(ctx, &files),
+                    None => {}
                 }
             }
             Act::MovePages(to) => self.tabs[self.active].move_pages(ctx, to),
             Act::InsertImages => {
-                let Some(files) = Self::pick_images() else {
+                let t = &self.tabs[self.active];
+                let folder = self.settings.folder.as_deref();
+                let Some(files) = Self::pick_images(Some(t), folder) else {
                     return;
                 };
                 let Some(data) = self.read_images(&files) else {
@@ -5602,7 +5619,7 @@ impl App {
                          it can be moved, resized or deleted, but not replaced."
                             .into(),
                     );
-                } else if let Some(bytes) = crate::editor::pick_image() {
+                } else if let Some(bytes) = crate::editor::pick_image(ctx) {
                     t.ed.actions.push(EdAction::ReplaceImage(page, id, bytes));
                 }
             }
@@ -5781,19 +5798,15 @@ impl App {
         self.settings.save();
     }
 
-    /// The folder the user picks in a chooser called `title`, starting in `start`. Never the
-    /// system's chooser in tests.
+    /// The folder the user picks in the chooser `d`, if any.
     #[cfg(not(test))]
-    fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
-        let mut d = rfd::FileDialog::new().set_title(title);
-        if let Some(dir) = start.filter(|d| d.is_dir()) {
-            d = d.set_directory(dir);
-        }
+    fn pick_folder(d: rfd::FileDialog) -> Option<PathBuf> {
         d.pick_folder()
     }
 
+    /// Tests get the folder [`tests::FOLDER`] holds, or nothing (see [`Self::save_as`]).
     #[cfg(test)]
-    fn pick_folder(_: &str, _: Option<&Path>) -> Option<PathBuf> {
+    fn pick_folder(_: rfd::FileDialog) -> Option<PathBuf> {
         tests::FOLDER.with(std::cell::Cell::take)
     }
 
@@ -6920,7 +6933,9 @@ impl App {
                     }
                 };
                 let stem = t.stem("page");
-                let Some(dir) = Self::pick_folder("Choose a folder for the images", None) else {
+                let d = Self::chooser_for(Some(&*t), self.settings.folder.as_deref());
+                let Some(dir) = Self::pick_folder(d.set_title("Choose a folder for the images"))
+                else {
                     return;
                 };
                 let e = ImageExport {
@@ -6952,7 +6967,9 @@ impl App {
                 } else {
                     SplitBy::Every(f.split.max(1))
                 };
-                let Some(dir) = Self::pick_folder("Choose output folder", None) else {
+                let t = &self.tabs[active];
+                let d = Self::chooser_for(Some(t), self.settings.folder.as_deref());
+                let Some(dir) = Self::pick_folder(d.set_title("Choose output folder")) else {
                     return;
                 };
                 let stem = self.tabs[active].stem("part");
@@ -7253,7 +7270,8 @@ impl App {
                 match out {
                     dlg::SettingsOut::ChooseFolder => {
                         let start = p.folder.clone().or_else(|| self.settings.folder.clone());
-                        if let Some(dir) = Self::pick_folder("Documents folder", start.as_deref()) {
+                        let d = Self::chooser_starting(Self::first_there(start.as_slice()));
+                        if let Some(dir) = Self::pick_folder(d.set_title("Documents folder")) {
                             p.folder = Some(dir);
                         }
                     }
@@ -10164,6 +10182,10 @@ impl eframe::App for App {
             t.guarded(|t| t.ed.sync_chosen(&t.pdf));
             t.let_go_of_gone();
         }
+        // Where the choosers the editor, inspector and signing window open start (#464).
+        let folder = self.settings.folder.as_deref();
+        let start = Self::start_folders(self.tabs.get(self.active), folder);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CHOOSER_START), start));
 
         // Files dropped onto the window.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -11355,6 +11377,10 @@ mod tests {
         /// The files the open chooser gives next, once (see [`App::pick_files`]).
         pub(super) static PICK_FILES: std::cell::Cell<Option<Vec<PathBuf>>> =
             const { std::cell::Cell::new(None) };
+        /// The folder each file chooser asked started in, `None` for the system chooser's
+        /// own choice (see [`App::first_there`]).
+        pub(super) static STARTED_IN: std::cell::RefCell<Vec<Option<PathBuf>>> =
+            const { std::cell::RefCell::new(Vec::new()) };
         /// The emails a send button's Save and email wrote, with the files whose folders
         /// were shown (see [`email_with_folder`]).
         pub(super) static EMAILED: std::cell::RefCell<Vec<(String, PathBuf)>> =

@@ -2223,8 +2223,8 @@ impl Tab {
     }
 
     /// Ask for an image file and arm the image tool with it.
-    pub fn choose_image(&mut self) {
-        if let Some(bytes) = crate::editor::pick_image() {
+    pub fn choose_image(&mut self, ctx: &egui::Context) {
+        if let Some(bytes) = crate::editor::pick_image(ctx) {
             self.arm_image(bytes);
         }
     }
