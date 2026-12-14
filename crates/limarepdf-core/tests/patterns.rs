@@ -1,7 +1,7 @@
 //! Tiling patterns whose tiles hayro sizes from their numbers (PB-11). hayro 0.8.0 sized a
 //! tile's canvas from the pattern's step times the zoom, so PDFBox 2363's pattern, stepping
-//! 32,767 units, asked for 7.6 GB at 96 dpi and panicked from 150 dpi (D12); 0.9.0 sizes it
-//! from the area the pattern fills. Patterns 0.9.0 can't tile are left out of what is drawn
+//! 32,767 units, asked for 7.6 GB at 96 dpi and panicked from 150 dpi (D12); 0.9.0 and 0.10.0
+//! size it from the area the pattern fills. Patterns they can't tile are left out of what is drawn
 //! (`unfillable.rs`), however they are drawn: from a form, an annotation's appearance, a soft
 //! mask, a Type 3 glyph or another pattern's cell.
 

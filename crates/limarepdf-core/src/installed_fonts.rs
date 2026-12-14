@@ -1,8 +1,10 @@
 //! Installed fonts, for fonts a PDF names but doesn't embed (pure Rust, `fontdb`).
 //!
-//! hayro 0.9 asks for such a font only when it is a CID font (Chinese, Japanese or
-//! Korean, as a rule, but also Latin fonts that some programs write as CID fonts);
-//! other fonts that aren't embedded get the closest standard font without a question.
+//! hayro 0.10 asks for such a font only when it is a CID font (Chinese, Japanese or
+//! Korean, as a rule, but also Latin fonts that some programs write as CID fonts) whose
+//! name gives no standard font's family (for a Chinese, Japanese or Korean one, a word for
+//! a kind of face such as "Sans" doesn't count: `stand_in.rs`); other fonts that aren't
+//! embedded get the closest standard font without a question.
 //!
 //! A font is looked up by its name, then by its family with the weight and style asked
 //! for, then among free fonts with the same widths (Liberation Sans for Arial). Those

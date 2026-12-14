@@ -508,56 +508,31 @@ fn jbig2(doc: &Document, s: &Stream, (w, h): (usize, usize)) -> Res<Samples> {
     if (page.width() as usize, page.height() as usize) != (w, h) {
         return Err("the JBIG2 picture's size doesn't match the picture's".into());
     }
-    /// The pixels pushed, 1 white.
-    struct Bits {
-        w: usize,
-        h: usize,
-        data: Vec<u8>,
-        x: usize,
-        y: usize,
-    }
-    impl Bits {
-        fn white(&mut self, n: usize) {
-            let stride = self.w.div_ceil(8);
-            if self.y < self.h {
-                for x in self.x..(self.x + n).min(self.w) {
-                    self.data[self.y * stride + x / 8] |= 0x80 >> (x % 8);
-                }
-            }
-        }
-    }
-    impl hayro_jbig2::Decoder for Bits {
-        fn push_pixel(&mut self, black: bool) {
-            if !black {
-                self.white(1);
-            }
-            self.x += 1;
-        }
-        fn push_pixel_chunk(&mut self, black: bool, chunk_count: u32) {
-            let n = 8 * chunk_count as usize;
-            if !black {
-                self.white(n);
-            }
-            self.x += n;
-        }
-        fn next_line(&mut self) {
-            (self.x, self.y) = (0, self.y + 1);
-        }
-    }
-    let mut bits = Bits {
-        w,
-        h,
-        data: vec![0; w.div_ceil(8) * h],
-        x: 0,
-        y: 0,
+    let bitmap = page.decode().map_err(|e| format!("JBIG2: {e}"))?;
+    // Its rows are 32-bit words, the first pixel in the top bit and black 1; here a byte at a
+    // time, white 1, with the bits past the width 0.
+    let stride = w.div_ceil(8);
+    let tail = match w % 8 {
+        0 => 0xFF,
+        r => 0xFFu8 << (8 - r),
     };
-    page.decode(&mut bits).map_err(|e| format!("JBIG2: {e}"))?;
+    let mut data = Vec::with_capacity(stride * h);
+    for row in bitmap.rows() {
+        let bytes = row.iter().flat_map(|word| word.to_be_bytes()).take(stride);
+        data.extend(bytes.map(|b| !b));
+        if let Some(last) = data.last_mut() {
+            *last &= tail;
+        }
+    }
+    if data.len() != stride * h {
+        return Err("the JBIG2 picture's data doesn't match its size".into());
+    }
     Ok(Samples {
         w,
         h,
         n: 1,
         bpc: 1,
-        data: bits.data,
+        data,
         codec: Codec::Ccitt { black_is_1: false },
     })
 }
@@ -585,7 +560,8 @@ fn jpx(doc: &Document, s: &Stream, spaces: &Dictionary, (w, h): (usize, usize)) 
     let mut ctx = DecoderContext::default();
     let data = (img.decode(&mut ctx))
         .map_err(|e| format!("cannot decode the JPEG 2000 picture: {e}"))?
-        .data_u8();
+        .data_u8()
+        .map_err(|e| format!("cannot decode the JPEG 2000 picture: {e}"))?;
     if data.len() != w * h * n {
         return Err("the JPEG 2000 picture's data doesn't match its size".into());
     }

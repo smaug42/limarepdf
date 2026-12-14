@@ -1,5 +1,5 @@
 //! Shapes filled with a pattern of a triangle or patch shading (a mesh), drawn as the shading
-//! clipped to the shape (PB-11, `mesh_fill.rs`). hayro 0.9 samples such a pattern into a
+//! clipped to the shape (PB-11, `mesh_fill.rs`). hayro 0.10 samples such a pattern into a
 //! picture of all the shape covers, held until the pass ends; pdf.js's bug1260585, filling a
 //! figure 2,640 times with a pattern of one triangle each, took 6 GB at 288 dpi. Each test
 //! draws a page from the document as it is and from the copy pages are drawn from, where the

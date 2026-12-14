@@ -864,8 +864,9 @@ mod tests {
                 dictionary! { "Flags" => 35 },
                 "Liberation Mono Bold",
             ),
-            // No such word: the serif flag gives the family, "Bold" and "Italic" in the name
-            // the style; the weight and the fixed-pitch flag aren't read.
+            // No such word: the serif flag gives the family; the style comes from the name's
+            // words, the weight and the italic angle, as hayro 0.10 draws it; the fixed-pitch
+            // flag isn't read.
             (
                 "TrueType",
                 "Cambria",
@@ -876,7 +877,19 @@ mod tests {
                 "TrueType",
                 "Calibri",
                 dictionary! { "Flags" => 32, "FontWeight" => 700 },
-                "Liberation Sans",
+                "Liberation Sans Bold",
+            ),
+            (
+                "TrueType",
+                "Candara",
+                dictionary! { "Flags" => 32, "ItalicAngle" => -11 },
+                "Liberation Sans Italic",
+            ),
+            (
+                "TrueType",
+                "Calibri-Black",
+                dictionary! { "Flags" => 32 },
+                "Liberation Sans Bold",
             ),
             (
                 "TrueType",

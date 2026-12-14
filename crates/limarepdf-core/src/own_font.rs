@@ -11,7 +11,7 @@
 //! such codes: the one the line already uses, else the page; else, when they all draw one
 //! glyph, the lowest; else none ([`CharRefusal::Ambiguous`]).
 //!
-//! The glyph lookups are hayro 0.9's (`true_type.rs`, `type1.rs` and `cid.rs` in its
+//! The glyph lookups are hayro 0.10's (`true_type.rs`, `type1.rs` and `cid.rs` in its
 //! hayro-font crate), so a code chosen here draws in LimarePDF what it draws in the file's
 //! other readers. A program is read by what it turns out to be, whatever key holds it; a font
 //! hayro draws in a standard face instead (a TrueType font whose program isn't TrueType or
@@ -1284,7 +1284,15 @@ mod tests {
     impl<'a> Device<'a> for Drawn {
         fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
         fn push_clip_path(&mut self, _: &ClipPath) {}
-        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+        fn push_transparency_group(
+            &mut self,
+            _: f32,
+            _: Option<SoftMask<'a>>,
+            _: BlendMode,
+            _: bool,
+            _: bool,
+        ) {
+        }
         fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {
             for g in run.glyphs() {
                 if let Glyph::Outline(o) = &**g {

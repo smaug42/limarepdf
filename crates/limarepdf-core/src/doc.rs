@@ -601,7 +601,7 @@ impl Pdf {
     }
 
     /// Like [`Pdf::snapshot`], for drawing pages as the app shows them (`limarepdf-cli
-    /// render`): annotations flagged Hidden or NoView aren't drawn, as hayro 0.9 honours both
+    /// render`): annotations flagged Hidden or NoView aren't drawn, as hayro 0.10 honours both
     /// (`annot_noview_flag_is_respected` in `tests/render_coverage.rs`), and nor are those in
     /// a layer that's off, which it doesn't (PB-181). Form fields are drawn
     /// as [`Pdf::refresh_appearances`] would draw them, as the app draws them when opening a

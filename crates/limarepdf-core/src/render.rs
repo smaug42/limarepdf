@@ -257,7 +257,7 @@ pub fn notices(what: &BTreeSet<Missing>) -> Notices {
 }
 
 /// A test seam: drawing panics in a program a test runs with [`panic_seam::VAR`] set, so the
-/// CLI's tests reach its panic guard (no file is known to make hayro 0.9.0 panic). Built only
+/// CLI's tests reach its panic guard (no file is known to make hayro 0.10.0 panic). Built only
 /// for tests, as [`crate::sync_seam`] is.
 #[cfg(any(test, feature = "test-seams"))]
 pub mod panic_seam {
@@ -663,7 +663,7 @@ impl<'a> Renderer<'a> {
         #[cfg(any(test, feature = "test-seams"))]
         panic_seam::here();
         let mut ctx = RenderContext::new(r.width as u16, r.height as u16);
-        // Text isn't hinted. hayro 0.9 hints only filled text, so a stroked or clipping
+        // Text isn't hinted. hayro 0.10 hints only filled text, so a stroked or clipping
         // outline of a glyph falls off its fill by up to a pixel; poppler and pdf.js don't
         // hint, so small text was drawn unlike theirs; and a hinted glyph's outline is kept
         // at every size it's drawn at.

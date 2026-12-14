@@ -1757,8 +1757,15 @@ fn dss_samples() {
             &[Valid, Broken("added after the version")],
             "copied signature",
         ),
+        // Shadow hide: the version it signs holds a metadata stream (object 6) whose
+        // /Length runs past its endstream, so Poppler reads it on past where LimarePDF's
+        // library ends it, and the signature can't be checked (since 475c32c).
+        (
+            "hide.pdf",
+            &[Cant("this signature covers differently")],
+            "shadow hide",
+        ),
         // Shadow and incremental attacks: crypto intact; stage 3 judges the changes.
-        ("hide.pdf", &[Valid], "shadow hide"),
         ("replace.pdf", &[Valid], "shadow replace"),
         (
             "modified_after_signature.pdf",
@@ -1902,8 +1909,8 @@ fn dss_samples() {
             &[A, N],
             "second signature",
         ),
-        // Shadow hide: an entry pointing at another object.
-        ("hide.pdf", &[R("Malformed")], "shadow hide"),
+        // Shadow hide's changes aren't judged: its signature can't be checked (above).
+        ("hide.pdf", &[N], "shadow hide"),
         // An appended object no reader can parse (-1.#INF).
         (
             "modified_after_signature.pdf",

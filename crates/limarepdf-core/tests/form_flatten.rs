@@ -186,7 +186,7 @@ fn layers_on(p: &mut Pdf) {
     props.as_dict_mut().unwrap().set("D", dictionary! {});
 }
 
-/// A field in a layer that's off isn't drawn (PB-181: hayro 0.9 draws an annotation
+/// A field in a layer that's off isn't drawn (PB-181: hayro 0.10 draws an annotation
 /// whatever its layer).
 #[test]
 fn a_field_in_a_layer_thats_off_isnt_drawn() {

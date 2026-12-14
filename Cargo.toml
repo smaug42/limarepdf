@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/limarepdf-core", "crates/limarepdf-cli", "crates/limarepdf-gui"]
 
 [workspace.package]
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 # Released as programs and packages, never to crates.io (deny.toml relies on it).
@@ -11,7 +11,7 @@ publish = false
 
 [workspace.dependencies]
 lopdf = "0.48"
-hayro = { version = "0.9", features = ["embed-fonts"] }
+hayro = { version = "0.10", features = ["embed-fonts"] }
 anyhow = "1"
 thiserror = "2"
 rayon = "1"
