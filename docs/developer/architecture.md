@@ -1620,7 +1620,10 @@ which `Tab::refresh_marks_banner` counts once per revision; `why_not` gives thei
 is shared with the pane's greyed button).
 
 The Comments view (ENH-40, batch 42) is `tab/comments.rs`. `Tab::read_comments` reads `Pdf::annotations` once per
-revision (letting go of a selected comment no longer there); `Tab::shown_order` is `thread_order` filtered by
+revision. A selected comment no longer there is let go by `Tab::let_go_of_gone`, once per revision from the start
+of each frame, whichever side view is open, reading only its page's list (`Pdf::annotation_ids_on`; #465: the
+view's own check had left the inspector headed Comment, "Nothing selected.", while it was closed); `read_comments`
+calls it first. `Tab::shown_order` is `thread_order` filtered by
 thread (the comment decides type, author and page; the search looks in the whole thread and in the words a
 markup without a comment marks, read with `page_words` per page and kept in `Review::marked` for the revision),
 cached in `Review::order` against `Shown` (revision, filter, the page read for This page, the lowercased query).

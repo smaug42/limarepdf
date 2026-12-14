@@ -77,6 +77,37 @@ fn a_notices_buttons_are_greyed_as_their_commands() {
     );
 }
 
+/// #465: Undo after adding a comment lets it go: the inspector shows the document again,
+/// with the Comments view open or not. Before, with the view closed, it stayed headed
+/// "Comment", saying "Nothing selected.", until something else was clicked.
+#[test]
+fn undoing_a_new_comment_lets_it_go() {
+    for listed in [false, true] {
+        let ctx = test_ctx();
+        let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+        text_tab(&mut app, &ctx, &["A walrus"]);
+        if listed {
+            app.act(&ctx, Act::Comments);
+        }
+        settle(&mut app, &ctx);
+        app.act(&ctx, Act::Tool(Tool::Rect));
+        click_page(&mut app, &ctx, (200.0, 300.0), false);
+        let t = &app.tabs[0];
+        assert!(
+            t.ed.selection.annot().is_some(),
+            "the new one isn't selected"
+        );
+        assert_ne!(inspector::title(t), "Document");
+        app.act(&ctx, Act::Undo);
+        settle(&mut app, &ctx);
+        let t = &app.tabs[0];
+        assert!(t.pdf.annotations().is_empty(), "Undo left the comment");
+        let view = if listed { "open" } else { "closed" };
+        assert_eq!(t.ed.selection.annot(), None, "the Comments view {view}");
+        assert_eq!(inspector::title(t), "Document", "the Comments view {view}");
+    }
+}
+
 /// #467: Mark all for redaction counts one area and one page as one, not "1 areas on 1
 /// pages".
 #[test]

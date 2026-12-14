@@ -10158,9 +10158,11 @@ impl eframe::App for App {
         for t in &mut self.tabs {
             t.set_colours(colours);
         }
-        // Words selected with the read tool, ready for the inspector to restyle.
+        // Words selected with the read tool, ready for the inspector to restyle; a comment
+        // selected and gone let go (#465).
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.guarded(|t| t.ed.sync_chosen(&t.pdf));
+            t.let_go_of_gone();
         }
 
         // Files dropped onto the window.

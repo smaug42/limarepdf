@@ -353,6 +353,8 @@ pub struct Tab {
     /// Bumped on every change to `pdf`, so background work can tell whether its input
     /// is still current.
     pub revision: u64,
+    /// The revision [`Tab::let_go_of_gone`] last looked at.
+    gone_checked: u64,
     pub encryption: Option<Encryption>,
     /// The file holds digital signatures, so saving adds the edits after what was signed;
     /// cleared once a save had to write the file out in full, breaking them.
@@ -636,6 +638,7 @@ impl Tab {
             last_at: 0,
             saved_at: Some(0),
             revision: 0,
+            gone_checked: 0,
             encryption: None,
             signed,
             scrubbed: false,
@@ -2315,6 +2318,22 @@ impl Tab {
         self.redo.clear();
         self.keep_to_budget();
         self.changed();
+    }
+
+    /// A selected comment the document no longer has, taken away by Undo say, is let go
+    /// once the document has changed, whichever side view is open, so the inspector shows
+    /// what is there (#465). Its page's list is read once a revision.
+    pub fn let_go_of_gone(&mut self) {
+        if self.gone_checked == self.revision {
+            return;
+        }
+        self.gone_checked = self.revision;
+        if let Some((page, id)) = self.ed.selection.annot() {
+            let listed = self.pdf.annotation_ids_on(&[page]);
+            if !listed.is_ok_and(|ids| ids.contains(&id)) {
+                self.ed.selection.clear_annot();
+            }
+        }
     }
 
     /// The document has changed: it is one of its own in the history, not the file (#394).

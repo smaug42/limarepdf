@@ -238,6 +238,9 @@
   A page the document doesn't have is said, the box kept to type again; Esc goes nowhere. Before, the page was a
   label, and the only ways to a page were scrolling, the thumbnails and bookmarks
   ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#453).
+- Undo after adding a comment (a note, a rectangle, a text box) leaves the inspector showing the document. Before,
+  unless the Comments view was open, it stayed headed Comment, saying "Nothing selected.", until something else
+  was clicked (#465).
 - Check spelling as you type, the spelling language and Add a dictionary… work with no document open, as in
   Settings; before, the first and last were greyed and none did anything
   ([Checking spelling](docs/spelling.md)). A notice's button is greyed as its command is in the menus, saying why:
