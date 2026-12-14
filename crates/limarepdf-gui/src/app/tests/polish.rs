@@ -32,8 +32,10 @@ fn the_spelling_settings_work_with_no_document() {
 }
 
 /// #466: a notice's buttons are greyed as their commands are, saying why: while a task
-/// runs, the scan notice's Make text editable and Recognise text wait. Before, Make text
-/// editable could be clicked then, and did nothing.
+/// runs, the scan notice's Make text editable and Recognise text wait, and so does the
+/// changed-on-disk notice's Reload. Before, Make text editable could be clicked then, and
+/// did nothing, and Reload read the file again under the task, whose result then said the
+/// document "was closed" (#436).
 #[test]
 fn a_notices_buttons_are_greyed_as_their_commands() {
     let ctx = test_ctx();
@@ -44,6 +46,11 @@ fn a_notices_buttons_are_greyed_as_their_commands() {
     (page.add_text(0, (72.0, 700.0), "A walrus", font, 20.0, [0.0; 3])).unwrap();
     let scan = super::ocr_editable::scanned(&page, 2);
     assert!(app.add_tab(&ctx, scan, None, None, false));
+    let dir = test_dir("notice-buttons");
+    let file = dir.join("scan.pdf");
+    app.tabs[0].pdf.save(&file).unwrap();
+    app.tabs[0].path = Some(file);
+    app.tabs[0].show_banner(crate::banners::changed_on_disk());
     let notice = |app: &App| (app.tabs[0].banners.iter()).any(|b| b.kind == BannerKind::Scanned);
     assert!(notice(&app), "no scan notice");
     let greyed = |tree: &egui::accesskit::TreeUpdate, name: &str| {
@@ -53,16 +60,15 @@ fn a_notices_buttons_are_greyed_as_their_commands() {
         b.is_disabled()
     };
     let tree = settled_at(&mut app, &ctx, 1400.0);
-    assert!(
-        !greyed(&tree, "Make text editable"),
-        "greyed with nothing under way"
-    );
+    for name in ["Make text editable", "Reload"] {
+        assert!(!greyed(&tree, name), "{name} greyed with nothing under way");
+    }
     let (go, gate) = channel();
     app.job_gate = Some(gate);
     app.act(&ctx, Act::RemoveBlank);
     assert!(app.busy, "nothing started");
     let tree = settled_at(&mut app, &ctx, 1400.0);
-    for name in ["Make text editable", "Recognise text"] {
+    for name in ["Make text editable", "Recognise text", "Reload"] {
         assert!(
             greyed(&tree, name),
             "{name} can be clicked while a task runs"
@@ -70,11 +76,12 @@ fn a_notices_buttons_are_greyed_as_their_commands() {
     }
     go.send(()).unwrap();
     wait_for(&mut app, &ctx, |a| a.jobs.is_empty());
+    app.dialog = Dialog::None;
     let tree = settled_at(&mut app, &ctx, 1400.0);
-    assert!(
-        !greyed(&tree, "Make text editable"),
-        "greyed once the task ended"
-    );
+    for name in ["Make text editable", "Reload"] {
+        assert!(!greyed(&tree, name), "{name} greyed once the task ended");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// #465: Undo after adding a comment lets it go: the inspector shows the document again,
