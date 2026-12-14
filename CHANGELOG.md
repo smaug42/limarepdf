@@ -238,6 +238,10 @@
   A page the document doesn't have is said, the box kept to type again; Esc goes nowhere. Before, the page was a
   label, and the only ways to a page were scrolling, the thumbnails and bookmarks
   ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#453).
+- A file that can't be opened, appended or inserted is named once, with why in plain words, such as "the file
+  isn't there any more" for a recent file that was moved. Before, the message named its path twice, then the
+  system's words ("reading …: No such file or directory (os error 2)"). Marking one search match for redaction
+  says "Marked 1 area on 1 page", not "1 areas on 1 pages" (#467).
 - Paste with a picture on the clipboard no longer also says there's nothing on the clipboard to paste. On X11 the
   picture came a few frames after Paste asked for it, and the word that nothing had come showed over the picture
   pasted. Paste now waits up to a second, and a picture coming later still takes the word away

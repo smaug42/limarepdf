@@ -217,6 +217,28 @@ fn needs_password(e: &anyhow::Error) -> bool {
     e.downcast_ref::<limarepdf_core::NeedsPassword>().is_some()
 }
 
+/// What opening or adding the file at `path` failed with, `e`, for a message: the file
+/// named once, then why, in plain words when it isn't there, is a folder or can't be read;
+/// else the error's own words, without the "reading PATH" core puts before a read's (#467).
+fn unreadable(path: &Path, e: &anyhow::Error) -> String {
+    use std::io::ErrorKind;
+    let io = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>());
+    let why = match io.map(std::io::Error::kind) {
+        _ if path.is_dir() => "it's a folder, not a file".to_string(),
+        Some(ErrorKind::NotFound) => {
+            "the file isn't there any more; it may have been moved, renamed or deleted".into()
+        }
+        Some(ErrorKind::PermissionDenied) => "LimarePDF isn't allowed to read it".into(),
+        Some(_) => io.map(ToString::to_string).unwrap_or_default(),
+        None => format!("{e:#}"),
+    };
+    let stop = match why.ends_with(['.', '!', '?']) {
+        true => "",
+        false => ".",
+    };
+    format!("{}: {why}{stop}", path.display())
+}
+
 /// What a password prompt says when asked again.
 const INCORRECT_PASSWORD: &str = "Incorrect password.";
 
@@ -1848,9 +1870,8 @@ impl App {
             timing::mark("open start", || path.display().to_string());
             type Read = (Pdf, Option<Arc<[u8]>>, disk::Version);
             let open = || -> limarepdf_core::Result<Read> {
-                use anyhow::Context as _;
-                let (bytes, version) =
-                    disk::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                // The message names the file (`unreadable`).
+                let (bytes, version) = disk::read(&path)?;
                 let pdf = Pdf::from_bytes(&bytes, password.as_deref())?;
                 // Signed files keep their bytes, to check and for View signed version.
                 let signed = pdf.has_signature_fields().then(|| Arc::from(bytes));
@@ -1871,7 +1892,6 @@ impl App {
                     into,
                 },
                 Err(e) => {
-                    let s = format!("{e:#}");
                     if needs_password(&e) {
                         Loaded::NeedPassword {
                             path,
@@ -1880,7 +1900,7 @@ impl App {
                             into,
                         }
                     } else {
-                        let text = format!("{}: {s}", path.display());
+                        let text = unreadable(&path, &e);
                         Loaded::Err(path, text)
                     }
                 }
@@ -6180,11 +6200,10 @@ impl App {
                 match crate::guard(|| Pdf::open(&f, given.as_deref())) {
                     Ok(d) => a.read.push(Some(d)),
                     Err(e) => {
-                        let s = format!("{e:#}");
                         stop = Some(if needs_password(&e) {
                             AppendStop::Password(given.map(|_| INCORRECT_PASSWORD.into()))
                         } else {
-                            AppendStop::Failed(format!("{}: {s}", f.display()))
+                            AppendStop::Failed(unreadable(&f, &e))
                         });
                         break;
                     }
@@ -11177,7 +11196,7 @@ fn saved(written: &limarepdf_core::Result<()>) -> &'static str {
 }
 
 /// `one` when `n` is 1, else `many` with `{n}` replaced by the number.
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         one.to_string()
     } else {
@@ -11301,6 +11320,7 @@ mod tests {
     mod organise;
     mod overflow;
     mod paragraphs;
+    mod polish;
     mod redact_marks;
     mod reduce;
     mod replace;

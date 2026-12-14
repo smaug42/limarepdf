@@ -2196,9 +2196,11 @@ impl Tab {
             Ok(())
         };
         if self.edit_pages(ctx, &pages, add) {
+            use crate::app::plural;
             self.notice = Some(format!(
-                "Marked {n} areas on {} pages for redaction; apply the marks to remove them",
-                pages.len()
+                "Marked {} on {} for redaction; apply the marks to remove them",
+                plural(n, "1 area", "{n} areas"),
+                plural(pages.len(), "1 page", "{n} pages")
             ));
         }
     }
