@@ -750,8 +750,9 @@ counts as an annotation that isn't a comment, so filling it in isn't allowed.
   LimarePDF's own signatures, which both call valid. Where they differ, LimarePDF follows the PDF rules, which makes
   it stricter in a few cases (see [Limitations](#limitations)).
 - **Changes after signing** made by Adobe Acrobat and Acrobat Reader (a comment, a second signature), iText and
-  PAdES tools are reported as allowed; the published attacks (shadow hide and replace, a page added, a signature's
-  look or reason replaced) are refused.
+  PAdES tools are reported as allowed; the published attacks (shadow replace, a page added, a signature's look or
+  reason replaced) are refused. The shadow hide sample shows *can't check*: the version it signs holds a stream
+  whose stated length runs past its end, which other apps read differently.
 - **Trust** agrees with OpenSSL's chain checks, except where LimarePDF is stricter by design (name constraints,
   1024-bit RSA authorities, SHA-1 links). EU qualified-signature chains are trusted once their authority is.
   Extended key usage differs from OpenSSL's S/MIME signing check in two ways: OpenSSL refuses an intermediate
