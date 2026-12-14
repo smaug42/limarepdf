@@ -2741,7 +2741,11 @@ finishes…", unless a save's busy sign shows); `close_step` keeps its `Closing`
 written, and doesn't quit while anything `quit_waits` counts is; `App::after_save` runs the first one ready at the
 end of `App::dialogs`, with no dialog open or waiting. `App::jobs` lists each job `spawn_job` and Replace all start
 (`Job`: number, title, document name, whether it writes files or prints, its thread), removed and joined when its
-result arrives. With nothing left to wait for, jobs that only change a document are asked about
+result arrives. While they run, the status bar's `App::task_sign` (#458) shows a spinner and each job's title,
+"Preparing the replacements…" for Replace all's, or the command of `App::appending` (the files read for Append PDFs
+or Insert PDF pages), "N tasks running…" for several, beside `App::status`: a job's start clears an older message
+and writes none, and its end leaves the messages said meanwhile (a save's, a copy's). Detect fields' job shows
+`Detecting::said` instead, and quitting `quit_sign`. With nothing left to wait for, jobs that only change a document are asked about
 (`stop_question`, `Dialog::ConfirmStopTasks`: Quit now or Cancel); those Quit now was chosen for (`Job::stop_ok`)
 aren't asked about again as quitting goes on, until quitting is asked for again (`ask_stopping_again`). A job whose
 tab was closed while it ran still shows its message, ended with the document's name (`for_closed`); one that only

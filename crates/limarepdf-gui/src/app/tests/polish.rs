@@ -143,7 +143,6 @@ fn marking_for_redaction_says_one_area_and_one_page() {
 #[test]
 fn choosers_for_a_documents_files_start_beside_it() {
     let ctx = test_ctx();
-    ctx.enable_accesskit();
     let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
     let dir = test_dir("choosers-beside");
     let docs = test_dir("choosers-documents");
@@ -245,6 +244,54 @@ fn every_file_chooser_is_made_in_one_place() {
     let mut once: Vec<_> = calls.map(|c| ("app.rs".to_string(), c, 1)).into();
     once.sort();
     assert_eq!(found, once);
+}
+
+/// #458: a task running shows a spinner and its name in the status bar until it ends,
+/// beside what else is said there: a Save and a Copy meanwhile say theirs, and the task's
+/// sign stays. Before, the task's "Remove blank pages…" was the status bar's message, and
+/// the Save's replaced it.
+#[test]
+fn a_running_tasks_sign_stays_beside_other_messages() {
+    let ctx = test_ctx();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let dir = test_dir("task-sign");
+    text_tab(&mut app, &ctx, &["A walrus"]);
+    let spinners = |tree: &egui::accesskit::TreeUpdate| {
+        let (spinner, nodes) = (egui::accesskit::Role::ProgressIndicator, tree.nodes.iter());
+        nodes.filter(|(_, n)| n.role() == spinner).count()
+    };
+    let (go, gate) = channel();
+    app.job_gate = Some(gate);
+    app.act(&ctx, Act::RemoveBlank);
+    assert!(app.busy, "nothing started");
+    let sign = "Remove blank pages…";
+    let tree = settle(&mut app, &ctx);
+    assert!(status_says(&tree, sign), "the task isn't shown");
+    let file = dir.join("walrus.pdf");
+    SAVE_AS.with(|s| s.set(Some(file.clone())));
+    app.act(&ctx, Act::Save);
+    wait_for(&mut app, &ctx, |a| a.saves.is_empty());
+    let tree = settle(&mut app, &ctx);
+    let saved = format!("Saved {}", file.display());
+    assert!(status_says(&tree, &saved), "the save's message");
+    assert!(status_says(&tree, sign), "the save took the task's place");
+    assert_eq!(spinners(&tree), 1, "the task's spinner after the save");
+    let t = &mut app.tabs[0];
+    t.ed.select_all_words(&t.pdf, 0);
+    app.act(&ctx, Act::Copy);
+    let tree = settle(&mut app, &ctx);
+    let copied = "Copied the selected text.";
+    assert!(status_says(&tree, copied), "the copy's message");
+    assert!(status_says(&tree, sign), "the copy took the task's place");
+    go.send(()).unwrap();
+    wait_for(&mut app, &ctx, |a| a.jobs.is_empty());
+    app.dialog = Dialog::None;
+    let tree = settle(&mut app, &ctx);
+    assert!(!status_says(&tree, sign), "still shown once it ended");
+    assert_eq!(spinners(&tree), 0, "a spinner once it ended");
+    let left = status_says(&tree, copied);
+    assert!(left, "the task's end took the copy's message");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// #467: a file that can't be read is named once, saying why in plain words, opened or

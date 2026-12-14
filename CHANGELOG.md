@@ -263,6 +263,10 @@
   picture to place, a stamp's or a watermark's picture and a signature's image. Make a PDF from images starts in
   the documents folder, as Open does. Before, these started wherever the system's chooser chose
   ([Saving](docs/gui.md#saving)) (#464).
+- A task running in the background (Recognise text, Reduce file size, Split, Export pages as images, Print, Replace
+  all, Append PDFs and others) shows a spinner and its name in the status bar until it ends, beside any message
+  said meanwhile. Before, its name was the status bar's message, and the next one, such as a save's or a copy's,
+  took its place, leaving no sign that it was still running ([The window](docs/gui.md#the-window)) (#458).
 - Paste with a picture on the clipboard no longer also says there's nothing on the clipboard to paste. On X11 the
   picture came a few frames after Paste asked for it, and the word that nothing had come showed over the picture
   pasted. Paste now waits up to a second, and a picture coming later still takes the word away

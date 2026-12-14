@@ -30,8 +30,9 @@ inspector, keyboard shortcuts and settings. For step-by-step help with a task, s
 - **The command band**, under the names: the buttons of the name you chose, in groups (see
   [The command band](#the-command-band)).
 - **Bottom:** what is selected or the tool in use (**Editing one line** while you edit a line on the page,
-  **Editing a paragraph** while you edit a paragraph), and
-  messages, at the left; at the right the page you are on (in Organise, how many pages are selected, such as
+  **Editing a paragraph** while you edit a paragraph), a task running in the background, with a spinner and its
+  name (such as **Recognise text…**) until it ends, and messages, at the left: a message said meanwhile, such as
+  a save's, shows beside the task's name, never in its place. At the right the page you are on (in Organise, how many pages are selected, such as
   "4 of 12 pages selected"), **Show planned features**, the view buttons **Page view** and **Organise pages**, and
   the zoom: − and + (Zoom out and Zoom in) with a slider between them (in windows 900 points wide or more), then
   the zoom level, such as "96%", which opens a menu of zoom and page layout (see

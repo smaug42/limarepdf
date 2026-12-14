@@ -1630,6 +1630,9 @@ pub struct App {
     /// The number of the last background job started, and those running (PB-88).
     jobs_made: u64,
     jobs: Vec<Job>,
+    /// The command whose files are being read to add to a tab (Append PDFs, Insert PDF
+    /// pages), while they are: the status bar shows it (#458).
+    appending: Option<&'static str>,
     /// Detect fields' job, while it runs (#234).
     detecting: Option<Detecting>,
     /// Gather form data's job, while it runs (#428).
@@ -1780,6 +1783,7 @@ impl App {
             destinations: Destinations::default(),
             jobs_made: 0,
             jobs: Vec::new(),
+            appending: None,
             detecting: None,
             gathering: None,
             #[cfg(test)]
@@ -2769,7 +2773,7 @@ impl App {
                 }
                 Loaded::Append(a, stop) => {
                     self.busy = false;
-                    self.status.clear();
+                    self.appending = None;
                     let again = a.files.iter().any(|f| self.retrying.as_ref() == Some(f));
                     if again {
                         self.retrying = None;
@@ -2802,7 +2806,6 @@ impl App {
                     result,
                 } => {
                     self.busy = false;
-                    self.status.clear();
                     self.destinations.release(Owner::Job { id: job });
                     self.job_ended(job);
                     // Detect fields cancelled: said in the status bar, nothing changed.
@@ -2896,7 +2899,6 @@ impl App {
                     result,
                 } => {
                     self.busy = false;
-                    self.status.clear();
                     self.job_ended(job);
                     let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) else {
                         let text = match result {
@@ -3258,7 +3260,9 @@ impl App {
             thread: Some(thread),
         });
         self.busy = true;
-        self.status = format!("{title}…");
+        // The status bar shows it beside what is said meanwhile (#458); an older message
+        // would read as said since.
+        self.status.clear();
     }
 
     /// Whether OCR reads the language chosen, its file looked for again (a file may have
@@ -3456,7 +3460,8 @@ impl App {
             thread: Some(thread),
         });
         self.busy = true;
-        self.status = "Preparing the replacements…".into();
+        // Shown as spawn_job's are (#458).
+        self.status.clear();
     }
 
     /// Looks for the printers on a background thread, returning the search's number: those
@@ -6198,8 +6203,8 @@ impl App {
         mut password: Option<String>,
     ) {
         let what = match a.to {
-            PagesGo::End => "Append PDFs…",
-            PagesGo::After(_) => "Insert PDF pages…",
+            PagesGo::End => "Append PDFs",
+            PagesGo::After(_) => "Insert PDF pages",
         };
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -6222,7 +6227,9 @@ impl App {
             ctx.request_repaint();
         });
         self.busy = true;
-        self.status = what.into();
+        // Shown as spawn_job's are (#458).
+        self.appending = Some(what);
+        self.status.clear();
     }
 
     /// Adds the pages of the files read for `a` to its tab, where they go, in one step. Pages
@@ -7113,6 +7120,24 @@ impl App {
             ),
         };
         Some(Dialog::ConfirmStopTasks(text, asked))
+    }
+
+    /// The status bar's sign of the tasks running in the background, shown with a spinner
+    /// beside what else it says until they end (#458): a job by its title, Replace all's
+    /// preparation, the files read for Append PDFs or Insert PDF pages. Detect fields says
+    /// how far it has come instead, and quitting what it waits for.
+    fn task_sign(&self) -> Option<String> {
+        let jobs = self.jobs.iter().filter(|j| j.title != DETECT_JOB);
+        let mut running: Vec<String> = (jobs.map(|j| j.title).chain(self.appending))
+            .map(|title| match title {
+                REPLACE_ALL => "Preparing the replacements…".into(),
+                title => format!("{title}…"),
+            })
+            .collect();
+        match running.len() {
+            0 | 1 => running.pop(),
+            n => Some(format!("{n} tasks running…")),
+        }
     }
 
     /// The status bar's text while quitting waits for jobs or signing; a save being
@@ -10654,6 +10679,7 @@ impl eframe::App for App {
                 let busy = self.busy_sign();
                 let removing = self.removing.as_ref().map(Removing::sign);
                 let quitting = self.quit_sign();
+                let tasks = self.task_sign();
                 // Detect fields under way (#234), or Gather form data (#428): how far it has
                 // come, and its Cancel.
                 let detecting = (self.detecting.as_ref())
@@ -10691,8 +10717,16 @@ impl eframe::App for App {
                     } else if let Some((text, ..)) = &detecting {
                         ui.add(egui::Spinner::new().size(12.0));
                         said.push(text.clone());
-                    } else if !self.status.is_empty() {
-                        said.push(self.status.clone());
+                    } else {
+                        // A task running, beside the messages said meanwhile, which never
+                        // take its place (#458).
+                        if let Some(text) = &tasks {
+                            ui.add(egui::Spinner::new().size(12.0));
+                            said.push(text.clone());
+                        }
+                        if !self.status.is_empty() {
+                            said.push(self.status.clone());
+                        }
                     }
                     // The busy sign while a save is written.
                     if let Some((n, text)) = &busy {
