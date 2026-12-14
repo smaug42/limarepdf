@@ -74,8 +74,8 @@ inspector, keyboard shortcuts and settings. For step-by-step help with a task, s
 F6 moves the keyboard to the next part of the window and Shift+F6 to the one before, in the order they are on
 screen: the tabs, the commands, the document's notices (when there are any), navigation, the page, the inspector
 and the status bar, then round again. Each part takes you back to where you last were in it, or to its first
-button. On the page, the keys go to the document (PageDown, the arrow keys, Delete), and an outline round the
-page you are reading shows it. F6 is also the way out of a form, where Tab moves between the fields: a field keeps
+control (the status bar's is its page box). On the page, the keys go to the document (PageDown, the arrow keys,
+Delete), and an outline round the page you are reading shows it. F6 is also the way out of a form, where Tab moves between the fields: a field keeps
 what you typed, and F6 back to the page returns to it. Text you are typing on the page (new text, a line, a note
 or a text box) stays open while you are elsewhere, so the inspector can still change it, and F6 back to the page
 lets you go on typing; a click anywhere finishes it as usual. F6 waits while a dialog, the command search, a list
@@ -102,12 +102,12 @@ Click in a form field first.", then what it does.
 | Name | Groups and buttons |
 | --- | --- |
 | Edit | Paste, Cut and Copy; the **Font** group: the font, size, Bold, Italic, Underline, Strikethrough and text colour of the text selected or being typed ([Style words](content-editing.md#style-words-you-select-while-reading)); the **Alignment** group: Align left, Centre, Align right and Justify for the paragraph or line being edited, or the paragraphs of the words or lines selected, and the first three for new text and text boxes, its own pressed ([Align text](content-editing.md#align-text)); Edit text, Find, Replace ([a match at a time or all at once](reading-and-finding.md#replace-words)), and Select ▾ (Read and select text, the arrow, select all text, objects or pages); Text flow: **Paragraph**, pressed while text is edited a paragraph at a time ([Edit a paragraph](content-editing.md#edit-a-paragraph)), remembered between runs; Arrange: **Align objects ▾** (the six alignments, distribute horizontally or vertically, Same width, Same height and Same size for form fields, and Snap to objects, remembered between runs; [Line up objects](content-editing.md#line-up-objects), [Line fields up and size them](making-forms.md#line-fields-up-and-size-them)) |
-| Insert | Text and Image; Header and footer, Watermark; Link ([add or change a link](reading-and-finding.md#add-a-link)); Blank document ([a new document](#a-new-document)), From images (a new PDF from pictures) |
+| Insert | Blank page and Pages from PDF…, added after the page you are on, as Pages > Insert pages ▾ adds them ([Add pages](organising-pages.md#add-pages-and-merge-documents)); Text and Image; Header and footer, Watermark; Link ([add or change a link](reading-and-finding.md#add-a-link)) |
 | Review | Note, Comments ▾ (your name for comments), Previous, Next (comment); Highlight ▾ (underline comment, strike-out comment, squiggly underline and the colours), Text box, Draw ▾ (the pen, rectangle, ellipse, line or arrow), Stamp; Spelling ▾ (the [spelling](spelling.md) language, Check spelling as you type, Add a dictionary…); Flatten… |
 | Pages | Rotate ▾, Extract, Delete ▾ (remove blank pages); Insert pages ▾ (a blank page, images, other PDFs' pages, or other PDFs at the end), Move ▾ (earlier, later, to the start or the end), Split, Organise ([every page at once](organising-pages.md#see-every-page-at-once)); Crop, Page labels; Recognise text ▾ (the [area tool](scanning-and-ocr.md#reading-an-area)), Optimise |
 | Forms and sign | Fill fields ▾ (next and previous field, highlight fields, clear, reset or flatten the form, import or export its values as form data: [Import and export form data](forms.md#import-and-export-form-data)), Fill and sign ▾ (saved signatures and initials, Create signature…, the date, your name, text, marks); Digital signature ▾ (sign, certify, the signatures in this document, digital IDs, trusted certificates); Create fields ▾ (the tools for a text field, checkbox, radio button, drop-down list, list box, button and signature field: [Making forms](making-forms.md)), Form fields (the side panel's view of the form's fields in the order Tab takes: [The order of the fields](making-forms.md#the-order-of-the-fields)) |
 | Protect | Mark redaction ▾ (the area tool, the selected words, all search results), Apply redactions…; Passwords, Remove hidden data |
-| View | Fit width, Facing pages ▾ (the page layouts), Zoom ▾; Pages panel ▾ (show or hide it, and its views), Properties ▾ (the inspector, and where the selection's buttons go); Theme ▾, Accent colour ▾, Page colours ▾, Show ▾ (recognised text, field highlights, page labels, planned features, the Minimal interface, compact commands) |
+| View | Fit width, Facing pages ▾ (the page layouts), Zoom ▾; Side panel ▾ (show or hide it, and each of its seven views), Inspector ▾ (show or hide it, and where the selection's buttons go); Theme ▾, Accent colour ▾, Page colours ▾, Show ▾ (recognised text, field highlights, page labels, planned features, the Minimal interface, compact commands) |
 
 **Planned features.** Buttons marked **Planned**, greyed, are features not built yet, shown where they will be:
 Export comments in Review; Your AI in View. They do nothing, and Tab passes them by. Turn
@@ -256,7 +256,7 @@ Close this tab; other tabs carry on.
 
 ### A new document
 
-**Insert > Blank document**, ☰ > New blank document, the start screen's **New blank document** or Ctrl+N opens an
+☰ > New blank document, the start screen's **New blank document** or Ctrl+N opens an
 **Untitled** tab of one blank page, to add text, pictures or other documents' pages to. The page is Letter in the
 United States, Canada and the other countries that use Letter, and A4 elsewhere, as your system's region says (on
 Linux, its paper setting). A new document you haven't changed closes without asking; once changed, Save asks where
@@ -534,7 +534,7 @@ page, it has Bold, Italic, Underline, Strikethrough, Cut, Copy and Paste for wha
 paragraph Centre after the styles, as Word's mini toolbar has it), and clicking it leaves the line open with the
 keyboard back in it. Its last button, Dock controls on the right, moves
 these buttons to the top of the inspector (or its strip, when collapsed) instead; Float controls near selection
-there brings the floating toolbar back. View > Properties ▾ > Selection controls on the right does either. The
+there brings the floating toolbar back. View > Inspector ▾ > Selection controls on the right does either. The
 choice is remembered between runs; resizing the window doesn't change it.
 
 Delete removes the selected words, object, comment or mark, or the selected pages. Words selected with the read
@@ -632,6 +632,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Ctrl+0, Ctrl+1 | Fit width on or off, actual size (in Organise, cards at 20%) |
 | Ctrl+scroll, pinch | Zoom (in Organise, the cards) |
 | PageUp, PageDown, Home, End | Previous, next, first, last page |
+| Ctrl+Shift+N | Go to page…: the status bar's page box, its page selected to type a number or label over ([Move around the pages](reading-and-finding.md#move-around-the-pages)) |
 | Arrow keys, Home, End, PageUp, PageDown (in Organise's grid or the thumbnails) | Go to the next card or thumbnail, a row, the first or last, a screen of rows, selecting it; with Shift, select from where you started; with Ctrl, go there without selecting |
 | Space (or Ctrl+Space), Enter (in Organise's grid or the thumbnails) | Add the page the keys are at to the pages selected, or take it out; show that page |
 | Up, Down, Home, End (in the Comments view's cards) | Select the comment before or after, the first or the last, and show it on the page |
@@ -677,8 +678,8 @@ Report.pdf in Recover unsaved changes, Remove Jane Example… in Trusted certifi
 F6 goes to is named (Tabs, the commands by the name shown, such as Edit commands, Notices, Navigation, Document,
 Inspector, Status bar), the side panel by the view it shows, and each document's tab says whether it is the one
 shown and whether it is unsaved. The command band's names are tabs that say which is shown, the side panel's icons
-say which view is shown, and so do the status bar's Page view and Organise pages. The thumbnails are one stop,
-Page thumbnails, and Organise's grid another, Page grid, where the arrow keys move between the pages; each card is
+say which view is shown, and so do the status bar's Page view and Organise pages; its page box is named Page.
+The thumbnails are one stop, Page thumbnails, and Organise's grid another, Page grid, where the arrow keys move between the pages; each card is
 named after its page (Page 3) and says whether it is selected, and its checkbox is named Select page 3. The
 Comments view's cards are one stop too, Comment list; each card is named by what it says (Highlight · Sam Lee ·
 2026-10-28 14:02: and the comment or the marked words, then Draft reply when it has one) and says whether it is

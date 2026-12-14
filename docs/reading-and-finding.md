@@ -11,7 +11,14 @@ Shortcuts are written with Ctrl; on a Mac, use ⌘ (Command) instead.
   page, Home and End to the first and last. Dragging the page itself doesn't scroll it (except on a touch screen):
   a drag selects text.
 - **Go to a page** by clicking its thumbnail in the Pages view on the left; with the keyboard in the thumbnails, Up
-  and Down go to the page before or after. The status bar at the bottom shows the page you are on.
+  and Down go to the page before or after. The thumbnails follow the page you are on, however you got there,
+  scrolling only as far as needed to show its thumbnail, edged in colour, and the keys go on from it.
+- **Type a page to go to** in the status bar at the bottom, which shows the page you are on in a box: click it, or
+  press Ctrl+Shift+N (also ☰ > View > Go to page > **Go to page…**), and its page is selected to type over. Type a
+  number or a page label (such as iii), then Enter, and you are at the top of that page, the keys back on the page.
+  A page the document doesn't have is said in the status bar, the box kept to type again; Esc goes nowhere. With
+  the document's [page labels](organising-pages.md#number-pages-your-own-way) in use, a label counts first: in a
+  document numbered i to iv, then 1 to 4, 2 is the page labelled 2, the sixth; with them turned off, the second.
 - **See every page at once** with **Pages > Organise**, or **Organise pages** in the status bar: see
   [Organising pages](organising-pages.md#see-every-page-at-once). **Page view**, beside it, brings the pages back.
 - **Zoom** with Ctrl+scroll, a pinch, Ctrl+= (or Ctrl and +) and Ctrl+-, or the zoom at the bottom right of the
@@ -99,7 +106,7 @@ set them, even if the search is still running.
 The headings in Search results, like the page thumbnails, use the document's own page numbering when it has one
 (such as iii or A-1; see [Number pages your own way](organising-pages.md#number-pages-your-own-way)). To number the pages 1, 2, 3 from the first
 page instead, turn off View > Show > **Use the document's page labels** (also in ☰ > View > Show). The status bar
-shows both.
+shows both, its page box the one in use.
 
 On the command line, `limarepdf-cli search` lists the matches, one a line, as `page 3: …the words around it…`, then
 the count; `--boxes` also prints where each one is on its page, and `--match-case` and `--whole-words` work as the

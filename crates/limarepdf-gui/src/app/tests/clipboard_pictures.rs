@@ -160,7 +160,10 @@ fn a_picture_pasted_replaces_the_pages_copied() {
 }
 
 /// The band's Paste can be used in the page view with nothing to paste in LimarePDF: it asks
-/// the system for its clipboard, and says so when nothing it can paste comes.
+/// the system for its clipboard, and says so when nothing it can paste comes in a second. A
+/// picture coming a few frames later, as on X11, is pasted without the note; one coming
+/// later still takes it away (#463's click-through: one frame was waited, and the picture
+/// was pasted under the word that nothing had come).
 #[test]
 fn paste_asks_the_system_and_says_when_nothing_comes() {
     let png = render::encode(&halves(), ImageFormat::Png, 72.0).unwrap();
@@ -168,19 +171,32 @@ fn paste_asks_the_system_and_says_when_nothing_comes() {
     let mut c = Ctx::default();
     app.tabs[0].fill_ctx(&mut c);
     assert!((actions::get(Act::Paste).enabled)(&c), "Paste is greyed");
+    let nothing = "There's nothing on the clipboard to paste here";
+    // Frames without a clock: egui's time goes on a 60th of a second each.
+    let frames = |app: &mut App, n: usize| {
+        for _ in 0..n {
+            images_copied(app, &ctx, vec![]);
+        }
+    };
     app.act(&ctx, Act::Paste);
     assert!(app.paste_asked.is_some(), "the system wasn't asked");
-    images_copied(&mut app, &ctx, vec![]);
-    images_copied(&mut app, &ctx, vec![]);
+    frames(&mut app, 30);
+    assert!(app.paste_asked.is_some(), "the wait ended in half a second");
+    assert_eq!(note(&app), "", "said before the wait ended");
+    frames(&mut app, 40);
     assert!(app.paste_asked.is_none());
-    assert_eq!(note(&app), "There's nothing on the clipboard to paste here");
-    // A picture that comes is pasted, without the note.
-    app.toasts.clear();
-    app.act(&ctx, Act::Paste);
-    images_copied(&mut app, &ctx, vec![]);
+    assert_eq!(note(&app), nothing);
+    // Later still: pasted, the note gone.
     images_copied(&mut app, &ctx, paste(teal(40, 20)));
+    assert_eq!(note(&app), "", "the note stayed");
+    assert_eq!(pictures(&app).len(), 2, "the late picture wasn't pasted");
+    // A picture that comes in the wait is pasted, without the note.
+    app.act(&ctx, Act::Paste);
+    frames(&mut app, 5);
+    images_copied(&mut app, &ctx, paste(teal(40, 20)));
+    frames(&mut app, 70);
     assert_eq!(note(&app), "");
-    assert_eq!(pictures(&app).len(), 2, "the picture wasn't pasted");
+    assert_eq!(pictures(&app).len(), 3, "the picture wasn't pasted");
 }
 
 /// Ctrl+C with a picture selected puts it on the system's clipboard as it shows, without
@@ -208,6 +224,119 @@ fn copy_puts_the_selected_picture_on_the_clipboard() {
     );
     let t = &app.tabs[0];
     assert!(!t.unsaved() && !t.can_undo(), "the document changed");
+}
+
+/// Clicks the item of the menu open whose name is `act`'s label and key, as egui names a
+/// menu button with a shortcut.
+fn click_menu_item(
+    app: &mut App,
+    ctx: &egui::Context,
+    tree: &egui::accesskit::TreeUpdate,
+    act: Act,
+) {
+    let a = actions::get(act);
+    let key = actions::shown_key(ctx, a).map(|k| actions::key_text(ctx, &k));
+    let name = format!("{} {}", a.label, key.unwrap_or_default());
+    let item = (tree.nodes.iter())
+        .find(|(_, n)| n.label() == Some(name.as_str()))
+        .and_then(|(_, n)| n.bounds())
+        .unwrap_or_else(|| panic!("no {name} in the menu"));
+    let (x, y) = ((item.x0 + item.x1) / 2.0, (item.y0 + item.y1) / 2.0);
+    let p = egui::pos2(x as f32, y as f32);
+    window(app, ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
+    window(app, ctx, 1400.0, click_at(p));
+}
+
+/// #463: a picture's right-click menu and floating toolbar have Cut and Copy first, as
+/// Word's have them. Copy there puts it on the clipboard as Ctrl+C does; Cut copies it, then
+/// deletes it in one undo step, as Ctrl+X now does too, its toast with Undo saying it was cut.
+/// Before, neither was in the menu or on the bar, and Ctrl+X was greyed for a picture.
+#[test]
+fn a_pictures_menu_and_bar_cut_and_copy_it() {
+    let png = render::encode(&halves(), ImageFormat::Png, 72.0).unwrap();
+    let (ctx, mut app, id) = picture_tab(&png);
+    select(&mut app, &ctx, &[id]);
+    let c = app.state(&ctx);
+    let menu = actions::context_items(&app.tabs[0].ed.selection);
+    assert_eq!(menu[0], [Act::Cut, Act::Copy]);
+    let bar = actions::toolbar_items(&app.tabs[0].ed.selection, &c);
+    let on_bar: Vec<Act> = bar.iter().flatten().map(|a| a.act).collect();
+    assert!(on_bar.starts_with(&[Act::Cut, Act::Copy]), "{on_bar:?}");
+    let is_halves = |copied: &[egui::ColorImage]| {
+        let rgba = copied.iter().flat_map(|i| i.pixels().iter());
+        let rgba: Vec<u8> = rgba.flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        copied.len() == 1 && rgba == halves().rgba
+    };
+
+    // Copy, from the right-click menu.
+    let tree = super::form_making::right_click(&mut app, &ctx, (200.0, 175.0));
+    click_menu_item(&mut app, &ctx, &tree, Act::Copy);
+    assert!(is_halves(&wait_for_copy(&mut app, &ctx)), "copied");
+    assert_eq!(pictures(&app).len(), 1, "the picture went");
+    assert!(!app.tabs[0].can_undo(), "the document changed");
+
+    // Cut: copied, then deleted in one step that Undo takes back.
+    let tree = super::form_making::right_click(&mut app, &ctx, (200.0, 175.0));
+    click_menu_item(&mut app, &ctx, &tree, Act::Cut);
+    assert!(is_halves(&wait_for_copy(&mut app, &ctx)), "cut");
+    settle(&mut app, &ctx);
+    assert!(pictures(&app).is_empty(), "the picture stayed");
+    assert!(app.status.starts_with("Cut the picture"), "{}", app.status);
+    // Undo's toast says it was cut, not deleted (the click-through's find).
+    assert_eq!(note(&app), "Cut the picture");
+    assert_eq!(app.tabs[0].history().1, 1, "not one step");
+    app.tabs[0].undo(&ctx);
+    assert_eq!(pictures(&app).len(), 1, "Undo didn't bring it back");
+
+    // Ctrl+X, which arrives as a Cut.
+    select(&mut app, &ctx, &[id]);
+    window(&mut app, &ctx, 1400.0, vec![egui::Event::Cut]);
+    assert!(is_halves(&wait_for_copy(&mut app, &ctx)), "Ctrl+X");
+    settle(&mut app, &ctx);
+    assert!(pictures(&app).is_empty(), "Ctrl+X left the picture");
+}
+
+/// A picture cut stays on the page when its document changes before the copy reaches the
+/// clipboard (its place on the page could then be another object's), or when the copy
+/// fails; saying so (#463).
+#[test]
+fn a_picture_cut_stays_when_its_document_changed_or_the_copy_failed() {
+    let png = render::encode(&halves(), ImageFormat::Png, 72.0).unwrap();
+    let (ctx, mut app, id) = picture_tab(&png);
+    select(&mut app, &ctx, &[id]);
+    app.act(&ctx, Act::Cut);
+    // A change meanwhile: the copy, when it comes, is all that is done.
+    assert!(app.tabs[0].edit(&ctx, |p| p.insert_blank(1, 612.0, 792.0)));
+    assert!(is_one(&wait_for_copy(&mut app, &ctx)));
+    settle(&mut app, &ctx);
+    assert_eq!(pictures(&app).len(), 1, "cut from a changed document");
+    assert!(app.status.contains("left on the page"), "{}", app.status);
+
+    // The copy failed: nothing deleted, and the message says it can't be cut. The copy the
+    // cut started is made out of date first, so that its own result can't come before.
+    select(&mut app, &ctx, &[id]);
+    app.act(&ctx, Act::Cut);
+    app.picture_copies += 1;
+    let n = app.picture_copies;
+    let cut = app.picture_cut.as_mut().expect("no cut waiting");
+    cut.copy = n;
+    app.tx
+        .send(Loaded::PictureCopied(n, Err("broken".into())))
+        .unwrap();
+    settle(&mut app, &ctx);
+    assert_eq!(pictures(&app).len(), 1, "cut though not copied");
+    match &app.dialog {
+        Dialog::Message(title, text) => {
+            assert_eq!(title, "Cut");
+            assert!(text.contains("can't be cut"), "{text}");
+        }
+        _ => panic!("no message"),
+    }
+}
+
+/// One picture was copied.
+fn is_one(copied: &[egui::ColorImage]) -> bool {
+    copied.len() == 1
 }
 
 /// A picture still being drawn when something else is copied doesn't reach the clipboard.

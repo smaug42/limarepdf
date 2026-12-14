@@ -324,11 +324,11 @@ take() {
         c:1730,652 p:0.8 w:1790,900,10 p:1 c:1740,1047 p:0.8 c:1730,708 p:0.8 w:1790,900,10 p:1 h:1000,40 p:0.6
       crop making-forms-button 1340x974+660+282 ;;
     # The site visit request with a blank page after it; the form notice closed, Forms and sign > Form fields,
-    # date clicked in the view (which scrolls the page a little), then date right-clicked on the page and Copy
-    # fields to other pages…; the window as it opens, with what it chooses the first time.
+    # date clicked in the view (on screen, so the page stays where it is: #460), then date right-clicked on the
+    # page and Copy fields to other pages…; the window as it opens, with what it chooses the first time.
     making-forms-copy-pages)
       shot "$OUT/raw/making-forms-copy-pages.png" "$OUT/fix/form-pages.pdf" p:2.5 c:1503,342 p:1 c:1056,126 \
-        p:1 c:1354,216 p:1.2 c:168,736 p:1 r:960,808 p:1 c:1160,470 p:1 h:1000,40 p:0.6
+        p:1 c:1354,216 p:1.2 c:168,736 p:1 r:960,778 p:1 c:1160,440 p:1 h:1000,40 p:0.6
       crop making-forms-copy-pages 984x720+508+300 ;;
     # The site visit request as printed, without fields; Forms and sign > Create fields > Detect fields…,
     # Detect (All pages), then OK to the message: the fields made, listed in the Form fields view and numbered
@@ -349,11 +349,12 @@ take() {
       shot "$OUT/raw/making-forms-properties.png" "$OUT/fix/form.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 \
         c:1354,216 p:1.2 c:168,684 p:1 w:1790,900,2 p:1 h:1000,40 p:0.6
       crop making-forms-properties 410x974+1590+282 ;;
-    # As making-forms-order, then date clicked in the view (which scrolls the page a little), and visitors and
-    # the safety checkbox Shift+clicked on the page: the inspector for the three, their size Mixed.
+    # As making-forms-order, then date clicked in the view (on screen, so the page stays where it is: #460),
+    # and visitors and the safety checkbox Shift+clicked on the page: the inspector for the three, their size
+    # Mixed.
     making-forms-several)
       shot "$OUT/raw/making-forms-several.png" "$OUT/fix/form.pdf" p:2.5 c:1503,342 p:1 c:1056,126 p:1 \
-        c:1354,216 p:1.2 c:168,736 p:1 m:shift,1250,808 p:0.8 m:shift,856,888 p:1 h:1000,40 p:0.6
+        c:1354,216 p:1.2 c:168,736 p:1 m:shift,1250,778 p:0.8 m:shift,856,858 p:1 h:1000,40 p:0.6
       crop making-forms-several 2000x950+0+282 ;;
     # Minimal from the window's top right, then Tools; the window's top right corner.
     minimal)

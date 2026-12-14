@@ -390,6 +390,8 @@ pub struct Tab {
     thumb_screen: usize,
     /// Bring this thumbnail into view when next drawn (the keys moved to it).
     thumb_seek: Option<usize>,
+    /// The page being read the thumbnails last followed (#454).
+    thumb_followed: Option<usize>,
     /// The zoom of Organise's cards (the app's setting, lent).
     pub grid_zoom: f32,
     pages: HashMap<usize, (u32, TextureHandle)>,
@@ -613,6 +615,7 @@ impl Tab {
             thumb_keyed: false,
             thumb_screen: 1,
             thumb_seek: None,
+            thumb_followed: None,
             grid_zoom: crate::settings::ORGANISE_ZOOM,
             labels,
             scans: banners.iter().any(|b| b.kind == banners::Kind::Scanned),
@@ -763,6 +766,30 @@ impl Tab {
             true => self.page_label(p),
             false => (p + 1).to_string(),
         }
+    }
+
+    /// The page (0-based) called `typed` in the status bar's page box (#453): by what the app
+    /// calls pages first ([`Tab::page_name`]), then the other: with the document's labels
+    /// used, a label, exactly, then ignoring case, else the page with that number; with them
+    /// off, the number first. `None` when no page is called that.
+    pub fn page_named(&self, typed: &str) -> Option<usize> {
+        let typed = typed.trim();
+        let count = self.page_count();
+        let number = || {
+            let n = typed.parse::<usize>().ok()?;
+            (1..=count).contains(&n).then(|| n - 1)
+        };
+        let label = || {
+            let labels = self.labels.as_ref()?;
+            let exact = labels.iter().position(|l| l == typed);
+            let lower = typed.to_lowercase();
+            exact.or_else(|| labels.iter().position(|l| l.to_lowercase() == lower))
+        };
+        match self.use_labels {
+            true => label().or_else(number),
+            false => number().or_else(label),
+        }
+        .filter(|&p| p < count && !typed.is_empty())
     }
 
     /// Page `p`'s label (0-based), or its number when the document has no labels.
@@ -4088,6 +4115,16 @@ impl Tab {
         }
         let ring = stop.has_focus() && self.thumb_keyed;
         let cut = self.cut_pages();
+        // The page being read changed, by a scroll, a bookmark or a search result: the list
+        // follows it, its thumbnail brought into view as far as needed and the keys going on
+        // from there, as Acrobat's do; with the keys in the list, they lead (#454).
+        if self.thumb_followed != Some(self.current) {
+            self.thumb_followed = Some(self.current);
+            if !stop.has_focus() {
+                self.thumb_focus = self.current;
+                self.thumb_seek = Some(self.current);
+            }
+        }
         let seek = self.thumb_seek.take();
         let mut in_view = 0;
         egui::ScrollArea::vertical()

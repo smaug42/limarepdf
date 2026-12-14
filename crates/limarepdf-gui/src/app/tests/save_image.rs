@@ -95,9 +95,10 @@ fn save_image_is_in_the_menus_the_bar_and_the_command_search() {
     select(&mut app, &ctx, &[id]);
     let c = app.state(&ctx);
     assert!((a.enabled)(&c));
-    // Beside Replace image in its right-click menu and on its floating bar.
+    // Beside Replace image in its right-click menu, after Cut and Copy (#463), and on its
+    // floating bar.
     let menu = actions::context_items(&app.tabs[0].ed.selection);
-    assert!(menu[0].contains(&Act::ReplaceImage) && menu[0].contains(&Act::SaveImage));
+    assert!(menu[1].contains(&Act::ReplaceImage) && menu[1].contains(&Act::SaveImage));
     let bar = actions::toolbar_items(&app.tabs[0].ed.selection, &c);
     assert!(
         bar.iter().flatten().any(|a| a.act == Act::SaveImage),

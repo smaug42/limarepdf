@@ -156,7 +156,7 @@ fn the_interface_is_one_setting_kept_both_ways() {
     let mut again = kept_app(&file);
     let tree = settle(&mut again, &ctx);
     assert_eq!(goes_to_minimal(&tree), Some(false), "not restored");
-    assert!(node(&tree, "Navigation panel").is_some(), "Minimal's row");
+    assert!(node(&tree, "Side panel").is_some(), "Minimal's row");
 
     // Ctrl+F1, as Word folds its ribbon away, back to Full; kept so too.
     window(&mut again, &ctx, 1400.0, vec![minimal_key_event()]);
@@ -171,7 +171,7 @@ fn the_interface_is_one_setting_kept_both_ways() {
     assert!(third.settings.minimal && view(&third, &ctx));
 }
 
-/// Minimal's one row: the File menu, the navigation panel, Open, Save, Undo and Redo, then
+/// Minimal's one row: the File menu, the side panel, Open, Save, Undo and Redo, then
 /// Find, Tools, the inspector and Print, with no band's names and no band; Full's row is as it
 /// was. The switch is at the tab strip's right end in both, above Print, labelled with what
 /// it does. The status bar has the page layout and Fit width beside the zoom in Minimal, and
@@ -212,7 +212,7 @@ fn minimal_has_one_row_and_full_keeps_its_band() {
     let minimal = row(&tree);
     let want = [
         "File",
-        "Navigation panel",
+        "Side panel",
         "Open",
         "Save",
         "Undo",
@@ -228,7 +228,7 @@ fn minimal_has_one_row_and_full_keeps_its_band() {
     }
     in_strip(&tree, TO_FULL);
     // The panels' buttons say whether their panel shows.
-    assert_eq!(ticked(&tree, "Navigation panel"), Some(true));
+    assert_eq!(ticked(&tree, "Side panel"), Some(true));
     assert_eq!(ticked(&tree, "Inspector"), Some(true));
     let regions = tree.nodes.iter().filter(|(_, n)| n.role() == Role::Toolbar);
     let commands = regions.filter_map(|(_, n)| n.label()).collect::<Vec<_>>();
@@ -595,7 +595,7 @@ fn the_keyboard_never_stays_on_a_control_gone() {
 }
 
 /// F6 and Shift+F6 go round Minimal's regions as Full's: the inspector, the status bar, the
-/// tabs, the commands, the navigation panel and the page.
+/// tabs, the commands, the side panel and the page.
 #[test]
 fn f6_goes_round_minimal_s_regions() {
     let ctx = egui::Context::default();
@@ -604,9 +604,10 @@ fn f6_goes_round_minimal_s_regions() {
     let mut app = app_with(&ctx, 1);
     app.act(&ctx, Act::ToggleMinimal);
     settled_at(&mut app, &ctx, 1400.0);
+    // The status bar's first stop is its page box (#453).
     let round = [
         Some("Collapse the inspector"),
-        Some("Page view"),
+        Some("Page"),
         Some("Untitled, unsaved"),
         Some("File"),
         Some("Pages"),
@@ -939,7 +940,7 @@ fn more_holds_the_commands_without_room() {
     for name in ["File", "Open", "Tools", "More"] {
         assert!(n.contains(&name), "no {name}: {n:?}");
     }
-    assert!(!n.contains(&"Navigation panel"), "{n:?}");
+    assert!(!n.contains(&"Side panel"), "{n:?}");
     for pair in r.windows(2) {
         assert!(pair[0].1.right() <= pair[1].1.left(), "{pair:?}");
     }
@@ -1068,7 +1069,7 @@ fn docking_and_panels_hold_through_switches_and_narrow_windows() {
         assert!(docked, "Minimal {minimal} at {width}");
     }
     assert!(app.settings.controls_docked);
-    // The navigation panel closed by its button stays closed; the inspector stays open.
+    // The side panel closed by its button stays closed; the inspector stays open.
     app.act(&ctx, Act::ToggleSide);
     let kept = |app: &App| (app.settings.navigation_panel, app.settings.inspector_panel);
     let chosen = kept(&app);

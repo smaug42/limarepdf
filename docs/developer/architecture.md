@@ -1095,7 +1095,9 @@ reason. Ctrl+B and Ctrl+I in new text and in a line go through `page_text::switc
 whether the switch would change anything, and if not `Refused` marks "<family> has no bold." at the caret.
 `page_text::note` gives `SCRIPT` for a character core's `unwritten_script` (right to left, or shaped) marks,
 outside an emoji sequence. `App::type_over` with a paste and no box to type in sets `Tab::info`, saying where to
-click. Tool commands in menus are `egui::RadioButton`s (`menu_item`), so the tool in use is marked. A tool's
+click. Tool commands in menus are `egui::RadioButton`s (`menu_item`), so the tool in use is marked; so are the
+commands that choose one of several (`one_of_several`: Theme, Accent, PageColours and Layout, #455), the one in use
+dotted and its click changing nothing, and the tick boxes and radio items show their keys (`with_key`). A tool's
 command chosen again (`App::act`'s `Act::Tool` with that tool on, not the read tool) is `set_tool(Tool::Read)`, as
 Edit text and Crop already were, so a pressed tool button turns off; `set_tool` lets go of `pending_image` for any
 tool but Image. `band::is_on` presses Edit text by `Ctx::edit_text` (`Editor::edit_text_on`): a line or
@@ -1166,7 +1168,7 @@ turn it off; comments (`Drag::annot`), a line's ends and turns never snap, nor d
 (Word's Align, named by its tooltip so it isn't read as aligning text) is a menu button (`band::ALIGN_MENU`), the
 objects' right-click menu shows `actions::ALIGNS` as an Align objects submenu (`menu_of`), which `toolbar_items`
 leaves off the floating bar and the docked buttons (as word processors' bars do), and the band's menus draw the
-File menu's separators (`actions::menu_list`, `menu::line_before`). `Ctx::objects` counts the objects held,
+File menu's separators between commands of one of its submenus (`actions::menu_list`, `menu::line_between`). `Ctx::objects` counts the objects held,
 for Distribute's three (`why_not`: "Select three or more objects first.").
 
 Gestures (PB-14): `Editor::escape` first lets go of a move, resize or turn (`drag`), a shape (`draw`), a selection
@@ -2609,7 +2611,7 @@ sender, so the thread ends after what it is doing. Reduce goes through `App::spa
 `reduce_pictures` and `saved_size` on the tab's copy, applied as one undo step when a picture changed, and
 `reduce_size::reduced_text` as the job's message; nothing changed, nothing is applied.
 
-**A new blank document** (NEW-09's stage 1): `Act::NewBlank` (Ctrl+N; Insert > Blank document, ☰ first, the start
+**A new blank document** (NEW-09's stage 1): `Act::NewBlank` (Ctrl+N; ☰ first, the start
 screen's `empty_state`) runs `App::new_blank`: `Pdf::new` with one page of core's `print::new_document_size` (the
 `paper.rs` part: Letter for CLDR's `LETTER_REGIONS`, else A4, the region read from the locale's first two-letter
 subtag before any extension), added by `add_tab` with no path and `dirty` false, so `Tab::unsaved` is false and
@@ -2661,12 +2663,19 @@ when some pixel needs it), `pasted_rect` (96 pixels an inch, as Word sizes a scr
 half-inch margins or a tenth of a small page's side, centred on the page in view, `Tab::current`), `add_image`
 through `edit_pages` (one step), then the new object selected loose (`select_new`, the arrow kept, any other tool
 the read tool). The band's Paste (`pasteable` now true in the page view, as the clipboard can't be read ahead)
-with no pages held sends `RequestPaste` and keeps the frame in `App::paste_asked`; a later frame with no `Paste`
-or `PasteImage` says the clipboard holds nothing to paste here. Copy (`Act::Copy`, `copyable`'s `one_picture`)
+with no pages held sends `RequestPaste` and keeps the time in `App::paste_asked`; no `Paste` or `PasteImage` in
+`PASTE_WAIT` (a second, a repaint asked for at its end) says the clipboard holds nothing to paste here, and a
+paste coming after that takes the word away. One frame was waited before, and on X11 a picture came later, pasted
+under the word that nothing had (#463's click-through). Copy (`Act::Copy`, `copyable`'s `one_picture`)
 with one picture selected is `App::copy_picture`: core's `Pdf::picture_pixels` (`picture_bitmap`, the drawing
 `picture_png` makes for Save image as) on a thread, `Loaded::PictureCopied` carrying `App::picture_copies`'s
 number, then `ctx.copy_image`; Copy and Cut count `picture_copies` on, so a picture still being drawn when
-something else is copied is dropped.
+something else is copied is dropped. Cut with one picture selected (#463: `cuttable`'s `one_picture`, first in its
+right-click menu and floating bar with Copy) is the same copy, keeping `App::picture_cut` (the copy's number, the
+tab, the page and object, and `Tab::history()` then); when that copy comes, `finish_cut` deletes the picture through
+the editor's Delete objects step (one undo step, its toast "Cut the picture"), unless the tab closed, a task holds
+it or its history moved meanwhile, when the picture is left and the status says so. A failed copy says "can't be
+cut".
 
 **A picture in front of text** (NEW-09's stage 3, the user's find): `Editor::picture_over_text` is the last
 picture whose box holds the pointer drawn after every line of page text whose box holds it (the page's objects
@@ -2852,8 +2861,10 @@ it under: what keys alone do (`Escape`, `Nudge`, `Extend`, the regions), `JoinHy
 right-click menu's), `DeleteObject` and `ToggleRecovery` (Settings'). From the tree come `menu::path` (the
 submenus' names and the label), `menu::way` (a message's "Protect > Password security…", "File > Properties…", so
 the messages that name a menu can't go stale), `menu::category` and `menu::submenu` (the palette's column and
-"Theme › Dark", and what `actions::matches` searches), and `menu::line_before`, which `actions::menu_list` uses so
-the band's menus and the right-click submenus divide their commands as ☰ does. The tests in `menu.rs` keep it
+"Theme › Dark", and what `actions::matches` searches), and `menu::line_before` and `line_between`, which
+`actions::menu_list` uses so the band's menus and the right-click submenus divide their commands as ☰ does, a line
+only between two commands of one submenu (a band's menu of several submenus' commands, as View's Side panel ▾,
+draws none of their lines). The tests in `menu.rs` keep it
 honest: every registry entry in the tree once or left out, each submenu name once, no line at a submenu's ends,
 the submenus the band's names in order, each band command under its band's name (or another band's holding it,
 or File's own), and each band's groups in the band's order (`band::Group::acts`, test-only). Every shortcut
@@ -3050,7 +3061,7 @@ contrast is at least 4.5:1, its faint and pressed backgrounds mixed with the sur
 of it. Without one, the approved mockup's teal palette stays.
 
 The side panel's views are the icon strip at the window's left edge (`SIDE_VIEWS`, each button's selected state a
-toggle for screen readers), the panel's heading a plain label (`side_name`); Find (`Act::Find`) shows Search
+toggle for screen readers; View's Side panel ▾, `band::SIDE_MENU`, is built from it at compile time, #461), the panel's heading a plain label (`side_name`); Find (`Act::Find`) shows Search
 results and sets `Tab::focus_query`, which `Tab::show_results` gives the keyboard; Replace (`Act::Replace`) shows
 them with Replace's field, the keyboard there when the query isn't empty. `side_panel(Side)` gives each
 view a panel id of its own, so egui keeps each view's width apart, and its starting width: `SIDE_WIDTH` (132
@@ -3065,7 +3076,16 @@ go, keeps the panel's width (`Settings::keep_width`, saved when it changed); a p
 `panels::edge_keys` and `edge_shown` take that id. The panel sets its minimum width to its available width, since
 egui narrows a panel to its contents, such as one short line wrapped ("This document has no comments or markup.").
 The status bar says what is selected or the tool in use (`Editor::heading` while the editor owns the panel), then
-(batch 41) `view_buttons` (Page view and Organise pages, `Act::Organise`) and `zoom_bar`: − (`icon::MINUS`), a
+the page box (#453, `app.rs`'s `page_box`): "Page", a frameless `TextEdit` (id `PAGE_BOX`) holding `Tab::page_name`,
+centred in a control's height as the words beside it are, as wide as its text or the page count, outlined when
+pointed at or typed in, then the count with the other name where they differ. Given the keyboard (a click, Tab,
+F6, or `Act::GoToPage`, Ctrl+Shift+N, which leaves Organise first, `of_the_page`), `App::page_box` holds what is
+typed and `page_box_select` selects it all through the `TextEdit`'s stored state before the box reads that frame's
+typing; Enter gives `Tab::page_named` (a label first while labels are used, exactly then ignoring case, else a
+number, the other way round with them off), gone to with `go_to`, or says "There's no page …" (`NO_PAGE`, which
+going to a page clears) and takes the keyboard back, selected; Esc or leaving it drops the typing. While
+organising the place is plain words ("4 of 12 pages selected"). Then (batch 41) `view_buttons` (Page view and
+Organise pages, `Act::Organise`) and `zoom_bar`: − (`icon::MINUS`), a
 logarithmic `Slider` (10–1000 %, the grid's 8–60 % while organising, `SliderClamping::Never` so a zoom past its ends
 isn't changed by being drawn; hidden under `SLIDER_ROOM`, 900 points), + and `zoom_menu`, which says the zoom alone
 ("96%", Fit width ticked in its menu) in a box as wide as "1000%", right-aligned: the row is laid out from the right,
@@ -3141,7 +3161,9 @@ way when it goes back or forth over such a step, so Undo and Redo of page moves,
 only the pages turned. The side panel's thumbnails (`show_thumbs`) are one Tab stop too (`Tab::list_id`, "Page
 thumbnails", `Sense::FOCUSABLE` over the panel, the thumbnails `Sense::CLICK | Sense::DRAG`), with `list_keys` in a
 column (`Tab::thumb_focus`, `thumb_screen` thumbnails to a screen, `thumb_seek` to scroll one into view); a key that
-selects goes to its page.
+selects goes to its page. When the page being read changes (`thumb_followed`, however it was reached) and the list
+hasn't the keyboard, `thumb_focus` and `thumb_seek` move to it, so its thumbnail comes into view only as far as
+needed (`scroll_to_me(None)`) and the keys go on from it (#454); with the keyboard in the list, the keys lead.
 
 Long documents (batch 41's 10,000-page check): `Tab::new` and every `Tab::refresh` read the page sizes (and, while
 the crop is set, the whole pages' sizes and the crop margins) from core's lists made in one walk of the page tree,

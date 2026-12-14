@@ -200,6 +200,8 @@ pub enum Act {
     PrevPage,
     FirstPage,
     LastPage,
+    /// The status bar's page box given the keyboard, its page selected to type over (#453).
+    GoToPage,
     /// The page layout; Facing pages again, when on, goes back to continuous pages.
     Layout(Layout),
     /// In the facing layout, show the first page alone, or pair it with the second.
@@ -450,6 +452,7 @@ impl Act {
             | Act::PrevPage
             | Act::FirstPage
             | Act::LastPage
+            | Act::GoToPage
             | Act::Extend(_)
             | Act::Layout(_)
             | Act::ToggleCover
@@ -724,10 +727,11 @@ fn one_picture(c: &Ctx) -> bool {
     c.object && c.obj_kind == Some(ObjKind::Image)
 }
 /// Something to cut: what is selected in the text being typed, words, lines of page text
-/// with nothing else selected, whose text Cut copies, or pages, to paste elsewhere; form
-/// fields that can be deleted (#402).
+/// with nothing else selected, whose text Cut copies, a picture, copied as it shows (#463),
+/// or pages, to paste elsewhere; form fields that can be deleted (#402).
 fn cuttable(c: &Ctx) -> bool {
-    c.typing || ((c.words || (c.object && c.obj_only_text) || c.pages) && !c.held) || field_moves(c)
+    let objects = (c.object && c.obj_only_text) || one_picture(c);
+    c.typing || ((c.words || objects || c.pages) && !c.held) || field_moves(c)
 }
 /// Form fields selected, which Duplicate copies (#402): new fields, so not in an XFA-only
 /// form.
@@ -939,7 +943,8 @@ pub static ACTIONS: &[Action] = &[
     Action {
         act: Act::NewBlank,
         label: "New blank document",
-        icon: icon::FILE_PLUS,
+        // Not Insert blank page's (#462).
+        icon: icon::FILE_DASHED,
         keys: &[k(C, Key::N)],
         enabled: always,
         hint: "Starts a new document of one blank page",
@@ -1073,9 +1078,9 @@ pub static ACTIONS: &[Action] = &[
         keys: &[k(C, Key::X)],
         enabled: cuttable,
         hint: "Copy what is selected in the text being typed, else the selected words or \
-               lines of text, and take it out. Undo brings it back. Pages or form fields \
-               selected are cut to move them where you paste them, in this document or \
-               another.",
+               lines of text or the picture selected, and take it out. Undo brings it back. \
+               Pages or form fields selected are cut to move them where you paste them, in \
+               this document or another.",
         ..BASE
     },
     Action {
@@ -1710,6 +1715,15 @@ pub static ACTIONS: &[Action] = &[
         ..BASE
     },
     Action {
+        act: Act::GoToPage,
+        label: "Go to page…",
+        // Acrobat's: Ctrl+G is Find next.
+        keys: &[k(CS, Key::N)],
+        hint: "Type a page's number or label in the status bar's page box, and press Enter \
+               to go there.",
+        ..BASE
+    },
+    Action {
         act: Act::NextDocument,
         label: "Next document",
         keys: &[k(CT, Key::Tab), k(CT, Key::F6)],
@@ -1764,39 +1778,40 @@ pub static ACTIONS: &[Action] = &[
     },
     Action {
         act: Act::ToggleSide,
-        label: "Navigation panel",
+        label: "Side panel",
         icon: icon::SIDEBAR_SIMPLE,
         enabled: always,
         checked: Some(|c| c.side),
-        hint: "The panel on the left: pages, search results, bookmarks and comments.",
+        hint: "The panel on the left, showing the view chosen on the strip at the window's \
+               left edge.",
         ..BASE
     },
     Action {
         act: Act::PagesView,
         label: "Pages",
         icon: icon::FILES,
-        hint: "Show the page thumbnails in the navigation panel.",
+        hint: "Show the page thumbnails in the side panel.",
         ..BASE
     },
     Action {
         act: Act::SearchView,
         label: "Search results",
         icon: icon::LIST_MAGNIFYING_GLASS,
-        hint: "Show the results of the last search in the navigation panel.",
+        hint: "Show the results of the last search in the side panel.",
         ..BASE
     },
     Action {
         act: Act::Bookmarks,
         label: "Bookmarks",
         icon: icon::BOOKMARK_SIMPLE,
-        hint: "Show the document's outline in the navigation panel.",
+        hint: "Show the document's outline in the side panel.",
         ..BASE
     },
     Action {
         act: Act::Comments,
         label: "Comments",
         icon: icon::CHAT_TEXT,
-        hint: "List the document's comments, notes and markup in the navigation panel.",
+        hint: "List the document's comments, notes and markup in the side panel.",
         ..BASE
     },
     Action {
@@ -2775,6 +2790,16 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
                 &[Act::Cut, Act::DeleteObject],
             ]
         }
+        // One picture: Cut and Copy first, as Word's picture menu has them (#463). A shape
+        // can't be copied yet.
+        Selection::Objects { held, .. } if matches!(&held[..], [h] if h.kind == ObjKind::Image) => {
+            &[
+                &[Act::Cut, Act::Copy],
+                &[Act::ReplaceImage, Act::SaveImage],
+                &ALIGNS,
+                &[Act::DeleteObject],
+            ]
+        }
         Selection::Objects { .. } => &[
             &[Act::ReplaceImage, Act::SaveImage],
             &ALIGNS,
@@ -3275,28 +3300,52 @@ pub fn context_buttons(
     }
 }
 
-/// One menu entry: a checkbox for on/off commands, else a button with its shortcut.
-/// A click queues the command in `acts`.
-/// Commands `list` in a menu, with a line above each that starts a run of its own in the
-/// registry (`Action::sep`), as the File menu's groups have.
+/// Commands `list` in a menu, with a line where the File menu has one between them
+/// ([`menu::line_between`]).
 pub fn menu_list<'a>(
     ui: &mut egui::Ui,
     list: impl IntoIterator<Item = &'a Action>,
     c: &Ctx,
     acts: &mut Vec<Act>,
 ) {
-    for (j, a) in list.into_iter().enumerate() {
-        if j > 0 && menu::line_before(a.act) {
+    let mut before = None;
+    for a in list {
+        if before.is_some_and(|b| menu::line_between(b, a.act)) {
             ui.separator();
         }
         menu_item(ui, a, c, acts);
+        before = Some(a.act);
     }
 }
 
+/// One of several choices, the one in use marked with a dot in the menus, as word
+/// processors mark them (#455): the theme, the accent colour, the pages' colours and their
+/// layout. Choosing the one in use there changes nothing.
+fn one_of_several(act: Act) -> bool {
+    matches!(
+        act,
+        Act::Theme(_) | Act::Accent(_) | Act::PageColours(_) | Act::Layout(_)
+    )
+}
+
+/// A menu item's label, then its key at the right, faint, as egui's buttons show their
+/// shortcut: for the tick boxes and radio items, which have no shortcut of their own (#455).
+fn with_key<'a>(ctx: &egui::Context, a: &'a Action) -> egui::Atoms<'a> {
+    let mut atoms = egui::Atoms::new(a.label);
+    if let Some(k) = shown_key(ctx, a) {
+        atoms.push_right(egui::Atom::grow());
+        atoms.push_right(egui::RichText::new(key_text(ctx, &k)).weak());
+    }
+    atoms
+}
+
+/// One menu entry: a tick box for on/off commands, a radio item for one of several, else a
+/// button, each with its key. A click queues the command in `acts`.
 pub fn menu_item(ui: &mut egui::Ui, a: &Action, c: &Ctx, acts: &mut Vec<Act>) {
     let enabled = (a.enabled)(c);
     // One of a set chosen by a key: the text's alignments, the one it has marked.
     let one_of = matches!(a.act, Act::AlignText(_));
+    let chosen = a.checked.is_some_and(|on| on(c)) && one_of_several(a.act);
     let r = match (a.checked, a.act) {
         (Some(on), _) if one_of => {
             let key = shown_key(ui.ctx(), a).map(|k| key_text(ui.ctx(), &k));
@@ -3305,9 +3354,14 @@ pub fn menu_item(ui: &mut egui::Ui, a: &Action, c: &Ctx, acts: &mut Vec<Act>) {
                 .selected(on(c));
             ui.add_enabled(enabled, b)
         }
+        (Some(on), act) if one_of_several(act) => {
+            let item = egui::RadioButton::new(on(c), with_key(ui.ctx(), a));
+            ui.add_enabled(enabled, item)
+        }
         (Some(on), _) => {
             let mut v = on(c);
-            ui.add_enabled(enabled, egui::Checkbox::new(&mut v, a.label))
+            let item = egui::Checkbox::new(&mut v, with_key(ui.ctx(), a));
+            ui.add_enabled(enabled, item)
         }
         // A tool: one of a set, the one in use ticked.
         (None, Act::Tool(t)) => {
@@ -3326,7 +3380,9 @@ pub fn menu_item(ui: &mut egui::Ui, a: &Action, c: &Ctx, acts: &mut Vec<Act>) {
         r.on_hover_text(a.hint)
     };
     let r = r.on_disabled_hover_ui(|ui| greyed_ui(ui, None, why_not(c, a), a.hint));
-    if r.clicked() {
+    // The choice in use, chosen again, stays: only the band's Facing pages button turns
+    // its layout off (`App::act`).
+    if r.clicked() && !chosen {
         acts.push(a.act);
         if a.checked.is_none() || one_of {
             ui.close();
@@ -3480,6 +3536,7 @@ mod tests {
                 | Act::PrevPage
                 | Act::FirstPage
                 | Act::LastPage
+                | Act::GoToPage
                 | Act::NextDocument
                 | Act::PrevDocument
                 | Act::PagesView
@@ -3767,9 +3824,10 @@ mod tests {
     }
 
     /// Words' right-click menu and floating bar offer Cut and Edit text (their line, with
-    /// them selected); a line of page text's offers both; a picture's offers neither, nor
-    /// do pictures and lines together offer Cut, which copies only text. A line being
-    /// edited has Cut and Copy for what is selected in it.
+    /// them selected); a line of page text's offers both; a picture's offers Cut, which
+    /// copies it as it shows (#463), and not Edit text; pictures and lines together don't
+    /// offer Cut, which copies one picture or text. A line being edited has Cut and Copy for
+    /// what is selected in it.
     #[test]
     fn selections_offer_cut_and_edit_text_where_they_apply() {
         let held = |kinds: &[ObjKind]| Selection::Objects {
@@ -3823,7 +3881,7 @@ mod tests {
         };
         let sel = held(&[ObjKind::Image]);
         let cut = has(&sel, &picture, Act::Cut);
-        assert_eq!(cut, (false, false), "a picture: Cut");
+        assert_eq!(cut, (true, true), "a picture: Cut");
         let edit = has(&sel, &picture, Act::EditObjectText);
         assert_eq!(edit, (false, false), "a picture: Edit");
         let both = Ctx {

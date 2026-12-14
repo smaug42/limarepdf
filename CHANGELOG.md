@@ -212,6 +212,36 @@
   all when it is already in view; so does a click on a comment's card when its page is on screen. Before, the Form
   fields view put the top of the field's page at the top of the window, often leaving the field out of sight
   ([The order of the fields](docs/making-forms.md#the-order-of-the-fields)) (#460).
+- In the menus, the theme, the accent colour, the page colours and the page layout are marked with a dot, as one of
+  several, and choosing the one in use again changes nothing. Before, they were ticked as if a click would turn them
+  off: unticking Facing pages went back to Continuous pages, and unticking the others did nothing. Ticked items
+  show their shortcuts, as other items do: Fit width's Ctrl+0, the Minimal interface's Ctrl+F1 (#455).
+- The side panel and the inspector have one name each, **Side panel** and **Inspector**, in the View band as in
+  ☰ > View and the command search, and View's Side panel ▾ lists all seven of its views. Before, the band called
+  them the Pages panel and Properties, the name of ☰ > Properties… (the document's), ☰ called them the Navigation
+  panel and the Inspector, and the menu had five of the views ([The command band](docs/gui.md#the-command-band))
+  (#461).
+- The Insert band adds to the document, as Word's Insert adds a blank page: its first group has **Blank page** and
+  **Pages from PDF…**, added after the page you are on. Before, it had Blank document, with the blank page's icon,
+  and From images, both opening a new document; they stay in ☰ and on the start screen, and New blank document has
+  an icon of its own ([Add pages](docs/organising-pages.md#add-pages-and-merge-documents)) (#462).
+- A picture's right-click menu and floating toolbar have **Cut** and **Copy**, first, as Word's have them. Copy puts
+  it on the clipboard as Ctrl+C does; Cut, and Ctrl+X, copy it and then take it off the page, in one step that Undo
+  takes back. Before, neither was in the menu or on the toolbar, and Ctrl+X did nothing for a picture
+  ([Add a picture](docs/content-editing.md#add-a-picture)) (#463).
+- The page thumbnails follow the page you are on: after scrolling, or going to a page from a bookmark or a search
+  result, its thumbnail comes into view, the list scrolling only as far as needed, and the arrow keys in the list go
+  on from it. Before, the list stayed where it was, and the keys went on from the thumbnail last clicked
+  ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#454).
+- The status bar's page is a box to type a page in: click it, or press Ctrl+Shift+N (**Go to page…**, also in ☰ >
+  View > Go to page and the command search), type a number or a page label, and Enter goes to the top of that page.
+  A page the document doesn't have is said, the box kept to type again; Esc goes nowhere. Before, the page was a
+  label, and the only ways to a page were scrolling, the thumbnails and bookmarks
+  ([Move around the pages](docs/reading-and-finding.md#move-around-the-pages)) (#453).
+- Paste with a picture on the clipboard no longer also says there's nothing on the clipboard to paste. On X11 the
+  picture came a few frames after Paste asked for it, and the word that nothing had come showed over the picture
+  pasted. Paste now waits up to a second, and a picture coming later still takes the word away
+  ([Add a picture](docs/content-editing.md#add-a-picture)).
 - Renaming a form field renames it wherever the form names it: in other fields' calculations, in reset and hide
   actions, in an empty signature field's lock, and for the fields under it. Before, they kept the old name, so they
   named no field. What a signature covers is left as it was signed (#434).

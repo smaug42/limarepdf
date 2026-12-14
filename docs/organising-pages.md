@@ -133,13 +133,13 @@ click between two cards, or before the first one, and the insertion bar shows th
 go, as in a slide sorter; a click on a card, Esc, or any change to the pages takes the bar away. Pages added in
 Organise are selected there. The bar is set with the mouse only: from the keyboard, select the page to add after.
 
-- **A blank page:** **Pages > Insert pages > Insert blank page** (or ☰ > Pages > Insert blank page) inserts one the
-  size of the page before it. For another size, select the page to insert after, open **Insert blank page** in the
+- **A blank page:** **Insert > Blank page**, **Pages > Insert pages > Insert blank page** (or ☰ > Pages > Insert
+  blank page) inserts one the size of the page before it. For another size, select the page to insert after, open **Insert blank page** in the
   inspector, pick Letter, A4 or Legal (or type a width and height in points), and press **Insert after page N**.
 - **Pictures:** **Insert images…** (in **Pages > Insert pages**) adds PNG, JPEG or TIFF pictures, one page each
   (see [Scans and OCR](scanning-and-ocr.md#importing-images)).
-- **Other PDFs:** **Insert PDF pages…** (in **Pages > Insert pages**, ☰ > Pages or the right-click menu) adds the
-  pages of the PDFs you choose there. **Append PDFs…** (in **Pages > Insert pages**, or ☰ > Pages) adds them at the
+- **Other PDFs:** **Insert PDF pages…** (**Insert > Pages from PDF…**, or in **Pages > Insert pages**, ☰ > Pages or
+  the right-click menu) adds the pages of the PDFs you choose there. **Append PDFs…** (in **Pages > Insert pages**, or ☰ > Pages) adds them at the
   end of the document instead. To merge documents, open the first one and append the others.
 
 The files are added in the order chosen, in one step that Ctrl+Z takes back. A password-protected file asks for its

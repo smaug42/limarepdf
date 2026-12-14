@@ -9,8 +9,8 @@ the pictures in LimarePDF.
 ## Turn scans into a searchable PDF
 
 1. Scan the pages with your system's scanning app, or take photos of them, as PNG, JPEG or TIFF files.
-2. Choose **Make a PDF from images…** on the start screen (or **Insert > From images**, or ☰ > Make a PDF from
-   images…) and pick the files. They open as a new document, one page per picture.
+2. Choose **Make a PDF from images…** on the start screen (or ☰ > Make a PDF from images…) and pick the files.
+   They open as a new document, one page per picture.
 3. Optional: choose **Pages > Optimise**, which opens **Optimise scanned pages** in the inspector, and press
    **Optimise**, to make the file smaller and straighten tilted pages. See
    [Getting good results](#getting-good-results) for tilted pages, small print and faxes.
@@ -40,7 +40,7 @@ Recognising text doesn't need straight pages: a tilted page is read as well as a
   message says so. The app counts each file on its own; the command line counts the pictures added
   together, so there, add fewer at a time.
 
-Where: **Insert > From images** or ☰ > Make a PDF from images… (also on the start screen); Insert images in
+Where: ☰ > Make a PDF from images… (also on the start screen); Insert images in
 **Pages > Insert pages**, the inspector, the right-click menu or ☰ > Pages; or drop images on the window. On the
 command line: `limarepdf-cli images` and `limarepdf-cli insert-images`.
 
