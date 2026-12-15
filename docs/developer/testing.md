@@ -286,9 +286,9 @@ The rest of the tests' waits and folders were bounded in S2-15 (2026-11-11, WP-1
 tests wait at most 60 seconds for the recovery thread and for files being read, then fail naming what they waited
 for; the CUPS test reading `localhost:631` stops at the tool deadline when CUPS takes the call and doesn't answer,
 rather than passing without the file; `COMPACT_EVERY` and `REDUCE_EVERY` stop the test saying so when given 0 or a
-word, rather than dividing by it; the preview font's test compares the time 5,000 glyphs take in one font with five
-fonts of 1,000 (at most 2.5 times; work growing with the count takes about as long either way, measured 1.05 to
-1.06, and with its square 5 times as long) rather than holding them to a limit a busy machine could miss; and
+word, rather than dividing by it; the preview font's test compares the time 20,000 glyphs take in one font with
+twenty fonts of 1,000 (at most 5 times since #474; work growing with the count takes about as long either way,
+measured 1.03, and with its square 20 times as long) rather than holding them to a limit a busy machine could miss; and
 core's integration tests make their folders with `Scratch` (`common/tool.rs`, under `target/tmp/tools`, removed
 afterwards unless the test failed), not in the system's temporary folder. The app's unit tests still make theirs
 there, named by process, and leave them (PB-155).
@@ -1192,6 +1192,15 @@ run of 5,000. Stopping the test for 10 ms after runs of 2 to 20 ms reproduced it
 with five fonts of 1,000 instead, runs as long as each other, the quickest of six turns each, taking turns at going
 first: at most 2.5 times, 1.05 to 1.06 on a quiet machine, and all 100 passed under the same pauses (0.51 to 1.94
 times). Work growing with the square of the count still takes 5 times as long.
+
+That test failed on a CI runner at 2.87 times, #474 (2026-12-14; logs in the cycle folder's
+`runs/stream-length-fixes/`). On a busy machine the one font still costs more than its share, its working set five
+times as large: with ten programs copying 64 MB arrays on this machine's six cores, it measured 0.46 to 2.81 times.
+`twenty_thousand_glyphs_take_about_as_long_as_twenty_fonts_of_a_thousand` compares one font of 20,000 glyphs with
+twenty fonts of 1,000, the same turns: at most 5 times, 1.03 on a quiet machine, 1.04 to 1.14 with five such programs
+and 0.97 to 2.18 with ten. A search of the glyphs written so far, made for each glyph (put in by hand, not committed),
+measured 9.0 to 9.2 times and failed it; ten fonts of 1,000 against one of 10,000 were as steady, but put that search
+at only 4.2 to 4.5 times. A run takes about 1.2 seconds on a quiet machine.
 
 Later additions (recent files, document notices, fit width, the theme button, crop)
 were checked by screenshot under a virtual X server; not every one has been clicked through by hand. Of the newest:
