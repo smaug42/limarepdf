@@ -1,7 +1,12 @@
 //! Turning objects (#238): each object's own box (its size as if it weren't turned, about its
-//! middle) and its turn on the displayed page, read from how it is drawn.
+//! middle) and its turn on the displayed page, read from how it is drawn; a clip or a soft
+//! mask holding only what is moved going with it.
 
-use limarepdf_core::{frame, ObjectKind, PageObject, Pdf};
+use crate::common;
+
+use common::compare::Image;
+use common::saved::Saved;
+use limarepdf_core::{frame, render, ObjectKind, PageObject, Pdf};
 use lopdf::{dictionary, Dictionary, Stream};
 
 /// A US Letter page drawing `content`, with Helvetica as `/F1`, a red picture as `/Im1`, a
@@ -192,4 +197,209 @@ fn a_line_turned_a_quarter_reads_turned_90() {
     assert_eq!(objs[0].frame, quartered(objs[0].bbox));
     let (w, h) = size(objs[0].frame);
     assert!(w > h, "along the line: {w}x{h}");
+}
+
+/// The page as hayro draws it at 72 dpi.
+fn drawn(p: &mut Pdf) -> Image {
+    let hp = render::load(p.snapshot().unwrap(), None).unwrap();
+    Image::from_bitmap(&render::Renderer::new(&hp).render(0, 1.0).unwrap())
+}
+
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const GREEN: [u8; 3] = [0, 255, 0];
+const WHITE: [u8; 3] = [255, 255, 255];
+const BLACK: [u8; 3] = [0, 0, 0];
+
+/// The colour `img` shows at `(x, y)` (displayed-page points at 72 dpi).
+fn at(img: &Image, (x, y): (f32, f32)) -> [u8; 3] {
+    img.px(x as usize, y as usize)
+}
+
+/// Moved `(x, y)` points right and down.
+fn by(x: f32, y: f32) -> [f32; 6] {
+    [1.0, 0.0, 0.0, 1.0, x, y]
+}
+
+/// The names of the operators of the page's content, in order.
+fn operators(p: &Pdf) -> Vec<String> {
+    let content = p.doc.get_page_content(p.page_ids()[0]);
+    let ops = lopdf::content::Content::decode(&content).unwrap();
+    ops.operations.into_iter().map(|o| o.operator).collect()
+}
+
+/// A picture clipped to its own box, as ImageMagick writes one (the acceptance set's
+/// tutorial): its box `w` by `h` from `(x, y)` in the page's own space (y up).
+fn clipped(x: f32, y: f32, w: f32, h: f32) -> String {
+    format!("q {x} {y} {w} {h} re W* n q {w} 0 0 {h} {x} {y} cm /Im1 Do Q Q\n")
+}
+
+/// The picture of [`clipped`]`(100, 500, 100, 50)` on the displayed page.
+const CLIPPED: [f32; 4] = [100.0, 242.0, 200.0, 292.0];
+
+/// Points inside own box `frame` turned `turn`: a fifth of the way from each corner to its
+/// middle.
+fn inside_corners(frame: [f32; 4], turn: f32) -> Vec<(f32, f32)> {
+    let m = frame::middle(frame);
+    (frame::corners(frame, turn).into_iter())
+        .map(|c| (c.0 + (m.0 - c.0) * 0.2, c.1 + (m.1 - c.1) * 0.2))
+        .collect()
+}
+
+/// A picture its app clipped to its own box, moved, is drawn whole where it goes: the clip
+/// goes with it, and nothing is left where it was. Saved and read again, it is there.
+#[test]
+fn a_picture_clipped_to_its_box_moves_whole() {
+    let mut p = page(&clipped(100.0, 500.0, 100.0, 50.0));
+    assert_eq!(p.page_objects(0).unwrap()[0].bbox, CLIPPED);
+    p.transform_object(0, 0, by(50.0, 0.0)).unwrap();
+    let img = drawn(&mut p);
+    assert_eq!(at(&img, (240.0, 267.0)), RED, "past where its clip was");
+    assert_eq!(at(&img, (160.0, 267.0)), RED);
+    assert_eq!(at(&img, (120.0, 267.0)), WHITE, "where it was");
+    let moved = [150.0, 242.0, 250.0, 292.0];
+    assert_eq!(p.page_objects(0).unwrap()[0].bbox, moved);
+    // The move written once, before the clip, inside the clip's own save.
+    let names = "q q cm re W* n q cm Do Q Q Q";
+    assert_eq!(operators(&p).join(" "), names);
+    let saved = Saved::of(&mut p);
+    let mut back = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    assert_eq!(back.page_objects(0).unwrap()[0].bbox, moved);
+    assert_eq!(at(&drawn(&mut back), (240.0, 267.0)), RED);
+}
+
+/// Turned 30°, such a picture keeps its corners: its clip turns with it.
+#[test]
+fn a_picture_clipped_to_its_box_turned_keeps_its_corners() {
+    let mut p = page(&clipped(100.0, 500.0, 100.0, 50.0));
+    let o = p.page_objects(0).unwrap().remove(0);
+    let m = frame::reframe(o.frame, 0.0, o.frame, 30.0);
+    p.transform_object(0, 0, m).unwrap();
+    let o = p.page_objects(0).unwrap().remove(0);
+    assert!(turned(&o, 30.0), "{}", o.turn);
+    assert_near(o.frame, CLIPPED, 0.01);
+    let img = drawn(&mut p);
+    for c in inside_corners(o.frame, o.turn) {
+        assert_eq!(at(&img, c), RED, "{c:?}");
+    }
+}
+
+/// A clip round other things too stays where it is when only one of them moves: what else
+/// it clips is drawn as it was. Moved together, all by one move, they take it along; moved
+/// apart, they leave it.
+#[test]
+fn a_clip_round_other_things_too_stays() {
+    let content = "q 50 450 300 150 re W n q 100 0 0 50 100 500 cm /Im1 Do Q \
+                   0 0 1 rg 250 500 50 50 re f Q\n";
+    let mut p = page(content);
+    p.transform_object(0, 0, by(0.0, 100.0)).unwrap();
+    let img = drawn(&mut p);
+    assert_eq!(at(&img, (150.0, 367.0)), WHITE, "outside the clip");
+    assert_eq!(at(&img, (275.0, 267.0)), BLUE);
+    let mut p = page(content);
+    let down = by(0.0, 100.0);
+    p.transform_objects(0, &[(0, down), (1, down)]).unwrap();
+    let img = drawn(&mut p);
+    assert_eq!(at(&img, (150.0, 367.0)), RED);
+    assert_eq!(at(&img, (275.0, 367.0)), BLUE);
+    let mut p = page(content);
+    p.transform_objects(0, &[(0, down), (1, by(0.0, 120.0))])
+        .unwrap();
+    let img = drawn(&mut p);
+    assert_eq!(at(&img, (150.0, 367.0)), WHITE);
+    assert_eq!(at(&img, (275.0, 387.0)), WHITE);
+}
+
+/// A shape filled with a gradient inside a clip of its own goes with its clip and its
+/// gradient: the gradient lies on the page, so it is set again moved.
+#[test]
+fn a_gradient_filled_shape_in_its_own_clip_takes_both_along() {
+    let mut p = page("q 50 450 200 80 re W n /Pattern cs /Fade scn 50 450 200 80 re f Q\n");
+    let n = |v: &[f32]| v.iter().map(|&x| x.into()).collect::<Vec<lopdf::Object>>();
+    let fade = p.doc.add_object(dictionary! {
+        "PatternType" => 2,
+        "Shading" => dictionary! {
+            "ShadingType" => 2, "ColorSpace" => "DeviceRGB",
+            "Coords" => n(&[50.0, 0.0, 250.0, 0.0]),
+            "Function" => dictionary! {
+                "FunctionType" => 2, "Domain" => n(&[0.0, 1.0]),
+                "C0" => n(&[1.0, 0.0, 0.0]), "C1" => n(&[0.0, 0.0, 1.0]), "N" => 1,
+            },
+            "Extend" => vec![false.into(), false.into()],
+        },
+    });
+    let id = p.page_ids()[0];
+    let res = p.doc.get_dictionary_mut(id).unwrap().get_mut(b"Resources");
+    (res.unwrap().as_dict_mut().unwrap()).set("Pattern", dictionary! { "Fade" => fade });
+    let was = drawn(&mut p);
+    p.transform_object(0, 0, by(300.0, 0.0)).unwrap();
+    let img = drawn(&mut p);
+    for (x, to) in [(60.0, 360.0), (150.0, 450.0), (240.0, 540.0)] {
+        let (a, b) = (at(&was, (x, 300.0)), at(&img, (to, 300.0)));
+        let alike = (0..3).all(|k| a[k].abs_diff(b[k]) < 12);
+        assert!(alike, "{x} and {to}: {a:?} {b:?}");
+    }
+    assert_eq!(at(&img, (150.0, 300.0)), WHITE);
+}
+
+/// A soft mask that shows only the picture it is drawn over goes with it.
+#[test]
+fn a_soft_mask_goes_with_the_picture_it_masks() {
+    let mut p = page("q /Masked gs q 100 0 0 50 100 500 cm /Im1 Do Q Q\n");
+    let mask = p.doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" },
+        },
+        b"1 g 100 500 100 50 re f".to_vec(),
+    ));
+    let id = p.page_ids()[0];
+    let res = p.doc.get_dictionary_mut(id).unwrap().get_mut(b"Resources");
+    res.unwrap().as_dict_mut().unwrap().set(
+        "ExtGState",
+        dictionary! {
+            "Masked" => dictionary! { "SMask" => dictionary! { "S" => "Luminosity", "G" => mask } },
+        },
+    );
+    assert_eq!(at(&drawn(&mut p), (150.0, 267.0)), RED);
+    p.transform_object(0, 0, by(50.0, 0.0)).unwrap();
+    let img = drawn(&mut p);
+    assert_eq!(at(&img, (225.0, 267.0)), RED, "past where its mask was");
+    assert_eq!(at(&img, (120.0, 267.0)), WHITE);
+}
+
+/// A line and its underline in a clip round them both go with it.
+#[test]
+fn a_line_and_its_underline_take_their_clip_along() {
+    let content = "q 50 600 300 100 re W n \
+                   BT /F1 24 Tf 72 640 Td (Clipped) Tj ET 72 636 81.36 1.5 re f Q\n";
+    let mut p = page(content);
+    let objs = p.page_objects(0).unwrap();
+    assert_eq!(objs.len(), 2);
+    assert_eq!(objs[0].decorations.len(), 1, "read as its underline");
+    assert_eq!(at(&drawn(&mut p), (100.0, 155.5)), BLACK);
+    p.transform_object(0, 0, by(0.0, 100.0)).unwrap();
+    let img = drawn(&mut p);
+    assert_eq!(at(&img, (100.0, 255.5)), BLACK, "past the clip");
+    assert_eq!(at(&img, (100.0, 155.5)), WHITE);
+    let objs = p.page_objects(0).unwrap();
+    assert_eq!(objs[0].text.as_deref(), Some("Clipped"));
+    assert_eq!(objs[0].decorations.len(), 1);
+}
+
+/// A clip inside saves within saves goes with its picture, the state set after the picture
+/// inside the clip's save kept there, and what is drawn after it as it was.
+#[test]
+fn a_clip_inside_nested_saves_goes_with_its_picture() {
+    let content = "q q 100 500 100 50 re W n q 1 0 0 1 100 500 cm q 100 0 0 50 0 0 cm \
+                   /Im1 Do Q Q 0 0 1 rg Q 0 1 0 rg 400 100 50 50 re f Q\n";
+    let mut p = page(content);
+    p.transform_object(0, 0, by(50.0, 0.0)).unwrap();
+    let img = drawn(&mut p);
+    assert_eq!(at(&img, (240.0, 267.0)), RED);
+    assert_eq!(at(&img, (120.0, 267.0)), WHITE);
+    assert_eq!(at(&img, (425.0, 667.0)), GREEN);
+    let objs = p.page_objects(0).unwrap();
+    assert_eq!(objs[1].fill, Some([0.0, 1.0, 0.0]));
 }

@@ -1,6 +1,7 @@
 //! Editing page content: move/resize, delete, change text, restyle paths, replace images, insert objects.
 
 use crate::attached::{self, Carried, Tag};
+use crate::carry;
 use crate::colour::Paint;
 use crate::decorate::{Decorated, Decoration, Laid, Redraw};
 use crate::embed::unwritten_script;
@@ -1206,6 +1207,15 @@ pub(crate) struct Following {
 }
 
 impl Following {
+    /// Nothing to put back: for a line left as it was.
+    const NONE: Following = Following {
+        show: None,
+        line: None,
+        tm: mx::ID,
+        tlm: mx::ID,
+        vertical: false,
+    };
+
     pub(crate) fn of(ops: &[Operation], obj: &Obj) -> Self {
         let (tm, tlm) = obj
             .text
@@ -1352,6 +1362,11 @@ impl Pdf {
         inline: &Inline,
     ) -> Result<()> {
         let bytes = encoded(ops, depth_left, inline)?;
+        self.commit_encoded(page, bytes)
+    }
+
+    /// Write content `bytes`, as [`encoded`] gives them, as the page's only content stream.
+    pub(crate) fn commit_encoded(&mut self, page: ObjectId, bytes: Vec<u8>) -> Result<()> {
         let id = self.doc.add_object(Stream::new(Dictionary::new(), bytes));
         self.doc
             .get_dictionary_mut(page)?
@@ -1501,8 +1516,13 @@ impl Pdf {
 
     /// Apply a matrix in displayed-page space (y down) to each of several objects of one
     /// page, in one rewrite of its content: the ids are as the page is now. If any can't be
-    /// changed, nothing is.
+    /// changed, nothing is. A clip or a soft mask holding only objects moved, all by one
+    /// move, goes with them ([`crate::carry`]).
     pub fn transform_objects(&mut self, page_index: usize, moves: &[(usize, M)]) -> Result<()> {
+        self.atomically(|p| p.transform_objects_with(page_index, moves))
+    }
+
+    fn transform_objects_with(&mut self, page_index: usize, moves: &[(usize, M)]) -> Result<()> {
         let (page, parsed) = self.load_edit(page_index)?;
         let (vd, _, _) = self.vis_down(page);
         let mut moves = moves.to_vec();
@@ -1518,8 +1538,22 @@ impl Pdf {
         let ds = (moves.iter())
             .map(|&(_, d_vis)| Self::user_delta(vd, d_vis))
             .collect::<Result<Vec<M>>>()?;
-        let ms = (objs.iter().zip(&ds))
-            .map(|(obj, &d)| {
+        // The clips and soft masks going with what they hold: the objects inside one are
+        // moved by its move, written once before it, and left as they were themselves.
+        let (carried, inside) = {
+            let res = self.resolved_dict(self.inherited(page, b"Resources").as_ref());
+            let gs = self.resolved_dict(res.get(b"ExtGState").ok());
+            let gstates = |n: &[u8]| {
+                let (_, o) = self.doc.dereference(gs.get(n).ok()?).ok()?;
+                o.as_dict().ok().cloned()
+            };
+            carry::carried(&parsed, &objs, &owner, &ds, &gstates)
+        };
+        let ms = (objs.iter().zip(&ds).zip(&inside))
+            .map(|((obj, &d), inside)| {
+                if inside.is_some() {
+                    return Ok(mx::ID);
+                }
                 let ictm = mx::inv(obj.ctm).ok_or_else(|| {
                     anyhow!("the object has a degenerate transform and cannot be edited")
                 })?;
@@ -1527,6 +1561,9 @@ impl Pdf {
             })
             .collect::<Result<Vec<M>>>()?;
         let (fills, patterns) = self.patterns_moved(page, &parsed, &objs, &ds)?;
+        // A line inside a carried clip is written again only to fill it with its pattern
+        // moved; one that isn't stays as it was, and needs nothing put back after it.
+        let kept = |k: usize| inside[k].is_some() && fills[k].is_empty();
         let moved = |k: usize, o: &Operation| match o.operands.last() {
             Some(Object::Name(n)) if lift::names_pattern(o) => match patterns[k].get(n) {
                 Some(now) => {
@@ -1538,20 +1575,45 @@ impl Pdf {
             },
             _ => o.clone(),
         };
-        let following: Vec<Following> =
-            objs.iter().map(|o| Following::of(&parsed.ops, o)).collect();
+        let following: Vec<Following> = (objs.iter().enumerate())
+            .map(|(k, o)| match kept(k) {
+                true => Following::NONE,
+                false => Following::of(&parsed.ops, o),
+            })
+            .collect();
         // A moved line puts the text matrix back itself for a show that carries on from it
         // (below): only the line move after that needs putting back.
         let fixes = Following::all(following.iter().map(|f| Following { show: None, ..*f }));
         let fix = |i: usize| fixes.get(&i).into_iter().flatten().cloned();
+        let opens: HashMap<usize, M> = carried.iter().map(|c| (c.at, c.m)).collect();
+        let ending = |i: usize| carried.iter().filter(move |c| c.end == i);
+        let closes = |i: usize| ending(i).map(|_| op("Q", vec![]));
         let mut out: Vec<Operation> = Vec::with_capacity(parsed.ops.len() + 8 * objs.len());
         for (i, o) in parsed.ops.iter().enumerate() {
+            out.extend(closes(i));
+            if let Some(&m) = opens.get(&i) {
+                out.extend([op("q", vec![]), cm(m)]);
+            }
             let Some(k) = owner[i] else {
                 out.extend(fix(i));
                 out.push(o.clone());
                 continue;
             };
             let (obj, m) = (&objs[k], ms[k]);
+            // Inside a carried clip: drawn as it was, its pattern fill set again first.
+            if inside[k].is_some() && (obj.text.is_none() || kept(k)) {
+                let refill = !fills[k].is_empty() && obj.text.is_none();
+                out.extend(fix(i));
+                if refill && i == obj.first {
+                    out.push(op("q", vec![]));
+                    out.extend(fills[k].iter().cloned());
+                }
+                out.push(moved(k, o));
+                if refill && i == obj.last {
+                    out.push(op("Q", vec![]));
+                }
+                continue;
+            }
             // A moved line is written whole at its first operator: what goes in before the
             // others would go into nothing.
             if obj.text.is_some() && i > obj.first {
@@ -1591,7 +1653,32 @@ impl Pdf {
                 out.push(op("Q", vec![]));
             }
         }
-        self.commit(page, out, parsed.depth_left, &parsed.inline)
+        out.extend(closes(parsed.ops.len()));
+        if carried.is_empty() {
+            return self.commit(page, out, parsed.depth_left, &parsed.inline);
+        }
+        // Read back as the page will be, each object where it was meant to go, before it
+        // is kept: the moved ones by their moves (those carried by their clip's), the others
+        // where they were.
+        let bytes = encoded(out, parsed.depth_left, &parsed.inline)?;
+        let back = self.parse_as_page(page, &bytes)?;
+        let by_id: HashMap<usize, usize> = (moves.iter().enumerate())
+            .map(|(k, &(id, _))| (id, k))
+            .collect();
+        let near = |x: &f32, y: &f32| (x - y).abs() <= 1e-3 * (1.0 + y.abs());
+        let close = |a: M, b: M| a.iter().zip(&b).all(|(x, y)| near(x, y));
+        let same = back.objs.len() == parsed.objs.len()
+            && (back.objs.iter().zip(&parsed.objs).enumerate()).all(|(id, (b, was))| {
+                let want = match by_id.get(&id) {
+                    Some(&k) => mul(was.ctm, inside[k].map_or(ds[k], |n| carried[n].d)),
+                    None => was.ctm,
+                };
+                b.kind == was.kind && close(b.ctm, want)
+            });
+        if !same {
+            bail!("moving it with the clip that shapes it would change how it looks, so nothing was moved");
+        }
+        self.commit_encoded(page, bytes)
     }
 
     /// For each of objects `objs` of page `page` (read as `parsed`) moved by `ds` (in the

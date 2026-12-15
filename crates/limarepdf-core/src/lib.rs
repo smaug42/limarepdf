@@ -13,6 +13,7 @@ mod base_encodings;
 mod bidi;
 mod blank;
 mod budget;
+mod carry;
 mod child;
 mod cms_check;
 mod cms_write;
