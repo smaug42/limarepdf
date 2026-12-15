@@ -1269,6 +1269,45 @@ const SETS_STATE: [&str; 25] = [
     "scn", "SC", "SCN", "gs", "w", "J", "j", "M", "d",
 ];
 
+/// Text line `obj`'s operators (of the page's `ops`) written whole, to draw it inside a text
+/// object of its own in the state it was drawn in: each show placed by a `Tm`, its line
+/// moves left out, the leading a `TD` set written as `TL`, the rest as they were. Second,
+/// what they set that stays set after them (its parts' fonts and colours, for one).
+pub(crate) fn line_whole(ops: &[Operation], obj: &Obj) -> (Vec<Operation>, Vec<Operation>) {
+    let (mut out, mut state) = (Vec::new(), Vec::new());
+    let Some(t) = &obj.text else {
+        return (out, state);
+    };
+    for (j, o2) in (obj.first..).zip(&ops[obj.first..=obj.last]) {
+        if let Some(run) = t.runs.iter().find(|r| r.op == j) {
+            if let Show::DQuote { aw, ac } = run.show {
+                let set = [op("Tw", vec![r(aw)]), op("Tc", vec![r(ac)])];
+                out.extend(set.clone());
+                state.extend(set);
+            }
+            out.push(op("Tm", run.tm.iter().map(|&x| r(x)).collect()));
+            out.push(plain_show(o2, run.show));
+        } else {
+            match o2.operator.as_str() {
+                "Td" | "Tm" | "T*" => {}
+                "TD" => {
+                    let tl = o2.operands.get(1).and_then(|x| x.as_float().ok());
+                    let o3 = op("TL", vec![r(-tl.unwrap_or(0.0))]);
+                    out.push(o3.clone());
+                    state.push(o3);
+                }
+                name => {
+                    out.push(o2.clone());
+                    if SETS_STATE.contains(&name) {
+                        state.push(o2.clone());
+                    }
+                }
+            }
+        }
+    }
+    (out, state)
+}
+
 /// The same text shown with a plain Tj/TJ (no line move), for use after an explicit Tm.
 fn plain_show(o: &Operation, show: Show) -> Operation {
     match show {
@@ -1384,7 +1423,7 @@ impl Pdf {
     /// The objects `ids` name, in the order given, which must be the page's order (ids
     /// ascending); and for each of the page's operators, which of them it belongs to. An id
     /// given twice is refused, as is one whose operators another of them has.
-    fn pick_all(
+    pub(crate) fn pick_all(
         parsed: &Parsed,
         ids: impl IntoIterator<Item = usize>,
     ) -> Result<(Vec<Obj>, Vec<Option<usize>>)> {
@@ -1510,34 +1549,8 @@ impl Pdf {
                 // What the line's operators set besides its text and where it goes (the
                 // font and colour of each of its parts, for one) is set again after the
                 // Q, so the content after the line is drawn as before.
-                let mut state = Vec::new();
-                for (j, o2) in (obj.first..).zip(&parsed.ops[obj.first..=obj.last]) {
-                    if let Some(run) = t.runs.iter().find(|r| r.op == j) {
-                        if let Show::DQuote { aw, ac } = run.show {
-                            let set = [op("Tw", vec![r(aw)]), op("Tc", vec![r(ac)])];
-                            out.extend(set.clone());
-                            state.extend(set);
-                        }
-                        out.push(op("Tm", run.tm.iter().map(|&x| r(x)).collect()));
-                        out.push(plain_show(o2, run.show));
-                    } else {
-                        match o2.operator.as_str() {
-                            "Td" | "Tm" | "T*" => {}
-                            "TD" => {
-                                let tl = o2.operands.get(1).and_then(|x| x.as_float().ok());
-                                let o3 = op("TL", vec![r(-tl.unwrap_or(0.0))]);
-                                out.push(o3.clone());
-                                state.push(o3);
-                            }
-                            name => {
-                                out.push(o2.clone());
-                                if SETS_STATE.contains(&name) {
-                                    state.push(o2.clone());
-                                }
-                            }
-                        }
-                    }
-                }
+                let (body, state) = line_whole(&parsed.ops, obj);
+                out.extend(body);
                 // Restore the text matrix the following operators expect: here, as BT has
                 // just reset it, and the line matrix later if a show carries on first.
                 let tm = match following[k].show {
@@ -1591,12 +1604,26 @@ impl Pdf {
     /// shows (their moves kept, so what follows stays where it was), a path's painting (its
     /// construction and any clip kept), a picture or form's drawing.
     pub(crate) fn without_objects(parsed: &Parsed, ids: &[usize]) -> Result<Vec<Operation>> {
+        Self::without_objects_and(parsed, ids, |_, _| true)
+    }
+
+    /// [`Pdf::without_objects`], `at` given each of the page's operators' index first, with
+    /// what is written so far, to write more before it: false leaves the operator out (one
+    /// outside the objects').
+    pub(crate) fn without_objects_and(
+        parsed: &Parsed,
+        ids: &[usize],
+        mut at: impl FnMut(usize, &mut Vec<Operation>) -> bool,
+    ) -> Result<Vec<Operation>> {
         let mut ids = ids.to_vec();
         ids.sort_unstable();
         let (objs, owner) = Self::pick_all(parsed, ids)?;
         let fixes = Following::all(objs.iter().map(|o| Following::of(&parsed.ops, o)));
         let mut out = Vec::with_capacity(parsed.ops.len());
         for (i, o) in parsed.ops.iter().enumerate() {
+            if !at(i, &mut out) {
+                continue;
+            }
             out.extend(fixes.get(&i).into_iter().flatten().cloned());
             let Some(obj) = owner[i].map(|k| &objs[k]) else {
                 out.push(o.clone());

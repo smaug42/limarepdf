@@ -6,6 +6,7 @@ use crate::budget::{self, TooComplex, Work};
 use crate::colour::{Paint, Space};
 use crate::decorate::{self, Decoration, InkAt, Painted, Seg};
 use crate::fonts::{Family, FontChoice, FontCtx};
+use crate::lift::{Chain, Drawn, Made, Place};
 use crate::matrix::{self as mx, apply, mul, M};
 use crate::{Pdf, Result};
 use anyhow::{anyhow, bail};
@@ -258,6 +259,9 @@ pub(crate) struct Obj {
     pub text: Option<TextData>,
     pub path: Option<PathData>,
     pub inline: bool,
+    /// The state it is drawn in, to draw it again elsewhere (`lift.rs`). A text line's is
+    /// the one its first show is drawn in.
+    pub drawn: Drawn,
 }
 
 pub(crate) struct Parsed {
@@ -276,6 +280,10 @@ pub(crate) struct Parsed {
     pub decorations: Vec<(usize, Decoration)>,
     /// The forms the content draws whose text was read, in the order drawn.
     pub forms_read: Vec<FormRead>,
+    /// Where something can be drawn in the content, in its order: before each operator
+    /// outside text objects and paths, with the state there. Kept only when asked for
+    /// ([`Pdf::parse_placed`]).
+    pub places: Vec<Place>,
 }
 
 /// A form drawn by the content, read for its text.
@@ -350,6 +358,11 @@ struct Gs {
     tl: f32,
     rise: f32,
     tr: i64,
+    /// The operators in effect that made this state ([`Made`]), for drawing what is drawn
+    /// in it again elsewhere.
+    made: Chain<Made>,
+    /// A clip made by text (`Tr` 4 to 7) is in effect.
+    text_clip: bool,
 }
 
 impl Default for Gs {
@@ -373,9 +386,30 @@ impl Default for Gs {
             tl: 0.0,
             rise: 0.0,
             tr: 0,
+            made: Chain::default(),
+            text_clip: false,
         }
     }
 }
+
+impl Gs {
+    /// What an object drawn now is drawn in, inside marked content `marks`.
+    fn drawn(&self, marks: &Chain<usize>) -> Drawn {
+        Drawn {
+            made: self.made.clone(),
+            marks: marks.clone(),
+            text_clip: self.text_clip,
+        }
+    }
+}
+
+/// The operators that set a part of the state an object is drawn in (as [`Made::Op`]):
+/// the transform, the graphics state dictionary, colours, the lines' style and the text's,
+/// `TD` for its leading and `"` for its spacing.
+const MAKES: [&str; 30] = [
+    "cm", "gs", "w", "J", "j", "M", "d", "ri", "i", "g", "rg", "k", "G", "RG", "K", "cs", "CS",
+    "sc", "scn", "SC", "SCN", "Tf", "Tc", "Tw", "Tz", "TL", "Ts", "Tr", "TD", "\"",
+];
 
 fn n(o: &Object) -> Option<f32> {
     match o {
@@ -453,6 +487,8 @@ struct RunInfo {
     em: f32,
     tm_after: M,
     tlm_after: M,
+    /// The state it is drawn in ([`Obj::drawn`]).
+    drawn: Drawn,
 }
 
 impl Pdf {
@@ -487,9 +523,23 @@ impl Pdf {
     /// back before it is written is refused as the page would be, so no edit makes a page
     /// that can't be read.
     pub(crate) fn parse_as_page(&self, page: ObjectId, data: &[u8]) -> Result<Parsed> {
+        self.parse_page_content(page, data, false)
+    }
+
+    /// [`Pdf::parse_page_of`] with the places in its content where something can be drawn
+    /// ([`Parsed::places`]).
+    pub(crate) fn parse_placed(&self, page: ObjectId) -> Result<Parsed> {
+        let data = self
+            .doc
+            .get_page_content_with_limit(page, crate::MAX_CONTENT)?;
+        self.parse_page_content(page, &data, true)
+    }
+
+    fn parse_page_content(&self, page: ObjectId, data: &[u8], places: bool) -> Result<Parsed> {
         let res = self.inherited(page, b"Resources");
         let mut work = Work::new(WHAT, budget::limit(STEPS));
-        self.parse_content(data, res.as_ref(), mx::ID, &mut work, &mut Vec::new())
+        let forms = &mut Vec::new();
+        self.parse_content_with(data, res.as_ref(), mx::ID, &mut work, forms, places)
     }
 
     /// Parse a content stream drawn with `resources`, starting from the transform `ctm`,
@@ -502,6 +552,20 @@ impl Pdf {
         ctm: M,
         work: &mut Work,
         forms: &mut Vec<Option<ObjectId>>,
+    ) -> Result<Parsed> {
+        self.parse_content_with(data, resources, ctm, work, forms, false)
+    }
+
+    /// [`Pdf::parse_content`], keeping the content's places ([`Parsed::places`]) when
+    /// `places` is true.
+    fn parse_content_with(
+        &self,
+        data: &[u8],
+        resources: Option<&Object>,
+        ctm: M,
+        work: &mut Work,
+        forms: &mut Vec<Option<ObjectId>>,
+        places: bool,
     ) -> Result<Parsed> {
         let (data, inline) = crate::inline::extract(data)
             .map_err(|e| anyhow!("cannot parse the page content: {e}"))?;
@@ -550,11 +614,29 @@ impl Pdf {
         let mut path_segs: Vec<Seg> = Vec::new();
         let mut painted: Vec<Painted> = Vec::new();
         let mut clip_pending = false;
+        // The marked content open, and whether a text object is: what an object is drawn
+        // in besides the graphics state ([`Drawn`]), and where something could be drawn.
+        let mut marks: Chain<usize> = Chain::default();
+        let (mut in_text, mut text_clips) = (false, false);
+        let mut kept_places = Vec::new();
 
         for (i, op) in ops.iter().enumerate() {
             work.take(1)?;
+            if places && !in_text && path_first.is_none() {
+                kept_places.push(Place {
+                    at: i,
+                    drawn: gs.drawn(&marks),
+                    depth: stack.len(),
+                });
+            }
+            if MAKES.contains(&op.operator.as_str()) {
+                let m = Made::op(&ops, i);
+                gs.made.push(m, m.anchors());
+            }
             let v = nums(op);
             match op.operator.as_str() {
+                "BMC" | "BDC" => marks.push(i, true),
+                "EMC" => marks.pop(),
                 "q" => {
                     stack.push(gs.clone());
                     depth += 1;
@@ -618,6 +700,7 @@ impl Pdf {
                     tm = mx::ID;
                     tlm = mx::ID;
                     block.clear();
+                    (in_text, text_clips) = (true, false);
                 }
                 "Tf" => {
                     if let Some(Object::Name(nm)) = op.operands.first() {
@@ -675,6 +758,8 @@ impl Pdf {
                         tlm = mul(mx::translate(0.0, -gs.tl), tlm);
                         tm = tlm;
                     }
+                    // Its letters clip what is drawn after the text object.
+                    text_clips |= gs.tr >= 4;
                     let fc = font_cache
                         .entry(gs.font.clone())
                         .or_insert_with(|| {
@@ -821,11 +906,14 @@ impl Pdf {
                         em,
                         tm_after: tm,
                         tlm_after: tlm,
+                        drawn: gs.drawn(&marks),
                     };
                     block.push(ri);
                 }
                 "ET" => {
                     group_runs(std::mem::take(&mut block), &mut objs, &mut texts);
+                    in_text = false;
+                    gs.text_clip |= text_clips;
                 }
                 // ---- paths
                 "m" | "l" if v.len() >= 2 => {
@@ -906,7 +994,12 @@ impl Pdf {
                                 lw: gs.lw,
                             }),
                             inline: false,
+                            drawn: gs.drawn(&marks),
                         });
+                    }
+                    // A clip applies from here on.
+                    if let (Some(first), true) = (path_first, clip_pending) {
+                        gs.made.push(Made::Clip(first, i), true);
                     }
                     path_first = None;
                     path_pts.clear();
@@ -991,6 +1084,7 @@ impl Pdf {
                                 text: None,
                                 path: None,
                                 inline: false,
+                                drawn: gs.drawn(&marks),
                             });
                         }
                     }
@@ -1004,6 +1098,7 @@ impl Pdf {
                     text: None,
                     path: None,
                     inline: true,
+                    drawn: gs.drawn(&marks),
                 }),
                 _ => {}
             }
@@ -1022,6 +1117,7 @@ impl Pdf {
             form_text,
             decorations,
             forms_read,
+            places: kept_places,
         })
     }
 
@@ -1674,6 +1770,7 @@ fn group_runs(runs: Vec<RunInfo>, out: &mut Vec<Obj>, texts: &mut ActualTexts) {
             text: Some(line),
             path: None,
             inline: false,
+            drawn: first.drawn.clone(),
         });
     };
     for r in runs {
