@@ -461,6 +461,9 @@ pub enum Action {
     SetBox(usize, Vec<(usize, [f32; 4])>),
     /// Objects of a page deleted.
     Delete(usize, Vec<usize>),
+    /// Objects of a page put in front of the others or behind them
+    /// ([`limarepdf_core::Pdf::restack`]).
+    Restack(usize, Vec<usize>, limarepdf_core::Order),
     AddShape(usize, Shape, [f32; 4]),
     /// New text, its lines separated by `\n`, from the first line's baseline at the point
     /// given, in the styles it was typed in, its lines aligned among themselves as given
@@ -6905,6 +6908,15 @@ impl Editor {
         if !boxes.is_empty() {
             self.actions.push(Action::SetBox(page, boxes));
         }
+    }
+
+    /// Put the objects selected in front of the others or behind them, as `order` says
+    /// (#237), if the tool in use can move them, in one change.
+    pub fn order(&mut self, order: limarepdf_core::Order) {
+        let Some((page, ids)) = self.selection.object_ids().filter(|_| self.object_moves()) else {
+            return;
+        };
+        self.actions.push(Action::Restack(page, ids, order));
     }
 
     /// Give the form fields selected the width, height or both of the one framed with

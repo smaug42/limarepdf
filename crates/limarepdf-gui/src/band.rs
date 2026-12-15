@@ -303,6 +303,8 @@ const SELECT: Item = menu(
 const PARAGRAPH: Item = b(Act::EditParagraph, "Paragraph", icon::PARAGRAPH);
 // Word's tooltip for its Align, and LibreOffice's name: not read as aligning text.
 const ALIGN_OBJECTS: Item = menu("Align objects", icon::ALIGN_LEFT, &ALIGN_MENU);
+// Google Docs' name for its four (#237), beside Align as Word's Arrange has them.
+const ORDER: Item = menu("Order", icon::SELECTION_FOREGROUND, &actions::ORDER);
 const TEXT: Item = b(Act::Tool(Tool::Text), "Text", icon::TEXT_T);
 const IMAGE: Item = b(Act::Tool(Tool::Image), "Image", icon::IMAGE);
 const NOTE: Item = b(Act::Tool(Tool::Note), "Note", icon::NOTE);
@@ -408,7 +410,7 @@ static EDIT: &[Group] = &[
         ],
     ),
     group("Text flow", &[PARAGRAPH]),
-    group("Arrange", &[ALIGN_OBJECTS]),
+    group("Arrange", &[ALIGN_OBJECTS, ORDER]),
 ];
 
 static INSERT: &[Group] = &[

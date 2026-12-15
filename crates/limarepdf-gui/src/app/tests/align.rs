@@ -76,13 +76,14 @@ fn same(a: [f32; 4], b: [f32; 4], tol: f32) -> bool {
     a.iter().zip(&b).all(|(p, q)| (p - q).abs() < tol)
 }
 
-/// Whether `n` is an open menu's item called `name`: a button's name ends in its empty key,
-/// which the band's text alignments, called Align left and Align right too (NEW-15), lack;
-/// a checkbox's doesn't.
+/// Whether `n` is an open menu's item called `name`: a button's name ends in a space and its
+/// key (`Ctrl+]`, or none), which the band's text alignments, called Align left and Align
+/// right too (NEW-15), lack; a checkbox's doesn't.
 fn item_named(n: &egui::accesskit::Node, name: &str) -> bool {
     let label = n.label().unwrap_or_default();
     let checkbox = n.role() == egui::accesskit::Role::CheckBox;
-    label == format!("{name} ") || (checkbox && label == name)
+    let key = label.strip_prefix(name).and_then(|k| k.strip_prefix(' '));
+    key.is_some_and(|k| !k.contains(' ')) || (checkbox && label == name)
 }
 
 /// Whether an open menu's item called `name` is in `tree`.
