@@ -453,11 +453,12 @@ impl<'a> Renderer<'a> {
         self.render_whole(index, scale, false, stop)
     }
 
-    /// Page `index` at 72 dpi on a clear backdrop, for a picture drawn alone on a page of its
-    /// size: the bitmap keeps the picture's transparency, its colours not multiplied by it.
-    pub(crate) fn render_clear(&self, index: usize) -> Result<Bitmap> {
+    /// Page `index` at `scale` (1.0 = 72 dpi) on a clear backdrop, for a picture drawn alone
+    /// on a page of its size: the bitmap keeps the picture's transparency, its colours not
+    /// multiplied by it.
+    pub(crate) fn render_clear(&self, index: usize, scale: f32) -> Result<Bitmap> {
         let mut b = self
-            .render_whole(index, 1.0, true, &|| false)?
+            .render_whole(index, scale, true, &|| false)?
             .ok_or_else(|| anyhow!("drawing page {} was stopped", index + 1))?;
         for px in b.rgba.as_chunks_mut::<4>().0 {
             let a = px[3] as u32;

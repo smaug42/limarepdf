@@ -721,25 +721,23 @@ fn words_idle(c: &Ctx) -> bool {
 fn words_editable(c: &Ctx) -> bool {
     c.words && !c.held
 }
-/// Something to copy: the text being typed (what is selected in it), words or lines, a
-/// picture, as it shows, or pages, to paste in this document or another.
+/// Something to copy: the text being typed (what is selected in it), words, objects (#240),
+/// pages or form fields, to paste in this document or another.
 fn copyable(c: &Ctx) -> bool {
-    c.typing || c.words || lines_among(c) || ((c.pages || c.field_sel) && !c.busy) || one_picture(c)
+    c.typing || c.words || c.object || ((c.pages || c.field_sel) && !c.busy)
 }
-/// One picture is selected.
-fn one_picture(c: &Ctx) -> bool {
-    c.object && c.obj_kind == Some(ObjKind::Image)
-}
-/// Something to cut: what is selected in the text being typed, words, lines of page text
-/// with nothing else selected, whose text Cut copies, a picture, copied as it shows (#463),
-/// or pages, to paste elsewhere; form fields that can be deleted (#402).
+/// Something to cut: what is selected in the text being typed, words, objects (#240) or
+/// pages, to paste elsewhere; form fields that can be deleted (#402).
 fn cuttable(c: &Ctx) -> bool {
-    let objects = (c.object && c.obj_only_text) || one_picture(c);
-    c.typing || ((c.words || objects || c.pages) && !c.held) || field_moves(c)
+    c.typing || ((c.words || c.object || c.pages) && !c.held) || field_moves(c)
 }
-/// Form fields selected, which Duplicate copies (#402): new fields, so not in an XFA-only
-/// form.
+/// Objects (#240) or form fields (#402) selected, which Duplicate copies.
 fn duplicable(c: &Ctx) -> bool {
+    c.object && !c.held || fields_copied(c)
+}
+/// Form fields selected, to copy where they are (#402): new fields, so not in an XFA-only
+/// form.
+fn fields_copied(c: &Ctx) -> bool {
     c.field_sel && !c.held && !c.xfa_only
 }
 /// Somewhere to paste: the text being typed, words to type over, pages cut or copied to put
@@ -1086,10 +1084,9 @@ pub static ACTIONS: &[Action] = &[
         icon: icon::SCISSORS,
         keys: &[k(C, Key::X)],
         enabled: cuttable,
-        hint: "Copy what is selected in the text being typed, else the selected words or \
-               lines of text or the picture selected, and take it out. Undo brings it back. \
-               Pages or form fields selected are cut to move them where you paste them, in \
-               this document or another.",
+        hint: "Copy what is selected in the text being typed, else the selected words, and \
+               take it out. Undo brings it back. Objects, pages or form fields selected are \
+               cut to move them where you paste them, in this document or another.",
         ..BASE
     },
     Action {
@@ -1098,9 +1095,9 @@ pub static ACTIONS: &[Action] = &[
         icon: icon::COPY,
         keys: &[k(C, Key::C)],
         enabled: copyable,
-        hint: "Copy what is selected in the text being typed, else the selected words or \
-               lines of text, the picture selected as it shows, or the pages or form fields \
-               selected, to paste in this document or another.",
+        hint: "Copy what is selected in the text being typed, else the selected words, or the \
+               objects, pages or form fields selected, to paste in this document or another. \
+               Other apps get the text of lines, and a picture of other objects as they show.",
         ..BASE
     },
     Action {
@@ -1110,11 +1107,12 @@ pub static ACTIONS: &[Action] = &[
         // Shown, not matched: the system sends the key as a paste (App::type_over).
         keys: &[k(C, Key::V)],
         enabled: pasteable,
-        hint: "Paste into the text being typed, at its caret, or in place of the words \
-               selected. A picture or screenshot copied goes in the middle of the page in \
-               view. Pages cut or copied go where the insertion bar is in Organise, else after \
-               the selected pages. Form fields go on the page, 10 points on from those copied \
-               on theirs.",
+        hint: "Paste what was copied last, here or in another app, into the text being typed, \
+               at its caret, or in place of the words selected. A picture or screenshot copied \
+               goes in the middle of the page in view. Pages cut or copied go where the \
+               insertion bar is in Organise, else after the selected pages. Objects and form \
+               fields go on the page where they were, 10 points on from those copied on \
+               theirs.",
         ..BASE
     },
     Action {
@@ -1123,15 +1121,15 @@ pub static ACTIONS: &[Action] = &[
         icon: icon::COPY_SIMPLE,
         keys: &[k(C, Key::D)],
         enabled: duplicable,
-        hint: "Put a copy of each selected form field 10 points right of and below it. What \
-               you copied before stays to paste.",
+        hint: "Put a copy of each selected object or form field 10 points right of and below \
+               it. What you copied before stays to paste.",
         ..BASE
     },
     Action {
         act: Act::CopyToPages,
         label: "Copy fields to other pages…",
         icon: icon::FILES,
-        enabled: |c| duplicable(c) && c.many_pages,
+        enabled: |c| fields_copied(c) && c.many_pages,
         hint: "Put the selected form fields on other pages, where they are on their own: as \
                the same field, filled in once and shown on each page, or as separate fields.",
         ..BASE
@@ -2846,6 +2844,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
             if (held.iter()).any(|h| matches!(h.kind, ObjKind::Text | ObjKind::HiddenText)) =>
         {
             &[
+                &[Act::Cut, Act::Copy],
                 &[
                     Act::EditObjectText,
                     Act::EditParagraph,
@@ -2854,21 +2853,12 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
                 ],
                 &ALIGNS,
                 &ORDER,
-                &[Act::Cut, Act::DeleteObject],
-            ]
-        }
-        // One picture: Cut and Copy first, as Word's picture menu has them (#463). A shape
-        // can't be copied yet.
-        Selection::Objects { held, .. } if matches!(&held[..], [h] if h.kind == ObjKind::Image) => {
-            &[
-                &[Act::Cut, Act::Copy],
-                &[Act::ReplaceImage, Act::SaveImage],
-                &ALIGNS,
-                &ORDER,
                 &[Act::DeleteObject],
             ]
         }
+        // Cut and Copy first, as Word's picture menu has them (#463, #240).
         Selection::Objects { .. } => &[
+            &[Act::Cut, Act::Copy],
             &[Act::ReplaceImage, Act::SaveImage],
             &ALIGNS,
             &ORDER,
@@ -3012,6 +3002,7 @@ const NOT_NOW: &str = "Not available just now.";
 /// What a greyed command that acts on words says.
 const SELECT_TEXT: &str = "Select some text first.";
 const SELECT_LINE: &str = "Select a line of text first.";
+const SELECT_PICTURE: &str = "Select a picture first.";
 const BUSY: &str = "Waits until the task under way finishes.";
 /// What a greyed command that moves or changes form fields says when one selected is
 /// locked or signed, or none is.
@@ -3108,7 +3099,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         ),
         (
             |d| (d.object, d.obj_kind) = (true, Some(ObjKind::Image)),
-            "Select a picture first.",
+            SELECT_PICTURE,
         ),
         (|d| d.object = true, "Select something on the page first."),
         (
@@ -3183,8 +3174,13 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         fix(&mut d);
         (a.enabled)(&d)
     };
-    // Paste types over words selected too, but where typed text goes is said first.
-    let skip = |why: &str| a.act == Act::Paste && why == SELECT_TEXT;
+    // Paste types over words selected too, but where typed text goes is said first; Duplicate
+    // copies objects of any kind, not lines or pictures alone (#240).
+    let skip = |why: &str| match a.act {
+        Act::Paste => why == SELECT_TEXT,
+        Act::Duplicate => why == SELECT_LINE || why == SELECT_PICTURE,
+        _ => false,
+    };
     if let Some((_, why)) = (fixes.iter()).find(|(fix, why)| !skip(why) && helps(*fix)) {
         return why;
     }
@@ -3912,10 +3908,10 @@ mod tests {
     }
 
     /// Words' right-click menu and floating bar offer Cut and Edit text (their line, with
-    /// them selected); a line of page text's offers both; a picture's offers Cut, which
-    /// copies it as it shows (#463), and not Edit text; pictures and lines together don't
-    /// offer Cut, which copies one picture or text. A line being edited has Cut and Copy for
-    /// what is selected in it.
+    /// them selected); a line of page text's offers both; a picture's offers Cut (#463), and
+    /// not Edit text; a shape's, and pictures and lines together, offer Cut and Copy, which
+    /// copy objects of any kind (#240; before, a shape couldn't be copied). A line being
+    /// edited has Cut and Copy for what is selected in it.
     #[test]
     fn selections_offer_cut_and_edit_text_where_they_apply() {
         let held = |kinds: &[ObjKind]| Selection::Objects {
@@ -3979,7 +3975,16 @@ mod tests {
             ..base
         };
         let sel = held(&[ObjKind::Text, ObjKind::Image]);
-        assert_eq!(has(&sel, &both, Act::Cut), (false, false), "both: Cut");
+        assert_eq!(has(&sel, &both, Act::Cut), (true, true), "both: Cut");
+        assert_eq!(has(&sel, &both, Act::Copy), (true, true), "both: Copy");
+        let shape = Ctx {
+            object: true,
+            obj_kind: Some(ObjKind::Path),
+            ..base
+        };
+        let sel = held(&[ObjKind::Path]);
+        assert_eq!(has(&sel, &shape, Act::Cut), (true, true), "a shape: Cut");
+        assert_eq!(has(&sel, &shape, Act::Copy), (true, true), "a shape: Copy");
         let editing = Ctx {
             typing: true,
             line_edit: true,

@@ -10,8 +10,22 @@
   and Ctrl+Shift+[; ⌘ on a Mac); the floating toolbar has Bring to front and Send to back. Send to back stays in
   front of a background or a scanned page. Each is one undo step, the objects staying selected
   ([Put objects in front or behind](docs/content-editing.md#put-objects-in-front-or-behind)) (#237).
+- Copy and paste pictures, shapes and lines of text between pages and documents: **Ctrl+C** or **Ctrl+X**, then
+  **Ctrl+V** (⌘ on a Mac), or Cut, Copy and Paste in the band, the right-click menu, where they now come first,
+  and the floating toolbar. The copies go where the objects were on their page, looking as they did, with their
+  fonts, pictures, gradients and layers, selected, in one undo step; on their own page each paste goes 10 points
+  on, and the first after Cut back where they were. **Duplicate** (Ctrl+D) puts a copy beside them. Other apps
+  get lines' text, and a picture of anything else as it shows. Before, only a picture could be copied, as pixels,
+  and a shape not at all ([Copy and paste objects](docs/content-editing.md#copy-and-paste-objects)) (#240).
 
 ### Changed
+
+- What you copied last, in LimarePDF or another app, is what Paste pastes, as in a word processor: text or a
+  picture copied in another app after pages, form fields or objects in LimarePDF is pasted as it would be, and
+  LimarePDF lets go of them. Before, pages or fields copied in LimarePDF were pasted in place of text copied in
+  another app since, and with the band's Paste in place of a picture too (#240).
+- Cut takes a picture off the page at once, Paste putting it back as it was; before, it waited for the picture to
+  reach the system's clipboard, and was left on the page when the document changed meanwhile (#240).
 
 - A click where objects overlap selects the one in front: what a picture or a filled shape drawn after it covers
   isn't found there, as was so before only for text under a picture. A large picture over a small shape is what a
@@ -22,6 +36,8 @@
 
 ### Fixed
 
+- A shape or a line filled with a gradient or a pattern keeps it when moved or resized; before, it showed blank
+  there, as a pattern lies on the page, not on what it fills (#240).
 - A page whose content stream has a tab or a space before the word that ends it (`endstream`), where the PDF format
   asks for a line end, now shows its content, as other PDF apps show it, and saving keeps it. Before, the page
   showed blank, with a note that other apps may show the file differently, and saving dropped its content, so

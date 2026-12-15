@@ -361,6 +361,29 @@ fn part_again(
     })
 }
 
+/// Whether operator `o` sets a colour that is a pattern: an `scn` or `SCN` naming one.
+pub(crate) fn names_pattern(o: &Operation) -> bool {
+    let named = matches!(o.operands.last(), Some(Object::Name(_)));
+    named && matches!(o.operator.as_str(), "scn" | "SCN")
+}
+
+/// The fill and the stroke of the state `made` that are patterns, each written again as
+/// it has them: its colour space, then the colour set in it.
+pub(crate) fn patterns_again(
+    ops: &[Operation],
+    made: &Chain<Made>,
+    gstates: &GStates,
+) -> Vec<Operation> {
+    let mut out = Vec::new();
+    for p in [Part::Fill, Part::Stroke] {
+        let set = part_again(ops, made, p, gstates).unwrap_or_default();
+        if set.last().is_some_and(names_pattern) {
+            out.extend(set);
+        }
+    }
+    out
+}
+
 /// Part `p` as the page's default state has it; a font, none.
 fn default(p: Part) -> Option<Operation> {
     use Part::*;
@@ -422,14 +445,19 @@ pub(crate) fn fits(x: &Drawn, ours: &Ancestry, at: &Place) -> bool {
 /// Whether object `obj` can be drawn again elsewhere: not where text clips it, and not
 /// text that clips what follows it (`Tr` 4 to 7).
 pub(crate) fn liftable(obj: &Obj) -> anyhow::Result<()> {
+    liftable_to(obj, "put in front or behind")
+}
+
+/// [`liftable`], saying that it can't be `done` (put in front or behind, copied) when not.
+pub(crate) fn liftable_to(obj: &Obj, done: &str) -> anyhow::Result<()> {
     if obj.drawn.text_clip {
-        bail!("it is drawn inside a clip made by text, so it can't be put in front or behind");
+        bail!("it is drawn inside a clip made by text, so it can't be {done}");
     }
     if (obj.text.iter()).any(|t| t.runs.iter().any(|r| r.state.tr >= 4)) {
-        bail!("this text clips what is drawn after it, so it can't be put in front or behind");
+        bail!("this text clips what is drawn after it, so it can't be {done}");
     }
     if obj.inline {
-        bail!("an inline image can't be put in front or behind");
+        bail!("an inline image can't be {done}");
     }
     Ok(())
 }

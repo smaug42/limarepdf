@@ -613,6 +613,14 @@ group = "G6"
 needs = ["pdftotext"]
 
 [[test]]
+name = "object_copy::cross_check_copies_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/object_copy.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
 name = "ocr::cross_check_accented_text_layer_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

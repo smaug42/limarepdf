@@ -105,10 +105,10 @@ another copy, selected, in one step that Undo takes back.
 [Draft replies](comments-and-markup.md#see-every-comment-and-reply) are added to the document first, as saving adds
 them, so the copies have those on their pages.
 
-Copying or cutting something else in LimarePDF, text or pages, replaces the pages copied or cut, as in a word
-processor; pages that were cut stay where they are. Copying in another app doesn't replace them. The clipboard
-gets the pages' names, such as "Pages 2, 3 of report.pdf", not the pages themselves, so pages can't be pasted
-into another app.
+Copying or cutting something else, in LimarePDF or another app, replaces the pages copied or cut, as in a word
+processor: what you copied last is what Paste pastes. Pages that were cut stay where they are. The clipboard gets
+the pages' names, such as "Pages 2, 3 of report.pdf", not the pages themselves, so pages can't be pasted into
+another app.
 
 Pasting pages that come from a password-protected document makes the document you paste into protected too:
 LimarePDF keeps no recovery copies of it. Pages with form fields bring their fields, still fillable, as when you

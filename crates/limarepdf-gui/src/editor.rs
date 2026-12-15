@@ -561,7 +561,10 @@ pub enum Action {
     LockFields(usize, Vec<(u32, u16)>, bool),
     /// Paste form fields copied on a page, moved by so many points right and down, in one
     /// step, selected (#402).
-    PasteFields(usize, Box<limarepdf_core::CopiedFields>, (f32, f32)),
+    PasteFields(usize, Arc<limarepdf_core::CopiedFields>, (f32, f32)),
+    /// Paste objects copied on a page, moved by so many points right and down (and in as
+    /// little as keeps them on it), in one step, selected (#240).
+    PasteObjects(usize, Arc<limarepdf_core::CopiedObjects>, (f32, f32)),
     /// Copy the form fields on a page to other pages, as the same field (`true`) or
     /// separate ones, in one step (#402).
     CopyFieldsToPages(usize, Vec<(u32, u16)>, Vec<usize>, bool),

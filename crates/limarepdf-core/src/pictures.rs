@@ -274,7 +274,7 @@ pub(crate) fn drawn_alone(
     let bytes = alone(doc, s, place, pw, ph)?;
     let pdf = render::load(bytes, None)?;
     let r = render::Renderer::new(&pdf);
-    let b = r.render_clear(0)?;
+    let b = r.render_clear(0, 1.0)?;
     if !r.take_missing().is_empty() {
         bail!("the picture's data can't be read");
     }

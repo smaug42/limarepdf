@@ -534,7 +534,8 @@ or at once when stepped with its arrows or Up and Down. Saving, printing and oth
 sets the passwords, which take effect when you save, and saving applies what is set there if Apply wasn't pressed.
 
 Right-click a page, an object, selected words, a thumbnail or a card in Organise for a short menu of what applies
-there. Right-clicking selects what is under the pointer first. Selected objects and form fields get an **Align
+there. Right-clicking selects what is under the pointer first. Selected objects start with Cut and Copy ([Copy and
+paste objects](content-editing.md#copy-and-paste-objects)). Selected objects and form fields get an **Align
 objects** submenu of the Align, Distribute and (for fields) Same size commands that apply ([Line up
 objects](content-editing.md#line-up-objects)), and selected objects an **Order** submenu of Bring to front, Bring
 forward, Send backward and Send to back ([Put objects in front or
@@ -666,8 +667,9 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Arrow keys (Shift for 10 points) | Move the selected objects or form fields |
 | Shift+Left, Shift+Right; Shift+Up, Shift+Down; Shift+Home, Shift+End (words selected with the read tool) | Extend the selection by a word; to the line above or below; to the start or end of the line, across pages |
 | Ctrl+A, Ctrl+C | Select all text on the page, copy it (read tool or Text tool) |
-| Ctrl+X | Cut the words selected with the read tool, the lines of text selected with the arrow, or what is selected in text being typed; or cut the selected pages, to paste elsewhere in the document |
+| Ctrl+X | Cut the words selected with the read tool, or what is selected in text being typed; or cut the selected pages, to paste elsewhere in the document |
 | Ctrl+V (pages cut) | Move the pages cut to Organise's insertion bar, or after the selected pages (or the page you are on) |
+| Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D (pictures, shapes or lines of text selected) | Copy or cut them, to paste in this document or another, other apps getting lines' text or a picture of them; paste them on the page where they were; Duplicate: a copy of each beside it ([Copy and paste objects](content-editing.md#copy-and-paste-objects)) |
 | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D (form fields selected with the arrow or a field tool) | Copy or cut the fields, to paste in this document or another; paste copies of them on the page; Duplicate: a copy of each beside it ([Duplicate and copy fields](making-forms.md#duplicate-and-copy-fields)) |
 | Typing, Ctrl+V (words selected with the read tool, in one line or one paragraph) | Replace the words, in their line or paragraph opened for editing |
 | Enter, Shift+Enter (in a paragraph being edited) | Start a new paragraph within its frame; start a new line |

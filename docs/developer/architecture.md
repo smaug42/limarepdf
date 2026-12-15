@@ -2686,26 +2686,40 @@ says when `picture_names` is empty, else `pick_folder` (now given its title) and
 **Pictures and the clipboard** (NEW-09's stage 3): egui-winit sends Ctrl+V as `Event::PasteImage` when the
 clipboard holds a picture and no text (arboard's `get_image`), and eframe answers `ViewportCommand::RequestPaste`
 the same way, so both reach `App::type_over`. There, before the check that a text box has the keyboard, a picture
-with text being typed (`Editor::typing_id`) gets a note; then, in the page view and not busy, `let_go_of_pages`
-(the clipboard holds one thing: a picture copied after pages replaces them) and `Tab::paste_picture`: the
+with text being typed (`Editor::typing_id`) gets a note; then, unless it is the picture of objects LimarePDF holds
+(below), in the page view and not busy, `Tab::paste_picture`: the
 `ColorImage`'s pixels unmultiplied, core's `png_file` (as Save image as writes one: grey, RGB, with alpha only
 when some pixel needs it), `pasted_rect` (96 pixels an inch, as Word sizes a screenshot, shrunk to fit inside
 half-inch margins or a tenth of a small page's side, centred on the page in view, `Tab::current`), `add_image`
 through `edit_pages` (one step), then the new object selected loose (`select_new`, the arrow kept, any other tool
-the read tool). The band's Paste (`pasteable` now true in the page view, as the clipboard can't be read ahead)
-with no pages held sends `RequestPaste` and keeps the time in `App::paste_asked`; no `Paste` or `PasteImage` in
-`PASTE_WAIT` (a second, a repaint asked for at its end) says the clipboard holds nothing to paste here, and a
-paste coming after that takes the word away. One frame was waited before, and on X11 a picture came later, pasted
-under the word that nothing had (#463's click-through). Copy (`Act::Copy`, `copyable`'s `one_picture`)
-with one picture selected is `App::copy_picture`: core's `Pdf::picture_pixels` (`picture_bitmap`, the drawing
-`picture_png` makes for Save image as) on a thread, `Loaded::PictureCopied` carrying `App::picture_copies`'s
-number, then `ctx.copy_image`; Copy and Cut count `picture_copies` on, so a picture still being drawn when
-something else is copied is dropped. Cut with one picture selected (#463: `cuttable`'s `one_picture`, first in its
-right-click menu and floating bar with Copy) is the same copy, keeping `App::picture_cut` (the copy's number, the
-tab, the page and object, and `Tab::history()` then); when that copy comes, `finish_cut` deletes the picture through
-the editor's Delete objects step (one undo step, its toast "Cut the picture"), unless the tab closed, a task holds
-it or its history moved meanwhile, when the picture is left and the status says so. A failed copy says "can't be
-cut".
+the read tool). The band's Paste (`pasteable` true in the page view, as the clipboard can't be read ahead) always
+sends `RequestPaste` and keeps the time in `App::paste_asked`, pages, fields or objects held or not; no `Paste` or
+`PasteImage` in `PASTE_WAIT` (a second, a repaint asked for at its end) pastes what LimarePDF holds, else says
+the clipboard holds nothing to paste here, and a paste coming after that takes the word away. One frame was waited
+before, and on X11 a picture came later, pasted under the word that nothing had (#463's click-through).
+
+**Objects copied and pasted** (#240): Copy and Cut with objects selected (`copyable` and `cuttable` take any
+`c.object`) are `App::copy_objects`: core's `Pdf::copy_objects` (below) kept as `App::copied_objects`, a
+`Held<CopiedObjects>` (as `copied_fields` holds a `Held<CopiedFields>`: an `Arc` of what core gave, the tab and
+page it came from, `step`, 1 after Copy and 0 after Cut, and whether its document is password-protected). Cut
+deletes them at once through the editor's Delete objects step (its toast "Cut the shape", `objects_said`); a
+refusal is a message, nothing copied. The system's clipboard gets lines' text alone (`ObjKind::Text` or
+`HiddenText`, `selected_line_text`), else `CopiedObjects::picture` drawn on a thread (`Loaded::PictureCopied`
+carrying `App::picture_copies`'s number, then `ctx.copy_image`; `let_go` counts it on, so a picture still being
+drawn when something else is copied is dropped); a failed one leaves the status saying so. What was given is kept
+in `App::gave` (`Gave::Text`, `Gave::Picture` with a `Seen` of its size and about 32 by 32 of its pixels, or
+`Gave::Drawing` until it comes); pages copied or cut and fields copied set `Gave::Text` with their names. Q3, what
+was copied last wins: in `type_over`, after the text-box check, a `Paste` or `PasteImage` that `App::gave_it`
+doesn't recognise (the text equal but for trailing space; the picture as large, nine in ten of its opaque pixels
+within 40 a channel, as a system may keep it without transparency or in another colour space; anything while it is
+`Drawing`) was copied since, and `let_go` drops pages, fields and objects held. What is still held goes where the
+paste goes: objects first (a picture too: their own picture pastes them), then fields, then pages.
+`App::paste_on_page` pastes fields or objects alike (`EdAction::PasteFields` or `PasteObjects`), on the page of
+the fields or objects selected, else `Tab::current`, `by` 10 × `step` on their own page and 0 elsewhere, `step`
+counted on after each paste there, withdrawing recovery copies for a protected document's first; Organise and a
+task holding the document are said. `Action::PasteObjects` in the tab is `paste_objects` through `edit_pages` (one
+step), the new ids selected loose as a pasted picture is. Duplicate (`duplicable`: objects, or fields as before) is
+`App::duplicate`: a copy pasted `(10, 10)` on, `copied_objects` left as it was.
 
 **What is in front takes the click** (NEW-09's stage 3, the user's find, for pictures over text; #237 for every
 object): `Editor::cover_at` is the last picture or filled path whose box holds the pointer (the page's objects are
@@ -3679,7 +3693,29 @@ form XObject, and per inline image.
   (`Widget::align`, its `/Q` else its field's), only shown.
 - **Moving or resizing** wraps the object's drawing operators in `q <matrix> cm … Q`. What a text line's
   operators set between its shows (the font and colour of its parts) is set again after the `Q`, so the text
-  after the line is drawn as before.
+  after the line is drawn as before. A pattern lies in the page's default space, not the object's (ISO 32000,
+  8.7.3.1), so a gradient-filled shape moved by `cm` alone drew blank: `patterns_moved` gives each object the
+  patterns it is drawn in (`lift::patterns_again`, its fill and stroke when they are patterns, and those its own
+  operators name) as new ones whose `/Matrix` takes the move along (`moved_pattern`), set again inside the `q cm`
+  and renamed in its operators (#240).
+- **Copying objects** (#240; `object_copy.rs`, on `lift.rs` and `graft.rs`): `copy_objects` takes the objects
+  asked for and their lines' underlines and strike-throughs (`with_decorations`), each drawn again from the
+  page's default state (`lift::drawn_again`, as Order draws them), refused as Order refuses them (`liftable_to`:
+  text that clips, what it clips, inline images). An `MCID` is taken out of marked content (an inline dictionary
+  keeping the rest, `ActualText` say; a named one with an `MCID` left out) and marks left open or closed by
+  that are closed or dropped (`marks_as`). The resources the drawing names (`named`: fonts, pictures and forms,
+  graphics states, colour spaces but the device ones, patterns, shadings, marked-content properties) and every
+  object they refer to are gathered (`graft::Carried`, pages kept out), with the layers that are off
+  (`layers_off`), the page's displayed-to-user matrix and each object's displayed box. `paste_objects` (one
+  `atomically`) brings them in (`Pdf::bring_in`, which `form_copy` shares: what the document holds as it is
+  used, so pasting again adds only the drawing); what came in new loses `StructParent(s)`; new layers are listed
+  in `/OCProperties`, off where they were off. Each name is the target page's own name for the same object, else
+  the name itself when free, else a new one (`name_for`); a pattern is moved with the copy (`moved_pattern`)
+  unless the copy is drawn as it was. The drawing goes after the page's content in `q cm … Q`, the matrix taking
+  the copy from its page's displayed space to the target's, moved by `by` and in as little as keeps it on the
+  page, and is read back (each object's kind, text and box moved by `by` within 0.05) before it is kept.
+  `CopiedObjects::picture` pastes them on a blank page their box's size and draws it (`render_clear` at up to
+  twice the size, within `MAX_PIXELS`), or for one picture alone gives its own pixels.
 - **Putting objects in front or behind** (#237; `stacking.rs`, on `lift.rs`) takes the objects out of the content
   (`without_objects_and`) and draws them again elsewhere in it, each looking as it did. As the page is read
   (`parse_content_with`), each object keeps the state it is drawn in (`lift::Drawn`): the operators in effect that

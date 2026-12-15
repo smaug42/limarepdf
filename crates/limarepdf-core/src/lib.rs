@@ -41,6 +41,7 @@ mod form_sheet;
 mod form_write;
 mod forms;
 mod glyph_ink;
+mod graft;
 mod history;
 mod ids;
 mod imgs;
@@ -56,6 +57,7 @@ mod links;
 mod matrix;
 mod merge;
 mod mesh_fill;
+mod object_copy;
 mod objects;
 mod ocr;
 mod ocr_editable;
@@ -186,6 +188,7 @@ pub use imgs::{image_dimensions, picture_preview, ImageImport, PicturesTooLarge,
 pub use labels::{LabelRange, LabelStyle};
 pub use layout::{fallback_faces, fallbacks, set_in, set_unseen, warm_fallbacks, SetIn};
 pub use links::{email_link, web_link, Link, LinkId, LinkTarget, Unfollowed};
+pub use object_copy::CopiedObjects;
 pub use objects::{words_text, ObjectKind, PageObject, PageWord, TextSpan};
 pub use ocr::{Ocr, OcrLine, OcrResult, OcrWord, Tilt};
 #[cfg(any(test, feature = "test-seams"))]

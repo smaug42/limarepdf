@@ -8,6 +8,7 @@ use crate::fonts::{FontChoice, FontCtx};
 use crate::imgs::orient_matrix;
 use crate::inline::Inline;
 use crate::layout::{Pen, Setter};
+use crate::lift;
 use crate::matrix::{self as mx, mul, M};
 use crate::objects::{reads_as_space, Obj, ObjectKind, Parsed, Run, Show, Span, TextData};
 use crate::own_font::{LineFont, PageFonts};
@@ -575,6 +576,9 @@ fn to_next(t: &TextData, k: usize) -> Option<f32> {
 /// Shows of a part of a line, each with the character spacing, word spacing and horizontal
 /// scaling (1 is none) it is drawn with ([`Written`]).
 type Shows = Vec<([f32; 3], Operation)>;
+
+/// What a page's resource names now stand for: the new name of each.
+type Renamed = HashMap<Vec<u8>, Vec<u8>>;
 
 /// The strings and spacing numbers a show draws, as a `TJ` array holds them.
 pub(crate) fn show_items(o: &Operation, show: Show) -> Vec<Object> {
@@ -1511,15 +1515,29 @@ impl Pdf {
         moves.extend(with);
         moves.sort_by_key(|&(id, _)| id);
         let (objs, owner) = Self::pick_all(&parsed, moves.iter().map(|&(id, _)| id))?;
-        let ms = (objs.iter().zip(&moves))
-            .map(|(obj, &(_, d_vis))| {
-                let d = Self::user_delta(vd, d_vis)?;
+        let ds = (moves.iter())
+            .map(|&(_, d_vis)| Self::user_delta(vd, d_vis))
+            .collect::<Result<Vec<M>>>()?;
+        let ms = (objs.iter().zip(&ds))
+            .map(|(obj, &d)| {
                 let ictm = mx::inv(obj.ctm).ok_or_else(|| {
                     anyhow!("the object has a degenerate transform and cannot be edited")
                 })?;
                 Ok(mul(mul(obj.ctm, d), ictm))
             })
             .collect::<Result<Vec<M>>>()?;
+        let (fills, patterns) = self.patterns_moved(page, &parsed, &objs, &ds)?;
+        let moved = |k: usize, o: &Operation| match o.operands.last() {
+            Some(Object::Name(n)) if lift::names_pattern(o) => match patterns[k].get(n) {
+                Some(now) => {
+                    let mut o = o.clone();
+                    *o.operands.last_mut().unwrap() = Object::Name(now.clone());
+                    o
+                }
+                None => o.clone(),
+            },
+            _ => o.clone(),
+        };
         let following: Vec<Following> =
             objs.iter().map(|o| Following::of(&parsed.ops, o)).collect();
         // A moved line puts the text matrix back itself for a show that carries on from it
@@ -1543,14 +1561,17 @@ impl Pdf {
             if i == obj.first && obj.kind != ObjectKind::Text {
                 out.push(op("q", vec![]));
                 out.push(cm(m));
+                out.extend(fills[k].iter().cloned());
             }
             if let (Some(t), true) = (&obj.text, i == obj.first) {
-                out.extend([op("ET", vec![]), op("q", vec![]), cm(m), op("BT", vec![])]);
+                out.extend([op("ET", vec![]), op("q", vec![]), cm(m)]);
+                out.extend(fills[k].iter().cloned());
+                out.push(op("BT", vec![]));
                 // What the line's operators set besides its text and where it goes (the
                 // font and colour of each of its parts, for one) is set again after the
                 // Q, so the content after the line is drawn as before.
                 let (body, state) = line_whole(&parsed.ops, obj);
-                out.extend(body);
+                out.extend(body.iter().map(|o| moved(k, o)));
                 // Restore the text matrix the following operators expect: here, as BT has
                 // just reset it, and the line matrix later if a show carries on first.
                 let tm = match following[k].show {
@@ -1565,12 +1586,71 @@ impl Pdf {
                 ]);
                 continue;
             }
-            out.push(o.clone());
+            out.push(moved(k, o));
             if i == obj.last && obj.kind != ObjectKind::Text {
                 out.push(op("Q", vec![]));
             }
         }
         self.commit(page, out, parsed.depth_left, &parsed.inline)
+    }
+
+    /// For each of objects `objs` of page `page` (read as `parsed`) moved by `ds` (in the
+    /// page's default space), the patterns it is drawn with moved as it is: a pattern lies
+    /// on the page, not on what it fills (#240). First the fill and stroke it is drawn in
+    /// that are patterns, set again with the moved ones; then, for its own operators, the
+    /// moved pattern each pattern's name now stands for.
+    fn patterns_moved(
+        &mut self,
+        page: ObjectId,
+        parsed: &Parsed,
+        objs: &[Obj],
+        ds: &[M],
+    ) -> Result<(Vec<Vec<Operation>>, Vec<Renamed>)> {
+        let res = self.resolved_dict(self.inherited(page, b"Resources").as_ref());
+        let gs = self.resolved_dict(res.get(b"ExtGState").ok());
+        let patterns = self.resolved_dict(res.get(b"Pattern").ok());
+        let gstates = |n: &[u8]| {
+            let (_, o) = self.doc.dereference(gs.get(n).ok()?).ok()?;
+            o.as_dict().ok().cloned()
+        };
+        let named = |o: &Operation| match o.operands.last() {
+            Some(Object::Name(n)) if lift::names_pattern(o) => Some(n.clone()),
+            _ => None,
+        };
+        let mut found = Vec::with_capacity(objs.len());
+        for obj in objs {
+            let set = lift::patterns_again(&parsed.ops, &obj.drawn.made, &gstates);
+            let own = parsed.ops[obj.first..=obj.last].iter();
+            let mut names: Vec<Vec<u8>> = set.iter().chain(own).filter_map(named).collect();
+            names.sort_unstable();
+            names.dedup();
+            found.push((set, names));
+        }
+        let (mut fills, mut moved) = (Vec::new(), Vec::new());
+        for ((set, names), &d) in found.into_iter().zip(ds) {
+            let mut to = Renamed::new();
+            if d != mx::ID {
+                for n in names {
+                    let Ok(v) = patterns.get(&n) else {
+                        continue;
+                    };
+                    let now = self.moved_pattern(v, d)?;
+                    let name = self.add_resource(page, "Pattern", "LimarePattern", now)?;
+                    to.insert(n, name.into_bytes());
+                }
+            }
+            let set_again = set.into_iter().map(|mut o| {
+                if let Some(Object::Name(n)) = o.operands.last_mut() {
+                    if let Some(now) = to.get(n) {
+                        *n = now.clone();
+                    }
+                }
+                o
+            });
+            fills.push(set_again.collect());
+            moved.push(to);
+        }
+        Ok((fills, moved))
     }
 
     pub fn delete_object(&mut self, page_index: usize, id: usize) -> Result<()> {
