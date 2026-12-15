@@ -76,6 +76,7 @@ mod signature_trust;
 mod signatures;
 mod signing;
 mod spelling;
+mod stacking;
 mod stand_in;
 mod state;
 mod text_pipeline;

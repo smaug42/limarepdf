@@ -989,6 +989,14 @@ group = "G6"
 needs = ["openssl", "pdfsig"]
 
 [[test]]
+name = "stacking::cross_check_the_new_order_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/stacking.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
 name = "text_pipeline::cross_check_aligned_new_text_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

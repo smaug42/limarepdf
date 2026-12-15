@@ -102,6 +102,7 @@ mod sig_sign;
 mod sig_verify;
 mod sign;
 pub mod spelling;
+mod stacking;
 mod stamps;
 mod stand_in;
 #[cfg(any(test, feature = "test-seams"))]
@@ -228,6 +229,7 @@ pub use sign::{
     picture_view, sign_label, typed_signature, DateStyle, InkColor, Mark, SignArt, SignRole,
     SignStyle, SIGN_TEXT,
 };
+pub use stacking::Order;
 pub use stamps::{stamp_wording, Stamp, StampColor, StampKind, StampPlace};
 pub use stand_in::{InstalledQuery, StandIn};
 #[cfg(any(test, feature = "test-seams"))]
