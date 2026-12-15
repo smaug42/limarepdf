@@ -507,6 +507,7 @@ mod tests {
             has_fill: false,
             has_stroke: false,
             inline: false,
+            see_through: false,
             font_reusable: false,
             hidden: false,
             uncertain: Vec::new(),

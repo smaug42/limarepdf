@@ -42,6 +42,10 @@ pub struct PageObject {
     pub has_stroke: bool,
     /// True for inline images, which cannot be replaced (only moved, resized or deleted).
     pub inline: bool,
+    /// What is drawn shows what is under it, so it doesn't hide it: drawn with an alpha
+    /// below 1, a blend mode or a soft mask (a highlight flattened into the page, for one),
+    /// or a picture with a mask of its own.
+    pub see_through: bool,
     /// For text: the font is a simple one with a standard encoding, not a subset, so plain
     /// ASCII can be encoded for it anew ([`crate::fonts::FontCtx::reusable`]). Edits don't
     /// depend on it: each character keeps the line's own font where it has a verified code
@@ -363,6 +367,12 @@ struct Gs {
     made: Chain<Made>,
     /// A clip made by text (`Tr` 4 to 7) is in effect.
     text_clip: bool,
+    /// What a graphics state dictionary set that lets a fill or a picture show what is under
+    /// it: an alpha below 1 (`ca`), a blend mode other than `Normal` (`BM`), a soft mask
+    /// (`SMask`).
+    alpha: f32,
+    blended: bool,
+    masked: bool,
 }
 
 impl Default for Gs {
@@ -388,6 +398,9 @@ impl Default for Gs {
             tr: 0,
             made: Chain::default(),
             text_clip: false,
+            alpha: 1.0,
+            blended: false,
+            masked: false,
         }
     }
 }
@@ -399,6 +412,29 @@ impl Gs {
             made: self.made.clone(),
             marks: marks.clone(),
             text_clip: self.text_clip,
+            see_through: self.alpha < 1.0 || self.blended || self.masked,
+        }
+    }
+
+    /// Takes what graphics state dictionary `d` sets of what lets a fill show what is under
+    /// it ([`Gs::alpha`]); what it doesn't set stays as it was.
+    fn set_from(&mut self, doc: &lopdf::Document, d: &Dictionary) {
+        let get = |k: &[u8]| (d.get(k).ok()).map(|o| doc.dereference(o).map_or(o, |(_, o)| o));
+        if let Some(a) = get(b"ca").and_then(n) {
+            self.alpha = a;
+        }
+        // A list of blend modes is drawn in the first the reader knows: every reader knows
+        // the standard ones.
+        if let Some(bm) = get(b"BM") {
+            let mode = match bm {
+                Object::Array(a) => a.first(),
+                o => Some(o),
+            };
+            let mode = mode.and_then(|o| o.as_name().ok());
+            self.blended = mode.is_some_and(|m| m != b"Normal" && m != b"Compatible");
+        }
+        if let Some(m) = get(b"SMask") {
+            self.masked = !matches!(m, Object::Name(nm) if nm == b"None");
         }
     }
 }
@@ -615,6 +651,7 @@ impl Pdf {
         let fonts = self.resolved_dict(res.get(b"Font").ok());
         let xobjs = self.resolved_dict(res.get(b"XObject").ok());
         let colour_spaces = self.resolved_dict(res.get(b"ColorSpace").ok());
+        let ext_g_states = self.resolved_dict(res.get(b"ExtGState").ok());
         let mut space_cache: HashMap<Vec<u8>, Arc<Space>> = HashMap::new();
         let mut space_named = |o: Option<&Object>, work: &mut Work| {
             let Some(Object::Name(name)) = o else {
@@ -681,6 +718,15 @@ impl Pdf {
                 }
                 "cm" if v.len() == 6 => gs.ctm = mul([v[0], v[1], v[2], v[3], v[4], v[5]], gs.ctm),
                 "w" if !v.is_empty() => gs.lw = v[0],
+                "gs" => {
+                    let named = (op.operands.first()).and_then(|o| o.as_name().ok());
+                    let d = (named.and_then(|nm| ext_g_states.get(nm).ok()))
+                        .and_then(|o| self.doc.dereference(o).ok())
+                        .and_then(|(_, o)| o.as_dict().ok());
+                    if let Some(d) = d {
+                        gs.set_from(&self.doc, d);
+                    }
+                }
                 "d" => {
                     gs.dashed = (op.operands.first())
                         .and_then(|o| o.as_array().ok())
@@ -1107,6 +1153,14 @@ impl Pdf {
                                 }
                                 _ => continue,
                             };
+                            // A picture with a mask of its own (soft, by colour or a stencil)
+                            // shows what is under it where the mask leaves it out.
+                            let mut drawn = gs.drawn(&marks);
+                            let has = |k: &[u8]| {
+                                (s.dict.get(k)).is_ok_and(|o| !matches!(o, Object::Boolean(false)))
+                            };
+                            let own_mask = has(b"SMask") || has(b"Mask") || has(b"ImageMask");
+                            drawn.see_through |= kind == ObjectKind::Image && own_mask;
                             objs.push(Obj {
                                 kind,
                                 first: i,
@@ -1116,7 +1170,7 @@ impl Pdf {
                                 text: None,
                                 path: None,
                                 inline: false,
-                                drawn: gs.drawn(&marks),
+                                drawn,
                             });
                         }
                     }
@@ -1223,6 +1277,7 @@ impl Pdf {
                     has_fill: false,
                     has_stroke: false,
                     inline: o.inline,
+                    see_through: o.drawn.see_through,
                     font_reusable: false,
                     hidden: false,
                     uncertain: Vec::new(),

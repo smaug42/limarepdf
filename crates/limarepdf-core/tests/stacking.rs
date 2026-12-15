@@ -413,6 +413,71 @@ fn the_new_order_is_saved() {
     assert_eq!(order(&back), "GBR");
 }
 
+/// What shows what is under it is read so, for the click to pass through it: a fill drawn
+/// with an alpha, a blend mode or a soft mask a graphics state dictionary sets, and a picture
+/// with a mask of its own. What a `Q`, or another dictionary, sets back isn't.
+#[test]
+fn what_shows_what_is_under_it_is_read_so() {
+    let mut p = page(
+        "q /Half gs 1 0 0 rg 100 400 200 200 re f Q\n\
+         0 1 0 rg 150 350 200 200 re f\n\
+         q /Multiply gs 0 0 1 rg 200 300 200 200 re f\n\
+         /Plain gs 10 10 20 20 re f Q\n\
+         q /Masked gs 0 0 10 10 re f\n\
+         /Unmasked gs 0 0 10 10 re f Q\n\
+         q 100 0 0 100 300 300 cm /Soft Do /Keyed Do /Stencil Do /Opaque Do Q\n",
+    );
+    let grey = |more: Dictionary| {
+        let mut d = dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        };
+        d.extend(&more);
+        Stream::new(d, vec![128])
+    };
+    let doc = &mut p.doc;
+    let soft = doc.add_object(grey(Dictionary::new()));
+    let stencil = dictionary! {
+        "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
+        "ImageMask" => true, "BitsPerComponent" => 1,
+    };
+    let luminosity = Stream::new(
+        dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()] },
+        b"0.5 g 0 0 612 792 re f".to_vec(),
+    );
+    let half = doc.add_object(dictionary! { "ca" => 0.5 });
+    let xobjects = dictionary! {
+        "Soft" => doc.add_object(grey(dictionary! { "SMask" => soft })),
+        "Keyed" => doc.add_object(grey(dictionary! { "Mask" => vec![0.into(), 10.into()] })),
+        "Stencil" => doc.add_object(Stream::new(stencil, vec![0])),
+        "Opaque" => doc.add_object(grey(dictionary! { "ImageMask" => false })),
+    };
+    let states = dictionary! {
+        "Half" => half,
+        "Multiply" => dictionary! { "BM" => "Multiply" },
+        // The older way, a list of modes: its first.
+        "Plain" => dictionary! { "BM" => vec!["Normal".into(), "Multiply".into()] },
+        "Masked" => dictionary! {
+            "SMask" => dictionary! { "S" => "Luminosity", "G" => doc.add_object(luminosity) },
+        },
+        // The stroke's alpha leaves a fill as it is.
+        "Unmasked" => dictionary! { "SMask" => "None", "CA" => 0.5 },
+    };
+    let page = p.page_ids()[0];
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    let mut res = d.get(b"Resources").unwrap().as_dict().unwrap().clone();
+    res.set("XObject", xobjects);
+    res.set("ExtGState", states);
+    d.set("Resources", res);
+    let through: Vec<bool> = (p.page_objects(0).unwrap().iter())
+        .map(|o| o.see_through)
+        .collect();
+    let want = [
+        true, false, true, false, true, false, true, true, true, false,
+    ];
+    assert_eq!(through, want);
+}
+
 /// Poppler draws the new order too. Opt-in: needs `pdftoppm`.
 #[test]
 #[ignore = "opt-in: needs poppler"]

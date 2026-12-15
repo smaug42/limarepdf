@@ -184,6 +184,10 @@ pub(crate) struct Drawn {
     pub marks: Chain<usize>,
     /// A clip made by text (`Tr` 4 to 7) is in effect.
     pub text_clip: bool,
+    /// What is drawn shows what is under it: drawn with an alpha below 1, a blend mode or a
+    /// soft mask, or a picture with a mask of its own. Not needed to draw it again; read
+    /// with it for what it covers ([`crate::PageObject::see_through`]).
+    pub see_through: bool,
 }
 
 /// A place in a page's content where something can be drawn: outside text objects and
