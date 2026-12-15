@@ -889,13 +889,21 @@ fn folded_group(ui: &mut egui::Ui, g: &Group, parts: &mut Parts, acts: &mut Vec<
         return r.response.rect;
     }
     // A group of icons alone folds to the icon of the one in use, else its first, and a
-    // caret, named on hover, as Word folds its Paragraph group to an icon.
+    // caret, named on hover, as Word folds its Paragraph group to an icon; a group of menus
+    // alone (Edit's Arrange: Align objects and Order) to its first menu's icon and a caret,
+    // as Word folds its Arrange group to one button.
     let c = parts.c;
     let icon_of = |list: &[Act]| {
         let on = list.iter().find(|&&a| is_on(a, c)).unwrap_or(&list[0]);
         theme::icon(actions::get(*on).icon).size(16.0)
     };
-    let shown = g.icons().map(icon_of);
+    let menu = |i: &Item| matches!(i, Item::Button(b) if b.act.is_none());
+    let first_menu = match g.items {
+        [Item::Button(first), ..] if g.items.iter().all(menu) => Some(first.icon),
+        _ => None,
+    };
+    let first_menu = first_menu.map(|glyph| theme::icon(glyph).size(16.0));
+    let shown = g.icons().map(icon_of).or(first_menu);
     let r = ui.allocate_ui_with_layout(row, centred, |ui| {
         ui.set_min_height(height);
         ui.add_space(2.0);
