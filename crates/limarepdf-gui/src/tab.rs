@@ -1791,6 +1791,27 @@ impl Tab {
                         });
                     }
                 }
+                Action::PasteObjects(p, objects, by) => {
+                    let mut new = Vec::new();
+                    let paste = |pdf: &mut Pdf| {
+                        new = pdf.paste_objects(p, &objects, by)?;
+                        Ok(())
+                    };
+                    if self.edit_pages(ctx, &[p], paste) {
+                        // Selected to move or resize, as a picture pasted is; the arrow stays
+                        // in use.
+                        if self.ed.tool != Tool::Select {
+                            self.ed.set_tool(Tool::Read);
+                        }
+                        self.ed.objects(&self.pdf, p);
+                        self.ed.select_objects(p, new.iter().copied());
+                        self.ed.selection.set_loose(true);
+                        self.notice = Some(match new.len() {
+                            1 => "Added a copy of the object".into(),
+                            n => format!("Added copies of {n} objects"),
+                        });
+                    }
+                }
                 Action::CopyFieldsToPages(p, ids, pages, same) => {
                     let copy =
                         |pdf: &mut Pdf| pdf.copy_fields_to_pages(&ids, &pages, same).map(drop);

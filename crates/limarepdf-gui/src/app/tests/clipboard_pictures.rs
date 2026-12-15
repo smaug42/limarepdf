@@ -10,16 +10,16 @@ use limarepdf_core::ObjectKind;
 use std::sync::Arc;
 
 /// A `w` × `h` picture as the clipboard gives one: opaque teal.
-fn teal(w: usize, h: usize) -> egui::ColorImage {
+pub(super) fn teal(w: usize, h: usize) -> egui::ColorImage {
     egui::ColorImage::new([w, h], vec![egui::Color32::from_rgb(0, 128, 128); w * h])
 }
 
-fn paste(image: egui::ColorImage) -> Vec<egui::Event> {
+pub(super) fn paste(image: egui::ColorImage) -> Vec<egui::Event> {
     vec![egui::Event::PasteImage(Arc::new(image))]
 }
 
 /// One frame of the window with `events`; the pictures it put on the system's clipboard.
-fn images_copied(
+pub(super) fn images_copied(
     app: &mut App,
     ctx: &egui::Context,
     events: Vec<egui::Event>,
@@ -44,7 +44,7 @@ fn images_copied(
 }
 
 /// Frames until a picture reaches the system's clipboard; the pictures copied.
-fn wait_for_copy(app: &mut App, ctx: &egui::Context) -> Vec<egui::ColorImage> {
+pub(super) fn wait_for_copy(app: &mut App, ctx: &egui::Context) -> Vec<egui::ColorImage> {
     for _ in 0..500 {
         let copied = images_copied(app, ctx, vec![]);
         if !copied.is_empty() {
@@ -296,47 +296,32 @@ fn a_pictures_menu_and_bar_cut_and_copy_it() {
     assert!(pictures(&app).is_empty(), "Ctrl+X left the picture");
 }
 
-/// A picture cut stays on the page when its document changes before the copy reaches the
-/// clipboard (its place on the page could then be another object's), or when the copy
-/// fails; saying so (#463).
+/// A picture cut goes at once, a change made before its copy reaches the clipboard or not
+/// (#240): LimarePDF holds the picture itself. When the copy for other apps can't be drawn,
+/// the status bar says so, and a paste in LimarePDF puts the picture back where it was,
+/// whatever the system's clipboard holds meanwhile.
 #[test]
-fn a_picture_cut_stays_when_its_document_changed_or_the_copy_failed() {
+fn a_picture_cut_goes_at_once_and_pastes_back_if_its_copy_failed() {
     let png = render::encode(&halves(), ImageFormat::Png, 72.0).unwrap();
     let (ctx, mut app, id) = picture_tab(&png);
+    let was = pictures(&app);
     select(&mut app, &ctx, &[id]);
     app.act(&ctx, Act::Cut);
-    // A change meanwhile: the copy, when it comes, is all that is done.
-    assert!(app.tabs[0].edit(&ctx, |p| p.insert_blank(1, 612.0, 792.0)));
-    assert!(is_one(&wait_for_copy(&mut app, &ctx)));
-    settle(&mut app, &ctx);
-    assert_eq!(pictures(&app).len(), 1, "cut from a changed document");
-    assert!(app.status.contains("left on the page"), "{}", app.status);
-
-    // The copy failed: nothing deleted, and the message says it can't be cut. The copy the
-    // cut started is made out of date first, so that its own result can't come before.
-    select(&mut app, &ctx, &[id]);
-    app.act(&ctx, Act::Cut);
+    assert!(pictures(&app).is_empty(), "the picture stayed");
+    // The copy for other apps is made out of date, so its own result can't come; it fails.
     app.picture_copies += 1;
     let n = app.picture_copies;
-    let cut = app.picture_cut.as_mut().expect("no cut waiting");
-    cut.copy = n;
     app.tx
         .send(Loaded::PictureCopied(n, Err("broken".into())))
         .unwrap();
     settle(&mut app, &ctx);
-    assert_eq!(pictures(&app).len(), 1, "cut though not copied");
-    match &app.dialog {
-        Dialog::Message(title, text) => {
-            assert_eq!(title, "Cut");
-            assert!(text.contains("can't be cut"), "{text}");
-        }
-        _ => panic!("no message"),
-    }
-}
-
-/// One picture was copied.
-fn is_one(copied: &[egui::ColorImage]) -> bool {
-    copied.len() == 1
+    let said = "Other apps can't get a picture of what was copied: broken.";
+    assert_eq!(app.status, said);
+    images_copied(&mut app, &ctx, paste(teal(40, 20)));
+    settle(&mut app, &ctx);
+    let now = pictures(&app);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert!(near(now[0].1, was[0].1), "{now:?} {was:?}");
 }
 
 /// A picture still being drawn when something else is copied doesn't reach the clipboard.

@@ -1077,7 +1077,8 @@ fn cut_and_paste_move_pages() {
     assert!(!t.dirty && t.revision == 0, "Cut changed the document");
     assert_eq!(chosen(&app), [1, 2], "Cut changed the selection");
     click_as(&mut app, &ty, "Page 8", egui::Modifiers::NONE);
-    ty.frame(&mut app, vec![egui::Event::Paste("x".into())]);
+    let paste = pasted_back(&app);
+    ty.frame(&mut app, paste);
     ty.pause(&mut app);
     assert_eq!(order(&app, &first), [0, 3, 4, 5, 6, 7, 1, 2, 8, 9, 10, 11]);
     assert_eq!(chosen(&app), [6, 7], "not the pages pasted");
@@ -1123,7 +1124,8 @@ fn paste_onto_the_pages_cut_changes_nothing_and_says_so() {
     assert_eq!(cut(&app), [1, 2]);
     app.toasts.clear();
     let history = app.tabs[0].history();
-    ty.frame(&mut app, vec![egui::Event::Paste("x".into())]);
+    let paste = pasted_back(&app);
+    ty.frame(&mut app, paste);
     ty.frame(&mut app, vec![]);
     let said = toast(&app).expect("nothing said");
     assert!(!said.contains("typed"), "{said}");
@@ -1182,9 +1184,10 @@ fn second_tab(app: &mut App, ctx: &egui::Context, n: usize) {
     assert_eq!(app.active, app.tabs.len() - 1, "not in front");
 }
 
-/// Paste with the keys, as the system sends Ctrl+V.
+/// Paste with the keys, as the system sends Ctrl+V: what LimarePDF gave its clipboard.
 fn paste_keys(app: &mut App, ty: &Typist) {
-    ty.frame(app, vec![egui::Event::Paste("x".into())]);
+    let paste = pasted_back(app);
+    ty.frame(app, paste);
     ty.pause(app);
 }
 
@@ -1793,7 +1796,8 @@ fn pages_cut_are_pasted_at_the_insertion_bar() {
     click_on(&mut app, &ty, gap_before(&tree, 7));
     assert_eq!(app.tabs[0].grid_bar(), Some(6), "between cards 6 and 7");
     assert_eq!(cut(&app), [0], "the click took back the cut");
-    ty.frame(&mut app, vec![egui::Event::Paste("x".into())]);
+    let paste = pasted_back(&app);
+    ty.frame(&mut app, paste);
     ty.pause(&mut app);
     assert_eq!(order(&app, &first), [1, 2, 3, 4, 5, 0, 6, 7, 8, 9, 10, 11]);
     assert_eq!(chosen(&app), [5], "not the page pasted");
@@ -2117,7 +2121,8 @@ fn the_paste_keys_put_pages_cut_after_the_page_being_read() {
     app.tabs[0].ed.selection = Selection::None;
     app.tabs[0].go_to(3);
     ty.pause(&mut app);
-    ty.frame(&mut app, vec![egui::Event::Paste("x".into())]);
+    let paste = pasted_back(&app);
+    ty.frame(&mut app, paste);
     ty.pause(&mut app);
     assert_eq!(order(&app, &first), [1, 2, 3, 0, 4, 5]);
     assert!(cut(&app).is_empty(), "still cut");

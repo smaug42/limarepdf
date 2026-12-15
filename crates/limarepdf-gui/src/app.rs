@@ -180,32 +180,76 @@ struct CopiedPages {
     protected: bool,
 }
 
-/// A picture cut (#463): deleted once its copy reaches the system's clipboard, if its
-/// document hasn't changed since, as its place on the page could then be another object's.
-struct PictureCut {
-    /// The copy it waits for (`App::picture_copies`).
-    copy: u64,
-    /// The tab, the page and the picture's place among the page's objects.
-    tab: u64,
-    page: usize,
-    id: usize,
-    /// The tab's history when it was cut (`Tab::history`).
-    at: (u64, usize, usize),
-}
-
-/// Form fields cut or copied to paste in any tab (#402), kept while nothing else is copied
-/// or cut in LimarePDF.
-struct CopiedFields {
-    fields: limarepdf_core::CopiedFields,
+/// Form fields (#402) or objects (#240) cut or copied to paste in any tab, kept while
+/// nothing newer is copied or cut, in LimarePDF or another app.
+struct Held<T> {
+    what: Arc<T>,
     /// The tab and page they were cut or copied from: pasted there, they go 10 points right
     /// and down each time.
     tab: u64,
     page: usize,
     /// How many times 10 points the next paste there goes: 1 after Copy, 0 after Cut, where
-    /// the fields were.
+    /// they were.
     step: usize,
     /// They come from a password-protected document.
     protected: bool,
+}
+
+/// What LimarePDF gave the system's clipboard with what it holds to paste (pages, form
+/// fields or objects): a paste of something else is of what was copied since, in another
+/// app or a box being typed in, which wins, as in a word processor (#240's Q3).
+enum Gave {
+    Text(String),
+    Picture(Seen),
+    /// A picture still being drawn ([`Loaded::PictureCopied`]), or that couldn't be: what
+    /// is pasted meanwhile is LimarePDF's.
+    Drawing,
+}
+
+/// A picture given the system's clipboard, as it is known again: its size and some of its
+/// pixels, unpremultiplied.
+struct Seen {
+    size: [usize; 2],
+    pixels: Vec<(usize, [u8; 4])>,
+}
+
+impl Seen {
+    /// Pixels of a picture looked at: about 32 across and 32 down.
+    const ACROSS: usize = 32;
+
+    fn of(b: &limarepdf_core::render::Bitmap) -> Self {
+        let (w, h) = (b.width, b.height);
+        let pixels = Self::places(w, h)
+            .filter_map(|i| Some((i, b.rgba.get(4 * i..4 * i + 4)?.try_into().ok()?)))
+            .collect();
+        Seen {
+            size: [w, h],
+            pixels,
+        }
+    }
+
+    fn places(w: usize, h: usize) -> impl Iterator<Item = usize> {
+        let (sx, sy) = ((w / Self::ACROSS).max(1), (h / Self::ACROSS).max(1));
+        let row = move |y| (0..w).step_by(sx).map(move |x| y * w + x);
+        (0..h).step_by(sy).flat_map(row)
+    }
+
+    /// Whether `image` is this picture back from the system's clipboard: as large, and its
+    /// opaque pixels close to these, as a system may store a picture in another form (one
+    /// without transparency, or in another colour space).
+    fn is(&self, image: &egui::ColorImage) -> bool {
+        if image.resolution() != self.size {
+            return false;
+        }
+        let solid: Vec<_> = self.pixels.iter().filter(|(_, p)| p[3] == 255).collect();
+        let close = (solid.iter())
+            .filter(|(i, p)| {
+                let q = image.pixels()[*i].to_srgba_unmultiplied();
+                (0..3).all(|k| p[k].abs_diff(q[k]) <= 40)
+            })
+            .count();
+        close * 10 >= solid.len() * 9
+    }
 }
 
 /// Replace all's review (NEW-04b), with the copies of the document it offers: every match
@@ -327,8 +371,8 @@ enum Loaded {
         sheet: PathBuf,
         result: anyhow::Result<Option<limarepdf_core::Gathered>>,
     },
-    /// Copy number `.0` of a picture finished drawing it for the system's clipboard
-    /// (NEW-09's stage 3): its pixels, or why it couldn't be drawn.
+    /// Copy number `.0` of objects (#240) finished drawing their picture for the system's
+    /// clipboard (NEW-09's stage 3): its pixels, or why it couldn't be drawn.
     PictureCopied(u64, Result<Bitmap, String>),
 }
 
@@ -1511,12 +1555,14 @@ pub struct App {
     /// ([`Tab::cut_pages`]); one or the other, never both.
     copied_pages: Option<CopiedPages>,
     /// Form fields cut or copied, to paste in any tab (#402); never with pages.
-    copied_fields: Option<CopiedFields>,
-    /// Copies of a picture drawn on a thread for the system's clipboard (NEW-09's stage 3),
-    /// counted: what is copied or cut later replaces one still being drawn.
+    copied_fields: Option<Held<limarepdf_core::CopiedFields>>,
+    /// Objects cut or copied, to paste in any tab (#240); never with pages or fields.
+    copied_objects: Option<Held<limarepdf_core::CopiedObjects>>,
+    /// What the system's clipboard was given with the pages, fields or objects held.
+    gave: Option<Gave>,
+    /// Pictures of objects copied drawn on a thread for the system's clipboard (NEW-09's
+    /// stage 3, #240), counted: what is copied or cut later replaces one still being drawn.
     picture_copies: u64,
-    /// A picture cut, waiting for its copy to reach the clipboard to be deleted (#463).
-    picture_cut: Option<PictureCut>,
     /// What is typed in the status bar's page box while it has the keyboard (#453), and
     /// that its text is to be selected when next drawn.
     page_box: Option<String>,
@@ -1731,8 +1777,9 @@ impl App {
             clip: None,
             copied_pages: None,
             copied_fields: None,
+            copied_objects: None,
+            gave: None,
             picture_copies: 0,
-            picture_cut: None,
             page_box: None,
             page_box_select: false,
             paste_asked: None,
@@ -2947,27 +2994,15 @@ impl App {
                 }
                 // Unless something was copied or cut since.
                 Loaded::PictureCopied(n, _) if n != self.picture_copies => {}
-                Loaded::PictureCopied(n, Ok(b)) => {
+                Loaded::PictureCopied(_, Ok(b)) => {
                     let size = [b.width, b.height];
                     ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied(size, &b.rgba));
-                    self.status = match self.picture_cut.take_if(|c| c.copy == n) {
-                        Some(cut) => self.finish_cut(ctx, cut),
-                        None => {
-                            "Copied the picture: paste it in this document or another app.".into()
-                        }
-                    };
+                    self.gave = Some(Gave::Picture(Seen::of(&b)));
                 }
-                // A picture being cut stays where it is (#463).
-                Loaded::PictureCopied(n, Err(e)) => {
-                    self.status.clear();
-                    let (title, what) = match self.picture_cut.take_if(|c| c.copy == n) {
-                        Some(_) => ("Cut", "cut"),
-                        None => ("Copy", "copied"),
-                    };
-                    self.show(Dialog::Message(
-                        title.into(),
-                        format!("This picture can't be {what}: {e}."),
-                    ));
+                // Pasted in LimarePDF all the same; other apps get nothing.
+                Loaded::PictureCopied(_, Err(e)) => {
+                    let said = "Other apps can't get a picture of what was copied";
+                    self.status = format!("{said}: {e}.");
                 }
             }
         }
@@ -5285,18 +5320,11 @@ impl App {
                 // The clipboard holds one thing, as a word processor's: what is copied or cut
                 // now replaces the pages copied or cut before.
                 if clip != Clip::Paste {
-                    self.let_go_of_pages();
-                    self.picture_copies += 1;
-                    self.picture_cut = None;
+                    self.let_go();
                 }
-                let held = self.pages_to_paste();
-                let fields_held = self.copied_fields.is_some();
                 let t = &mut self.tabs[self.active];
                 let fields = t.ed.selection.fields().is_some();
-                let picture = match t.ed.selection.objects() {
-                    Some((page, [one])) if one.kind == ObjKind::Image => Some((page, one.id)),
-                    _ => None,
-                };
+                let objects = t.ed.selection.objects().is_some();
                 match (t.ed.typing_id(), clip) {
                     // The typing takes the keyboard back, and then the system copies or cuts
                     // what is selected in it, or pastes at its caret.
@@ -5309,15 +5337,16 @@ impl App {
                     (None, Clip::Paste) if t.ed.selection.words().is_some() => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     }
-                    // Form fields (#402): copied or cut whole, and pasted on a page.
+                    // Form fields (#402) and objects (#240): copied or cut whole, and pasted on
+                    // a page.
                     (None, Clip::Copy) if fields => self.copy_fields(ctx, false),
                     (None, Clip::Cut) if fields => self.copy_fields(ctx, true),
-                    (None, Clip::Paste) if fields_held => self.paste_fields(ctx),
-                    // Pages cut or copied go where pages go: the insertion bar, else after the
-                    // pages selected.
-                    (None, Clip::Paste) if held => self.paste_pages(ctx),
-                    // Else what the system's clipboard holds: a picture goes on the page in
-                    // view (`App::type_over`).
+                    (None, Clip::Copy) if objects => self.copy_objects(ctx, false),
+                    (None, Clip::Cut) if objects => self.copy_objects(ctx, true),
+                    // What the system's clipboard holds is asked for first, as what was copied
+                    // last wins: LimarePDF's pages, fields or objects if it is what they gave
+                    // it, else what it holds; a picture goes on the page in view
+                    // (`App::type_over`).
                     (None, Clip::Paste) => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                         self.paste_asked = Some(ctx.input(|i| i.time));
@@ -5327,7 +5356,9 @@ impl App {
                     (None, Clip::Cut) if t.ed.selection.pages().is_some() => {
                         let chosen = t.ed.selection.pages().cloned().unwrap_or_default();
                         let chosen: Vec<usize> = chosen.into_iter().collect();
-                        ctx.copy_text(pages_named(t, &chosen));
+                        let names = pages_named(t, &chosen);
+                        ctx.copy_text(names.clone());
+                        self.gave = Some(Gave::Text(names));
                         let n = t.cut_selected_pages();
                         self.status = format!(
                             "Cut {}: paste to put them where the insertion bar is, or after the \
@@ -5336,40 +5367,15 @@ impl App {
                         );
                     }
                     (None, Clip::Copy) if t.ed.selection.pages().is_some() => self.copy_pages(ctx),
-                    (None, Clip::Copy) if picture.is_some() => {
-                        if let Some((page, id)) = picture {
-                            self.copy_picture(ctx, page, id);
-                        }
-                    }
-                    // A picture cut (#463): copied as Copy copies it, then deleted once it is
-                    // on the clipboard ([`App::finish_cut`]).
-                    (None, Clip::Cut) if picture.is_some() => {
-                        if let Some((page, id)) = picture {
-                            let (tab, at) = (t.id, t.history());
-                            self.copy_picture(ctx, page, id);
-                            let copy = self.picture_copies;
-                            let cut = PictureCut {
-                                copy,
-                                tab,
-                                page,
-                                id,
-                                at,
-                            };
-                            self.picture_cut = Some(cut);
-                            self.status = "Cutting the picture…".into();
-                        }
-                    }
-                    (None, Clip::Copy) => match t.ed.selected_text() {
-                        Some(text) => {
+                    (None, Clip::Copy) => {
+                        if let Some(text) = t.ed.selected_text() {
                             ctx.copy_text(text);
                             self.status = "Copied the selected text.".into();
                         }
-                        None => self.act(ctx, Act::CopyObjectText),
-                    },
-                    // The words copied, then deleted as Delete deletes them; lines of page
-                    // text copied, then deleted.
-                    (None, Clip::Cut) => match t.ed.selected_text() {
-                        Some(text) => {
+                    }
+                    // The words copied, then deleted as Delete deletes them.
+                    (None, Clip::Cut) => {
+                        if let Some(text) = t.ed.selected_text() {
                             ctx.copy_text(text);
                             self.status = match t.ed.delete_words(&t.pdf) {
                                 None => "Cut the selected text.".into(),
@@ -5381,21 +5387,10 @@ impl App {
                             };
                             t.apply_actions(ctx);
                         }
-                        None => {
-                            let lines = t.ed.selected_line_text();
-                            if !lines.is_empty() {
-                                self.status = match lines.len() {
-                                    1 => "Cut the line.".into(),
-                                    n => format!("Cut {n} lines."),
-                                };
-                                ctx.copy_text(lines.join("\n"));
-                                t.ed.delete_selected();
-                            }
-                        }
-                    },
+                    }
                 }
             }
-            Act::Duplicate => self.duplicate_fields(ctx),
+            Act::Duplicate => self.duplicate(ctx),
             Act::CopyToPages => self.ask_copy_to_pages(),
             Act::DetectFields => self.ask_detect_fields(),
             Act::CopyObjectText => {
@@ -6338,11 +6333,28 @@ impl App {
         self.copied_pages.is_some() || self.tabs.iter().any(Tab::has_cut)
     }
 
-    /// Lets go of the pages, or form fields, copied or cut: the clipboard holds one thing, so
-    /// what is copied or cut next replaces them. Pages cut stay where they are, no longer cut.
-    fn let_go_of_pages(&mut self) {
+    /// Whether what came from the system's clipboard, `image` or `text`, is what LimarePDF
+    /// gave it with the pages, fields or objects it holds (#240's Q3); anything while their
+    /// picture is still being drawn.
+    fn gave_it(&self, image: Option<&egui::ColorImage>, text: Option<&str>) -> bool {
+        match (&self.gave, image, text) {
+            (Some(Gave::Drawing), _, _) => true,
+            (Some(Gave::Text(gave)), None, Some(text)) => gave.trim_end() == text.trim_end(),
+            (Some(Gave::Picture(seen)), Some(image), _) => seen.is(image),
+            _ => false,
+        }
+    }
+
+    /// Lets go of the pages, form fields or objects copied or cut: the clipboard holds one
+    /// thing, so what is copied or cut next, in LimarePDF or another app, replaces them.
+    /// Pages cut stay where they are, no longer cut.
+    fn let_go(&mut self) {
         self.copied_pages = None;
         self.copied_fields = None;
+        self.copied_objects = None;
+        self.gave = None;
+        // A picture of objects still being drawn doesn't reach the clipboard.
+        self.picture_copies += 1;
         for t in &mut self.tabs {
             t.take_back_cut();
         }
@@ -6365,7 +6377,9 @@ impl App {
                 return;
             }
         };
-        ctx.copy_text(pages_named(t, &chosen));
+        let names = pages_named(t, &chosen);
+        ctx.copy_text(names.clone());
+        self.gave = Some(Gave::Text(names));
         let (name, protected) = (t.name(), t.is_protected());
         self.copied_pages = Some(CopiedPages {
             doc,
@@ -6411,9 +6425,11 @@ impl App {
             }
             t.notice = Some(format!("Cut {said}"));
         }
-        ctx.copy_text(fields.names().join("\n"));
-        self.copied_fields = Some(CopiedFields {
-            fields,
+        let names = fields.names().join("\n");
+        ctx.copy_text(names.clone());
+        self.gave = Some(Gave::Text(names));
+        self.copied_fields = Some(Held {
+            what: Arc::new(fields),
             tab: t.id,
             page,
             step: usize::from(!cut),
@@ -6427,13 +6443,113 @@ impl App {
         );
     }
 
-    /// Pastes the form fields cut or copied in the tab in front (#402), on the page of the
-    /// fields selected there, else the page in view, in one step, selected: on the page they
-    /// came from 10 points further right and down each time, on another where they were.
-    /// Fields of a password-protected document withdraw this one's recovery copies first, as
-    /// its pages do. Like the band's Paste, it waits for a task changing this document
-    /// (#444).
+    /// Copies the objects selected in the tab in front, or cuts them (one undo step; #240):
+    /// what they are drawn with is kept to paste in any tab. The system's clipboard gets the
+    /// text of lines alone, else a picture of the objects as they show, drawn on a thread
+    /// ([`Loaded::PictureCopied`]): of one picture, its own pixels. What is typed but not
+    /// yet kept, such as a line being edited, is kept first.
+    fn copy_objects(&mut self, ctx: &egui::Context, cut: bool) {
+        let t = &mut self.tabs[self.active];
+        if !t.keep_typing(ctx) {
+            return;
+        }
+        let Some((page, held)) = (t.ed.selection.objects()).map(|(p, h)| (p, h.to_vec())) else {
+            return;
+        };
+        let ids: Vec<usize> = held.iter().map(|h| h.id).collect();
+        let copied = match t.pdf.copy_objects(page, &ids) {
+            Ok(c) => Arc::new(c),
+            Err(e) => {
+                let (title, done) = match cut {
+                    true => ("Cut", "cut"),
+                    false => ("Copy", "copied"),
+                };
+                let text = format!("Nothing was {done}: {e:#}.");
+                self.show(Dialog::Message(title.into(), text));
+                return;
+            }
+        };
+        let lines = (held.iter()).all(|h| matches!(h.kind, ObjKind::Text | ObjKind::HiddenText));
+        let text = lines.then(|| t.ed.selected_line_text().join("\n"));
+        let said = objects_said(&held);
+        if cut {
+            t.ed.delete_selected();
+            t.apply_actions(ctx);
+            // Not deleted: the reason is said, and nothing is cut.
+            if t.ed.selection.objects().is_some() {
+                return;
+            }
+            // Undo's toast says what was done: cut, not deleted.
+            t.notice = Some(format!("Cut {said}"));
+        }
+        self.copied_objects = Some(Held {
+            what: copied.clone(),
+            tab: t.id,
+            page,
+            step: usize::from(!cut),
+            protected: t.is_protected(),
+        });
+        let (them, its) = match ids.len() {
+            1 => ("it", "its"),
+            _ => ("them", "their"),
+        };
+        let other = match text {
+            Some(text) => {
+                ctx.copy_text(text.clone());
+                self.gave = Some(Gave::Text(text));
+                format!("{its} text")
+            }
+            None => {
+                self.gave = Some(Gave::Drawing);
+                let (n, tx, ctx) = (self.picture_copies, self.tx.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let drawn = crate::guard(|| copied.picture()).map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(Loaded::PictureCopied(n, drawn));
+                    ctx.request_repaint();
+                });
+                format!("a picture of {them}")
+            }
+        };
+        let done = if cut { "Cut" } else { "Copied" };
+        self.status = format!(
+            "{done} {said}: paste to put {them} on the page in view, in this document or \
+             another; other apps get {other}."
+        );
+    }
+
+    /// Pastes the form fields cut or copied (#402).
     fn paste_fields(&mut self, ctx: &egui::Context) {
+        self.paste_on_page(
+            ctx,
+            |a| &mut a.copied_fields,
+            "form fields",
+            EdAction::PasteFields,
+        );
+    }
+
+    /// Pastes the objects cut or copied (#240).
+    fn paste_objects(&mut self, ctx: &egui::Context) {
+        self.paste_on_page(
+            ctx,
+            |a| &mut a.copied_objects,
+            "objects",
+            EdAction::PasteObjects,
+        );
+    }
+
+    /// Pastes the form fields or objects that `held` holds, `what` they are, in the tab in
+    /// front, on the page of the fields or objects selected there, else the page in view, in
+    /// one step, selected: on the page they came from 10 points further right and down each
+    /// time, on another where they were. Those of a password-protected document withdraw
+    /// this one's recovery copies first, as its pages do. It waits for a task changing this
+    /// document (#444).
+    fn paste_on_page<T>(
+        &mut self,
+        ctx: &egui::Context,
+        held: fn(&mut Self) -> &mut Option<Held<T>>,
+        what: &str,
+        paste: impl FnOnce(usize, Arc<T>, (f32, f32)) -> EdAction,
+    ) {
         let i = self.active;
         let waits = self.held(self.tabs[i].id);
         let t = &mut self.tabs[i];
@@ -6442,32 +6558,33 @@ impl App {
             return;
         }
         if t.organising() {
-            t.info = Some("To paste form fields, go back to the page view first".into());
+            t.info = Some(format!("To paste {what}, go back to the page view first"));
             return;
         }
-        let page = t.ed.selection.fields().map_or(t.current, |(p, _)| p);
+        let s = &t.ed.selection;
+        let on = (s.fields().map(|(p, _)| p)).or(s.objects().map(|(p, _)| p));
+        let page = on.unwrap_or(t.current);
         let (tab, revision) = (t.id, t.revision);
-        let Some(c) = &self.copied_fields else {
+        let Some(c) = held(self).as_ref() else {
             return;
         };
         let here = c.tab == tab && c.page == page;
         let by = if here { 10.0 * c.step as f32 } else { 0.0 };
         let protected = c.protected && c.tab != tab;
-        let fields = Box::new(c.fields.clone());
+        let copies = c.what.clone();
         if protected {
-            let done = "added the form fields of the password-protected document";
-            if let Err(stop) = self.withdraw_copies(i, done) {
+            let done = format!("added the {what} of the password-protected document");
+            if let Err(stop) = self.withdraw_copies(i, &done) {
                 self.show(stop);
                 return;
             }
         }
         let t = &mut self.tabs[i];
-        t.ed.actions
-            .push(EdAction::PasteFields(page, fields, (by, by)));
+        t.ed.actions.push(paste(page, copies, (by, by)));
         t.apply_actions(ctx);
         if t.revision != revision {
             t.copy.protected |= protected;
-            if let Some(c) = self.copied_fields.as_mut().filter(|_| here) {
+            if let Some(c) = held(self).as_mut().filter(|_| here) {
                 c.step += 1;
             }
         }
@@ -6584,60 +6701,34 @@ impl App {
         }
     }
 
-    /// Duplicate (#402): a copy of each form field selected in the tab in front 10 points
-    /// right of and below it, in one step, the copies selected; what was copied before stays
-    /// to paste. What is typed but not yet kept is kept first.
-    fn duplicate_fields(&mut self, ctx: &egui::Context) {
+    /// Duplicate (#402, #240): a copy of each form field or object selected in the tab in
+    /// front 10 points right of and below it, in one step, the copies selected; what was
+    /// copied before stays to paste. What is typed but not yet kept is kept first.
+    fn duplicate(&mut self, ctx: &egui::Context) {
         let t = &mut self.tabs[self.active];
         if !t.keep_typing(ctx) {
             return;
         }
-        let Some((page, ids)) = (t.ed.selection.fields()).map(|(p, ids)| (p, ids.to_vec())) else {
+        let by = (10.0, 10.0);
+        let paste = if let Some((page, ids)) = t.ed.selection.fields() {
+            let fields = t.pdf.copy_form_fields(ids);
+            fields.map(|f| EdAction::PasteFields(page, Arc::new(f), by))
+        } else if let Some((page, ids)) = t.ed.selection.object_ids() {
+            let objects = t.pdf.copy_objects(page, &ids);
+            objects.map(|o| EdAction::PasteObjects(page, Arc::new(o), by))
+        } else {
             return;
         };
-        match t.pdf.copy_form_fields(&ids) {
-            Ok(fields) => {
-                let paste = EdAction::PasteFields(page, Box::new(fields), (10.0, 10.0));
+        match paste {
+            Ok(paste) => {
                 t.ed.actions.push(paste);
                 t.apply_actions(ctx);
             }
-            Err(e) => t.error = Some(format!("{e:#}")),
+            Err(e) => {
+                let text = format!("Nothing was duplicated: {e:#}.");
+                self.show(Dialog::Message("Duplicate".into(), text));
+            }
         }
-    }
-
-    /// Copies picture `id` of page `page` in the tab in front to the system's clipboard as it
-    /// shows (NEW-09's stage 3), drawn on a thread ([`Loaded::PictureCopied`]).
-    fn copy_picture(&mut self, ctx: &egui::Context, page: usize, id: usize) {
-        let pdf = self.tabs[self.active].pdf.clone();
-        let (n, tx, ctx) = (self.picture_copies, self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let drawn = crate::guard(|| pdf.picture_pixels(page, id)).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Loaded::PictureCopied(n, drawn));
-            ctx.request_repaint();
-        });
-        self.status = "Copying the picture…".into();
-    }
-
-    /// The picture `cut`, now on the clipboard, deleted as Delete deletes it, in one undo
-    /// step (#463); left where it is when its document changed since, a task holds it, or
-    /// its tab was closed. What the status bar then says.
-    fn finish_cut(&mut self, ctx: &egui::Context, cut: PictureCut) -> String {
-        let held = self.held(cut.tab);
-        let Some(t) = self.tabs.iter_mut().find(|t| t.id == cut.tab) else {
-            return "Copied the picture; its document was closed.".into();
-        };
-        if held || t.history() != cut.at {
-            return "Copied the picture; it was left on the page, as the document changed while \
-                    it was copied."
-                .into();
-        }
-        t.ed.actions.push(EdAction::Delete(cut.page, vec![cut.id]));
-        t.apply_actions(ctx);
-        // Undo's toast says what was done: cut, not deleted.
-        if t.notice.is_some() {
-            t.notice = Some("Cut the picture".into());
-        }
-        "Cut the picture: paste it in this document or another app.".into()
     }
 
     /// Pastes the pages cut or copied into the tab in front, where pages go there
@@ -8554,6 +8645,10 @@ impl App {
     ///
     /// A picture pasted from the system's clipboard with nothing being typed goes on the page
     /// in view ([`Tab::paste_picture`], NEW-09's stage 3).
+    ///
+    /// What the system pastes that LimarePDF gave it with the pages, form fields or objects
+    /// it holds pastes those; anything else was copied since and wins, and they are let go
+    /// of (#240's Q3).
     fn type_over(&mut self, ctx: &egui::Context) {
         if self.palette.is_some() || dlg::any_open(ctx) {
             return;
@@ -8578,15 +8673,10 @@ impl App {
         if pasted {
             (self.toasts).retain(|x| !(Some(x.tab) == here && x.text == NOTHING_TO_PASTE));
         }
-        let held = self.pages_to_paste();
-        let fields_held = self.copied_fields.is_some();
         let waits = (self.tabs.get(self.active)).is_some_and(|t| self.held(t.id));
         let Some(t) = self.tabs.get_mut(self.active) else {
             return;
         };
-        if asked.is_some() && !pasted {
-            t.info = Some(NOTHING_TO_PASTE.into());
-        }
         if image.is_some() && t.ed.typing_id().is_some() {
             t.info = Some(
                 "A picture can't go into text being typed: press Esc to finish typing, then \
@@ -8598,18 +8688,32 @@ impl App {
         if ctx.egui_wants_keyboard_input() && !t.holds_keys(ctx) {
             return;
         }
+        // What was copied last wins (#240's Q3): something else than LimarePDF gave the
+        // system's clipboard with the pages, fields or objects it holds was copied since, in
+        // another app or in a box being typed in, and they are let go of.
+        let text = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+        if pasted && !self.gave_it(image.as_deref(), text.as_deref()) {
+            self.let_go();
+        }
+        let held = self.pages_to_paste();
+        let fields_held = self.copied_fields.is_some();
+        let objects_held = self.copied_objects.is_some();
+        let t = &mut self.tabs[self.active];
         if let Some(image) = image {
-            if t.organising() {
+            if objects_held {
+                // Their picture: the objects themselves are pasted.
+                self.paste_objects(ctx);
+            } else if t.organising() {
                 t.info = Some("To paste the picture, go back to the page view first".into());
             } else if waits {
                 t.info = Some(PASTE_WAITS.into());
-            } else {
-                // The clipboard holds one thing: a picture copied after pages replaces them.
-                self.let_go_of_pages();
-                let t = &mut self.tabs[self.active];
-                if t.paste_picture(ctx, &image) {
-                    self.status = "Pasted the picture.".into();
-                }
+            } else if t.paste_picture(ctx, &image) {
+                self.status = "Pasted the picture.".into();
             }
             return;
         }
@@ -8635,11 +8739,24 @@ impl App {
         // as the band's Paste puts them.
         let none = matches!(t.ed.selection, Selection::None) && t.ed.typing_id().is_none();
         let pages = t.organising() || t.ed.selection.pages().is_some() || none;
-        // Form fields cut or copied go on the page, unless words take the paste (#402).
+        // Form fields (#402) and objects (#240) cut or copied go on the page, unless words
+        // take the paste.
         let on_page = t.ed.typing_id().is_none() && t.ed.selection.words().is_none();
-        let fields_go = fields_held && on_page && !t.organising();
-        if paste && ((pages && held) || fields_go) {
-            self.act(ctx, Act::Paste);
+        let goes = (pages && held) || ((fields_held || objects_held) && on_page);
+        // Paste asked the system for its clipboard and nothing came in the wait: what
+        // LimarePDF holds is pasted all the same.
+        let nothing = asked.is_some() && !pasted;
+        if nothing && !goes {
+            t.info = Some(NOTHING_TO_PASTE.into());
+        }
+        if (paste || nothing) && goes {
+            if objects_held {
+                self.paste_objects(ctx);
+            } else if fields_held {
+                self.paste_fields(ctx);
+            } else {
+                self.paste_pages(ctx);
+            }
         } else if !typed.is_empty() && t.ed.type_over(ctx, &t.pdf, typed) {
             ctx.request_repaint();
         } else if paste && t.organising() {
@@ -8734,6 +8851,25 @@ fn pages_said(n: usize) -> String {
     match n {
         1 => "1 page".into(),
         n => format!("{n} pages"),
+    }
+}
+
+/// Objects `held`, said as they are: "the line", "3 pictures", "2 objects" of several kinds.
+fn objects_said(held: &[crate::selection::Selected]) -> String {
+    let text = |k: ObjKind| matches!(k, ObjKind::Text | ObjKind::HiddenText);
+    let all = |f: &dyn Fn(ObjKind) -> bool| held.iter().all(|h| f(h.kind));
+    let (one, many) = if all(&text) {
+        ("line", "lines")
+    } else if all(&|k| k == ObjKind::Image) {
+        ("picture", "pictures")
+    } else if all(&|k| k == ObjKind::Path) {
+        ("shape", "shapes")
+    } else {
+        ("object", "objects")
+    };
+    match held.len() {
+        1 => format!("the {one}"),
+        n => format!("{n} {many}"),
     }
 }
 
@@ -11345,6 +11481,7 @@ mod tests {
     mod backdrop;
     mod bookmarks;
     mod clipboard_pictures;
+    mod copy_objects;
     mod destinations;
     mod digital_sign;
     mod finding;
@@ -24990,6 +25127,15 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Ctrl+V as the system sends it while its clipboard holds the text LimarePDF gave it
+    /// with the pages, fields or lines it holds (#240's Q3); with none given, a word.
+    fn pasted_back(app: &App) -> Vec<egui::Event> {
+        match &app.gave {
+            Some(Gave::Text(text)) => vec![egui::Event::Paste(text.clone())],
+            _ => vec![egui::Event::Paste("x".into())],
+        }
     }
 
     /// Ctrl+X (the system's Cut) with words selected with the read tool copies them and

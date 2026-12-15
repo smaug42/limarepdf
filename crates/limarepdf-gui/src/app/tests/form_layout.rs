@@ -430,6 +430,14 @@ fn all_names(app: &App) -> Vec<String> {
     super::form_making::names(app)
 }
 
+/// The band's Paste, the system answering with what LimarePDF gave its clipboard.
+fn band_paste(app: &mut App, ctx: &egui::Context) {
+    app.act(ctx, Act::Paste);
+    assert!(app.paste_asked.is_some(), "the system wasn't asked");
+    let paste = super::pasted_back(app);
+    send(app, ctx, paste);
+}
+
 /// A field copied with Ctrl+C puts its name on the system's clipboard; Ctrl+V pastes a
 /// field of its own 10 points right of and below it, the next paste 10 more, each selected
 /// and one undo step; in another document it goes where the field was.
@@ -447,7 +455,7 @@ fn copied_fields_paste_ten_points_on_each_time() {
     assert!(near(b, shifted(A, 10.0, 10.0)), "Text4: {b:?}");
     assert_eq!(fields(&app), Some((0, vec![four])), "not selected");
     assert_eq!(steps(&app), before + 1, "one undo step");
-    run(&mut app, &ctx, Act::Paste);
+    band_paste(&mut app, &ctx);
     let (five, b) = widget(&app, "Text5");
     assert!(near(b, shifted(A, 20.0, 20.0)), "Text5: {b:?}");
     assert_eq!(fields(&app), Some((0, vec![five])));
@@ -460,7 +468,7 @@ fn copied_fields_paste_ten_points_on_each_time() {
     assert!(app.add_tab(&ctx, pdf, None, None, false));
     app.active = 1;
     settle(&mut app, &ctx);
-    run(&mut app, &ctx, Act::Paste);
+    band_paste(&mut app, &ctx);
     assert_eq!(all_names(&app), ["Text1"]);
     assert!(near(widget(&app, "Text1").1, A));
 }
@@ -480,7 +488,7 @@ fn cut_fields_paste_back_where_they_were() {
     assert_eq!(all_names(&app), ["Text3"]);
     assert_eq!(steps(&app), before + 1, "one undo step");
     assert_eq!(fields(&app), None);
-    run(&mut app, &ctx, Act::Paste);
+    band_paste(&mut app, &ctx);
     let ((one, a), (two, b)) = (widget(&app, "Text1"), widget(&app, "Text2"));
     assert!(near(a, A) && near(b, B), "{a:?} {b:?}");
     assert_eq!(fields(&app), Some((0, vec![one, two])));
@@ -531,7 +539,8 @@ fn duplicate_puts_a_copy_beside_each_field_selected() {
 
 /// The fields' right-click menu starts with Cut, Copy, Paste and Duplicate, ☰ > Edit has
 /// Duplicate after Paste, and the command search finds it; with nothing selected it says
-/// to select fields, and Lock what it waits for. Copying pages lets go of fields copied,
+/// to select something on the page (fields or objects, #240), and Lock what it waits for.
+/// Copying pages lets go of fields copied,
 /// and copying fields of pages copied: the clipboard holds one thing.
 #[test]
 fn duplicate_is_in_the_menus_and_the_clipboard_holds_one_thing() {
@@ -554,7 +563,8 @@ fn duplicate_is_in_the_menus_and_the_clipboard_holds_one_thing() {
 
     let state = app.state(&ctx);
     let why = |act| actions::why_not(&state, actions::get(act));
-    assert_eq!(why(Act::Duplicate), "Select form fields first.");
+    // Fields or objects (#240).
+    assert_eq!(why(Act::Duplicate), "Select something on the page first.");
     let fixed = "Select form fields that aren't locked or signed first.";
     assert_eq!(why(Act::LockField), fixed);
 
