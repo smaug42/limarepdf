@@ -253,8 +253,9 @@ Words you select with the read tool can be changed as in a word processor, witho
   (with **Paragraph** on; with it off, on several lines of one LimarePDF is sure is a paragraph), the paragraph opens
   with what you typed in their place (see [Edit a paragraph](#edit-a-paragraph)). Over words in different
   paragraphs nothing is typed, and a note says "Type over words within one paragraph." With no words selected and
-  nothing being typed, Ctrl+V says where to click to paste text, and puts a picture on the page
-  ([Add a picture](#add-a-picture)). An input method types over them too: the line opens
+  nothing being typed, Ctrl+V says where to click to paste text, puts a picture on the page
+  ([Add a picture](#add-a-picture)), and pastes objects you copied
+  ([Copy and paste objects](#copy-and-paste-objects)). An input method types over them too: the line opens
   with what you compose in their place.
 - **Delete** or **Backspace** removes them, across lines and pages, in one step that Undo takes back. As in Word,
   a space beside them goes too when two would be left together, or one at the start or end of a line. In one
@@ -358,10 +359,9 @@ it, not the text it hides ([Put objects in front or behind](#put-objects-in-fron
 front). Over a form, the fields' answers still show on top of the picture, as they do in every
 PDF reader (form fields and comments are always drawn above the page), and a note says so.
 
-To copy a picture on a page to another app, select it and press **Ctrl+C**, or choose **Copy** from its right-click
-menu or its floating toolbar. It is copied as it shows on the page, turned or flipped as the page shows it.
-**Cut** (Ctrl+X) copies it the same way and then takes it off the page, in one step that Undo takes back; if the
-document changes before the copy is ready, the picture is copied and left where it is. Shapes can't be copied yet.
+To copy a picture on a page, select it and press **Ctrl+C**, or choose **Copy** from its right-click menu or its
+floating toolbar, and paste it on any page, in this document or another; other apps get it as it shows on the
+page, turned or flipped as the page shows it ([Copy and paste objects](#copy-and-paste-objects)).
 
 To save a picture on a page as a file, select it and choose **Save image as…** from its right-click menu or its
 floating toolbar ([details](export-and-printing.md#pictures)).
@@ -404,9 +404,9 @@ Each selected object is outlined, with a dashed box round them all. Drag any one
 move them together; Delete or Backspace deletes them all. The inspector says how many there are and what they are.
 **Edit > Font** changes the lines of text among them, each line as a whole, and the inspector's Fill, Outline and
 width change the shapes; a value they don't share shows blank or mixed. X and Y under **Position** move
-them all. Right-click one of them for Copy the selected text lines (in reading order), **Align objects** (to line
-them up or space them out), **Order** (to put them in front of the others or behind them), Cut (when they are all
-lines of text) and Delete. Each change is one undo step.
+them all. Right-click one of them for Cut and Copy ([Copy and paste objects](#copy-and-paste-objects)), Copy the
+selected text lines (in reading order), **Align objects** (to line them up or space them out), **Order** (to put
+them in front of the others or behind them) and Delete. Each change is one undo step.
 
 Several objects are selected on one page at a time. They move, restyle and delete together, and line up or space
 out evenly with **Align objects** (see [Line up objects](#line-up-objects)), but are resized one at a time.
@@ -490,6 +490,36 @@ and so does its tag for screen readers when the tag holds that line alone.
 Order acts on what the tool in use can move, as Align objects does: with the arrow, any object, page text
 included; with the read tool, pictures and shapes, and page text only after **Move or resize text** or text you
 have just added. Otherwise it is greyed, and says "Select something the tool in use can move first."
+
+## Copy and paste objects
+
+Pictures, shapes and lines of page text are copied and pasted as in Word or PowerPoint:
+
+1. Select them, with the read tool or the arrow; Shift+click to [select several](#select-several-objects).
+2. Press **Ctrl+C** to copy them or **Ctrl+X** to cut them (⌘C and ⌘X on a Mac), or choose **Copy** or **Cut**
+   from the right-click menu, the floating toolbar or **Edit** in the band.
+3. Go to the page they go on, in this document or another open in LimarePDF, and press **Ctrl+V**, or choose
+   **Paste**.
+
+They go where they were on their page, looking as they did, and are selected, ready to move or resize. On a
+smaller page they move in only as far as keeps them on it. They go on the page of the objects selected, else the
+page in view; on the page they came from, each paste goes 10 points right of and below the last, so the copy
+doesn't hide them, and the first paste after Cut puts them back where they were. Cut takes them off the page at
+once. Each cut and paste is one undo step. A line keeps its font, size and colour, and its underline or
+strike-through comes with it. In Organise, go back to the page view to paste them.
+
+**Duplicate** (Ctrl+D, ⌘D on a Mac; also in ☰ > Edit and the command search) puts a copy of each selected object
+10 points right of and below it, and leaves what you copied to paste.
+
+Other apps get them too: lines of text alone as their text, anything else as a picture of them as they show (one
+picture alone as its own pixels). The clipboard holds one thing, as in a word processor: what you copied last, in
+LimarePDF or another app, is what Paste pastes. Text or a picture copied in another app after the objects is
+pasted as it would be, and LimarePDF lets go of the objects.
+
+A copy brings what it needs, so it looks the same in another document: its fonts, pictures, colours, gradients and
+patterns, and layers, a layer hidden where it came from staying hidden. Pasted again in the same document, the
+copies add only their drawing to the file. Objects from a password-protected document make the document you paste
+them into protected too, as its pages do: LimarePDF keeps no recovery copies of it.
 
 A click where objects overlap selects the one in front. An object is hidden where a picture or a filled shape
 drawn after it covers it, so a click there doesn't find it; once you bring it to the front, it is what a click
@@ -660,7 +690,10 @@ detail is in [How it is built](developer/architecture.md#content-editing).
 - Inline images can be moved, resized and deleted, but not replaced. Pages whose inline images cannot be located
   safely are refused rather than risk losing them.
 - Replacing an image fits the new picture inside the old box, centred, upright as a photo's own orientation asks.
-- Rotating objects, grouping, and copying and pasting between pages are not implemented.
+- Rotating objects and grouping are not implemented.
+- **Copy** refuses, with a message saying why: text that clips what is drawn after it, what is drawn inside such
+  a clip, and inline images. A copy loses its tag for screen readers, so apps that read a tagged PDF in its tags'
+  order skip it, and links over copied text stay with the original.
 - **Order** moves objects among the others on their page. It refuses, with a message saying why and changing
   nothing: a line of text that shares its tag for screen readers with other text (in a tagged PDF), or that is
   marked in part together with the text before or after it; text that clips what is drawn after it, and what is

@@ -289,8 +289,8 @@ Each copy is a field of its own, filled in apart from the field copied:
   total, is worked out too, from the same fields
   ([Totals and fields worked out](forms.md#totals-and-fields-worked-out)).
 
-The system clipboard gets the fields' names, for other apps, and what you copy next replaces the fields, as it
-does pages. Locked and signed fields can be copied and duplicated, but not cut. Fields can't be pasted into a form
+The system clipboard gets the fields' names, for other apps, and what you copy next, in LimarePDF or another app,
+replaces the fields, as it does pages. Locked and signed fields can be copied and duplicated, but not cut. Fields can't be pasted into a form
 made for Adobe Reader (an XFA form).
 
 ### Copy fields to other pages
