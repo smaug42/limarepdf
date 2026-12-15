@@ -1184,6 +1184,20 @@ leaves off the floating bar and the docked buttons (as word processors' bars do)
 File menu's separators between commands of one of its submenus (`actions::menu_list`, `menu::line_between`). `Ctx::objects` counts the objects held,
 for Distribute's three (`why_not`: "Select three or more objects first.").
 
+The stacking order (#237): `Act::Order(Order)` runs `Editor::order`, which queues `Action::Restack` for the objects
+held when `object_moves` allows (`actions::orderable`, greyed as Align is). `Tab` asks the pure `Pdf::restacked`
+first, as `edit_inner` always pushes an undo step: `None` (already there) gives an `info` toast, which has no Undo
+(`unmoved`: "Already in front of what it overlaps", "…behind what they overlap"), an error goes to the status,
+and otherwise `edit_pages` runs `Pdf::restack`, one undo step, the selection following the ids it returns
+(`Selection::expect`). The four are `actions::ORDER`: an Order submenu in the right-click menu (`menu_of`) and ☰ >
+Edit (`menu::EDIT`), `band::ORDER` beside Align objects in Edit > Arrange, and Bring to front and Send to back
+alone on the floating bar (`toolbar_items`' `FRONT_BACK`). The keys are PowerPoint's: Front is `k(CS, CloseBracket)`
+and `k(CS, CloseCurlyBracket)`, as egui matches the key a layout gives (Shift+] is `}` on most), Back the same with
+`[` and `{`, Forward and Backward Ctrl+] and Ctrl+[. With Order beside Align objects, Arrange shows whole from
+about 1280 points wide; narrower, it folds as a group of menus alone does (`band::folded_group`), to its first
+menu's icon and a caret, so that the docs' 1000-point window still shows Editing whole (its name alone pushed
+Editing into a fold there; `groups_without_room_fold_into_their_names`).
+
 Gestures (PB-14): `Editor::escape` first lets go of a move, resize or turn (`drag`), a shape (`draw`), a selection
 rectangle (`marquee`), a pen stroke or a word selection being dragged (`text_drag`), changing nothing and keeping the
 tool; only then does Esc do what it did. egui forgets a drag whose widget isn't drawn, so the page a gesture is on (`Editor::gesture_page`) keeps
@@ -2693,15 +2707,20 @@ the editor's Delete objects step (one undo step, its toast "Cut the picture"), u
 it or its history moved meanwhile, when the picture is left and the status says so. A failed copy says "can't be
 cut".
 
-**A picture in front of text** (NEW-09's stage 3, the user's find): `Editor::picture_over_text` is the last
-picture whose box holds the pointer drawn after every line of page text whose box holds it (the page's objects
-are in drawing order), not hidden and under 0.8 of the page (`Editor::page_areas`, kept as each page is drawn),
-so a scan with its recognised text under it, or text drawn after the picture (recognised text of a pasted
-screenshot), still takes the click. Where it finds one, `hit_where` leaves page text out (so the arrow's
-smallest-box rule can't pick a hidden line, and `text_hit` finds none), the read tool's `on_text` is false (no
-text cursor, `object_at` selects the picture), and a double-click, a triple-click or a drag started there
-selects the picture rather than the words. A drag started on visible text still selects the words across the
-picture. `Tab::over_fields` (a visible widget of `Editor::form`'s fields overlapping the box) gives the note
+**What is in front takes the click** (NEW-09's stage 3, the user's find, for pictures over text; #237 for every
+object): `Editor::cover_at` is the last picture or filled path whose box holds the pointer (the page's objects are
+in drawing order) that hides what is drawn before it: not see-through (`PageObject::see_through`: drawn with a
+`gs`'s `ca` below 1, a blend mode other than Normal or Compatible, or a soft mask, which `Gs::set_from` reads
+into the parser's state, or a picture with an `SMask`, `Mask` or `ImageMask` of its own, so a highlight flattened
+into the page doesn't hide its text), not a line's underline (`decorates`), and under 0.8 of the page
+(`Editor::page_areas`, kept as each page is drawn), so a scan with its recognised text under it, or a
+background, hides nothing. `hit_where` leaves out what is drawn before it, so the smallest-box rule picks among
+the cover and what is drawn after it: a small object on a larger one is still clicked, and an object brought to
+the front is clicked again. `Editor::cover_over_text` is the cover when it is drawn after every line of page
+text whose box holds the pointer (text drawn after it, such as the recognised text of a pasted screenshot,
+still takes the click): there the read tool's `on_text` is false (no text cursor, `object_at` selects the
+cover), and a double-click, a triple-click or a drag started there selects the cover rather than the words. A
+drag started on visible text still selects the words across it. `Tab::over_fields` (a visible widget of `Editor::form`'s fields overlapping the box) gives the note
 `OVER_FIELDS` after `add_image` from Paste or the Image tool: widgets are annotations, drawn above the page's
 content by every reader.
 
@@ -3661,6 +3680,28 @@ form XObject, and per inline image.
 - **Moving or resizing** wraps the object's drawing operators in `q <matrix> cm … Q`. What a text line's
   operators set between its shows (the font and colour of its parts) is set again after the `Q`, so the text
   after the line is drawn as before.
+- **Putting objects in front or behind** (#237; `stacking.rs`, on `lift.rs`) takes the objects out of the content
+  (`without_objects_and`) and draws them again elsewhere in it, each looking as it did. As the page is read
+  (`parse_content_with`), each object keeps the state it is drawn in (`lift::Drawn`): the operators in effect that
+  made it (`Made`: `cm`, `gs` and clips, which a state made from another can't take back, so anchors; the setters
+  of colours and of the lines' and text's style), the marked content open round it, and whether a clip made by
+  text is in effect. Each is a `Chain`, a list behind `Arc` shared by the states made from one another, so a `q`
+  or an object costs a link, not a copy. `makes` tells the operators that make a state by a `match`: it is asked
+  of every operator, and looking each up in a list was a tenth of a heavy page's reading. `parse_placed` keeps the
+  places too (`Place`: before each operator outside text objects and paths, with its state and how many `q`s are
+  open). A place fits an object (`lift::fits`, at once by `Ancestry`, the chains the object's state was made
+  from) when its nearest anchor is one of them: only the setters the place lacks are written there, and those it
+  set otherwise are put back (`drawn_again`); at the content's start or end, the object is drawn from the
+  default state in `q … Q`. `Order::Front` goes to the end, `Back` to the start, or just after a background (a
+  picture or filled path over 0.8 of the page) when there is one; `Forward` and `Backward` go past the next object
+  that overlaps them, in the outermost place that fits in the first stretch between the objects that stay
+  (`Moving::pick`), else the end or the start. A tag holding only the moved objects goes with them, ended where it
+  was and begun again round them, and so does one inside a line; marked content shared with others (optional
+  content) is begun again round them. Refused: a line sharing its tag for screen readers (an MCID or ActualText)
+  with other text (`SHARED_TAG`) or marked in part with its neighbours (`PART_TAG`), text that clips, inline
+  images, and text whose font a `gs` sets. The new content is read again before it is kept: each object's kind,
+  box (within 0.05) and text must come in the order expected, else nothing changes. `Pdf::restacked` is the same
+  without writing, so the app can tell that nothing would change.
 - **Editing text** keeps the line's own fonts where it can (ENH-31; the writer is described after "Which code
   writes a character" above). A line in parts (`TextEdit::parts`, each part text and a style; a words-only edit
   is one part in the first part's style) is written as one `BT … ET` with each part's font, colour, rise (`Ts`)

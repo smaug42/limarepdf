@@ -354,7 +354,8 @@ view, at its own size (shrunk to fit the page), and is selected, ready to move o
 picture can't be pasted into text being typed: press Esc first.
 
 A picture you add or paste over text is in front of it, as in Word: clicking or double-clicking the picture selects
-it, not the text it hides. Over a form, the fields' answers still show on top of the picture, as they do in every
+it, not the text it hides ([Put objects in front or behind](#put-objects-in-front-or-behind) changes which is in
+front). Over a form, the fields' answers still show on top of the picture, as they do in every
 PDF reader (form fields and comments are always drawn above the page), and a note says so.
 
 To copy a picture on a page to another app, select it and press **Ctrl+C**, or choose **Copy** from its right-click
@@ -404,7 +405,8 @@ move them together; Delete or Backspace deletes them all. The inspector says how
 **Edit > Font** changes the lines of text among them, each line as a whole, and the inspector's Fill, Outline and
 width change the shapes; a value they don't share shows blank or mixed. X and Y under **Position** move
 them all. Right-click one of them for Copy the selected text lines (in reading order), **Align objects** (to line
-them up or space them out), Cut (when they are all lines of text) and Delete. Each change is one undo step.
+them up or space them out), **Order** (to put them in front of the others or behind them), Cut (when they are all
+lines of text) and Delete. Each change is one undo step.
 
 Several objects are selected on one page at a time. They move, restyle and delete together, and line up or space
 out evenly with **Align objects** (see [Line up objects](#line-up-objects)), but are resized one at a time.
@@ -462,6 +464,39 @@ never snap.
 
 Comments and markup don't snap and can't be aligned, as they are selected one at a time. Objects are lined up on
 one page at a time, and there is no grid or ruler.
+
+## Put objects in front or behind
+
+Where objects overlap, the one drawn later is in front. **Order ▾**, beside Align objects in the **Arrange** group
+of **Edit** in the band, changes that for the selected objects, as Word's and PowerPoint's Bring Forward and Send
+Backward do:
+
+- **Bring to front** (Ctrl+Shift+]) puts them in front of everything else on the page.
+- **Bring forward** (Ctrl+]) puts them one step forward: in front of the next object that overlaps them, and of
+  what they don't overlap on the way.
+- **Send backward** (Ctrl+[) puts them one step back: behind the next object under them that they overlap.
+- **Send to back** (Ctrl+Shift+[) puts them behind everything else, but in front of a picture or shape covering
+  most of the page, such as a scanned page or a background, so that they don't disappear behind it.
+
+On a Mac, use ⌘ instead of Ctrl. The same commands are in ☰ > Edit > Order and in the command search
+(Ctrl+Shift+P: type "front", "forward", "backward" or "back"). Right-click selected objects for an **Order**
+submenu of all four, and the floating toolbar over them has **Bring to front** and **Send to back**.
+
+Several objects selected keep their order among themselves. Each change is one undo step, and the objects stay
+selected. When they are already where the command puts them, nothing changes and nothing is added to undo; a note
+says so, such as "Already in front of what it overlaps". A line's underline or strike-through goes with the line,
+and so does its tag for screen readers when the tag holds that line alone.
+
+Order acts on what the tool in use can move, as Align objects does: with the arrow, any object, page text
+included; with the read tool, pictures and shapes, and page text only after **Move or resize text** or text you
+have just added. Otherwise it is greyed, and says "Select something the tool in use can move first."
+
+A click where objects overlap selects the one in front. An object is hidden where a picture or a filled shape
+drawn after it covers it, so a click there doesn't find it; once you bring it to the front, it is what a click
+there selects. Among the objects a click can find, it takes the smallest, so that a small object on a larger one
+can be clicked. An outline hides nothing, and nor does a shape or picture that lets what is under it show
+through, such as a highlight flattened into the page; a picture or shape covering most of the page doesn't hide
+what is on it either.
 
 ## Change size, font and colour
 
@@ -625,7 +660,13 @@ detail is in [How it is built](developer/architecture.md#content-editing).
 - Inline images can be moved, resized and deleted, but not replaced. Pages whose inline images cannot be located
   safely are refused rather than risk losing them.
 - Replacing an image fits the new picture inside the old box, centred, upright as a photo's own orientation asks.
-- Rotating objects, grouping, changing the stacking order, and copying and pasting between pages are not implemented.
+- Rotating objects, grouping, and copying and pasting between pages are not implemented.
+- **Order** moves objects among the others on their page. It refuses, with a message saying why and changing
+  nothing: a line of text that shares its tag for screen readers with other text (in a tagged PDF), or that is
+  marked in part together with the text before or after it; text that clips what is drawn after it, and what is
+  drawn inside such a clip; inline images; and anything it couldn't draw again looking as it did. A tagged
+  object keeps its place in what screen readers read; in a PDF without tags, apps that read text in the order the
+  page draws it read a line you move in its new place.
 - Comments and markup don't snap and can't be aligned (they are selected one at a time). Objects are lined up on one
   page at a time, and there is no grid or ruler.
 - Moving an object does not move links or annotations over it.

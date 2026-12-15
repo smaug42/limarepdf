@@ -61,7 +61,9 @@ inspector, keyboard shortcuts and settings. For step-by-step help with a task, s
   name, which opens them: picking a command there closes them again, while an on/off setting (View > Appearance's)
   leaves them open to switch others. Groups of planned features fold first, then Edit's Alignment, which folds to
   the icon of the paragraph's alignment with a ▾, as Word's Paragraph group folds to an icon; a group of one command
-  (Text flow's Paragraph) folds to that command's icon. Under about 560 points wide, Print shows its icon alone.
+  (Text flow's Paragraph) folds to that command's icon, and a group of menus alone (Edit's Arrange, which shows
+  Align objects and Order whole from about 1280 points wide) to its first one's icon with a ▾. Under about 560
+  points wide, Print shows its icon alone.
 - **Short windows:** below 600 points high the commands are compact by themselves (see
   [The command band](#the-command-band)).
 - **Panel widths:** drag the edge of the side panel or the inspector to make it wider or narrower. From the
@@ -102,7 +104,7 @@ Click in a form field first.", then what it does.
 
 | Name | Groups and buttons |
 | --- | --- |
-| Edit | Paste, Cut and Copy; the **Font** group: the font, size, Bold, Italic, Underline, Strikethrough and text colour of the text selected or being typed ([Style words](content-editing.md#style-words-you-select-while-reading)); the **Alignment** group: Align left, Centre, Align right and Justify for the paragraph or line being edited, or the paragraphs of the words or lines selected, and the first three for new text and text boxes, its own pressed ([Align text](content-editing.md#align-text)); Edit text, Find, Replace ([a match at a time or all at once](reading-and-finding.md#replace-words)), and Select ▾ (Read and select text, the arrow, select all text, objects or pages); Text flow: **Paragraph**, pressed while text is edited a paragraph at a time ([Edit a paragraph](content-editing.md#edit-a-paragraph)), remembered between runs; Arrange: **Align objects ▾** (the six alignments, distribute horizontally or vertically, Same width, Same height and Same size for form fields, and Snap to objects, remembered between runs; [Line up objects](content-editing.md#line-up-objects), [Line fields up and size them](making-forms.md#line-fields-up-and-size-them)) |
+| Edit | Paste, Cut and Copy; the **Font** group: the font, size, Bold, Italic, Underline, Strikethrough and text colour of the text selected or being typed ([Style words](content-editing.md#style-words-you-select-while-reading)); the **Alignment** group: Align left, Centre, Align right and Justify for the paragraph or line being edited, or the paragraphs of the words or lines selected, and the first three for new text and text boxes, its own pressed ([Align text](content-editing.md#align-text)); Edit text, Find, Replace ([a match at a time or all at once](reading-and-finding.md#replace-words)), and Select ▾ (Read and select text, the arrow, select all text, objects or pages); Text flow: **Paragraph**, pressed while text is edited a paragraph at a time ([Edit a paragraph](content-editing.md#edit-a-paragraph)), remembered between runs; Arrange: **Align objects ▾** (the six alignments, distribute horizontally or vertically, Same width, Same height and Same size for form fields, and Snap to objects, remembered between runs; [Line up objects](content-editing.md#line-up-objects), [Line fields up and size them](making-forms.md#line-fields-up-and-size-them)) and **Order ▾** (Bring to front, Bring forward, Send backward, Send to back; [Put objects in front or behind](content-editing.md#put-objects-in-front-or-behind)) |
 | Insert | Blank page and Pages from PDF…, added after the page you are on, as Pages > Insert pages ▾ adds them ([Add pages](organising-pages.md#add-pages-and-merge-documents)); Text and Image; Header and footer, Watermark; Link ([add or change a link](reading-and-finding.md#add-a-link)) |
 | Review | Note, Comments ▾ (your name for comments), Previous, Next (comment); Highlight ▾ (underline comment, strike-out comment, squiggly underline and the colours), Text box, Draw ▾ (the pen, rectangle, ellipse, line or arrow), Stamp; Spelling ▾ (the [spelling](spelling.md) language, Check spelling as you type, Add a dictionary…); Flatten… |
 | Pages | Rotate ▾, Extract, Delete ▾ (remove blank pages); Insert pages ▾ (a blank page, images, other PDFs' pages, or other PDFs at the end), Move ▾ (earlier, later, to the start or the end), Split, Organise ([every page at once](organising-pages.md#see-every-page-at-once)); Crop, Page labels; Recognise text ▾ (the [area tool](scanning-and-ocr.md#reading-an-area)), Optimise |
@@ -534,11 +536,13 @@ sets the passwords, which take effect when you save, and saving applies what is 
 Right-click a page, an object, selected words, a thumbnail or a card in Organise for a short menu of what applies
 there. Right-clicking selects what is under the pointer first. Selected objects and form fields get an **Align
 objects** submenu of the Align, Distribute and (for fields) Same size commands that apply ([Line up
-objects](content-editing.md#line-up-objects)). In text you are
+objects](content-editing.md#line-up-objects)), and selected objects an **Order** submenu of Bring to front, Bring
+forward, Send backward and Send to back ([Put objects in front or
+behind](content-editing.md#put-objects-in-front-or-behind)). In text you are
 typing on the page (a line being edited, new text, a note or a text box), a right-click on what is selected keeps
 it selected, and the menu has Cut, Copy and Paste, then Bold, Italic, Underline and Strikethrough where they
 apply, as in a word processor. A selected object or run of words also gets a small floating toolbar with the same
-commands but Align objects. It sits by the selection: above it, below it or beside it where that covers no other text, or else just
+commands but Align objects, and of Order only Bring to front and Send to back. It sits by the selection: above it, below it or beside it where that covers no other text, or else just
 above or below it, over as little text as it can; it never covers the selection. While a line is edited on the
 page, it has Bold, Italic, Underline, Strikethrough, Cut, Copy and Paste for what is selected in the line (and in a
 paragraph Centre after the styles, as Word's mini toolbar has it), and clicking it leaves the line open with the
@@ -672,6 +676,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Shift+click (read tool: pictures and shapes; arrow: any object) | Add an object to the selection or take it out |
 | Shift+drag (arrow) | Add what a rectangle holds to the selection |
 | Alt while dragging an object or one of its handles | Move or resize it freely, without snapping to the page or other objects |
+| Ctrl+Shift+], Ctrl+], Ctrl+[, Ctrl+Shift+[ | Bring the selected objects to the front, bring them forward, send them backward, send them to the back, as in PowerPoint ([Put objects in front or behind](content-editing.md#put-objects-in-front-or-behind)) |
 | Alt while dragging a picture's box (Insert > Image) | Stretch the picture to fill the box, in place of keeping its proportions ([Add a picture](content-editing.md#add-a-picture)) |
 | Esc | Cancel: close an open list, menu or colour picker (only that), cancel a move, resize, shape, pen stroke, selection rectangle, word selection or pages being dragged (only that), finish (and keep) new text, a line, a note, a text box or a form field being typed, take back pages cut, take away Organise's insertion bar, clear the selection, or leave a tool for the read tool. In a box of Edit > Font or the inspector (the font size, say) while typing is open on the page, it drops what was typed in the box and goes back to the typing |
 | Ctrl+B, Ctrl+I, Ctrl+U | Bold, Italic, Underline for the words selected with the read tool, or the lines selected with the arrow; in new text being typed (Add text) or a line being edited on the page, for the words selected there, or with nothing selected, the word at the caret, or what is typed next between words |
