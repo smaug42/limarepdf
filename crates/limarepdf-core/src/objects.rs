@@ -403,13 +403,45 @@ impl Gs {
     }
 }
 
-/// The operators that set a part of the state an object is drawn in (as [`Made::Op`]):
-/// the transform, the graphics state dictionary, colours, the lines' style and the text's,
-/// `TD` for its leading and `"` for its spacing.
-const MAKES: [&str; 30] = [
-    "cm", "gs", "w", "J", "j", "M", "d", "ri", "i", "g", "rg", "k", "G", "RG", "K", "cs", "CS",
-    "sc", "scn", "SC", "SCN", "Tf", "Tc", "Tw", "Tz", "TL", "Ts", "Tr", "TD", "\"",
-];
+/// Whether operator `op` sets a part of the state an object is drawn in (as [`Made`]): the
+/// transform, the graphics state dictionary, colours, the lines' style and the text's, `TD`
+/// for its leading and `"` for its spacing. Asked of every operator, so matched (each name
+/// compared inline), not looked up in a list (a library call for each name: a tenth of a
+/// page's reading on one of thousands of paths).
+fn makes(op: &str) -> bool {
+    matches!(
+        op,
+        "cm" | "gs"
+            | "w"
+            | "J"
+            | "j"
+            | "M"
+            | "d"
+            | "ri"
+            | "i"
+            | "g"
+            | "rg"
+            | "k"
+            | "G"
+            | "RG"
+            | "K"
+            | "cs"
+            | "CS"
+            | "sc"
+            | "scn"
+            | "SC"
+            | "SCN"
+            | "Tf"
+            | "Tc"
+            | "Tw"
+            | "Tz"
+            | "TL"
+            | "Ts"
+            | "Tr"
+            | "TD"
+            | "\""
+    )
+}
 
 fn n(o: &Object) -> Option<f32> {
     match o {
@@ -629,7 +661,7 @@ impl Pdf {
                     depth: stack.len(),
                 });
             }
-            if MAKES.contains(&op.operator.as_str()) {
+            if makes(&op.operator) {
                 let m = Made::op(&ops, i);
                 gs.made.push(m, m.anchors());
             }
