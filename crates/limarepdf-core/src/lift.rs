@@ -422,14 +422,19 @@ pub(crate) fn fits(x: &Drawn, ours: &Ancestry, at: &Place) -> bool {
 /// Whether object `obj` can be drawn again elsewhere: not where text clips it, and not
 /// text that clips what follows it (`Tr` 4 to 7).
 pub(crate) fn liftable(obj: &Obj) -> anyhow::Result<()> {
+    liftable_to(obj, "put in front or behind")
+}
+
+/// [`liftable`], saying that it can't be `done` (put in front or behind, copied) when not.
+pub(crate) fn liftable_to(obj: &Obj, done: &str) -> anyhow::Result<()> {
     if obj.drawn.text_clip {
-        bail!("it is drawn inside a clip made by text, so it can't be put in front or behind");
+        bail!("it is drawn inside a clip made by text, so it can't be {done}");
     }
     if (obj.text.iter()).any(|t| t.runs.iter().any(|r| r.state.tr >= 4)) {
-        bail!("this text clips what is drawn after it, so it can't be put in front or behind");
+        bail!("this text clips what is drawn after it, so it can't be {done}");
     }
     if obj.inline {
-        bail!("an inline image can't be put in front or behind");
+        bail!("an inline image can't be {done}");
     }
     Ok(())
 }
