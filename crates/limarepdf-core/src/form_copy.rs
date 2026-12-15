@@ -16,6 +16,7 @@ use crate::form_ap::nums;
 use crate::form_make::{INHERITED, XFA_ONLY};
 use crate::form_write::{parse_da, rename_da};
 use crate::forms::button_export;
+use crate::graft::{refs_in, rewrite, rewrite_dict, Carried};
 use crate::matrix as mx;
 use crate::{FieldKind, Pdf, Result};
 use anyhow::{anyhow, bail};
@@ -24,11 +25,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The most objects a copy holds besides its widgets and fields: past them, the fields
 /// refer to so much of the document that copying them is refused.
-const MOST_OBJECTS: usize = 100_000;
+pub(crate) const MOST_OBJECTS: usize = 100_000;
 /// How many numbered names are tried for a copy.
 const MOST_TRIES: usize = 100_000;
-/// How deep objects written in each other are followed.
-const MOST_DEPTH: usize = 64;
 /// What ties a widget to its place in the document: its page, its field, its entry in the
 /// document's structure, its name among the page's annotations and the annotations that go
 /// with it. A copy goes without them.
@@ -57,14 +56,13 @@ pub struct CopiedFields {
     widgets: Vec<CopiedWidget>,
     /// The fields they show, each once.
     fields: Vec<CopiedField>,
-    /// The objects the widgets and fields refer to, numbered as in the document copied from.
-    objects: BTreeMap<ObjectId, Object>,
+    /// The objects the widgets and fields refer to, numbered as in the document copied
+    /// from; the objects of the widgets' drawings, which drawing a field again changes, its
+    /// own (always copied, never shared with the fields copied).
+    carried: Carried,
     /// What they refer to that isn't copied: pages and other fields, found again by where
     /// they are and what they are named.
     outside: BTreeMap<ObjectId, Outside>,
-    /// The objects of the widgets' drawings, which drawing a field again changes: always
-    /// copied, never shared with the fields copied.
-    own: BTreeSet<ObjectId>,
     /// The form's fonts the fields' text is set in, by the names the fields give them.
     fonts: Vec<(Vec<u8>, Object)>,
 }
@@ -187,46 +185,6 @@ fn candidates(name: &str) -> impl Iterator<Item = String> + '_ {
         Err(_) => (name, 2),
     };
     std::iter::once(name.to_string()).chain((from..).map(move |k| format!("{stem}{k}")))
-}
-
-/// The references `o` holds, at any depth within it.
-fn refs_in(o: &Object, out: &mut Vec<ObjectId>) {
-    let mut stack = vec![o];
-    while let Some(o) = stack.pop() {
-        match o {
-            Object::Reference(id) => out.push(*id),
-            Object::Array(a) => stack.extend(a),
-            Object::Dictionary(d) => stack.extend(d.iter().map(|(_, v)| v)),
-            Object::Stream(s) => stack.extend(s.dict.iter().map(|(_, v)| v)),
-            _ => {}
-        }
-    }
-}
-
-/// `o` with each reference as `to` says: to the object it now is, or null.
-fn rewrite(o: &Object, to: &HashMap<ObjectId, Object>, depth: usize) -> Object {
-    if depth > MOST_DEPTH {
-        return Object::Null;
-    }
-    match o {
-        Object::Reference(id) => to.get(id).cloned().unwrap_or(Object::Null),
-        Object::Array(a) => Object::Array(a.iter().map(|o| rewrite(o, to, depth + 1)).collect()),
-        Object::Dictionary(d) => Object::Dictionary(rewrite_dict(d, to, depth + 1)),
-        Object::Stream(s) => {
-            let mut s = s.clone();
-            s.dict = rewrite_dict(&s.dict, to, depth + 1);
-            Object::Stream(s)
-        }
-        o => o.clone(),
-    }
-}
-
-fn rewrite_dict(d: &Dictionary, to: &HashMap<ObjectId, Object>, depth: usize) -> Dictionary {
-    let mut out = Dictionary::new();
-    for (k, v) in d.iter() {
-        out.set(k.clone(), rewrite(v, to, depth));
-    }
-    out
 }
 
 /// The font a field's text is set in, as `d`'s `/DA` names it.
@@ -658,28 +616,20 @@ impl Pdf {
         for (_, f) in &fonts {
             refs_in(f, &mut stack);
         }
-        while let Some(id) = stack.pop() {
-            if copy.objects.contains_key(&id) || copy.outside.contains_key(&id) {
-                continue;
-            }
-            if let Some(&i) = page_at.get(&id) {
-                copy.outside.insert(id, Outside::Page(i));
-                continue;
-            }
-            if let Some(n) = named.get(&id) {
-                copy.outside.insert(id, Outside::Field(n.to_string()));
-                continue;
-            }
-            let Ok(o) = self.doc.get_object(id) else {
-                continue;
-            };
-            if copy.objects.len() >= MOST_OBJECTS {
-                bail!("these fields refer to too much of the document to be copied");
-            }
-            refs_in(o, &mut stack);
-            copy.objects.insert(id, o.clone());
-        }
-        copy.own = own;
+        let keep_out = |id: ObjectId| match page_at.get(&id) {
+            Some(&i) => Some(Outside::Page(i)),
+            None => named.get(&id).map(|n| Outside::Field(n.to_string())),
+        };
+        let too_much = "these fields refer to too much of the document to be copied";
+        copy.carried = Carried::gather(
+            &self.doc,
+            stack,
+            &mut copy.outside,
+            keep_out,
+            MOST_OBJECTS,
+            too_much,
+        )?;
+        copy.carried.own = own;
         copy.fonts = fonts;
         Ok(())
     }
@@ -823,85 +773,7 @@ impl Pdf {
             };
             to.insert(id, now.unwrap_or(Object::Null));
         }
-        let mut memo = HashMap::new();
-        let kept: HashSet<ObjectId> = (c.objects.keys().copied())
-            .filter(|&id| self.same(c, id, &to, &mut memo, 0))
-            .collect();
-        for &id in c.objects.keys() {
-            let now = match kept.contains(&id) {
-                true => id,
-                false => self.doc.new_object_id(),
-            };
-            to.insert(id, Object::Reference(now));
-        }
-        for (id, o) in c.objects.iter().filter(|(id, _)| !kept.contains(id)) {
-            if let Some(&Object::Reference(new)) = to.get(id) {
-                let o = rewrite(o, &to, 0);
-                self.doc.objects.insert(new, o);
-            }
-        }
-        Ok(to)
-    }
-
-    /// Whether the document holds the object `id` of the copy `c` as it is: the same, and
-    /// the same objects in it at any depth; never one of the widgets' drawings.
-    fn same(
-        &self,
-        c: &CopiedFields,
-        id: ObjectId,
-        outside: &HashMap<ObjectId, Object>,
-        memo: &mut HashMap<ObjectId, bool>,
-        depth: usize,
-    ) -> bool {
-        if c.own.contains(&id) || depth > MOST_DEPTH {
-            return false;
-        }
-        if let Some(&s) = memo.get(&id) {
-            return s;
-        }
-        // Taken as the same while it is compared, for an object that refers back to it.
-        memo.insert(id, true);
-        let s = match (c.objects.get(&id), self.doc.get_object(id).ok()) {
-            (Some(a), Some(b)) => self.alike(c, a, b, outside, memo, depth + 1),
-            _ => false,
-        };
-        memo.insert(id, s);
-        s
-    }
-
-    fn alike(
-        &self,
-        c: &CopiedFields,
-        a: &Object,
-        b: &Object,
-        outside: &HashMap<ObjectId, Object>,
-        memo: &mut HashMap<ObjectId, bool>,
-        depth: usize,
-    ) -> bool {
-        if depth > MOST_DEPTH {
-            return false;
-        }
-        let dicts = |x: &Dictionary, y: &Dictionary, memo: &mut HashMap<ObjectId, bool>| {
-            x.len() == y.len()
-                && (x.iter()).all(|(k, v)| {
-                    (y.get(k).ok()).is_some_and(|w| self.alike(c, v, w, outside, memo, depth + 1))
-                })
-        };
-        match (a, b) {
-            (Object::Reference(x), Object::Reference(y)) => match outside.get(x) {
-                Some(to) => *to == Object::Reference(*y),
-                None => x == y && self.same(c, *x, outside, memo, depth + 1),
-            },
-            (Object::Array(x), Object::Array(y)) => {
-                x.len() == y.len()
-                    && (x.iter().zip(y)).all(|(v, w)| self.alike(c, v, w, outside, memo, depth + 1))
-            }
-            (Object::Dictionary(x), Object::Dictionary(y)) => dicts(x, y, memo),
-            (Object::Stream(x), Object::Stream(y)) => {
-                x.content == y.content && dicts(&x.dict, &y.dict, memo)
-            }
-            (a, b) => a == b,
-        }
+        Ok(self.bring_in(&c.carried, to))
     }
 
     /// The fonts of `c`'s fields in the form's fonts ([`Pdf::put_form_fonts`]). Returns the
