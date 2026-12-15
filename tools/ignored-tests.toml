@@ -813,6 +813,14 @@ group = "G6"
 needs = ["pdftoppm"]
 
 [[test]]
+name = "repair::cross_check_blank_before_endstream_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/repair.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
 name = "redact::cross_check_a_code_that_starts_a_mapped_pair_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

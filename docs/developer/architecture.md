@@ -515,6 +515,14 @@ lopdf reads, for two forms it doesn't:
 
 The workarounds stay until lopdf reads both; no issue has been filed upstream.
 
+A third is for streams lopdf can't find the end of. lopdf takes a stream's data as long as its `/Length` only when a
+line end at most comes before `endstream` (0.48 also takes an `endstream` that starts a line and is followed by
+`endobj`), and otherwise leaves the object out; other apps read on past spaces and tabs there. So once lopdf has read a
+file, `Pdf::match_other_readers` adds each stream the file's table lists in use that lopdf left out, as other apps
+read it (`sig_changes::streams_left_out`, through the `stream_data` the comparison of readings uses), decrypted as
+lopdf decrypts; nothing counts as repaired. pdf.js's test file issue5592 has a tab after the line end before each of
+its two pages' `endstream`: they showed blank, and saving dropped their content (#210).
+
 A document's pages are its page tree's entries whose object is a `/Type /Page` dictionary (`doc::pages`, behind
 `Pdf::page_count`, `Pdf::page_ids` and `page_index`). lopdf's own list (`get_pages`, since 0.46) also counts an
 entry whose object is missing or isn't a typed dictionary, as a blank stand-in page; hayro passes over a missing one,

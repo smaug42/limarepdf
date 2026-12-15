@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A page whose content stream has a tab or a space before the word that ends it (`endstream`), where the PDF format
+  asks for a line end, now shows its content, as other PDF apps show it, and saving keeps it. Before, the page
+  showed blank, with a note that other apps may show the file differently, and saving dropped its content, so
+  every app then showed it blank (#210).
+
 ## [0.16.0] - 2026-12-14
 
 ### Added

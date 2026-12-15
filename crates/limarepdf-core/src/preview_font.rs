@@ -1377,9 +1377,9 @@ mod tests {
     }
 
     #[test]
-    fn five_thousand_glyphs_take_about_as_long_as_five_fonts_of_a_thousand() {
+    fn twenty_thousand_glyphs_take_about_as_long_as_twenty_fonts_of_a_thousand() {
         // Each about as much as a Chinese character: twelve contours of lines and curves.
-        let glyphs: Vec<Glyph> = (0..5000)
+        let glyphs: Vec<Glyph> = (0..20_000)
             .map(|i| {
                 let mut outline = Outline::default();
                 for k in 0..12 {
@@ -1403,7 +1403,8 @@ mod tests {
                     outline.line_to(x + s, y + 50.0);
                     outline.close();
                 }
-                let c = char::from_u32(0x3400 + 3 * i).unwrap();
+                // Not one after another, and short of the surrogates (U+D800).
+                let c = char::from_u32(0x3400 + 2 * i).unwrap();
                 Glyph {
                     c,
                     advance: 1000.0,
@@ -1412,14 +1413,21 @@ mod tests {
             })
             .collect();
         // The machine's speed, and how busy it is, change both alike, so the times are compared
-        // rather than held to a limit: the 5,000 glyphs in one font, and in five fonts of 1,000.
-        // Work growing with the count takes about as long either way, work growing with its
-        // square five times as long. Both take about as long, so a pause while the machine is
-        // busy is as likely to land in either (PB-221: a run of 1,000 alone was short enough to
-        // miss every pause that the 5,000 couldn't). The quickest of six turns each, which goes
-        // first changing every turn, so pauses coming at a steady pace land on both.
+        // rather than held to a limit: the 20,000 glyphs in one font, and in twenty fonts of
+        // 1,000. Work growing with the count takes about as long either way, work growing with
+        // its square twenty times as long. Both take about as long, so a pause while the machine
+        // is busy is as likely to land in either (PB-221: a run of 1,000 alone was short enough
+        // to miss every pause that the 5,000 couldn't). The quickest of six turns each, which
+        // goes first changing every turn, so pauses coming at a steady pace land on both. On a
+        // busy machine the one font still costs more than its share, its working set twenty
+        // times as large: with ten programs copying memory on six cores, five fonts of 1,000
+        // against one of 5,000 measured up to 2.81 times here, and 2.87 on a CI runner (#474),
+        // past that test's limit of 2.5. This one measured 1.03 times quiet and 0.97 to 2.18
+        // under that load, while a search of the glyphs written so far, made for each glyph,
+        // measured 9 times: hence the limit of 5. Ten fonts of 1,000 against one of 10,000 were
+        // as steady, but put that search at only 4.2 to 4.5 times.
         let in_parts = || {
-            for part in glyphs.chunks(1000) {
+            for part in glyphs.chunks(1_000) {
                 opentype("Many", part, METRICS);
             }
         };
@@ -1438,15 +1446,15 @@ mod tests {
         let [parts, all] = quickest;
         let times = all.as_secs_f64() / parts.as_secs_f64();
         println!(
-            "5000 glyphs written as five fonts in {parts:?}, as one in {all:?}: {times:.2} times"
+            "20000 glyphs written as twenty fonts in {parts:?}, as one in {all:?}: {times:.2} times"
         );
         assert!(
-            times < 2.5,
-            "five fonts of 1000 glyphs in {parts:?}, one of 5000 in {all:?}"
+            times < 5.0,
+            "twenty fonts of 1000 glyphs in {parts:?}, one of 20000 in {all:?}"
         );
         let bytes = opentype("Many", &glyphs, METRICS);
         let font = FontRef::new(&bytes).unwrap();
-        assert_eq!(font.maxp().unwrap().num_glyphs(), 5001);
+        assert_eq!(font.maxp().unwrap().num_glyphs(), 20_001);
         let sample: Vec<Glyph> = glyphs.iter().step_by(97).cloned().collect();
         assert_draws_back(&bytes, &sample);
     }
