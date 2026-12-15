@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+
+- Put objects in front of others or behind them: **Edit > Order ▾**, beside Align objects, has **Bring to front**,
+  **Bring forward**, **Send backward** and **Send to back**, as in Word and PowerPoint, also in ☰ > Edit > Order,
+  the right-click menu of selected objects, the command search and PowerPoint's keys (Ctrl+Shift+], Ctrl+], Ctrl+[
+  and Ctrl+Shift+[; ⌘ on a Mac); the floating toolbar has Bring to front and Send to back. Send to back stays in
+  front of a background or a scanned page. Each is one undo step, the objects staying selected
+  ([Put objects in front or behind](docs/content-editing.md#put-objects-in-front-or-behind)) (#237).
+
+### Changed
+
+- A click where objects overlap selects the one in front: what a picture or a filled shape drawn after it covers
+  isn't found there, as was so before only for text under a picture. A large picture over a small shape is what a
+  click selects, and an object brought to the front is clicked again. A see-through shape or picture, such as a
+  highlight flattened into the page, hides nothing (#237).
+- With Order beside Align objects, Edit's Arrange group shows whole in windows from about 1280 points wide; in
+  narrower ones, the default 1200 among them, it folds to the Align objects icon with a ▾, which opens it (#237).
+
 ### Fixed
 
 - A page whose content stream has a tab or a space before the word that ends it (`endstream`), where the PDF format

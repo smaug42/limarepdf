@@ -372,7 +372,7 @@ take() {
     picture-text)
       pictured
       shot "$OUT/raw/picture-text.png" "$OUT/fix/gauge-log.pdf" p:2 c:1060,1170 p:1 h:1000,40 p:0.6
-      crop picture-text 1530x915+470+300 ;;
+      crop picture-text 1580x915+420+300 ;;
     # The scanned field notes; View > Appearance > Show > Show recognised text, then a double-click on the
     # date's misread "1", which opens its line with the "1" selected.
     recognised-text)

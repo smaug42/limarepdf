@@ -80,6 +80,20 @@ fn several(done: limarepdf_core::Result<()>, n: usize, what: &str) -> limarepdf_
     }
 }
 
+/// What Order says when the `n` objects are where `order` puts them already (#237).
+fn unmoved(order: limarepdf_core::Order, n: usize) -> String {
+    use limarepdf_core::Order;
+    let (it, overlaps) = match n {
+        1 => ("it", "overlaps"),
+        _ => ("they", "overlap"),
+    };
+    let place = match order {
+        Order::Front | Order::Forward => "in front of",
+        Order::Backward | Order::Back => "behind",
+    };
+    format!("Already {place} what {it} {overlaps}")
+}
+
 /// What Copy fields to other pages says it did (#402): `fields` fields put on `pages` other
 /// pages, as the same field (`same`) or separate ones.
 fn copied_to_pages(fields: usize, pages: usize, same: bool) -> String {
@@ -1459,6 +1473,34 @@ impl Tab {
                         self.notice = Some(match ids.len() {
                             1 => "Deleted the object".into(),
                             n => format!("Deleted {n} objects"),
+                        });
+                    }
+                }
+                Action::Restack(p, ids, order) => {
+                    // Where it puts them already: said, with nothing to undo (#237).
+                    match self.pdf.restacked(p, &ids, order) {
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            self.info = Some(unmoved(order, ids.len()));
+                            continue;
+                        }
+                        Err(e) => {
+                            self.error = Some(format!("{e:#}"));
+                            continue;
+                        }
+                    }
+                    let mut now = Vec::new();
+                    let restack = |pdf: &mut Pdf| {
+                        now = pdf.restack(p, &ids, order)?.unwrap_or_default();
+                        Ok(())
+                    };
+                    if self.edit_pages(ctx, &[p], restack) {
+                        // Each is to be found where it went.
+                        let to: HashMap<usize, usize> = ids.iter().copied().zip(now).collect();
+                        self.ed.selection.expect(p, |h| {
+                            if let Some(&n) = to.get(&h.id) {
+                                h.id = n;
+                            }
                         });
                     }
                 }

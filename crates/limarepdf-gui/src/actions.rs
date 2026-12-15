@@ -12,7 +12,7 @@ use crate::signing::SignPick;
 use crate::theme;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
-use limarepdf_core::{NewField, SignRole};
+use limarepdf_core::{NewField, Order, SignRole};
 
 /// A command. Running one goes through `App::act`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -168,6 +168,9 @@ pub enum Act {
     /// Give the form fields selected the width, height or both of the one framed with
     /// handles (#402).
     SameSize(Extent),
+    /// Put the selected objects in front of the others or behind them (Edit > Arrange's
+    /// Order; #237).
+    Order(Order),
     /// Snap objects moved or resized to the page's and the other objects' edges and
     /// middles, or not.
     ToggleSnap,
@@ -389,6 +392,7 @@ impl Act {
             | Act::Align(_)
             | Act::Distribute(_)
             | Act::SameSize(_)
+            | Act::Order(_)
             | Act::SignDigital
             | Act::Certify
             | Act::DigitalPlaced
@@ -804,6 +808,11 @@ fn fields_made(c: &Ctx) -> bool {
 /// what Align lines up.
 fn alignable(c: &Ctx) -> bool {
     (c.object_moves && !c.held) || field_moves(c)
+}
+/// Objects selected that the current tool can move (#237): what Order puts in front or
+/// behind. Not form fields, which are always drawn above the page.
+fn orderable(c: &Ctx) -> bool {
+    c.object_moves && !c.held
 }
 /// Three or more of them, which Distribute spaces out.
 fn distributable(c: &Ctx) -> bool {
@@ -1599,6 +1608,49 @@ pub static ACTIONS: &[Action] = &[
         hint: "Pictures, shapes and text you move or resize line up with the edges and \
                middles of the page and of other objects, a guide showing. Hold Alt to place \
                them freely.",
+        ..BASE
+    },
+    // Word's and Google Docs' Order (#237), with PowerPoint's keys. Shift+] arrives as
+    // `}` on most keyboards, so each Shift key is listed both ways.
+    Action {
+        act: Act::Order(Order::Front),
+        label: "Bring to front",
+        icon: icon::SELECTION_FOREGROUND,
+        keys: &[
+            k(CS, Key::CloseBracket),
+            k(CS, Key::CloseCurlyBracket),
+        ],
+        enabled: orderable,
+        hint: "Put the selected objects in front of everything they overlap.",
+        ..BASE
+    },
+    Action {
+        act: Act::Order(Order::Forward),
+        label: "Bring forward",
+        icon: icon::ARROW_FAT_UP,
+        keys: &[k(C, Key::CloseBracket)],
+        enabled: orderable,
+        hint: "Put the selected objects one step forward, in front of the next object over \
+               them.",
+        ..BASE
+    },
+    Action {
+        act: Act::Order(Order::Backward),
+        label: "Send backward",
+        icon: icon::ARROW_FAT_DOWN,
+        keys: &[k(C, Key::OpenBracket)],
+        enabled: orderable,
+        hint: "Put the selected objects one step back, behind the next object under them.",
+        ..BASE
+    },
+    Action {
+        act: Act::Order(Order::Back),
+        label: "Send to back",
+        icon: icon::SELECTION_BACKGROUND,
+        keys: &[k(CS, Key::OpenBracket), k(CS, Key::OpenCurlyBracket)],
+        enabled: orderable,
+        hint: "Put the selected objects behind everything they overlap, but in front of the \
+               page's background, such as a scanned page.",
         ..BASE
     },
     Action {
@@ -2801,6 +2853,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
                     Act::CopyObjectText,
                 ],
                 &ALIGNS,
+                &ORDER,
                 &[Act::Cut, Act::DeleteObject],
             ]
         }
@@ -2811,12 +2864,14 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
                 &[Act::Cut, Act::Copy],
                 &[Act::ReplaceImage, Act::SaveImage],
                 &ALIGNS,
+                &ORDER,
                 &[Act::DeleteObject],
             ]
         }
         Selection::Objects { .. } => &[
             &[Act::ReplaceImage, Act::SaveImage],
             &ALIGNS,
+            &ORDER,
             &[Act::DeleteObject],
         ],
         Selection::None | Selection::Pages(_) => &[
@@ -2877,6 +2932,16 @@ fn aligns(group: &[Act]) -> bool {
     group == ALIGNS || group == FIELD_ALIGNS
 }
 
+/// Bring to front, Bring forward, Send backward and Send to back (#237): the objects'
+/// right-click menu's submenu Order, as Google Docs has it, and the band's Order menu. The
+/// floating bar has the first and last ([`toolbar_items`]).
+pub const ORDER: [Act; 4] = [
+    Act::Order(Order::Front),
+    Act::Order(Order::Forward),
+    Act::Order(Order::Backward),
+    Act::Order(Order::Back),
+];
+
 /// The text styles, as word processors' menus and bars list them.
 const STYLES: &[Act] = &[Act::Bold, Act::Italic, Act::Underline, Act::Strikethrough];
 
@@ -2927,6 +2992,10 @@ fn menu_of(ui: &mut egui::Ui, groups: &[&[Act]], c: &Ctx, acts: &mut Vec<Act>) {
         }
         if aligns(group) {
             ui.menu_button("Align objects", |ui| menu_list(ui, items, c, acts));
+            continue;
+        }
+        if group == &ORDER {
+            ui.menu_button("Order", |ui| menu_list(ui, items, c, acts));
             continue;
         }
         for a in &items {
@@ -3240,8 +3309,13 @@ pub fn toolbar_items(sel: &Selection, c: &Ctx) -> Vec<Vec<&'static Action>> {
     } else {
         context_items(sel)
     };
-    // Align and Distribute are the menus' only, as word processors' floating bars have it.
-    let mut groups: Vec<&[Act]> = (items.iter().copied()).filter(|g| !aligns(g)).collect();
+    // Align and Distribute are the menus' only, as word processors' floating bars have it;
+    // of Order, Bring to front and Send to back, as Word's picture bar has them (#237's Q3).
+    const FRONT_BACK: &[Act] = &[Act::Order(Order::Front), Act::Order(Order::Back)];
+    let mut groups: Vec<&[Act]> = (items.iter().copied())
+        .filter(|g| !aligns(g))
+        .map(|g| if g == ORDER { FRONT_BACK } else { g })
+        .collect();
     if !c.line_edit {
         let after = |g: &&[Act]| g.contains(&Act::Bold) || g.contains(&Act::EditObjectText);
         if let Some(at) = groups.iter().position(after) {

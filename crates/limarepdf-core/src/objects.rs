@@ -6,6 +6,7 @@ use crate::budget::{self, TooComplex, Work};
 use crate::colour::{Paint, Space};
 use crate::decorate::{self, Decoration, InkAt, Painted, Seg};
 use crate::fonts::{Family, FontChoice, FontCtx};
+use crate::lift::{Chain, Drawn, Made, Place};
 use crate::matrix::{self as mx, apply, mul, M};
 use crate::{Pdf, Result};
 use anyhow::{anyhow, bail};
@@ -41,6 +42,10 @@ pub struct PageObject {
     pub has_stroke: bool,
     /// True for inline images, which cannot be replaced (only moved, resized or deleted).
     pub inline: bool,
+    /// What is drawn shows what is under it, so it doesn't hide it: drawn with an alpha
+    /// below 1, a blend mode or a soft mask (a highlight flattened into the page, for one),
+    /// or a picture with a mask of its own.
+    pub see_through: bool,
     /// For text: the font is a simple one with a standard encoding, not a subset, so plain
     /// ASCII can be encoded for it anew ([`crate::fonts::FontCtx::reusable`]). Edits don't
     /// depend on it: each character keeps the line's own font where it has a verified code
@@ -258,6 +263,9 @@ pub(crate) struct Obj {
     pub text: Option<TextData>,
     pub path: Option<PathData>,
     pub inline: bool,
+    /// The state it is drawn in, to draw it again elsewhere (`lift.rs`). A text line's is
+    /// the one its first show is drawn in.
+    pub drawn: Drawn,
 }
 
 pub(crate) struct Parsed {
@@ -276,6 +284,10 @@ pub(crate) struct Parsed {
     pub decorations: Vec<(usize, Decoration)>,
     /// The forms the content draws whose text was read, in the order drawn.
     pub forms_read: Vec<FormRead>,
+    /// Where something can be drawn in the content, in its order: before each operator
+    /// outside text objects and paths, with the state there. Kept only when asked for
+    /// ([`Pdf::parse_placed`]).
+    pub places: Vec<Place>,
 }
 
 /// A form drawn by the content, read for its text.
@@ -350,6 +362,17 @@ struct Gs {
     tl: f32,
     rise: f32,
     tr: i64,
+    /// The operators in effect that made this state ([`Made`]), for drawing what is drawn
+    /// in it again elsewhere.
+    made: Chain<Made>,
+    /// A clip made by text (`Tr` 4 to 7) is in effect.
+    text_clip: bool,
+    /// What a graphics state dictionary set that lets a fill or a picture show what is under
+    /// it: an alpha below 1 (`ca`), a blend mode other than `Normal` (`BM`), a soft mask
+    /// (`SMask`).
+    alpha: f32,
+    blended: bool,
+    masked: bool,
 }
 
 impl Default for Gs {
@@ -373,8 +396,87 @@ impl Default for Gs {
             tl: 0.0,
             rise: 0.0,
             tr: 0,
+            made: Chain::default(),
+            text_clip: false,
+            alpha: 1.0,
+            blended: false,
+            masked: false,
         }
     }
+}
+
+impl Gs {
+    /// What an object drawn now is drawn in, inside marked content `marks`.
+    fn drawn(&self, marks: &Chain<usize>) -> Drawn {
+        Drawn {
+            made: self.made.clone(),
+            marks: marks.clone(),
+            text_clip: self.text_clip,
+            see_through: self.alpha < 1.0 || self.blended || self.masked,
+        }
+    }
+
+    /// Takes what graphics state dictionary `d` sets of what lets a fill show what is under
+    /// it ([`Gs::alpha`]); what it doesn't set stays as it was.
+    fn set_from(&mut self, doc: &lopdf::Document, d: &Dictionary) {
+        let get = |k: &[u8]| (d.get(k).ok()).map(|o| doc.dereference(o).map_or(o, |(_, o)| o));
+        if let Some(a) = get(b"ca").and_then(n) {
+            self.alpha = a;
+        }
+        // A list of blend modes is drawn in the first the reader knows: every reader knows
+        // the standard ones.
+        if let Some(bm) = get(b"BM") {
+            let mode = match bm {
+                Object::Array(a) => a.first(),
+                o => Some(o),
+            };
+            let mode = mode.and_then(|o| o.as_name().ok());
+            self.blended = mode.is_some_and(|m| m != b"Normal" && m != b"Compatible");
+        }
+        if let Some(m) = get(b"SMask") {
+            self.masked = !matches!(m, Object::Name(nm) if nm == b"None");
+        }
+    }
+}
+
+/// Whether operator `op` sets a part of the state an object is drawn in (as [`Made`]): the
+/// transform, the graphics state dictionary, colours, the lines' style and the text's, `TD`
+/// for its leading and `"` for its spacing. Asked of every operator, so matched (each name
+/// compared inline), not looked up in a list (a library call for each name: a tenth of a
+/// page's reading on one of thousands of paths).
+fn makes(op: &str) -> bool {
+    matches!(
+        op,
+        "cm" | "gs"
+            | "w"
+            | "J"
+            | "j"
+            | "M"
+            | "d"
+            | "ri"
+            | "i"
+            | "g"
+            | "rg"
+            | "k"
+            | "G"
+            | "RG"
+            | "K"
+            | "cs"
+            | "CS"
+            | "sc"
+            | "scn"
+            | "SC"
+            | "SCN"
+            | "Tf"
+            | "Tc"
+            | "Tw"
+            | "Tz"
+            | "TL"
+            | "Ts"
+            | "Tr"
+            | "TD"
+            | "\""
+    )
 }
 
 fn n(o: &Object) -> Option<f32> {
@@ -453,6 +555,8 @@ struct RunInfo {
     em: f32,
     tm_after: M,
     tlm_after: M,
+    /// The state it is drawn in ([`Obj::drawn`]).
+    drawn: Drawn,
 }
 
 impl Pdf {
@@ -487,9 +591,23 @@ impl Pdf {
     /// back before it is written is refused as the page would be, so no edit makes a page
     /// that can't be read.
     pub(crate) fn parse_as_page(&self, page: ObjectId, data: &[u8]) -> Result<Parsed> {
+        self.parse_page_content(page, data, false)
+    }
+
+    /// [`Pdf::parse_page_of`] with the places in its content where something can be drawn
+    /// ([`Parsed::places`]).
+    pub(crate) fn parse_placed(&self, page: ObjectId) -> Result<Parsed> {
+        let data = self
+            .doc
+            .get_page_content_with_limit(page, crate::MAX_CONTENT)?;
+        self.parse_page_content(page, &data, true)
+    }
+
+    fn parse_page_content(&self, page: ObjectId, data: &[u8], places: bool) -> Result<Parsed> {
         let res = self.inherited(page, b"Resources");
         let mut work = Work::new(WHAT, budget::limit(STEPS));
-        self.parse_content(data, res.as_ref(), mx::ID, &mut work, &mut Vec::new())
+        let forms = &mut Vec::new();
+        self.parse_content_with(data, res.as_ref(), mx::ID, &mut work, forms, places)
     }
 
     /// Parse a content stream drawn with `resources`, starting from the transform `ctm`,
@@ -502,6 +620,20 @@ impl Pdf {
         ctm: M,
         work: &mut Work,
         forms: &mut Vec<Option<ObjectId>>,
+    ) -> Result<Parsed> {
+        self.parse_content_with(data, resources, ctm, work, forms, false)
+    }
+
+    /// [`Pdf::parse_content`], keeping the content's places ([`Parsed::places`]) when
+    /// `places` is true.
+    fn parse_content_with(
+        &self,
+        data: &[u8],
+        resources: Option<&Object>,
+        ctm: M,
+        work: &mut Work,
+        forms: &mut Vec<Option<ObjectId>>,
+        places: bool,
     ) -> Result<Parsed> {
         let (data, inline) = crate::inline::extract(data)
             .map_err(|e| anyhow!("cannot parse the page content: {e}"))?;
@@ -519,6 +651,7 @@ impl Pdf {
         let fonts = self.resolved_dict(res.get(b"Font").ok());
         let xobjs = self.resolved_dict(res.get(b"XObject").ok());
         let colour_spaces = self.resolved_dict(res.get(b"ColorSpace").ok());
+        let ext_g_states = self.resolved_dict(res.get(b"ExtGState").ok());
         let mut space_cache: HashMap<Vec<u8>, Arc<Space>> = HashMap::new();
         let mut space_named = |o: Option<&Object>, work: &mut Work| {
             let Some(Object::Name(name)) = o else {
@@ -550,11 +683,29 @@ impl Pdf {
         let mut path_segs: Vec<Seg> = Vec::new();
         let mut painted: Vec<Painted> = Vec::new();
         let mut clip_pending = false;
+        // The marked content open, and whether a text object is: what an object is drawn
+        // in besides the graphics state ([`Drawn`]), and where something could be drawn.
+        let mut marks: Chain<usize> = Chain::default();
+        let (mut in_text, mut text_clips) = (false, false);
+        let mut kept_places = Vec::new();
 
         for (i, op) in ops.iter().enumerate() {
             work.take(1)?;
+            if places && !in_text && path_first.is_none() {
+                kept_places.push(Place {
+                    at: i,
+                    drawn: gs.drawn(&marks),
+                    depth: stack.len(),
+                });
+            }
+            if makes(&op.operator) {
+                let m = Made::op(&ops, i);
+                gs.made.push(m, m.anchors());
+            }
             let v = nums(op);
             match op.operator.as_str() {
+                "BMC" | "BDC" => marks.push(i, true),
+                "EMC" => marks.pop(),
                 "q" => {
                     stack.push(gs.clone());
                     depth += 1;
@@ -567,6 +718,15 @@ impl Pdf {
                 }
                 "cm" if v.len() == 6 => gs.ctm = mul([v[0], v[1], v[2], v[3], v[4], v[5]], gs.ctm),
                 "w" if !v.is_empty() => gs.lw = v[0],
+                "gs" => {
+                    let named = (op.operands.first()).and_then(|o| o.as_name().ok());
+                    let d = (named.and_then(|nm| ext_g_states.get(nm).ok()))
+                        .and_then(|o| self.doc.dereference(o).ok())
+                        .and_then(|(_, o)| o.as_dict().ok());
+                    if let Some(d) = d {
+                        gs.set_from(&self.doc, d);
+                    }
+                }
                 "d" => {
                     gs.dashed = (op.operands.first())
                         .and_then(|o| o.as_array().ok())
@@ -618,6 +778,7 @@ impl Pdf {
                     tm = mx::ID;
                     tlm = mx::ID;
                     block.clear();
+                    (in_text, text_clips) = (true, false);
                 }
                 "Tf" => {
                     if let Some(Object::Name(nm)) = op.operands.first() {
@@ -675,6 +836,8 @@ impl Pdf {
                         tlm = mul(mx::translate(0.0, -gs.tl), tlm);
                         tm = tlm;
                     }
+                    // Its letters clip what is drawn after the text object.
+                    text_clips |= gs.tr >= 4;
                     let fc = font_cache
                         .entry(gs.font.clone())
                         .or_insert_with(|| {
@@ -821,11 +984,14 @@ impl Pdf {
                         em,
                         tm_after: tm,
                         tlm_after: tlm,
+                        drawn: gs.drawn(&marks),
                     };
                     block.push(ri);
                 }
                 "ET" => {
                     group_runs(std::mem::take(&mut block), &mut objs, &mut texts);
+                    in_text = false;
+                    gs.text_clip |= text_clips;
                 }
                 // ---- paths
                 "m" | "l" if v.len() >= 2 => {
@@ -906,7 +1072,12 @@ impl Pdf {
                                 lw: gs.lw,
                             }),
                             inline: false,
+                            drawn: gs.drawn(&marks),
                         });
+                    }
+                    // A clip applies from here on.
+                    if let (Some(first), true) = (path_first, clip_pending) {
+                        gs.made.push(Made::Clip(first, i), true);
                     }
                     path_first = None;
                     path_pts.clear();
@@ -982,6 +1153,14 @@ impl Pdf {
                                 }
                                 _ => continue,
                             };
+                            // A picture with a mask of its own (soft, by colour or a stencil)
+                            // shows what is under it where the mask leaves it out.
+                            let mut drawn = gs.drawn(&marks);
+                            let has = |k: &[u8]| {
+                                (s.dict.get(k)).is_ok_and(|o| !matches!(o, Object::Boolean(false)))
+                            };
+                            let own_mask = has(b"SMask") || has(b"Mask") || has(b"ImageMask");
+                            drawn.see_through |= kind == ObjectKind::Image && own_mask;
                             objs.push(Obj {
                                 kind,
                                 first: i,
@@ -991,6 +1170,7 @@ impl Pdf {
                                 text: None,
                                 path: None,
                                 inline: false,
+                                drawn,
                             });
                         }
                     }
@@ -1004,6 +1184,7 @@ impl Pdf {
                     text: None,
                     path: None,
                     inline: true,
+                    drawn: gs.drawn(&marks),
                 }),
                 _ => {}
             }
@@ -1022,6 +1203,7 @@ impl Pdf {
             form_text,
             decorations,
             forms_read,
+            places: kept_places,
         })
     }
 
@@ -1095,6 +1277,7 @@ impl Pdf {
                     has_fill: false,
                     has_stroke: false,
                     inline: o.inline,
+                    see_through: o.drawn.see_through,
                     font_reusable: false,
                     hidden: false,
                     uncertain: Vec::new(),
@@ -1674,6 +1857,7 @@ fn group_runs(runs: Vec<RunInfo>, out: &mut Vec<Obj>, texts: &mut ActualTexts) {
             text: Some(line),
             path: None,
             inline: false,
+            drawn: first.drawn.clone(),
         });
     };
     for r in runs {

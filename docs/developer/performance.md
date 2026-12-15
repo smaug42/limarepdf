@@ -428,6 +428,27 @@ whatever it takes, the time growing with the square of what is on it; after, eac
 A step looking for underlines takes about 10 ns, far less than the 0.47 µs a page's operators take, so the 4 s
 the limit stands for is an upper bound there.
 
+## Keeping each object's state
+
+Putting objects in front or behind (#237) needs the state each object is drawn in, kept as the page is read
+(`lift::Drawn`: chains shared by the states made from one another; architecture.md's "Putting objects in front
+or behind"). Measured on 15 December 2026 on the machine above: `limarepdf-cli objects FILE --pages all` on each
+of the render corpus's 1,089 files, the best of three for each, release builds of the tree before (c90f007) and
+after, run in turn (`runs/stacking-order/objects-timing*.csv` in the cycle's folder).
+
+| Build | All files | Median file | Exits |
+| --- | --- | --- | --- |
+| First | 26.75 → 27.95 s (+4.5%) | +3.0% | the same |
+| With `makes` | 26.56 → 26.79 s (+0.9%) | +0.1% | the same |
+
+What made the first build slower: whether each operator makes a state was looked up in a list of 30 names, a
+library comparison for each, about a tenth of the reading of a page of 2,700 filled paths (`pdfbox/2385_2.pdf`:
+17.8 → 19.5 ms a page; three of sixteen stack samples, taken with gdb, were in it). A `match` (`objects.rs`'s
+`makes`) compares each name inline, and that page reads in 17.9 ms again. Opening the same file was 54 ms slower
+in the first build too, in code the change didn't touch (`sig_changes`' scan for references): a build of the same
+tree with line tables opened it in main's time, so that was where the whole-program optimisation put the code,
+not the change.
+
 ## Styling selected words
 
 Batch 24 (ENH-05) writes every changed line of a page in one parse and one commit (`Pdf::edit_texts`), each line

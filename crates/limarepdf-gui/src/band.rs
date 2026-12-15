@@ -303,6 +303,8 @@ const SELECT: Item = menu(
 const PARAGRAPH: Item = b(Act::EditParagraph, "Paragraph", icon::PARAGRAPH);
 // Word's tooltip for its Align, and LibreOffice's name: not read as aligning text.
 const ALIGN_OBJECTS: Item = menu("Align objects", icon::ALIGN_LEFT, &ALIGN_MENU);
+// Google Docs' name for its four (#237), beside Align as Word's Arrange has them.
+const ORDER: Item = menu("Order", icon::SELECTION_FOREGROUND, &actions::ORDER);
 const TEXT: Item = b(Act::Tool(Tool::Text), "Text", icon::TEXT_T);
 const IMAGE: Item = b(Act::Tool(Tool::Image), "Image", icon::IMAGE);
 const NOTE: Item = b(Act::Tool(Tool::Note), "Note", icon::NOTE);
@@ -408,7 +410,7 @@ static EDIT: &[Group] = &[
         ],
     ),
     group("Text flow", &[PARAGRAPH]),
-    group("Arrange", &[ALIGN_OBJECTS]),
+    group("Arrange", &[ALIGN_OBJECTS, ORDER]),
 ];
 
 static INSERT: &[Group] = &[
@@ -887,13 +889,21 @@ fn folded_group(ui: &mut egui::Ui, g: &Group, parts: &mut Parts, acts: &mut Vec<
         return r.response.rect;
     }
     // A group of icons alone folds to the icon of the one in use, else its first, and a
-    // caret, named on hover, as Word folds its Paragraph group to an icon.
+    // caret, named on hover, as Word folds its Paragraph group to an icon; a group of menus
+    // alone (Edit's Arrange: Align objects and Order) to its first menu's icon and a caret,
+    // as Word folds its Arrange group to one button.
     let c = parts.c;
     let icon_of = |list: &[Act]| {
         let on = list.iter().find(|&&a| is_on(a, c)).unwrap_or(&list[0]);
         theme::icon(actions::get(*on).icon).size(16.0)
     };
-    let shown = g.icons().map(icon_of);
+    let menu = |i: &Item| matches!(i, Item::Button(b) if b.act.is_none());
+    let first_menu = match g.items {
+        [Item::Button(first), ..] if g.items.iter().all(menu) => Some(first.icon),
+        _ => None,
+    };
+    let first_menu = first_menu.map(|glyph| theme::icon(glyph).size(16.0));
+    let shown = g.icons().map(icon_of).or(first_menu);
     let r = ui.allocate_ui_with_layout(row, centred, |ui| {
         ui.set_min_height(height);
         ui.add_space(2.0);

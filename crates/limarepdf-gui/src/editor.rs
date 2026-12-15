@@ -461,6 +461,9 @@ pub enum Action {
     SetBox(usize, Vec<(usize, [f32; 4])>),
     /// Objects of a page deleted.
     Delete(usize, Vec<usize>),
+    /// Objects of a page put in front of the others or behind them
+    /// ([`limarepdf_core::Pdf::restack`]).
+    Restack(usize, Vec<usize>, limarepdf_core::Order),
     AddShape(usize, Shape, [f32; 4]),
     /// New text, its lines separated by `\n`, from the first line's baseline at the point
     /// given, in the styles it was typed in, its lines aligned among themselves as given
@@ -1902,8 +1905,8 @@ pub struct Editor {
     /// Pages, an object or words; see [`Selection`].
     pub selection: Selection,
     objs: HashMap<usize, Vec<PageObject>>,
-    /// Each page's area in square points, as last drawn: what a picture covering most of
-    /// it is measured by ([`Editor::picture_over_text`]).
+    /// Each page's area in square points, as last drawn: what a picture or shape covering
+    /// most of it is measured by ([`Editor::cover_at`]).
     page_areas: HashMap<usize, f32>,
     unavailable: HashMap<usize, String>,
     /// The fonts of each line of a page, by object id, read together the first time one of
@@ -4699,29 +4702,42 @@ impl Editor {
         }
     }
 
-    /// The smallest object under `p` (within `tol`) that `keep` accepts; invisible text
-    /// only while it is shown. A line's underline or strike-through is its line
-    /// ([`PageObject::decorates`]): a click on it selects the line.
-    /// The picture at `p` on page `page` in front of the page text there: drawn after every
-    /// line of text whose box holds `p`, so it hides them, as a picture Word puts in front of
-    /// text. A click there goes to the picture, not to the text it hides, with either tool.
-    /// Not a hidden one, nor one covering most of the page, such as a scan with its
-    /// recognised text under it; none before the page is drawn.
-    fn picture_over_text(&self, page: usize, p: Pos2) -> Option<usize> {
+    /// What hides what is drawn before it at `p` on page `page`: the last picture or filled
+    /// shape drawn whose box holds `p`, as a picture Word puts in front of text. Not one that
+    /// shows what is under it ([`PageObject::see_through`], a highlight flattened into the
+    /// page, say), a line's underline or strike-through, nor one covering most of the page,
+    /// such as a scan with its recognised text under it or a background; none before the
+    /// page is drawn.
+    fn cover_at(&self, page: usize, p: Pos2) -> Option<usize> {
         let objs = self.objs.get(&page)?;
         let area = *self.page_areas.get(&page)?;
         let holds = |b: [f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
-        let last_text = objs
-            .iter()
-            .rposition(|o| o.kind == ObjectKind::Text && holds(o.bbox));
-        (objs.iter().enumerate())
-            .skip(last_text.map_or(0, |t| t + 1))
-            .rev()
-            .filter(|(_, o)| o.kind == ObjectKind::Image && !o.hidden && holds(o.bbox))
-            .find(|(_, o)| (o.bbox[2] - o.bbox[0]) * (o.bbox[3] - o.bbox[1]) < 0.8 * area)
-            .map(|(i, _)| i)
+        objs.iter().rposition(|o| {
+            let b = o.bbox;
+            let hides = match o.kind {
+                ObjectKind::Image => true,
+                ObjectKind::Path => o.has_fill && o.decorates.is_none(),
+                _ => false,
+            };
+            hides && !o.see_through && holds(b) && (b[2] - b[0]) * (b[3] - b[1]) < 0.8 * area
+        })
     }
 
+    /// What hides the page text at `p` on page `page`: [`Self::cover_at`], when it is drawn
+    /// after every line of text whose box holds `p`. A click there goes to it, not to the
+    /// text it hides, with either tool.
+    fn cover_over_text(&self, page: usize, p: Pos2) -> Option<usize> {
+        let cover = self.cover_at(page, p)?;
+        let objs = self.objs.get(&page)?;
+        let holds = |b: [f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
+        let last_text = (objs.iter()).rposition(|o| o.kind == ObjectKind::Text && holds(o.bbox));
+        last_text.is_none_or(|t| t < cover).then_some(cover)
+    }
+
+    /// The smallest object under `p` (within `tol`) that `keep` accepts; invisible text
+    /// only while it is shown. What a picture or a filled shape drawn after it hides there
+    /// isn't under `p` ([`Self::cover_at`]). A line's underline or strike-through is its line
+    /// ([`PageObject::decorates`]): a click on it selects the line.
     fn hit_where(
         &self,
         page: usize,
@@ -4731,14 +4747,13 @@ impl Editor {
     ) -> Option<usize> {
         let objs = self.objs.get(&page)?;
         let own = |i: usize| objs[i].decorates.filter(|&l| l < objs.len()).unwrap_or(i);
-        // Text hidden by a picture in front of it isn't under the pointer.
-        let covered = self.picture_over_text(page, p).is_some();
+        let cover = self.cover_at(page, p);
         objs.iter()
             .enumerate()
             .filter(|&(i, o)| {
                 let line = &objs[own(i)];
                 keep(line)
-                    && !(covered && line.kind == ObjectKind::Text)
+                    && cover.is_none_or(|c| i >= c)
                     && (self.show_hidden || !line.hidden)
                     && p.x >= o.bbox[0] - tol
                     && p.x <= o.bbox[2] + tol
@@ -5336,9 +5351,10 @@ impl Editor {
                 let inside =
                     |p: Pos2, b: [f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
                 let lines = Self::line_boxes(&words);
-                // On a line's words, unless a picture in front of them hides them there.
+                // On a line's words, unless a picture or shape in front of them hides them
+                // there.
                 let on_text = |ed: &Self, p: Pos2| {
-                    lines.iter().any(|&b| inside(p, b)) && ed.picture_over_text(page, p).is_none()
+                    lines.iter().any(|&b| inside(p, b)) && ed.cover_over_text(page, p).is_none()
                 };
                 // Pictures and shapes a click selects; not ones covering most of the page.
                 let object_at = |ed: &Self, p: Pos2| {
@@ -5385,7 +5401,7 @@ impl Editor {
                     if grabs(self, p) {
                         start_arrange(self, p, true);
                     } else {
-                        if let Some(i) = self.picture_over_text(page, p) {
+                        if let Some(i) = self.cover_over_text(page, p) {
                             // Not the words it hides.
                             if !self.selection.holds(page, i) {
                                 self.select_object(page, i);
@@ -5430,7 +5446,7 @@ impl Editor {
                 }
                 let click_at = || resp.interact_pointer_pos().map(to_pt);
                 let on_line = |p: Option<Pos2>| p.and_then(|p| Self::word_on_line(&words, p, tol));
-                let in_front = click_at().and_then(|p| self.picture_over_text(page, p));
+                let in_front = click_at().and_then(|p| self.cover_over_text(page, p));
                 if resp.triple_clicked() && in_front.is_none() {
                     let line = on_line(click_at()).and_then(|i| Self::line_of(&words, i));
                     if let Some((a, b)) = line {
@@ -6905,6 +6921,15 @@ impl Editor {
         if !boxes.is_empty() {
             self.actions.push(Action::SetBox(page, boxes));
         }
+    }
+
+    /// Put the objects selected in front of the others or behind them, as `order` says
+    /// (#237), if the tool in use can move them, in one change.
+    pub fn order(&mut self, order: limarepdf_core::Order) {
+        let Some((page, ids)) = self.selection.object_ids().filter(|_| self.object_moves()) else {
+            return;
+        };
+        self.actions.push(Action::Restack(page, ids, order));
     }
 
     /// Give the form fields selected the width, height or both of the one framed with
@@ -9106,12 +9131,6 @@ mod tests {
             72.0,
         )
         .unwrap();
-        let read = |pdf: &limarepdf_core::Pdf| {
-            let mut ed = Editor::default();
-            ed.objects(pdf, 0);
-            ed.page_areas.insert(0, 612.0 * 792.0);
-            ed
-        };
         let (mut pdf, ed) = page_with_objects();
         let text = ed.objs[&0][2].bbox;
         let y = (text[1] + text[3]) / 2.0;
@@ -9120,26 +9139,120 @@ mod tests {
         let half = (text[0] + text[2]) / 2.0;
         pdf.add_image(0, [text[0] - 5.0, y - 30.0, half, y + 30.0], &png)
             .unwrap();
-        let ed = read(&pdf);
-        assert_eq!(ed.picture_over_text(0, left), Some(3));
+        let ed = drawn(&pdf);
+        assert_eq!(ed.cover_over_text(0, left), Some(3));
         assert_eq!(ed.text_hit(0, left, 1.0), None);
         assert_eq!(ed.hit(0, left, 1.0), Some(3));
         assert_eq!(ed.read_hit(0, left, 1.0, 612.0 * 792.0), Some(3));
         // The half it doesn't cover.
-        assert_eq!(ed.picture_over_text(0, right), None);
+        assert_eq!(ed.cover_over_text(0, right), None);
         assert_eq!(ed.text_hit(0, right, 1.0), Some(2));
         // Text drawn after the picture is in front of it.
         let font = FontChoice::default();
         (pdf.add_text(0, (100.0, 300.0), "Seals", font, 12.0, [0.0; 3])).unwrap();
-        let ed = read(&pdf);
-        assert_eq!(ed.picture_over_text(0, left), None);
+        let ed = drawn(&pdf);
+        assert_eq!(ed.cover_over_text(0, left), None);
         assert_eq!(ed.text_hit(0, left, 1.0), Some(4));
         // A picture over the whole page, after the text, doesn't hide it.
         let (mut pdf, _) = page_with_objects();
         pdf.add_image(0, [0.0, 0.0, 612.0, 792.0], &png).unwrap();
-        let ed = read(&pdf);
-        assert_eq!(ed.picture_over_text(0, right), None);
+        let ed = drawn(&pdf);
+        assert_eq!(ed.cover_over_text(0, right), None);
         assert_eq!(ed.text_hit(0, right, 1.0), Some(2));
+    }
+
+    /// The editor of page 0 of `pdf`, its objects read and its area known, as once drawn.
+    fn drawn(pdf: &limarepdf_core::Pdf) -> Editor {
+        let mut ed = Editor::default();
+        ed.objects(pdf, 0);
+        ed.page_areas.insert(0, 612.0 * 792.0);
+        ed
+    }
+
+    /// What a picture or a filled shape drawn after it covers is hidden there: the click
+    /// takes the smallest of what isn't, the cover itself or what is drawn after it. Put
+    /// in front again, it is what is clicked again (#237).
+    #[test]
+    fn what_is_drawn_over_an_object_hides_it_from_the_click() {
+        let png = limarepdf_core::render::encode(
+            &limarepdf_core::render::Bitmap {
+                width: 2,
+                height: 2,
+                rgba: [0, 128, 128, 255].repeat(4),
+            },
+            limarepdf_core::render::ImageFormat::Png,
+            72.0,
+        )
+        .unwrap();
+        let area = 612.0 * 792.0;
+        let (mut pdf, _) = page_with_objects();
+        // A picture over the small rectangle, larger than it.
+        let at = Pos2::new(150.0, 120.0);
+        pdf.add_image(0, [90.0, 90.0, 210.0, 160.0], &png).unwrap();
+        let ed = drawn(&pdf);
+        assert_eq!(ed.hit(0, at, 1.0), Some(3));
+        assert_eq!(ed.read_hit(0, at, 1.0, area), Some(3));
+        // A smaller shape drawn after it is in front of it.
+        let st = PathStyle {
+            fill: Some([0.2, 0.2, 0.2]),
+            stroke: None,
+            line_width: 1.0,
+        };
+        (pdf.add_shape(0, Shape::Rect, [140.0, 110.0, 160.0, 130.0], &st)).unwrap();
+        assert_eq!(drawn(&pdf).hit(0, at, 1.0), Some(4));
+        // The rectangle put in front of them all: it hides them.
+        let now = pdf.restack(0, &[1], limarepdf_core::Order::Front).unwrap();
+        assert_eq!(now, Some(vec![4]));
+        let ed = drawn(&pdf);
+        assert_eq!(ed.hit(0, at, 1.0), Some(4));
+        assert_eq!(ed.read_hit(0, at, 1.0, area), Some(4));
+        // Where it isn't, the picture is clicked.
+        assert_eq!(ed.hit(0, Pos2::new(95.0, 95.0), 1.0), Some(2));
+    }
+
+    /// Text under a filled shape drawn after it is hidden, as under a picture; not under an
+    /// outline, nor under a see-through fill, such as a highlight flattened into the page.
+    #[test]
+    fn only_what_hides_text_takes_its_click() {
+        use lopdf::dictionary;
+        let page = |over: &str| {
+            let mut pdf = limarepdf_core::Pdf::new();
+            pdf.insert_blank(0, 612.0, 792.0).unwrap();
+            let font = pdf.doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+            });
+            let content = format!("BT /F1 12 Tf 72 700 Td (Walrus like cold water) Tj ET\n{over}");
+            let s = (pdf.doc).add_object(lopdf::Stream::new(
+                lopdf::Dictionary::new(),
+                content.into_bytes(),
+            ));
+            let id = pdf.page_ids()[0];
+            let d = pdf.doc.get_dictionary_mut(id).unwrap();
+            d.set("Contents", s);
+            d.set(
+                "Resources",
+                dictionary! {
+                    "Font" => dictionary! { "F1" => font },
+                    "ExtGState" => dictionary! {
+                        "Highlight" => dictionary! { "ca" => 0.4, "BM" => "Multiply" },
+                    },
+                },
+            );
+            drawn(&pdf)
+        };
+        let outline = page("0 0 1 RG 2 w 60 690 200 30 re S\n");
+        let line = outline.objs[&0][0].bbox;
+        let on = Pos2::new((line[0] + line[2]) / 2.0, (line[1] + line[3]) / 2.0);
+        assert_eq!(outline.text_hit(0, on, 1.0), Some(0));
+        let highlight = page("q /Highlight gs 1 1 0 rg 60 690 200 30 re f Q\n");
+        assert!(highlight.objs[&0][1].see_through);
+        assert_eq!(highlight.cover_over_text(0, on), None);
+        assert_eq!(highlight.text_hit(0, on, 1.0), Some(0));
+        assert_eq!(highlight.hit(0, on, 1.0), Some(0));
+        let opaque = page("1 1 0 rg 60 690 200 30 re f\n");
+        assert_eq!(opaque.cover_over_text(0, on), Some(1));
+        assert_eq!(opaque.text_hit(0, on, 1.0), None);
+        assert_eq!(opaque.hit(0, on, 1.0), Some(1));
     }
 
     #[test]

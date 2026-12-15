@@ -11,7 +11,7 @@ use crate::selection::Toward;
 use crate::settings::{Accent, Layout, PageLook};
 use eframe::egui::{self, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
-use limarepdf_core::SignRole;
+use limarepdf_core::{Order, SignRole};
 use std::path::{Path, PathBuf};
 
 /// A place in the menu.
@@ -153,6 +153,15 @@ static EDIT: &[Entry] = &[
             Cmd(Act::SameSize(Extent::Both)),
             Sep,
             Cmd(Act::ToggleSnap),
+        ],
+    ),
+    Sub(
+        "Order",
+        &[
+            Cmd(Act::Order(Order::Front)),
+            Cmd(Act::Order(Order::Forward)),
+            Cmd(Act::Order(Order::Backward)),
+            Cmd(Act::Order(Order::Back)),
         ],
     ),
 ];

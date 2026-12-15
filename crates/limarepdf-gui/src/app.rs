@@ -5202,6 +5202,7 @@ impl App {
             }
             Act::Distribute(axis) => self.tabs[self.active].ed.distribute(axis),
             Act::SameSize(how) => self.tabs[self.active].ed.same_size(how),
+            Act::Order(order) => self.tabs[self.active].ed.order(order),
             Act::ToggleSnap => {
                 self.settings.snap = !self.settings.snap;
                 self.settings.save();
@@ -11371,6 +11372,7 @@ mod tests {
     mod ocr_languages;
     mod ocr_picture;
     mod ocr_uncertain;
+    mod order;
     mod organise;
     mod overflow;
     mod paragraphs;
@@ -12937,7 +12939,8 @@ mod tests {
     /// ENH-38: groups without room fold from the right into a button with the group's
     /// name, which opens them; groups of planned features alone are left out first; a group
     /// of one command folds to that command's icon, and Edit's Alignment, icons alone, to
-    /// one icon, first (NEW-15).
+    /// one icon, first (NEW-15); Edit's Arrange, menus alone (Align objects and Order, #237),
+    /// to its first one's icon.
     #[test]
     fn groups_without_room_fold_into_their_names() {
         let ctx = egui::Context::default();
@@ -12954,15 +12957,14 @@ mod tests {
         let (at, _) = node(&tree, "Alignment").expect("Alignment open at 1000");
         assert!(at.width() < 60.0, "Alignment folded to its name: {at:?}");
         assert!(node(&tree, "Centre").is_none(), "Centre shown at 1000");
-        // Folded, Text flow's Paragraph and Arrange's Align objects, the one command of
-        // each, show as their icons.
+        let (at, _) = node(&tree, "Arrange").expect("Arrange open at 1000");
+        assert!(at.width() < 60.0, "Arrange folded to its name: {at:?}");
+        assert!(node(&tree, "Align objects").is_none(), "Arrange whole");
+        // Folded, Text flow's Paragraph, its one command, shows as its icon.
         let tree = settled_at(&mut app, &ctx, 900.0);
         assert!(node(&tree, "Editing").is_some(), "not folded at 900");
-        let arrange = ("Arrange", "Align objects");
-        for (group, one) in [("Text flow", "Paragraph"), arrange] {
-            assert!(node(&tree, group).is_none(), "{group} folded to its name");
-            assert!(node(&tree, one).is_some(), "no {one} at 900");
-        }
+        assert!(node(&tree, "Text flow").is_none(), "Text flow at 900");
+        assert!(node(&tree, "Paragraph").is_some(), "no Paragraph at 900");
         // Planned features alone go first: View's Optional assistance (Your AI) before the
         // groups of built commands. Review's Proofing went first while Spelling was planned,
         // and Forms and sign's Authoring while Create fields was (#231); built, they fold as
