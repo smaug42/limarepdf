@@ -498,6 +498,8 @@ mod tests {
             id: 0,
             kind,
             bbox,
+            frame: bbox,
+            turn: 0.0,
             text: text.map(String::from),
             font_name: None,
             font_size: None,

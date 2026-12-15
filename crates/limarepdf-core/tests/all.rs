@@ -83,6 +83,7 @@ mod state;
 mod text_pipeline;
 mod text_strings;
 mod too_complex;
+mod turning;
 mod unfillable;
 mod unicode_text;
 mod viewprefs;

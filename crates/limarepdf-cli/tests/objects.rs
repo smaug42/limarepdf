@@ -85,6 +85,31 @@ fn a_line_in_more_than_one_style_is_marked_mixed() {
     );
 }
 
+/// A turned object says how far it is turned, clockwise (#238); an upright one says nothing.
+#[test]
+fn a_turned_object_says_how_far() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("objects-turned");
+    let (sin, cos) = 30f32.to_radians().sin_cos();
+    let content = format!(
+        "q {cos} {} {sin} {cos} 100 100 cm 0 0 1 rg -20 -10 40 20 re f Q \
+         0 1 0 rg 10 10 40 20 re f",
+        -sin
+    );
+    let pdf = write_pdf(&dir, &content);
+    let out = limarepdf_core::child_seam::output(
+        Command::new(env!("CARGO_BIN_EXE_limarepdf-cli"))
+            .arg("objects")
+            .arg(&pdf),
+    )
+    .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("Path")).collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].contains("] turned 30°"), "{text}");
+    assert!(!lines[1].contains("turned"), "{text}");
+}
+
 /// A recognised line's words marked uncertain (#353) are named on a line of their own after
 /// it; a line with none has no such line.
 #[test]

@@ -40,6 +40,7 @@ mod form_settings;
 mod form_sheet;
 mod form_write;
 mod forms;
+pub mod frame;
 mod glyph_ink;
 mod graft;
 mod history;

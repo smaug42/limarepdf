@@ -4717,8 +4717,13 @@ fn run(cmd: Cmd) -> Result<()> {
             for i in parse_page_range(&pages, p.page_count())? {
                 out!("--- page {} ---", i + 1);
                 for o in p.page_objects(i)? {
+                    // A turned object says how far, clockwise, to a tenth of a degree (#238).
+                    let turned = match (o.turn * 10.0).round() / 10.0 {
+                        0.0 | 360.0 => String::new(),
+                        t => format!(" turned {t}°"),
+                    };
                     out!(
-                        "#{:<3} {:?}{} [{:.1} {:.1} {:.1} {:.1}] {}",
+                        "#{:<3} {:?}{} [{:.1} {:.1} {:.1} {:.1}]{} {}",
                         o.id,
                         o.kind,
                         if o.hidden { " (hidden)" } else { "" },
@@ -4726,6 +4731,7 @@ fn run(cmd: Cmd) -> Result<()> {
                         o.bbox[1],
                         o.bbox[2],
                         o.bbox[3],
+                        turned,
                         o.text
                             .as_deref()
                             .map(|t| format!(
