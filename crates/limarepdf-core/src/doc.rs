@@ -308,14 +308,34 @@ impl Pdf {
     }
 
     /// Makes lopdf's reading of `bytes` what other PDF apps read: drops the objects they
-    /// don't see (see [`crate::sig_changes::compare_reading`]). Returns why the readings
-    /// may still differ, if they may. `ends_cleanly`: whether the file `bytes` were read
+    /// don't see (see [`crate::sig_changes::compare_reading`]), and adds the streams they
+    /// read that lopdf left out ([`crate::sig_changes::streams_left_out`]). Returns why the
+    /// readings may still differ, if they may. `ends_cleanly`: whether the file `bytes` were read
     /// from (perhaps a copy of it) ends with its cross-reference pointer.
     fn match_other_readers(&mut self, bytes: &[u8], ends_cleanly: bool) -> Option<String> {
-        let reading = match crate::sig_changes::compare_reading(bytes, &self.doc) {
+        let mut reading = match crate::sig_changes::compare_reading(bytes, &self.doc) {
             Ok(r) => r,
             Err(why) => return Some(why),
         };
+        // Streams lopdf can't find the end of, though other apps can, are taken as they read
+        // them, decrypted as lopdf decrypts what it reads, and the readings compared again.
+        let mut taken = HashSet::new();
+        for (id, s) in crate::sig_changes::streams_left_out(bytes, &reading, &self.doc) {
+            let mut o = Object::Stream(s);
+            if let Some(state) = &self.doc.encryption_state {
+                if lopdf::encryption::decrypt_object(state, id, &mut o).is_err() {
+                    continue;
+                }
+            }
+            self.doc.objects.insert(id, o);
+            taken.insert(id);
+        }
+        if !taken.is_empty() {
+            reading = match crate::sig_changes::compare_reading_taking(bytes, &self.doc, &taken) {
+                Ok(r) => r,
+                Err(why) => return Some(why),
+            };
+        }
         for id in &reading.hidden {
             self.doc.objects.remove(id);
         }

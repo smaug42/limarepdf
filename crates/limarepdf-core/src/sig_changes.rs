@@ -1529,10 +1529,52 @@ impl Reading {
     }
 }
 
+/// The streams `reading` finds in use that lopdf, reading `bytes` (the bytes it read) into
+/// `doc`, left out, as other apps read them: their data as long as their `/Length` when
+/// `endstream` follows, blanks aside ([`stream_data`]). lopdf takes a line end at most
+/// before `endstream`, and leaves out a stream with a tab or a space there (#210: pdf.js's
+/// `issue5592`, whose page content then drew blank and was dropped on saving). Their data is
+/// as written: still encrypted in an encrypted file.
+pub(crate) fn streams_left_out(
+    bytes: &[u8],
+    reading: &Reading,
+    doc: &Document,
+) -> Vec<(ObjectId, Stream)> {
+    // As in `compare_reading`: offsets count from the header.
+    let start = bytes.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
+    let bytes = &bytes[start..];
+    let mut out: Vec<(ObjectId, Stream)> = (reading.spec.iter())
+        .filter_map(|(&num, e)| {
+            let Entry::InUse { offset, gen } = *e else {
+                return None;
+            };
+            let id = (num, gen);
+            if doc.objects.contains_key(&id) || header_id(bytes, offset) != Some(id) {
+                return None;
+            }
+            let (dict, _) = stream_head(bytes, offset)?;
+            let data = stream_data(bytes, offset, &reading.spec, Some(doc))?;
+            Some((id, Stream::new(dict, bytes[data].to_vec())))
+        })
+        .collect();
+    out.sort_by_key(|(id, _)| *id);
+    out
+}
+
 /// Compares lopdf's reading `doc` of `bytes` (the bytes it read) with the
 /// specification's. Fails when the cross-reference information can't be read as written,
 /// so the specification's reading isn't known.
 pub(crate) fn compare_reading(bytes: &[u8], doc: &Document) -> Result<Reading, String> {
+    compare_reading_taking(bytes, doc, &HashSet::new())
+}
+
+/// [`compare_reading`], where `doc` also holds the streams `taken` as other apps read them
+/// ([`streams_left_out`]), whose data lopdf didn't take.
+pub(crate) fn compare_reading_taking(
+    bytes: &[u8],
+    doc: &Document,
+    taken: &HashSet<ObjectId>,
+) -> Result<Reading, String> {
     // lopdf reads from the header on, and its offsets count from there.
     let start = bytes.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
     let lin = linearized::params(bytes, start)?;
@@ -1616,18 +1658,20 @@ pub(crate) fn compare_reading(bytes: &[u8], doc: &Document) -> Result<Reading, S
                 Some((found, lx)) if found == id => {
                     let at = offset as usize;
                     let held = doc.objects.get(&id);
+                    // A stream taken as other apps read it isn't lopdf's reading to check.
                     if held.is_some()
                         && (!whole_object(lx.clone(), encrypt.is_some(), &mut lengths)
-                            || endobjs.as_deref().is_some_and(|endobjs| {
-                                cut_short(bytes, at, lx, &spec, doc, endobjs)
-                            })
-                            || held.is_some_and(|o| match o {
-                                Object::Stream(s) => {
-                                    let decrypted = encrypt.is_some();
-                                    framed_data(bytes, at, s, &spec, Some(doc), decrypted).is_none()
-                                }
-                                _ => false,
-                            }))
+                            || (!taken.contains(&id)
+                                && (endobjs.as_deref().is_some_and(|endobjs| {
+                                    cut_short(bytes, at, lx, &spec, doc, endobjs)
+                                }) || held.is_some_and(|o| match o {
+                                    Object::Stream(s) => {
+                                        let decrypted = encrypt.is_some();
+                                        framed_data(bytes, at, s, &spec, Some(doc), decrypted)
+                                            .is_none()
+                                    }
+                                    _ => false,
+                                }))))
                     {
                         unsure.insert(num);
                     }

@@ -1,7 +1,9 @@
 //! Opening damaged files: cross-reference tables with wrong offsets, none at all, a
 //! cross-reference stream that doesn't read, a missing `endobj`, a catalog found only by
-//! scanning, and an object stream lopdf can't read. Each file is built here by hand.
+//! scanning, and an object stream lopdf can't read; and, not damaged, a stream with blanks
+//! before its `endstream`, which lopdf can't read either. Each file is built here by hand.
 
+use crate::common::saved::tools;
 use limarepdf_core::render;
 use limarepdf_core::{Cipher, Encryption, Pdf, Restrictions};
 use lopdf::{dictionary, Document, Object, ObjectId};
@@ -68,11 +70,39 @@ fn opens_repaired(bytes: &[u8], password: Option<&str>) -> Pdf {
     assert!(pdf.repaired(), "not marked repaired");
     assert_eq!(pdf.page_count(), 1);
     assert_eq!(pdf.page_size(0).unwrap(), (200.0, 100.0));
+    assert!(draws_the_box(&mut pdf), "the page's content isn't drawn");
+    pdf
+}
+
+/// Whether the one page draws its box.
+fn draws_the_box(pdf: &mut Pdf) -> bool {
     let hp = render::load(pdf.render_snapshot().unwrap(), None).unwrap();
     let b = render::Renderer::new(&hp).render(0, 1.0).unwrap();
     let mid = (b.height / 2 * b.width + b.width / 2) * 4;
-    assert!(b.rgba[mid] < 50, "the page's content isn't drawn");
-    pdf
+    b.rgba[mid] < 50
+}
+
+/// Opens `bytes`, which other apps read as it is written, and checks it isn't taken as
+/// damaged: not repaired, read as other apps read it, its page drawing the box, and so too
+/// once saved and opened again. Returns the saved copy.
+fn reads_as_written(bytes: &[u8], password: Option<&str>) -> Vec<u8> {
+    let mut pdf = Pdf::from_bytes(bytes, password).expect("doesn't open");
+    assert!(!pdf.repaired(), "marked repaired");
+    assert_eq!(
+        pdf.differs(),
+        None,
+        "read otherwise than other apps read it"
+    );
+    assert!(draws_the_box(&mut pdf), "the page's content isn't drawn");
+    let saved = pdf.to_bytes().unwrap();
+    let mut back = Pdf::from_bytes(&saved, password).expect("the saved copy doesn't open");
+    assert!(!back.repaired(), "the saved copy is marked repaired");
+    assert_eq!(back.differs(), None, "the saved copy is read otherwise");
+    assert!(
+        draws_the_box(&mut back),
+        "the saved copy's page content isn't drawn"
+    );
+    saved
 }
 
 #[test]
@@ -314,6 +344,91 @@ fn wrong_stream_length() {
     b.extend_from_slice(TRAILER);
     let pdf = opens_repaired(&b, None);
     assert_eq!(pdf.info().title.as_deref(), Some("Damaged"));
+}
+
+/// [`objects`] in a file whose table and `/Length`s are right, with `blank` between the
+/// page's content and its `endstream`, where a line end goes.
+fn with_blank_before_endstream(blank: &str) -> Vec<u8> {
+    let mut o = objects();
+    o[3].1 = format!(
+        "<< /Length {} >>\nstream\n{CONTENT}{blank}endstream",
+        CONTENT.len()
+    );
+    let (mut b, at) = body(&o);
+    table(&mut b, &at, "/Root 1 0 R /Info 5 0 R");
+    b
+}
+
+#[test]
+fn blanks_before_endstream() {
+    // As pdf.js issue5592 (#210): the table and the `/Length` are right, but a tab follows the
+    // line end after the data, before `endstream`. Other apps read on past blanks there; lopdf
+    // takes a line end only, and left the object out, so the page drew blank and saving
+    // dropped its content. Spaces and tabs with no line end, or after one, alike.
+    for blank in ["\r\n\t", "\n  ", "\t", " "] {
+        reads_as_written(&with_blank_before_endstream(blank), None);
+    }
+}
+
+#[test]
+fn endstream_inside_stream_data_read_by_its_length() {
+    // The control for `blanks_before_endstream`: data that holds `endstream` (as a picture's
+    // bytes can), its `/Length` right, in a file whose table is right, is read as long as its
+    // `/Length`, the wider copy of the page after the word part of the data.
+    let mut o = objects();
+    o[3].1 = content_with(&format!("% endstream\n3 0 obj\n{}\nendobj", page(999)));
+    let (mut b, at) = body(&o);
+    table(&mut b, &at, "/Root 1 0 R /Info 5 0 R");
+    let saved = reads_as_written(&b, None);
+    let back = Pdf::from_bytes(&saved, None).unwrap();
+    assert_eq!(back.page_size(0).unwrap(), (200.0, 100.0));
+}
+
+#[test]
+fn blank_before_endstream_in_an_encrypted_file() {
+    // The line end lopdf writes before each `endstream` made a tab, so every offset holds; a
+    // cross-reference stream, never encrypted, keeps its own.
+    let (mut b, at) = body(&objects());
+    table(&mut b, &at, "/Root 1 0 R /Info 5 0 R");
+    let mut p = Pdf::from_bytes(&b, None).unwrap();
+    p.set_encryption(Some(Encryption {
+        user_password: "user".into(),
+        owner_password: "owner".into(),
+        cipher: Cipher::Aes128,
+        restrictions: Restrictions::default(),
+    }));
+    let mut enc = p.to_bytes().unwrap();
+    let find = |b: &[u8], w: &[u8]| b.windows(w.len()).position(|x| x == w);
+    let (mut from, mut tabs) = (0, 0);
+    while let Some(end) = find(&enc[from..], b"\nendstream").map(|i| from + i) {
+        let head = enc[..end].windows(4).rposition(|w| w == b" obj").unwrap();
+        let dict = &enc[head..head + find(&enc[head..], b"stream").unwrap()];
+        if find(dict, b"XRef").is_none() {
+            enc[end] = b'\t';
+            tabs += 1;
+        }
+        from = end + 1;
+    }
+    assert!(tabs > 0, "no stream to change");
+    reads_as_written(&enc, Some("user"));
+}
+
+/// `cargo test -p limarepdf-core --test all -- --ignored repair::cross_check`.
+#[test]
+#[ignore]
+fn cross_check_blank_before_endstream_with_poppler() {
+    // Poppler draws the page of a file with a tab before `endstream` (#210), and still does
+    // once LimarePDF has saved it.
+    let b = with_blank_before_endstream("\r\n\t");
+    let saved = reads_as_written(&b, None);
+    for (what, bytes) in [("the file", &b), ("its saved copy", &saved)] {
+        let drawn = tools::pdftoppm(bytes);
+        let mid = drawn.px(drawn.width / 2, drawn.height / 2);
+        assert!(
+            mid.iter().all(|&c| c < 50),
+            "Poppler draws {what}'s page without its box: {mid:?}"
+        );
+    }
 }
 
 #[test]
