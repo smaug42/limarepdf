@@ -53,8 +53,11 @@ pub fn turning(deg: f32) -> M {
     [c, s, -s, c, 0.0, 0.0]
 }
 
-/// Point `p` turned `deg` degrees clockwise about `about`.
+/// Point `p` turned `deg` degrees clockwise about `about`: `p` itself, exactly, when upright.
 pub fn turned(p: (f32, f32), about: (f32, f32), deg: f32) -> (f32, f32) {
+    if quarter(deg) == Some(0) {
+        return p;
+    }
     let (c, s) = cos_sin(deg);
     let (x, y) = (p.0 - about.0, p.1 - about.1);
     (about.0 + x * c - y * s, about.1 + x * s + y * c)

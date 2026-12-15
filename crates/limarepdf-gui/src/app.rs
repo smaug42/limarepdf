@@ -11529,6 +11529,7 @@ mod tests {
     mod text_align;
     mod tools;
     mod turned_lines;
+    mod turning;
     mod typing_box;
     mod typing_menus;
     mod underline;

@@ -1465,6 +1465,23 @@ impl Tab {
                         });
                     }
                 }
+                Action::SetFrames(p, frames) => {
+                    let set = |pdf: &mut Pdf| {
+                        let done = pdf.set_object_frames(p, &frames);
+                        several(done, frames.len(), "turned")
+                    };
+                    if self.edit_pages(ctx, &[p], set) {
+                        // Each is to be found in the box round where it was put.
+                        let to: HashMap<usize, [f32; 4]> = (frames.into_iter())
+                            .map(|(id, own, turn)| (id, limarepdf_core::frame::bounds(own, turn)))
+                            .collect();
+                        self.ed.selection.expect(p, |h| {
+                            if let Some(&b) = to.get(&h.id) {
+                                h.bbox = b;
+                            }
+                        });
+                    }
+                }
                 Action::Delete(p, ids) => {
                     let delete =
                         |pdf: &mut Pdf| several(pdf.delete_objects(p, &ids), ids.len(), "deleted");
