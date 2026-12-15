@@ -398,9 +398,9 @@ impl Pdf {
         }
     }
 
-    /// Pattern `v` (brought in) as a new pattern laid as what it fills is once moved by
-    /// `t`: a pattern lies on the page's default space, not on what draws with it.
-    fn moved_pattern(&mut self, v: &Object, t: M) -> Result<Object> {
+    /// Pattern `v` as a new pattern laid as what it fills is once moved by `t` (in the
+    /// page's default space): a pattern lies on that space, not on what draws with it.
+    pub(crate) fn moved_pattern(&mut self, v: &Object, t: M) -> Result<Object> {
         let (_, o) = self.doc.dereference(v)?;
         let mut o = o.clone();
         let d = match &mut o {

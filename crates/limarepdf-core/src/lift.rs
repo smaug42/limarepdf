@@ -361,6 +361,29 @@ fn part_again(
     })
 }
 
+/// Whether operator `o` sets a colour that is a pattern: an `scn` or `SCN` naming one.
+pub(crate) fn names_pattern(o: &Operation) -> bool {
+    let named = matches!(o.operands.last(), Some(Object::Name(_)));
+    named && matches!(o.operator.as_str(), "scn" | "SCN")
+}
+
+/// The fill and the stroke of the state `made` that are patterns, each written again as
+/// it has them: its colour space, then the colour set in it.
+pub(crate) fn patterns_again(
+    ops: &[Operation],
+    made: &Chain<Made>,
+    gstates: &GStates,
+) -> Vec<Operation> {
+    let mut out = Vec::new();
+    for p in [Part::Fill, Part::Stroke] {
+        let set = part_again(ops, made, p, gstates).unwrap_or_default();
+        if set.last().is_some_and(names_pattern) {
+            out.extend(set);
+        }
+    }
+    out
+}
+
 /// Part `p` as the page's default state has it; a font, none.
 fn default(p: Part) -> Option<Operation> {
     use Part::*;

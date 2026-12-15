@@ -453,6 +453,44 @@ fn a_gradient_goes_with_its_copy() {
     assert!(img.px(360, 140)[0] > 200 && img.px(540, 140)[2] > 200);
 }
 
+/// A move 300 points to the right.
+const RIGHT: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 300.0, 0.0];
+
+/// Moved, a shape or a line filled with a gradient takes it along, as a copy does; made
+/// wider, the shape's gradient stretches across it.
+#[test]
+fn a_moved_or_resized_object_takes_its_gradient_along() {
+    let mut p = Pdf::new();
+    p.insert_blank(0, 612.0, 792.0).unwrap();
+    let fade = fade(&mut p);
+    let more = dictionary! { "Pattern" => dictionary! { "Fade" => fade } };
+    let filled = "/Pattern cs /Fade scn 50 600 200 100 re f\n\
+                  BT /F1 60 Tf 60 400 Td (Fade) Tj ET\n\
+                  0 g BT /F1 60 Tf /Pattern cs /Fade scn 60 200 Td (Fade) Tj ET\n";
+    set_page(&mut p, 0, filled, more);
+    let was = drawn(&mut p, 0);
+    let boxes: Vec<[f32; 4]> = (p.page_objects(0).unwrap().iter())
+        .map(|o| o.bbox)
+        .collect();
+    for id in 0..3 {
+        p.transform_object(0, id, RIGHT).unwrap();
+    }
+    let now = drawn(&mut p, 0);
+    for (id, b) in boxes.iter().enumerate() {
+        let after = [b[0] + 300.0, b[1], b[2] + 300.0, b[3]];
+        let (now, was) = (part(&now, after), part(&was, *b));
+        assert_eq!(unlike(&now, &was), 0, "object {id}");
+    }
+    // The shape, twice as wide from 50 points in: red at its left, blue at its right.
+    p.set_object_bbox(0, 0, [50.0, 92.0, 450.0, 192.0]).unwrap();
+    let img = drawn(&mut p, 0);
+    for (x, at) in [(60, 70), (150, 250), (240, 430)] {
+        let (a, b) = (was.px(x, 140), img.px(at, 140));
+        let alike = (0..3).all(|k| a[k].abs_diff(b[k]) < 8);
+        assert!(alike, "{x} and {at}: {a:?} {b:?}");
+    }
+}
+
 /// Copies stay on a smaller page, moved in as little as keeps them on it.
 #[test]
 fn copies_stay_on_a_smaller_page() {
@@ -513,5 +551,15 @@ fn cross_check_copies_with_poppler() {
         let (a, b) = (img.px(x, 300), img.px(at, 300));
         let alike = (0..3).all(|k| a[k].abs_diff(b[k]) < 12);
         assert!(alike, "{x} and {at}: {a:?} {b:?}");
+    }
+    // Moved, it takes its gradient along.
+    let mut p = varied();
+    let was = tools::pdftoppm(&Saved::of(&mut p).bytes);
+    p.transform_object(0, 10, RIGHT).unwrap();
+    let img = tools::pdftoppm(&Saved::of(&mut p).bytes);
+    for (x, at) in [(60, 360), (150, 450), (240, 540)] {
+        let (a, b) = (was.px(x, 300), img.px(at, 300));
+        let alike = (0..3).all(|k| a[k].abs_diff(b[k]) < 12);
+        assert!(alike, "moved, {x} and {at}: {a:?} {b:?}");
     }
 }
