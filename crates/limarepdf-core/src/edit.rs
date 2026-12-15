@@ -6,6 +6,7 @@ use crate::colour::Paint;
 use crate::decorate::{Decorated, Decoration, Laid, Redraw};
 use crate::embed::unwritten_script;
 use crate::fonts::{FontChoice, FontCtx};
+use crate::frame;
 use crate::imgs::orient_matrix;
 use crate::inline::Inline;
 use crate::layout::{Pen, Setter};
@@ -1472,38 +1473,76 @@ impl Pdf {
 
     /// Move and/or resize several objects of one page at once, each so that its bounding box
     /// becomes the one given (displayed-page points, y down), in one rewrite of the page's
-    /// content: the ids are as the page is now. If any can't be changed, nothing is.
+    /// content: the ids are as the page is now. If any can't be changed, nothing is. An
+    /// object turned other than a whole number of quarters is only moved by the box round
+    /// it: another size is refused ([`Pdf::set_object_frames`] resizes it along its sides).
     pub fn set_object_boxes(
         &mut self,
         page_index: usize,
         boxes: &[(usize, [f32; 4])],
     ) -> Result<()> {
         let objs = self.page_objects(page_index)?;
-        let moves = boxes
+        let frames = boxes
             .iter()
             .map(|&(id, new_box)| {
-                let old = objs
+                let o = objs
                     .get(id)
-                    .ok_or_else(|| anyhow!("object {id} no longer exists"))?
-                    .bbox;
+                    .ok_or_else(|| anyhow!("object {id} no longer exists"))?;
+                let own = match frame::quarter(o.turn) {
+                    // The box round it is its own box, turned whole quarters.
+                    Some(q) => frame::bounds(new_box, f32::from(q) * 90.0),
+                    None => {
+                        let (b, f) = (o.bbox, o.frame);
+                        let (w, h) = (new_box[2] - new_box[0], new_box[3] - new_box[1]);
+                        if (w - (b[2] - b[0])).abs() > 0.01 || (h - (b[3] - b[1])).abs() > 0.01 {
+                            bail!("a turned object can't be resized by the box round it");
+                        }
+                        let (dx, dy) = (new_box[0] - b[0], new_box[1] - b[1]);
+                        [f[0] + dx, f[1] + dy, f[2] + dx, f[3] + dy]
+                    }
+                };
+                Ok((id, own, o.turn))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.frames_to(page_index, &objs, &frames)
+    }
+
+    /// Move, resize and turn several objects of one page at once, each so that its own box
+    /// becomes the one given turned so many degrees clockwise about its middle
+    /// ([`PageObject::frame`], [`PageObject::turn`]; displayed-page points, y down):
+    /// stretched along its own sides, then turned. One rewrite of the page's content: the
+    /// ids are as the page is now. If any can't be changed, nothing is.
+    pub fn set_object_frames(
+        &mut self,
+        page_index: usize,
+        frames: &[(usize, [f32; 4], f32)],
+    ) -> Result<()> {
+        let objs = self.page_objects(page_index)?;
+        self.frames_to(page_index, &objs, frames)
+    }
+
+    /// [`Pdf::set_object_frames`] of the page whose objects are `objs`.
+    fn frames_to(
+        &mut self,
+        page_index: usize,
+        objs: &[PageObject],
+        frames: &[(usize, [f32; 4], f32)],
+    ) -> Result<()> {
+        let moves = frames
+            .iter()
+            .map(|&(id, new, turn)| {
+                let o = objs
+                    .get(id)
+                    .ok_or_else(|| anyhow!("object {id} no longer exists"))?;
+                let old = o.frame;
                 let (ow, oh) = (old[2] - old[0], old[3] - old[1]);
-                let (nw, nh) = (new_box[2] - new_box[0], new_box[3] - new_box[1]);
+                let (nw, nh) = (new[2] - new[0], new[3] - new[1]);
                 // Only making it that small is refused: a hairline moves as thin as it is.
                 let shrunk = |n: f32, o: f32| n < 0.5 && n < o - 1e-3;
                 if shrunk(nw, ow) || shrunk(nh, oh) {
                     bail!("the object would become too small");
                 }
-                let sx = if ow > 1e-3 { nw / ow } else { 1.0 };
-                let sy = if oh > 1e-3 { nh / oh } else { 1.0 };
-                let d = [
-                    sx,
-                    0.0,
-                    0.0,
-                    sy,
-                    new_box[0] - old[0] * sx,
-                    new_box[1] - old[1] * sy,
-                ];
-                Ok((id, d))
+                Ok((id, frame::reframe(old, o.turn, new, turn)))
             })
             .collect::<Result<Vec<_>>>()?;
         self.transform_objects(page_index, &moves)

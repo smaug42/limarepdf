@@ -160,9 +160,14 @@ pub fn reframe(from: [f32; 4], from_turn: f32, to: [f32; 4], to_turn: f32) -> M 
     let (nw, nh) = (to[2] - to[0], to[3] - to[1]);
     let sx = if ow > 1e-3 { nw / ow } else { 1.0 };
     let sy = if oh > 1e-3 { nh / oh } else { 1.0 };
-    if quarter(from_turn) == Some(0) && quarter(to_turn) == Some(0) {
-        // Upright to upright: corner to corner, as a box always moved.
-        return [sx, 0.0, 0.0, sy, to[0] - from[0] * sx, to[1] - from[1] * sy];
+    if quarter(from_turn).is_some() && quarter(from_turn) == quarter(to_turn) {
+        // Turned the same whole quarters: the upright box round it corner to corner, as a
+        // box always moved.
+        let (a, b) = (bounds(from, from_turn), bounds(to, to_turn));
+        let (aw, ah, bw, bh) = (a[2] - a[0], a[3] - a[1], b[2] - b[0], b[3] - b[1]);
+        let sx = if aw > 1e-3 { bw / aw } else { 1.0 };
+        let sy = if ah > 1e-3 { bh / ah } else { 1.0 };
+        return [sx, 0.0, 0.0, sy, b[0] - a[0] * sx, b[1] - a[1] * sy];
     }
     let (fc, tc) = (middle(from), middle(to));
     let steps = [

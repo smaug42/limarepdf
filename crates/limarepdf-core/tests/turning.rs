@@ -342,6 +342,98 @@ fn a_gradient_filled_shape_in_its_own_clip_takes_both_along() {
     assert_eq!(at(&img, (150.0, 300.0)), WHITE);
 }
 
+/// A picture upright, 100 by 50, its middle at (150, 267) on the displayed page.
+const UPRIGHT: &str = "q 100 0 0 50 100 500 cm /Im1 Do Q\n";
+
+/// A picture 100 by 50 turned 30°, its middle at (300, 400) on the displayed page.
+fn turned_picture() -> String {
+    let at = turned_cm((300.0, 400.0), 30.0);
+    format!("q {at} cm 100 0 0 50 -50 -25 cm /Im1 Do Q\n")
+}
+
+/// Turned to 30° and on to 120°, an object keeps its own box and its middle; a shape and a
+/// line too, the line reading as it did.
+#[test]
+fn turning_an_object_keeps_its_own_box_and_its_middle() {
+    let content = format!(
+        "{UPRIGHT}0 0 1 rg 300 500 80 40 re f\n\
+         BT /F1 24 Tf 100 300 Td (Turned) Tj ET\n"
+    );
+    let mut p = page(&content);
+    let was = p.page_objects(0).unwrap();
+    let frames: Vec<_> = (was.iter()).map(|o| (o.id, o.frame, 30.0)).collect();
+    p.set_object_frames(0, &frames).unwrap();
+    let objs = p.page_objects(0).unwrap();
+    for (o, w) in objs.iter().zip(&was) {
+        assert!(turned(o, 30.0), "{:?} {}", o.kind, o.turn);
+        assert_near(o.frame, w.frame, 0.01);
+    }
+    assert_eq!(objs[2].text.as_deref(), Some("Turned"));
+    let further = [(0, objs[0].frame, 120.0)];
+    p.set_object_frames(0, &further).unwrap();
+    let o = p.page_objects(0).unwrap().remove(0);
+    assert!(turned(&o, 120.0), "{}", o.turn);
+    assert_near(o.frame, was[0].frame, 0.01);
+    // A quarter turn about its middle: its box is the upright one turned.
+    p.set_object_frames(0, &[(0, o.frame, 90.0)]).unwrap();
+    let o = p.page_objects(0).unwrap().remove(0);
+    assert_eq!(o.turn, 90.0);
+    assert_near(o.bbox, [125.0, 217.0, 175.0, 317.0], 0.01);
+}
+
+/// A turned picture made wider along its own sides is still a rectangle, turned as it was,
+/// drawn into each of its corners. Made too small, it is refused, nothing changed.
+#[test]
+fn a_turned_object_resized_along_its_sides_stays_a_rectangle() {
+    let mut p = page(&turned_picture());
+    let wider = [220.0, 375.0, 380.0, 425.0];
+    p.set_object_frames(0, &[(0, wider, 30.0)]).unwrap();
+    let o = p.page_objects(0).unwrap().remove(0);
+    assert!(turned(&o, 30.0), "{}", o.turn);
+    assert_near(o.frame, wider, 0.01);
+    assert_near(frame::bounds(o.frame, o.turn), o.bbox, 0.05);
+    let img = drawn(&mut p);
+    for c in inside_corners(o.frame, o.turn) {
+        assert_eq!(at(&img, c), RED, "{c:?}");
+    }
+    let before = p.state_before();
+    let thin = [299.8, 375.0, 300.1, 425.0];
+    assert!(p.set_object_frames(0, &[(0, thin, 30.0)]).is_err());
+    assert_eq!(p.state_since(&before), []);
+}
+
+/// The upright box round a turned object only moves it: moved, it is turned as it was; made
+/// another size by it, it is refused, nothing changed. An upright one, and one turned a
+/// quarter, resize by it as before.
+#[test]
+fn the_box_round_a_turned_object_only_moves_it() {
+    let mut p = page(&format!("{}{UPRIGHT}", turned_picture()));
+    let o = p.page_objects(0).unwrap().remove(0);
+    let b = o.bbox;
+    let right = [b[0] + 20.0, b[1], b[2] + 20.0, b[3]];
+    p.set_object_boxes(0, &[(0, right)]).unwrap();
+    let moved = p.page_objects(0).unwrap().remove(0);
+    assert!(turned(&moved, 30.0), "{}", moved.turn);
+    let f = o.frame;
+    assert_near(moved.frame, [f[0] + 20.0, f[1], f[2] + 20.0, f[3]], 0.01);
+    let before = p.state_before();
+    let b = moved.bbox;
+    let wider = [b[0], b[1], b[2] + 30.0, b[3]];
+    assert!(p.set_object_boxes(0, &[(0, wider)]).is_err());
+    assert_eq!(p.state_since(&before), []);
+    let long = [100.0, 242.0, 300.0, 292.0];
+    p.set_object_boxes(0, &[(1, long)]).unwrap();
+    let o = p.page_objects(0).unwrap().remove(1);
+    assert_eq!((o.bbox, o.turn), (long, 0.0));
+    p.set_object_frames(0, &[(1, o.frame, 90.0)]).unwrap();
+    let o = p.page_objects(0).unwrap().remove(1);
+    let taller = [o.bbox[0], o.bbox[1] - 10.0, o.bbox[2], o.bbox[3] + 10.0];
+    p.set_object_boxes(0, &[(1, taller)]).unwrap();
+    let o = p.page_objects(0).unwrap().remove(1);
+    assert_eq!(o.turn, 90.0);
+    assert_near(o.bbox, taller, 0.01);
+}
+
 /// A soft mask that shows only the picture it is drawn over goes with it.
 #[test]
 fn a_soft_mask_goes_with_the_picture_it_masks() {
