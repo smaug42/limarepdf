@@ -19,6 +19,7 @@ mod digital_ids;
 mod edit;
 mod excerpt;
 mod export;
+mod flipping;
 mod font_scan;
 mod form_button_make;
 mod form_buttons;

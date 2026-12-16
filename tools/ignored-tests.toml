@@ -437,6 +437,14 @@ group = "G6"
 needs = ["openssl"]
 
 [[test]]
+name = "flipping::cross_check_flipped_objects_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/flipping.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
 name = "form_calc::cross_check_worked_out_values_with_poppler_and_qpdf"
 crate = "limarepdf-core"
 target = "--test all"

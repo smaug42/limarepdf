@@ -1062,6 +1062,15 @@ impl Default for PathStyle {
     }
 }
 
+/// Which way [`Pdf::flip_objects`] flips, as Google Slides names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flip {
+    /// Left to right: across the upright line through the object's middle.
+    Horizontal,
+    /// Top to bottom: across the level line through its middle.
+    Vertical,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Rect,
@@ -1543,6 +1552,36 @@ impl Pdf {
                     bail!("the object would become too small");
                 }
                 Ok((id, frame::reframe(old, o.turn, new, turn)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.transform_objects(page_index, &moves)
+    }
+
+    /// Flip several objects of one page at once, each mirrored across the line through its
+    /// own middle (its [`PageObject::frame`]'s, the part that shows of a cropped picture),
+    /// upright for [`Flip::Horizontal`], level for [`Flip::Vertical`], on the displayed page,
+    /// as PowerPoint and Google Slides flip: one turned 30° is then turned 330°, and a
+    /// cropped picture's crop goes with it. One rewrite of the page's content; the ids are
+    /// as the page is now. A line of text is refused, mirrored text couldn't be read or
+    /// edited; if any can't be flipped, nothing is.
+    pub fn flip_objects(&mut self, page_index: usize, ids: &[usize], flip: Flip) -> Result<()> {
+        let objs = self.page_objects(page_index)?;
+        let moves = (ids.iter())
+            .map(|&id| {
+                let o = objs
+                    .get(id)
+                    .ok_or_else(|| anyhow!("object {id} no longer exists"))?;
+                if o.kind == ObjectKind::Text {
+                    bail!("Lines of text can't be flipped.");
+                }
+                let (x, y) = frame::middle(o.frame);
+                Ok((
+                    id,
+                    match flip {
+                        Flip::Horizontal => [-1.0, 0.0, 0.0, 1.0, 2.0 * x, 0.0],
+                        Flip::Vertical => [1.0, 0.0, 0.0, -1.0, 0.0, 2.0 * y],
+                    },
+                ))
             })
             .collect::<Result<Vec<_>>>()?;
         self.transform_objects(page_index, &moves)
