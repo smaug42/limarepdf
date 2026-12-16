@@ -45,6 +45,7 @@ mod forms;
 pub mod frame;
 mod glyph_ink;
 mod graft;
+mod guides;
 mod history;
 mod ids;
 mod imgs;
@@ -71,6 +72,7 @@ mod overlay;
 mod own_encoding;
 mod own_font;
 pub mod page_colours;
+mod page_data;
 mod pagerange;
 mod pages_gone;
 mod paper;
@@ -179,6 +181,7 @@ pub use form_sheet::{
 };
 pub use form_write::{FillRefused, FillReport};
 pub use forms::{Field, FieldKind, FieldValue, Widget};
+pub use guides::Guide;
 pub use history::{Before, Restore};
 #[cfg(any(test, feature = "test-seams"))]
 pub use ids::password_seam;
