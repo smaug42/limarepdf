@@ -305,6 +305,8 @@ const PARAGRAPH: Item = b(Act::EditParagraph, "Paragraph", icon::PARAGRAPH);
 const ALIGN_OBJECTS: Item = menu("Align objects", icon::ALIGN_LEFT, &ALIGN_MENU);
 // Google Docs' name for its four (#237), beside Align as Word's Arrange has them.
 const ORDER: Item = menu("Order", icon::SELECTION_FOREGROUND, &actions::ORDER);
+// Google Slides' Rotate (#238), after Order as in its Arrange menu.
+const ROTATE_OBJECTS: Item = menu("Rotate", icon::ARROW_CLOCKWISE, &actions::ROTATE);
 const TEXT: Item = b(Act::Tool(Tool::Text), "Text", icon::TEXT_T);
 const IMAGE: Item = b(Act::Tool(Tool::Image), "Image", icon::IMAGE);
 const NOTE: Item = b(Act::Tool(Tool::Note), "Note", icon::NOTE);
@@ -410,7 +412,7 @@ static EDIT: &[Group] = &[
         ],
     ),
     group("Text flow", &[PARAGRAPH]),
-    group("Arrange", &[ALIGN_OBJECTS, ORDER]),
+    group("Arrange", &[ALIGN_OBJECTS, ORDER, ROTATE_OBJECTS]),
 ];
 
 static INSERT: &[Group] = &[
@@ -1277,6 +1279,7 @@ pub fn all_planned() -> Vec<&'static Planned> {
 mod tests {
     use super::*;
     use crate::actions::PageMove;
+    use crate::editor::Turn;
 
     /// View's button for command `act`.
     fn view_button(act: Act) -> &'static Button {
@@ -1677,7 +1680,8 @@ mod tests {
         // a word marked uncertain, in its right-click menu and floating bar; Search results' Replace beside
         // its field and its arrows (Find next and previous); the status bar's page box (Go
         // to page…, #453); the scan notice's Make text editable (#466); and keys. Each but
-        // the notice's is in the File menu's groups too.
+        // the notice's is in the File menu's groups too. Turning by 15° is keys alone (Alt and
+        // the arrows, #238).
         let elsewhere = |a: Act| {
             crate::menu::category(a) == "File"
                 || matches!(
@@ -1719,6 +1723,7 @@ mod tests {
                         | Act::Escape
                         | Act::Nudge(..)
                         | Act::Extend(_)
+                        | Act::Turn(Turn::StepClockwise | Turn::StepCounterClockwise)
                         | Act::MovePages(PageMove::Up | PageMove::Down)
                         | Act::NextPage
                         | Act::PrevPage

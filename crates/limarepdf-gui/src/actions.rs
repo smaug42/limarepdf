@@ -2,7 +2,7 @@
 //! (Ctrl+Shift+P) and the keyboard shortcuts are all built from [`ACTIONS`]; what a command
 //! does is in `App::act`.
 
-use crate::editor::{Align, Aligns, Axis, Extent, TextAlign, Tool};
+use crate::editor::{Align, Aligns, Axis, Extent, TextAlign, Tool, Turn};
 use crate::icon;
 use crate::markup::{self, Mark};
 use crate::menu;
@@ -171,6 +171,8 @@ pub enum Act {
     /// Put the selected objects in front of the others or behind them (Edit > Arrange's
     /// Order; #237).
     Order(Order),
+    /// Turn the selected objects, each about its own middle (Edit > Arrange's Rotate; #238).
+    Turn(Turn),
     /// Snap objects moved or resized to the page's and the other objects' edges and
     /// middles, or not.
     ToggleSnap,
@@ -393,6 +395,7 @@ impl Act {
             | Act::Distribute(_)
             | Act::SameSize(_)
             | Act::Order(_)
+            | Act::Turn(_)
             | Act::SignDigital
             | Act::Certify
             | Act::DigitalPlaced
@@ -812,6 +815,10 @@ fn alignable(c: &Ctx) -> bool {
 fn orderable(c: &Ctx) -> bool {
     c.object_moves && !c.held
 }
+/// Objects selected that the current tool can move (#238): what Rotate turns.
+fn turnable(c: &Ctx) -> bool {
+    c.object_moves && !c.held
+}
 /// Three or more of them, which Distribute spaces out.
 fn distributable(c: &Ctx) -> bool {
     (c.object_moves && !c.held && c.objects >= 3) || (field_moves(c) && c.fields >= 3)
@@ -878,6 +885,8 @@ const CS: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const N: Modifiers = Modifiers::NONE;
 const S: Modifiers = Modifiers::SHIFT;
 const AS: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
+/// Alt, Option on a Mac.
+const A: Modifiers = Modifiers::ALT;
 /// Ctrl itself, on a Mac too, where Cmd+Tab goes from app to app.
 const CT: Modifiers = Modifiers::CTRL;
 /// Cmd+Shift on a Mac only: a key the command has there and not elsewhere.
@@ -1649,6 +1658,43 @@ pub static ACTIONS: &[Action] = &[
         enabled: orderable,
         hint: "Put the selected objects behind everything they overlap, but in front of the \
                page's background, such as a scanned page.",
+        ..BASE
+    },
+    // Google Slides' Rotate (#238), each object about its own middle; PowerPoint's Alt and
+    // the arrows turn by 15°.
+    Action {
+        act: Act::Turn(Turn::Clockwise),
+        label: "Rotate clockwise 90°",
+        icon: icon::ARROW_CLOCKWISE,
+        enabled: turnable,
+        hint: "Turn the selected objects a quarter clockwise, each about its own middle.",
+        ..BASE
+    },
+    Action {
+        act: Act::Turn(Turn::CounterClockwise),
+        label: "Rotate counter-clockwise 90°",
+        icon: icon::ARROW_COUNTER_CLOCKWISE,
+        enabled: turnable,
+        hint: "Turn the selected objects a quarter counter-clockwise, each about its own \
+               middle.",
+        ..BASE
+    },
+    Action {
+        act: Act::Turn(Turn::StepClockwise),
+        label: "Rotate clockwise 15°",
+        icon: icon::ARROW_CLOCKWISE,
+        keys: &[k(A, Key::ArrowRight)],
+        enabled: turnable,
+        hint: "Turn the selected objects 15° clockwise, each about its own middle.",
+        ..BASE
+    },
+    Action {
+        act: Act::Turn(Turn::StepCounterClockwise),
+        label: "Rotate counter-clockwise 15°",
+        icon: icon::ARROW_COUNTER_CLOCKWISE,
+        keys: &[k(A, Key::ArrowLeft)],
+        enabled: turnable,
+        hint: "Turn the selected objects 15° counter-clockwise, each about its own middle.",
         ..BASE
     },
     Action {
@@ -2853,6 +2899,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
                 ],
                 &ALIGNS,
                 &ORDER,
+                &ROTATE,
                 &[Act::DeleteObject],
             ]
         }
@@ -2862,6 +2909,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
             &[Act::ReplaceImage, Act::SaveImage],
             &ALIGNS,
             &ORDER,
+            &ROTATE,
             &[Act::DeleteObject],
         ],
         Selection::None | Selection::Pages(_) => &[
@@ -2932,6 +2980,14 @@ pub const ORDER: [Act; 4] = [
     Act::Order(Order::Back),
 ];
 
+/// Rotate clockwise 90° and Rotate counter-clockwise 90° (#238): the objects' right-click
+/// menu's submenu Rotate, after Order, and the band's Rotate menu, as Google Slides has
+/// them. Alt and the arrows' 15° turns are keys.
+pub const ROTATE: [Act; 2] = [
+    Act::Turn(Turn::Clockwise),
+    Act::Turn(Turn::CounterClockwise),
+];
+
 /// The text styles, as word processors' menus and bars list them.
 const STYLES: &[Act] = &[Act::Bold, Act::Italic, Act::Underline, Act::Strikethrough];
 
@@ -2986,6 +3042,10 @@ fn menu_of(ui: &mut egui::Ui, groups: &[&[Act]], c: &Ctx, acts: &mut Vec<Act>) {
         }
         if group == &ORDER {
             ui.menu_button("Order", |ui| menu_list(ui, items, c, acts));
+            continue;
+        }
+        if group == &ROTATE {
+            ui.menu_button("Rotate", |ui| menu_list(ui, items, c, acts));
             continue;
         }
         for a in &items {
@@ -3305,11 +3365,12 @@ pub fn toolbar_items(sel: &Selection, c: &Ctx) -> Vec<Vec<&'static Action>> {
     } else {
         context_items(sel)
     };
-    // Align and Distribute are the menus' only, as word processors' floating bars have it;
-    // of Order, Bring to front and Send to back, as Word's picture bar has them (#237's Q3).
+    // Align and Distribute are the menus' only, as word processors' floating bars have it,
+    // and so is Rotate (#238), as in PowerPoint's and Google Slides'; of Order, Bring to front
+    // and Send to back, as Word's picture bar has them (#237's Q3).
     const FRONT_BACK: &[Act] = &[Act::Order(Order::Front), Act::Order(Order::Back)];
     let mut groups: Vec<&[Act]> = (items.iter().copied())
-        .filter(|g| !aligns(g))
+        .filter(|g| !aligns(g) && *g != ROTATE)
         .map(|g| if g == ORDER { FRONT_BACK } else { g })
         .collect();
     if !c.line_edit {

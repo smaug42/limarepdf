@@ -3,9 +3,13 @@
 //! picture's handles resize it along its own sides, the opposite side staying where it is,
 //! and a drag moves it turned, snapping by the box round it; a click in the empty corners of
 //! that box goes through to what is behind; a drawing still turns by its own handle.
+//! Rotate ▾'s quarter turns (in the band, the right-click menu and the search) and Alt with
+//! the arrows' 15° turn each object selected about its own middle, one undo step each; the
+//! inspector's Rotation turns one, its X, Y, Width and Height as if it weren't turned.
 
-use super::align::drag_with;
+use super::align::{click_item, drag_with, listed};
 use super::*;
+use crate::editor::Turn;
 use limarepdf_core::render::{self, Bitmap, ImageFormat};
 use limarepdf_core::{frame, ObjectKind, PathStyle, Shape};
 
@@ -199,4 +203,148 @@ fn a_drawing_still_turns_by_its_handle() {
     let b = bbox(&app);
     assert!(b[3] - b[1] > 190.0 && b[2] - b[0] < 20.0, "{b:?}");
     assert!(apart(frame::middle(b), c) < 1.0, "{b:?}");
+}
+
+/// Run command `act`, then let the window carry it out.
+fn run(app: &mut App, ctx: &egui::Context, act: Act) {
+    app.act(ctx, act);
+    settle(app, ctx);
+}
+
+/// Press `key` with `modifiers` in the window, then let it carry the command out.
+fn key(app: &mut App, ctx: &egui::Context, key: Key, modifiers: egui::Modifiers) {
+    window(app, ctx, 1400.0, vec![key_with(key, modifiers)]);
+    settle(app, ctx);
+}
+
+/// Rotate clockwise 90° turns each object selected a quarter about its own middle, the
+/// picture and the grey box behind it alike, in one undo step, both still selected; Rotate
+/// counter-clockwise 90° turns them back (#238's Q2).
+#[test]
+fn rotate_turns_each_object_about_its_own_middle_in_one_step() {
+    let (ctx, mut app, picture, shape) = picture_tab(0.0);
+    select(&mut app, &ctx, &[picture, shape]);
+    let steps = app.tabs[0].history().1;
+    run(&mut app, &ctx, Act::Turn(Turn::Clockwise));
+    let now = boxes(&app, 0);
+    let (tall, turned_box) = ([250.0, 250.0, 350.0, 450.0], [150.0, 150.0, 450.0, 550.0]);
+    assert!(near(now[picture], tall, 0.05), "{:?}", now[picture]);
+    assert!(near(now[shape], turned_box, 0.05), "{:?}", now[shape]);
+    assert_eq!(own(&app, picture).1, 90.0);
+    assert_eq!(app.tabs[0].history().1, steps + 1, "one undo step");
+    let both = Some((0, vec![picture, shape]));
+    assert_eq!(held(&app), both, "still selected");
+    run(&mut app, &ctx, Act::Turn(Turn::CounterClockwise));
+    let now = boxes(&app, 0);
+    assert!(near(now[picture], OWN, 0.05), "{now:?}");
+    assert!(near(now[shape], BEHIND, 0.05), "{now:?}");
+}
+
+/// Edit > Arrange's Rotate ▾ lists the two quarter turns, and one clicked turns the picture;
+/// the selected objects' right-click menu has them as Rotate, after Order, the floating bar
+/// not; the command search finds them.
+#[test]
+fn rotate_is_in_the_band_the_right_click_menu_and_the_search() {
+    let (ctx, mut app, picture, _) = picture_tab(0.0);
+    select(&mut app, &ctx, &[picture]);
+    click_named(&mut app, &ctx, "Rotate");
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    for name in ["Rotate clockwise 90°", "Rotate counter-clockwise 90°"] {
+        assert!(listed(&tree, name), "no {name}");
+    }
+    click_item(&mut app, &ctx, "Rotate clockwise 90°");
+    assert!(!egui::Popup::is_any_open(&ctx), "the menu stayed open");
+    assert_eq!(own(&app, picture).1, 90.0);
+
+    let groups = actions::context_items(&app.tabs[0].ed.selection);
+    let at = |g: &[Act]| groups.iter().position(|h| *h == g);
+    let order = at(&actions::ORDER).expect("no Order");
+    assert_eq!(at(&actions::ROTATE), Some(order + 1), "not after Order");
+    // The floating bar keeps to Order's two, as PowerPoint's and Google Slides' bars do.
+    let bar = actions::toolbar_items(&app.tabs[0].ed.selection, &app.state(&ctx));
+    let turns = (bar.iter().flatten()).any(|a| matches!(a.act, Act::Turn(_)));
+    assert!(!turns, "Rotate is on the floating bar");
+
+    let first = |q| actions::palette_matches(q).first().map(|a| a.act);
+    let right = Act::Turn(Turn::Clockwise);
+    assert_eq!(first("rotate clockwise 90"), Some(right));
+    let left = Act::Turn(Turn::CounterClockwise);
+    assert_eq!(first("rotate counter-clockwise 90"), Some(left));
+}
+
+/// Alt with → turns the picture 15° clockwise and with ← 15° back, PowerPoint's keys, a
+/// step to undo each; with Shift as well, the pages' move, it doesn't turn.
+#[test]
+fn alt_and_the_arrows_turn_by_15() {
+    let (ctx, mut app, picture, _) = picture_tab(0.0);
+    select(&mut app, &ctx, &[picture]);
+    let (alt, steps) = (egui::Modifiers::ALT, app.tabs[0].history().1);
+    let turned = |app: &App, deg: f32| (own(app, picture).1 - deg).abs() < 0.05;
+    key(&mut app, &ctx, Key::ArrowRight, alt);
+    assert!(turned(&app, 15.0), "{}", own(&app, picture).1);
+    key(&mut app, &ctx, Key::ArrowLeft, alt);
+    key(&mut app, &ctx, Key::ArrowLeft, alt);
+    assert!(turned(&app, 345.0), "{}", own(&app, picture).1);
+    assert_eq!(app.tabs[0].history().1, steps + 3);
+    let alt_shift = alt | egui::Modifiers::SHIFT;
+    key(&mut app, &ctx, Key::ArrowRight, alt_shift);
+    assert!(turned(&app, 345.0), "{}", own(&app, picture).1);
+    assert_eq!(app.tabs[0].history().1, steps + 3);
+}
+
+/// The number box called `name` in `tree`, as a number: its text up to its unit.
+fn shown(tree: &egui::accesskit::TreeUpdate, name: &str) -> f32 {
+    let n = tree.nodes.iter().find(|(_, n)| n.label() == Some(name));
+    let text = n.and_then(|(_, n)| n.value()).unwrap_or_default();
+    let number: String = (text.chars())
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
+        .collect();
+    let n = number.parse();
+    n.unwrap_or_else(|_| panic!("{name} shows {text:?}"))
+}
+
+/// Type `value` into the number box called `name`, then let the window carry it out.
+fn set(app: &mut App, ctx: &egui::Context, name: &str, value: &str) {
+    click_named(app, ctx, name);
+    let all = key_with(Key::A, egui::Modifiers::COMMAND);
+    window(app, ctx, 1400.0, vec![all]);
+    window(app, ctx, 1400.0, vec![egui::Event::Text(value.into())]);
+    window(app, ctx, 1400.0, vec![key_with(Key::Enter, NONE)]);
+    settle(app, ctx);
+}
+
+/// The inspector's Position and size shows a turned picture's X, Y, Width and Height as if
+/// it weren't turned, as Word and PowerPoint do, and its Rotation. A Rotation typed turns it
+/// about its middle, leaving those; a Width typed makes it wider along its own sides, still
+/// turned.
+#[test]
+fn the_inspector_has_rotation_and_the_size_as_if_not_turned() {
+    let (ctx, mut app, picture, _) = picture_tab(30.0);
+    select(&mut app, &ctx, &[picture]);
+    app.open_inspector();
+    settle(&mut app, &ctx);
+    click_named(&mut app, &ctx, "Position and size");
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let at = [
+        ("X", 200.0),
+        ("Y", 300.0),
+        ("Width", 200.0),
+        ("Height", 100.0),
+    ];
+    for (name, v) in at.into_iter().chain([("Rotation", 30.0)]) {
+        assert!((shown(&tree, name) - v).abs() < 0.05, "{name}");
+    }
+    set(&mut app, &ctx, "Rotation", "45");
+    let (f, turn) = own(&app, picture);
+    assert!((turn - 45.0).abs() < 0.05, "{turn}");
+    assert!(near(f, OWN, 0.05), "{f:?}");
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    for (name, v) in at {
+        let now = shown(&tree, name);
+        assert!((now - v).abs() < 0.05, "{name} is {now} after the turn");
+    }
+    set(&mut app, &ctx, "Width", "250");
+    let (f, turn) = own(&app, picture);
+    assert!((turn - 45.0).abs() < 0.05, "{turn}");
+    assert!(near(f, [200.0, 300.0, 450.0, 400.0], 0.05), "{f:?}");
 }

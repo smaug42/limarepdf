@@ -9,16 +9,18 @@
 //! and a text box left, centred or right; neither justified, and a field not at all.
 
 use super::paragraphs::{
-    click_band, content, double_click_word, new_app, open_prose_paragraph, paragraph_lines,
-    paragraph_now, prose_tab, prose_tab_with, PROSE,
+    click_band, click_band_at, content, double_click_word, new_app, open_prose_paragraph,
+    paragraph_lines, paragraph_now, prose_tab, prose_tab_with, PROSE,
 };
 use super::*;
 use crate::actions;
 use crate::editor::TextAlign;
 use egui::accesskit::Toggled;
 
-/// The pressed state of the band's button called `name`.
-fn pressed(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<Toggled> {
+/// The pressed state of the band's button called `name`, the window drawn [`WIDE`] for
+/// the Alignment group whole.
+fn pressed(app: &mut App, ctx: &egui::Context, name: &str) -> Option<Toggled> {
+    let tree = settled_at(app, ctx, WIDE);
     (tree.nodes.iter())
         .filter(|(_, n)| n.label() == Some(name))
         .find_map(|(_, n)| n.toggled())
@@ -57,17 +59,18 @@ fn the_bands_centre_centres_the_paragraph_being_edited_kept_as_one_step() {
     prose_tab(&mut app, &ctx);
     let was = content(&app.tabs[0].pdf);
     let text = paragraph_now(&app.tabs[0].pdf);
-    let tree = open_prose_paragraph(&mut app, &ctx);
+    open_prose_paragraph(&mut app, &ctx);
     let typing = app.tabs[0].ed.typing_id().expect("typing");
-    assert_eq!(pressed(&tree, "Align left"), Some(Toggled::True));
-    assert_eq!(pressed(&tree, "Centre"), Some(Toggled::False));
+    let (a, c) = (&mut app, &ctx);
+    assert_eq!(pressed(a, c, "Align left"), Some(Toggled::True));
+    assert_eq!(pressed(a, c, "Centre"), Some(Toggled::False));
     let (left, right) = app.tabs[0].ed.para_edges().expect("editing a paragraph");
-    click_band(&mut app, &ctx, "Centre");
-    let tree = settled_at(&mut app, &ctx, 1400.0);
+    click_band_at(&mut app, &ctx, "Centre", WIDE);
     assert!(open(&app), "the click ended the editing");
     assert_eq!(aligned(&app), Some(TextAlign::Centre));
-    assert_eq!(pressed(&tree, "Centre"), Some(Toggled::True));
-    assert_eq!(pressed(&tree, "Align left"), Some(Toggled::False));
+    let (a, c) = (&mut app, &ctx);
+    assert_eq!(pressed(a, c, "Centre"), Some(Toggled::True));
+    assert_eq!(pressed(a, c, "Align left"), Some(Toggled::False));
     let focused = ctx.memory(|m| m.focused());
     assert_eq!(focused, Some(typing), "the keyboard left the text");
     let steps = app.tabs[0].history().1;
@@ -187,7 +190,7 @@ fn the_alignments_are_greyed_outside_a_paragraph_and_say_why() {
     let (ctx, mut app) = new_app();
     prose_tab(&mut app, &ctx);
     let was = content(&app.tabs[0].pdf);
-    let tree = settled_at(&mut app, &ctx, 1400.0);
+    settled_at(&mut app, &ctx, 1400.0);
     let c = app.state(&ctx);
     let why = "Click in a paragraph's text first.";
     for how in [
@@ -199,7 +202,8 @@ fn the_alignments_are_greyed_outside_a_paragraph_and_say_why() {
         let a = actions::get(Act::AlignText(how));
         assert!(!(a.enabled)(&c), "{how:?}");
         assert_eq!(actions::why_not(&c, a), why);
-        assert_eq!(pressed(&tree, a.label), Some(Toggled::False), "{how:?}");
+        let shown = pressed(&mut app, &ctx, a.label);
+        assert_eq!(shown, Some(Toggled::False), "{how:?}");
     }
     ctrl(&mut app, &ctx, Key::E);
     assert_eq!(content(&app.tabs[0].pdf), was);
@@ -271,10 +275,12 @@ fn a_line_edited_alone_opens_its_paragraph_aligned_paragraph_editing_staying_off
     prose_tab(&mut app, &ctx);
     double_click_word(&mut app, &ctx, "fishing");
     assert!(app.tabs[0].ed.editing_line() && !open(&app), "not a line");
-    let tree = settled_at(&mut app, &ctx, 1400.0);
+    settled_at(&mut app, &ctx, 1400.0);
     let centre = actions::get(Act::AlignText(TextAlign::Centre));
     assert!((centre.enabled)(&app.state(&ctx)), "greyed in a line");
-    assert_eq!(pressed(&tree, "Align left"), Some(Toggled::True));
+    let shown = pressed(&mut app, &ctx, "Align left");
+    assert_eq!(shown, Some(Toggled::True));
+    settled_at(&mut app, &ctx, 1400.0);
     let typed = vec![egui::Event::Text("sailing".into())];
     window(&mut app, &ctx, 1400.0, typed);
     let steps = app.tabs[0].history().1;
@@ -334,16 +340,16 @@ fn words_selected_align_every_paragraph_they_touch_as_one_step() {
     let before = paragraphs_of(&app.tabs[0].pdf, sizes);
     select_words(&mut app, &ctx, "notes", "railings");
     let text = app.tabs[0].ed.selected_text();
-    let tree = settled_at(&mut app, &ctx, 1400.0);
-    assert_eq!(pressed(&tree, "Align left"), Some(Toggled::True));
+    let shown = pressed(&mut app, &ctx, "Align left");
+    assert_eq!(shown, Some(Toggled::True));
     ctrl(&mut app, &ctx, Key::J);
-    let tree = settled_at(&mut app, &ctx, 1400.0);
     assert_eq!(app.tabs[0].history().1, 1, "one step");
     let said = toast(&app);
     assert_eq!(said.as_deref(), Some("Not aligned: 1 line on its own"));
     let still = app.tabs[0].ed.selected_text();
     assert_eq!(still, text, "the words aren't selected");
-    assert_eq!(pressed(&tree, "Justify"), Some(Toggled::True));
+    let shown = pressed(&mut app, &ctx, "Justify");
+    assert_eq!(shown, Some(Toggled::True));
     assert_eq!(line_texts(&app.tabs[0].pdf, 0)[0], "Harbour notes");
     let after = paragraphs_of(&app.tabs[0].pdf, sizes);
     for (was, now) in before.iter().zip(&after) {
@@ -449,10 +455,11 @@ fn new_text_s_lines_are_aligned_while_typed_and_kept_so() {
     assert_eq!(typed.as_deref(), Some(want), "not typed as new text");
     assert_eq!(aligned(&app), Some(TextAlign::Left));
     ctrl(&mut app, &ctx, Key::E);
-    let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(app.tabs[0].ed.adding.is_some(), "Ctrl+E ended the typing");
     assert_eq!(aligned(&app), Some(TextAlign::Centre));
-    assert_eq!(pressed(&tree, "Centre"), Some(Toggled::True));
+    let shown = pressed(&mut app, &ctx, "Centre");
+    assert_eq!(shown, Some(Toggled::True));
+    settled_at(&mut app, &ctx, 1400.0);
     let why = "New text's lines end at Enter: there's nothing to justify.";
     assert_eq!(justify(&mut app, &ctx), (false, why));
     for (key, want) in [
@@ -505,14 +512,15 @@ fn a_text_box_is_aligned_while_typed_or_selected() {
     let text = "The walrus and the carpenter were walking close at hand";
     type_text(&mut app, &ctx, text);
     let typing = app.tabs[0].ed.typing_id().expect("no text box");
-    click_band(&mut app, &ctx, "Centre");
-    let tree = settled_at(&mut app, &ctx, 1400.0);
+    click_band_at(&mut app, &ctx, "Centre", WIDE);
     let typed = app.tabs[0].ed.writing.as_ref().map(|w| w.text.clone());
     assert_eq!(typed.as_deref(), Some(text), "Centre ended the typing");
     let focused = ctx.memory(|m| m.focused());
     assert_eq!(focused, Some(typing), "the keyboard left it");
     assert_eq!(aligned(&app), Some(TextAlign::Centre));
-    assert_eq!(pressed(&tree, "Centre"), Some(Toggled::True));
+    let shown = pressed(&mut app, &ctx, "Centre");
+    assert_eq!(shown, Some(Toggled::True));
+    settled_at(&mut app, &ctx, 1400.0);
     let why = "A text box can't keep justified text.";
     assert_eq!(justify(&mut app, &ctx), (false, why));
     esc(&mut app, &ctx);
@@ -576,7 +584,7 @@ fn a_field_s_alignment_is_its_form_s() {
     type_text(&mut app, &ctx, "Ann");
     let in_field = |app: &App| app.tabs[0].ed.form.focused_field().is_some();
     assert!(in_field(&app), "not in the field");
-    let tree = settled_at(&mut app, &ctx, 1400.0);
+    settled_at(&mut app, &ctx, 1400.0);
     let c = app.state(&ctx);
     let why = "A field's alignment is set by its form.";
     for how in [
@@ -588,8 +596,10 @@ fn a_field_s_alignment_is_its_form_s() {
         let a = actions::get(Act::AlignText(how));
         assert!(!(a.enabled)(&c), "{how:?}");
         assert_eq!(actions::why_not(&c, a), why);
-        assert_eq!(pressed(&tree, a.label), Some(Toggled::False), "{how:?}");
+        let shown = pressed(&mut app, &ctx, a.label);
+        assert_eq!(shown, Some(Toggled::False), "{how:?}");
     }
+    settled_at(&mut app, &ctx, 1400.0);
     ctrl(&mut app, &ctx, Key::E);
     assert!(in_field(&app), "Ctrl+E left the field");
     assert_eq!(app.tabs[0].history().1, 0);

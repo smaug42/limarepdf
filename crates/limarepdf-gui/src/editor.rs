@@ -33,7 +33,7 @@ mod making;
 mod paragraph;
 mod replace;
 mod replace_all;
-pub use arrange::{Align, Axis, Extent};
+pub use arrange::{Align, Axis, Extent, Turn};
 /// How a paragraph's text is aligned (NEW-15), as core reads and sets it; [`Align`] lines
 /// objects up.
 pub use limarepdf_core::Align as TextAlign;
@@ -845,7 +845,11 @@ struct Insp {
     stroke_on: bool,
     stroke: [f32; 3],
     width: f32,
+    /// Where it is and its size as if it weren't turned, as Word and PowerPoint show them:
+    /// its own box (#238).
     geom: [f32; 4],
+    /// How far it is turned, in degrees clockwise: its Rotation.
+    turn: f32,
     /// The line as it is in the document.
     orig: Styled,
     /// Undo and redo inside the line, until the change is kept.
@@ -873,7 +877,8 @@ impl Insp {
             stroke_on: o.has_stroke,
             stroke: o.stroke.unwrap_or([0.0; 3]),
             width: o.line_width.unwrap_or(1.0),
-            geom: o.bbox,
+            geom: o.frame,
+            turn: o.turn,
             fonts: None,
         }
     }
@@ -7146,6 +7151,22 @@ impl Editor {
         self.actions.push(Action::Restack(page, ids, order));
     }
 
+    /// Turn the objects selected as far as `how` says, each about its own middle (#238's
+    /// Q2), if the tool in use can move them, in one change.
+    pub fn turn(&mut self, how: Turn) {
+        let Some((page, held)) = self.selection.objects().filter(|_| self.object_moves()) else {
+            return;
+        };
+        let objs = self.objs.get(&page).map_or(&[][..], |v| v);
+        let to = |id: usize, o: &PageObject| (id, o.frame, frame::normal(o.turn + how.degrees()));
+        let frames: Vec<_> = (held.iter())
+            .filter_map(|h| Some(to(h.id, objs.get(h.id)?)))
+            .collect();
+        if !frames.is_empty() {
+            self.actions.push(Action::SetFrames(page, frames));
+        }
+    }
+
     /// Give the form fields selected the width, height or both of the one framed with
     /// handles (#402), each keeping its top left corner, unless one of them is locked or
     /// signed, in one change.
@@ -8474,7 +8495,7 @@ impl Editor {
 
         // Position and size, in a section that starts closed and stays as it was left from
         // one object to the next; a field a row, as the section's indent leaves no room for
-        // two.
+        // two. They are as if it weren't turned, and its Rotation is last (#238).
         ui.add_space(4.0);
         let (mut x, mut y, mut w, mut h) = (
             insp.geom[0],
@@ -8482,6 +8503,7 @@ impl Editor {
             insp.geom[2] - insp.geom[0],
             insp.geom[3] - insp.geom[1],
         );
+        let mut turn = insp.turn;
         let geom_done = section(ui, section_name("Position and size"))
             .id_salt("position-and-size")
             .show(ui, |ui| {
@@ -8501,21 +8523,22 @@ impl Editor {
                         done |= ui.add(field).changed();
                         ui.end_row();
                     }
+                    ui.label("Rotation");
+                    let field = Spin::new(&mut turn, -360.0..=360.0).suffix("°");
+                    done |= ui.add(field.name("Rotation")).changed();
+                    ui.end_row();
                 });
                 done
             })
             .body_returned
             .unwrap_or(false);
         insp.geom = [x, y, x + w, y + h];
-        if geom_done
-            && insp
-                .geom
-                .iter()
-                .zip(&obj.bbox)
-                .any(|(a, b)| (a - b).abs() > 0.05)
-        {
-            self.actions
-                .push(Action::SetBox(page, vec![(id, insp.geom)]));
+        insp.turn = frame::normal(turn);
+        let moved = (insp.geom.iter().zip(&obj.frame)).any(|(a, b)| (a - b).abs() > 0.05);
+        let turned = ((insp.turn - obj.turn + 180.0).rem_euclid(360.0) - 180.0).abs() > 0.05;
+        if geom_done && (moved || turned) {
+            let to = vec![(id, insp.geom, insp.turn)];
+            self.actions.push(Action::SetFrames(page, to));
         }
 
         ui.add_space(6.0);

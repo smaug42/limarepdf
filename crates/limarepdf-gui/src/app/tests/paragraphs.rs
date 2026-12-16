@@ -89,18 +89,23 @@ pub(super) fn status_says(tree: &egui::accesskit::TreeUpdate, said: &str) -> boo
 /// the inspector's), then let half a second of frames pass, so that the next click isn't
 /// taken with this one as a double-click.
 pub(super) fn click_band(app: &mut App, ctx: &egui::Context, name: &str) {
-    let tree = settled_at(app, ctx, 1400.0);
+    click_band_at(app, ctx, name, 1400.0);
+}
+
+/// [`click_band`], the window `width` points wide.
+pub(super) fn click_band_at(app: &mut App, ctx: &egui::Context, name: &str, width: f32) {
+    let tree = settled_at(app, ctx, width);
     let at = (tree.nodes.iter())
         .filter(|(_, n)| n.label() == Some(name))
         .filter_map(|(_, n)| n.bounds())
         .min_by(|a, b| a.y0.total_cmp(&b.y0))
         .unwrap_or_else(|| panic!("no {name}"));
     let p = egui::pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
-    window(app, ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
-    window(app, ctx, 1400.0, vec![press(p, true)]);
-    window(app, ctx, 1400.0, vec![press(p, false)]);
+    window(app, ctx, width, vec![egui::Event::PointerMoved(p)]);
+    window(app, ctx, width, vec![press(p, true)]);
+    window(app, ctx, width, vec![press(p, false)]);
     for _ in 0..30 {
-        window(app, ctx, 1400.0, vec![]);
+        window(app, ctx, width, vec![]);
     }
 }
 

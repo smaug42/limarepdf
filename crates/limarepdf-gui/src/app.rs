@@ -5238,6 +5238,7 @@ impl App {
             Act::Distribute(axis) => self.tabs[self.active].ed.distribute(axis),
             Act::SameSize(how) => self.tabs[self.active].ed.same_size(how),
             Act::Order(order) => self.tabs[self.active].ed.order(order),
+            Act::Turn(how) => self.tabs[self.active].ed.turn(how),
             Act::ToggleSnap => {
                 self.settings.snap = !self.settings.snap;
                 self.settings.save();
@@ -8582,6 +8583,9 @@ impl App {
                 // not an open list or menu, which Esc closes first; F3 goes to the next match
                 // from one, as from Search results' fields.
                 let region = matches!(a.act, Act::NextRegion | Act::PrevRegion);
+                // Alt+Shift with the arrows moves pages: Alt with them turns objects (#238),
+                // without Shift.
+                let exact = region || matches!(a.act, Act::Turn(_));
                 // F7 opens Spelling from text being typed too, as in Word.
                 let find = matches!(a.act, Act::FindNext | Act::FindPrevious | Act::Spelling);
                 let skip = if region || find {
@@ -8622,7 +8626,7 @@ impl App {
                         matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
                             if *key == k.logical_key && modifiers.matches_logically(k.modifiers)
                                 && modifiers.alt == k.modifiers.alt
-                                && (!region || modifiers.shift == k.modifiers.shift)
+                                && (!exact || modifiers.shift == k.modifiers.shift)
                                 && !(shadowed && modifiers.shift))
                     })
                 };
@@ -11538,6 +11542,11 @@ mod tests {
     /// The height of the window the tests draw: room for the commands above the pages.
     const TEST_HEIGHT: f32 = 1000.0;
 
+    /// A window wide enough for Edit's band to show every group whole, its Alignment among
+    /// them: from about 1490 points since Arrange has Rotate ▾ (#238). At the tests' usual
+    /// 1400, Alignment folds to one icon.
+    const WIDE: f32 = 1600.0;
+
     thread_local! {
         /// The file the save chooser gives next, once (see [`App::save_as`]).
         pub(super) static SAVE_AS: std::cell::Cell<Option<PathBuf>> =
@@ -12066,7 +12075,8 @@ mod tests {
         ctx.enable_accesskit();
         theme::install(&ctx);
         let mut app = app_with(&ctx, 1);
-        let mut reached = tab_walk(&mut app, &ctx, 1400.0, 46);
+        // Wide enough for Alignment whole: folded, its name is a stop too.
+        let mut reached = tab_walk(&mut app, &ctx, WIDE, 46);
         // Not the zoom level, which depends on the window.
         reached.retain(|name| !name.ends_with('%'));
         // Redo is disabled, as nothing was undone, and Paste, Copy and the Font group as
@@ -12819,8 +12829,8 @@ mod tests {
         theme::install(&ctx);
         let mut app = app_with(&ctx, 1);
         // One row under the tabs: the document's commands, the names, then Print and the
-        // compact commands button at the right edge.
-        let tree = settled_at(&mut app, &ctx, 1400.0);
+        // compact commands button at the right edge. Wide enough for every group whole.
+        let tree = settled_at(&mut app, &ctx, WIDE);
         let at = |name: &str| node(&tree, name).expect(name).0;
         let (file, edit, print) = (at("File"), at("Edit"), at("Print"));
         let (caret, doc) = (at("Compact commands"), at("Untitled, unsaved"));
@@ -12830,7 +12840,7 @@ mod tests {
         }
         assert!(doc.bottom() <= file.top(), "the tabs aren't above");
         assert!(file.right() < edit.left() && edit.right() < print.left());
-        assert!(print.right() <= caret.left() && caret.right() > 1350.0);
+        assert!(print.right() <= caret.left() && caret.right() > WIDE - 50.0);
         let tab = |tree: &egui::accesskit::TreeUpdate, name: &str| {
             let (_, n) = (tree.nodes.iter())
                 .find(|(_, n)| n.role() == Role::Tab && n.label() == Some(name))
@@ -12839,12 +12849,12 @@ mod tests {
         };
         for band in Band::ALL {
             // By its tab: the side panel is called Pages too.
-            let tree = settled_at(&mut app, &ctx, 1400.0);
+            let tree = settled_at(&mut app, &ctx, WIDE);
             let b = tab(&tree, band.name()).bounds().expect("its place");
             let p = egui::pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
-            window(&mut app, &ctx, 1400.0, click_at(p));
+            window(&mut app, &ctx, WIDE, click_at(p));
             assert_eq!(app.band, band);
-            let tree = settled_at(&mut app, &ctx, 1400.0);
+            let tree = settled_at(&mut app, &ctx, WIDE);
             let shown = tab(&tree, band.name()).is_selected();
             assert_eq!(shown, Some(true), "{}", band.name());
             let label = format!("{} commands", band.name());
@@ -13077,19 +13087,26 @@ mod tests {
     /// ENH-38: groups without room fold from the right into a button with the group's
     /// name, which opens them; groups of planned features alone are left out first; a group
     /// of one command folds to that command's icon, and Edit's Alignment, icons alone, to
-    /// one icon, first (NEW-15); Edit's Arrange, menus alone (Align objects and Order, #237),
-    /// to its first one's icon.
+    /// one icon, first (NEW-15); Edit's Arrange, menus alone (Align objects, Order and Rotate,
+    /// #237 and #238), to its first one's icon.
     #[test]
     fn groups_without_room_fold_into_their_names() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         theme::install(&ctx);
         let mut app = app_with(&ctx, 1);
-        let tree = settled_at(&mut app, &ctx, 1400.0);
+        let tree = settled_at(&mut app, &ctx, WIDE);
         assert!(node(&tree, "Find").is_some());
         assert!(node(&tree, "Align objects").is_some());
-        assert!(node(&tree, "Centre").is_some(), "no Centre at 1400");
-        assert!(node(&tree, "Alignment").is_none(), "folded at 1400");
+        assert!(node(&tree, "Centre").is_some(), "no Centre at {WIDE}");
+        assert!(node(&tree, "Alignment").is_none(), "folded at {WIDE}");
+        // At 1400 Alignment folds first, Arrange still whole.
+        let tree = settled_at(&mut app, &ctx, 1400.0);
+        assert!(node(&tree, "Centre").is_none(), "Centre shown at 1400");
+        assert!(node(&tree, "Alignment").is_some(), "not folded at 1400");
+        for name in ["Align objects", "Order", "Rotate"] {
+            assert!(node(&tree, name).is_some(), "no {name} at 1400");
+        }
         let tree = settled_at(&mut app, &ctx, 1000.0);
         assert!(node(&tree, "Find").is_some(), "Editing folded at 1000");
         let (at, _) = node(&tree, "Alignment").expect("Alignment open at 1000");
@@ -13989,11 +14006,22 @@ mod tests {
         time: &std::cell::Cell<f64>,
         events: Vec<egui::Event>,
     ) -> egui::accesskit::TreeUpdate {
+        timed_frame_at(app, ctx, time, 1400.0, events)
+    }
+
+    /// [`timed_frame`], the window `width` points wide.
+    fn timed_frame_at(
+        app: &mut App,
+        ctx: &egui::Context,
+        time: &std::cell::Cell<f64>,
+        width: f32,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
         time.set(time.get().max(ctx.input(|i| i.time)) + 0.05);
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1400.0, TEST_HEIGHT),
+                egui::vec2(width, TEST_HEIGHT),
             )),
             time: Some(time.get()),
             events,
@@ -19473,18 +19501,26 @@ mod tests {
     struct Typist<'a> {
         ctx: &'a egui::Context,
         time: std::cell::Cell<f64>,
+        /// How wide the window is drawn.
+        width: f32,
     }
 
     impl<'a> Typist<'a> {
         fn new(ctx: &'a egui::Context) -> Self {
+            Self::at(ctx, 1400.0)
+        }
+
+        /// A typist at a window `width` points wide.
+        fn at(ctx: &'a egui::Context, width: f32) -> Self {
             Self {
                 ctx,
                 time: std::cell::Cell::new(10.0),
+                width,
             }
         }
 
         fn frame(&self, app: &mut App, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
-            timed_frame(app, self.ctx, &self.time, events)
+            timed_frame_at(app, self.ctx, &self.time, self.width, events)
         }
 
         /// A second and a half with no input.
