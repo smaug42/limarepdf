@@ -5,7 +5,8 @@
 //! that box goes through to what is behind; a drawing still turns by its own handle.
 //! Rotate ▾'s quarter turns (in the band, the right-click menu and the search) and Alt with
 //! the arrows' 15° turn each object selected about its own middle, one undo step each; the
-//! inspector's Rotation turns one, its X, Y, Width and Height as if it weren't turned.
+//! inspector's Rotation turns one, its X, Y, Width and Height as if it weren't turned. A
+//! line of text turned is still edited with a double-click.
 
 use super::align::{click_item, drag_with, listed};
 use super::*;
@@ -347,4 +348,37 @@ fn the_inspector_has_rotation_and_the_size_as_if_not_turned() {
     let (f, turn) = own(&app, picture);
     assert!((turn - 45.0).abs() < 0.05, "{turn}");
     assert!(near(f, [200.0, 300.0, 450.0, 400.0], 0.05), "{f:?}");
+}
+
+/// A line of text turned 30° is still page text: a double-click on a word edits it (in a
+/// plain box, as #227 edits a tilted line), and typed over and kept with Enter, it reads the
+/// new words, still turned 30° from where its line started, in one undo step.
+#[test]
+fn a_turned_line_is_still_edited_with_a_double_click() {
+    use super::ocr_correct::{double_click, editing, line, opened, steps};
+    let mut pdf = Pdf::new();
+    pdf.insert_blank(0, 612.0, 792.0).unwrap();
+    let (font, black) = (FontChoice::default(), [0.0; 3]);
+    let (text, at) = ("Turned walrus", (100.0, 300.0));
+    pdf.add_text(0, at, text, font, 24.0, black).unwrap();
+    let o = pdf.page_objects(0).unwrap().remove(0);
+    pdf.set_object_frames(0, &[(o.id, o.frame, 30.0)]).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = opened(&ctx, pdf, false);
+    let ty = Typist::new(&ctx);
+    let o = line(&app, "Turned walrus");
+    assert!((o.turn - 30.0).abs() < 0.05, "{}", o.turn);
+    let before = steps(&app);
+    double_click(&mut app, &ty, super::turned_lines::on_word(&o, 1));
+    let tree = ty.pause(&mut app);
+    assert_eq!(editing(&tree).as_deref(), Some("Turned walrus"));
+    ty.text(&mut app, "seal");
+    ty.key(&mut app, Key::Enter, NONE);
+    ty.pause(&mut app);
+    assert_eq!(app.tabs[0].ed.typing_id(), None, "still open");
+    let now = line(&app, "Turned seal");
+    assert!((now.turn - 30.0).abs() < 0.05, "{}", now.turn);
+    let (a, b) = (now.baseline.unwrap(), o.baseline.unwrap());
+    assert!(apart(a, b) < 0.5, "{a:?}, not {b:?}");
+    assert_eq!(steps(&app), before + 1, "not one step");
 }
