@@ -58,7 +58,7 @@ fn between(o: &limarepdf_core::PageObject, i: usize) -> (f32, f32) {
 }
 
 /// The page point in the middle of word `n` of line `o`, inside the line.
-fn on_word(o: &limarepdf_core::PageObject, n: usize) -> (f32, f32) {
+pub(super) fn on_word(o: &limarepdf_core::PageObject, n: usize) -> (f32, f32) {
     let text = o.text.as_deref().unwrap();
     let words: Vec<&str> = text.split(' ').collect();
     let from: usize = words[..n].iter().map(|w| w.chars().count() + 1).sum();

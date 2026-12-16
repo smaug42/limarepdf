@@ -34,6 +34,29 @@ pub enum Extent {
     Both,
 }
 
+/// How far Rotate turns the objects selected, each about its own middle (#238): a quarter
+/// clockwise or counter-clockwise, as Rotate ▾ has them, or 15° either way, as Alt and the
+/// arrows do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Turn {
+    Clockwise,
+    CounterClockwise,
+    StepClockwise,
+    StepCounterClockwise,
+}
+
+impl Turn {
+    /// How far it turns, in degrees clockwise.
+    pub fn degrees(self) -> f32 {
+        match self {
+            Turn::Clockwise => 90.0,
+            Turn::CounterClockwise => -90.0,
+            Turn::StepClockwise => 15.0,
+            Turn::StepCounterClockwise => -15.0,
+        }
+    }
+}
+
 /// How close to a line an edge or middle snaps to it, in pixels on screen.
 pub const SNAP_PX: f32 = 6.0;
 

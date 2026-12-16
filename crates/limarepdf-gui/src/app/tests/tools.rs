@@ -162,7 +162,8 @@ fn a_greyed_commands_tooltip_says_why_on_its_own_line() {
 fn greyed_tooltip_on(os: egui::os::OperatingSystem) {
     let (ctx, _) = new_app();
     ctx.set_os(os);
-    let ty = Typist::new(&ctx);
+    // Wide enough for Edit's Alignment whole.
+    let ty = Typist::at(&ctx, WIDE);
     let mut app = app_with(&ctx, 1);
     app.act(&ctx, Act::Tool(Tool::Text));
     let (min, k) = ty.page(&mut app);

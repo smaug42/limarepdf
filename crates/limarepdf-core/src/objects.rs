@@ -31,7 +31,17 @@ pub enum ObjectKind {
 pub struct PageObject {
     pub id: usize,
     pub kind: ObjectKind,
+    /// The upright box round it.
     pub bbox: [f32; 4],
+    /// Its own box: its size as if it weren't turned, about its middle, so that turned `turn`
+    /// degrees about its middle it is where the object is ([`crate::frame`]). Along its own
+    /// sides: a picture's and a form's, a path's as drawn in its own space, a line's along
+    /// it. An upright object's is `bbox`.
+    pub frame: [f32; 4],
+    /// How far it is turned on the displayed page, in degrees clockwise, from 0 up to 360:
+    /// the way its own across points (a picture's or a form's, a path's own space's, a
+    /// line's). One drawn mirrored reads the way nearer upright ([`crate::frame`]).
+    pub turn: f32,
     pub text: Option<String>,
     pub font_name: Option<String>,
     pub font_size: Option<f32>,
@@ -260,6 +270,10 @@ pub(crate) struct Obj {
     pub ctm: M,
     /// Bounding box in page user space.
     pub bbox: [f32; 4],
+    /// Not for a text line: its own space, as the matrix to page user space, and the box it
+    /// takes up there ([`PageObject::frame`]): a picture's unit square, a form's `/BBox` in
+    /// its `/Matrix`, a path's points.
+    pub own: Option<(M, [f32; 4])>,
     pub text: Option<TextData>,
     pub path: Option<PathData>,
     pub inline: bool,
@@ -1037,7 +1051,8 @@ impl Pdf {
                         } else {
                             0.0
                         };
-                        let mut bb = mx::transform_rect(gs.ctm, mx::aabb(path_pts.iter().copied()));
+                        let own = mx::aabb(path_pts.iter().copied());
+                        let mut bb = mx::transform_rect(gs.ctm, own);
                         bb = [bb[0] - sw, bb[1] - sw, bb[2] + sw, bb[3] + sw];
                         let _ = clip_pending;
                         // A band is kept apart, with its ink, for the page's decorations.
@@ -1061,6 +1076,7 @@ impl Pdf {
                             last: i,
                             ctm: gs.ctm,
                             bbox: bb,
+                            own: Some((gs.ctm, own)),
                             text: None,
                             path: Some(PathData {
                                 fill,
@@ -1098,8 +1114,8 @@ impl Pdf {
                                 .ok()
                                 .and_then(|o| o.as_name().ok())
                                 .unwrap_or(b"");
-                            let (kind, rect) = match sub {
-                                b"Image" => (ObjectKind::Image, [0.0, 0.0, 1.0, 1.0]),
+                            let (kind, own) = match sub {
+                                b"Image" => (ObjectKind::Image, (gs.ctm, [0.0, 0.0, 1.0, 1.0])),
                                 b"Form" => {
                                     let bbox = s
                                         .dict
@@ -1149,7 +1165,7 @@ impl Pdf {
                                             }
                                         }
                                     }
-                                    (ObjectKind::Form, mx::transform_rect(fm, bbox))
+                                    (ObjectKind::Form, (mul(fm, gs.ctm), bbox))
                                 }
                                 _ => continue,
                             };
@@ -1166,7 +1182,8 @@ impl Pdf {
                                 first: i,
                                 last: i,
                                 ctm: gs.ctm,
-                                bbox: mx::transform_rect(gs.ctm, rect),
+                                bbox: mx::transform_rect(own.0, own.1),
+                                own: Some(own),
                                 text: None,
                                 path: None,
                                 inline: false,
@@ -1181,6 +1198,7 @@ impl Pdf {
                     last: i,
                     ctm: gs.ctm,
                     bbox: mx::transform_rect(gs.ctm, [0.0, 0.0, 1.0, 1.0]),
+                    own: Some((gs.ctm, [0.0, 0.0, 1.0, 1.0])),
                     text: None,
                     path: None,
                     inline: true,
@@ -1264,10 +1282,13 @@ impl Pdf {
             .enumerate()
             .map(|(id, o)| {
                 let bbox = mx::transform_rect(to_vis, o.bbox);
+                let (turn, frame) = own_frame(o, to_vis, bbox);
                 let mut po = PageObject {
                     id,
                     kind: o.kind,
                     bbox,
+                    frame,
+                    turn,
                     text: None,
                     font_name: None,
                     font_size: None,
@@ -1738,6 +1759,44 @@ fn caret_stops(pieces: &[Piece], to_vis: M, origin: (f32, f32), dir: (f32, f32))
     stops
 }
 
+/// Object `o`'s turn and own box on the displayed page ([`PageObject::turn`],
+/// [`PageObject::frame`]), `to_vis` taking user space there, `bbox` the box round it there.
+fn own_frame(o: &Obj, to_vis: M, bbox: [f32; 4]) -> (f32, [f32; 4]) {
+    let own = match (&o.text, o.own) {
+        (Some(t), _) => mul(t.runs[0].tm, o.ctm),
+        (None, Some((m, _))) => m,
+        (None, None) => return (0.0, bbox),
+    };
+    let m = mul(own, to_vis);
+    let (across, up) = ((m[0], m[1]), (m[2], m[3]));
+    let up = match &o.text {
+        Some(t) if t.flipped => (-up.0, -up.1),
+        _ => up,
+    };
+    let Some(turn) = crate::frame::turn_of(across, up) else {
+        return (0.0, bbox);
+    };
+    if crate::frame::quarter(turn).is_some() {
+        return (turn, crate::frame::own_box(bbox, turn, [], 0.0));
+    }
+    let shown = |(x, y): (f32, f32)| apply(to_vis, x, y);
+    let points: Vec<(f32, f32)> = match (&o.text, o.own) {
+        (Some(t), _) => (line_points(&t.pieces, &t.text).into_iter())
+            .map(shown)
+            .collect(),
+        (None, Some((m, r))) => [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+            .map(|(x, y)| shown(apply(m, x, y)))
+            .to_vec(),
+        (None, None) => Vec::new(),
+    };
+    // A stroke reaches half its width past the path, as the box round it does.
+    let reach = (o.path.as_ref())
+        .filter(|p| p.stroke)
+        .map_or(0.0, |p| p.lw * o.ctm[0].hypot(o.ctm[1]) / 2.0)
+        * to_vis[0].hypot(to_vis[1]);
+    (turn, crate::frame::own_box(bbox, turn, points, reach))
+}
+
 /// A line's box in user space: its pieces' boxes, less the pieces showing only whitespace
 /// and the whitespace at the line's two ends, which draw nothing and would reach over
 /// what is next to the line (a label's tab in a larger font over the next label). Shows
@@ -1745,6 +1804,12 @@ fn caret_stops(pieces: &[Piece], to_vis: M, origin: (f32, f32), dir: (f32, f32))
 /// the pen goes, not where letters reach past it: a paragraph's frame is measured with it,
 /// as the lines set in it are.
 fn line_box(pieces: &[Piece], text: &str) -> [f32; 4] {
+    mx::aabb(line_points(pieces, text))
+}
+
+/// The corners (user space) of what [`line_box`] bounds: its pieces' corners, and those of
+/// the parts of the pieces at the line's two ends.
+fn line_points(pieces: &[Piece], text: &str) -> Vec<(f32, f32)> {
     let chars: Vec<char> = text.chars().collect();
     let first = chars.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
     let last = chars
@@ -1763,11 +1828,11 @@ fn line_box(pieces: &[Piece], text: &str) -> [f32; 4] {
         } else if s >= first && e <= last {
             points.extend(p.corners);
         } else {
-            let part = span_boxes(std::slice::from_ref(p), s.max(first), e.min(last));
-            points.extend(part.iter().flat_map(|b| [(b[0], b[1]), (b[2], b[3])]));
+            let part = span_quads(std::slice::from_ref(p), s.max(first), e.min(last));
+            points.extend(part.into_iter().flatten());
         }
     }
-    mx::aabb(points)
+    points
 }
 
 /// Turn the show operations of one BT..ET block into line objects, taking the text read in
@@ -1854,6 +1919,7 @@ fn group_runs(runs: Vec<RunInfo>, out: &mut Vec<Obj>, texts: &mut ActualTexts) {
             last: group.last().unwrap().run.op,
             ctm: first.ctm,
             bbox: bb,
+            own: None,
             text: Some(line),
             path: None,
             inline: false,

@@ -1066,10 +1066,11 @@ fn a_comment_deleted_from_its_menu_draws_only_its_page() {
     sync(&ty);
     app.tabs[0].set_zoom(2.0);
     app.tabs[0].go_to_at(1, 300.0);
+    ty.pause(&mut app);
+    let picture = ty.drawn(&mut app, 1);
     let tree = ty.pause(&mut app);
     let place = app.tabs[0].place();
     assert!(place.0 == 1 && place.1 > 100.0, "{place:?}");
-    let picture = app.tabs[0].picture(1).expect("page 2's picture");
     let at = card(&tree, "Walrus one").expect("its card").spot();
     let tree = right_click(&mut app, &ty, at);
     let delete = (tree.nodes.iter())

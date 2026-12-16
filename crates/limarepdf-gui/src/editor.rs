@@ -14,6 +14,7 @@ use crate::styled::{History, InLine, Restyle, Styled, Switch};
 use crate::theme;
 use crate::typing_fonts::Wanted;
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use limarepdf_core::frame;
 use limarepdf_core::page_colours::PageColours;
 use limarepdf_core::{
     words_text, Annot, AnnotKind, Block, BoxSetting, DecoKind, Decorated, DocWords, FieldValue,
@@ -32,7 +33,7 @@ mod making;
 mod paragraph;
 mod replace;
 mod replace_all;
-pub use arrange::{Align, Axis, Extent};
+pub use arrange::{Align, Axis, Extent, Turn};
 /// How a paragraph's text is aligned (NEW-15), as core reads and sets it; [`Align`] lines
 /// objects up.
 pub use limarepdf_core::Align as TextAlign;
@@ -459,6 +460,9 @@ struct PictureNote {
 pub enum Action {
     /// Objects of a page moved or resized: each to the box given.
     SetBox(usize, Vec<(usize, [f32; 4])>),
+    /// Objects of a page turned, or resized along their own sides: each to the own box and
+    /// turn given ([`limarepdf_core::Pdf::set_object_frames`], #238).
+    SetFrames(usize, Vec<(usize, [f32; 4], f32)>),
     /// Objects of a page deleted.
     Delete(usize, Vec<usize>),
     /// Objects of a page put in front of the others or behind them
@@ -668,12 +672,13 @@ enum Mode {
     Handle(usize),
     /// One end of a line (0 is its start); `Drag::orig` and `cur` hold both ends.
     End(usize),
-    /// Turning a drawing about the middle of its box (`orig`); `cur[0]` holds the angle
-    /// in degrees, clockwise.
+    /// Turning a drawing about the middle of its box (`orig`), or an object about the
+    /// middle of its own box (`orig`, its turn `Drag::turn`); `cur[0]` holds the angle
+    /// swept, in degrees, clockwise.
     Rotate,
 }
 
-/// How far above a drawing's box its rotate handle sits, in pixels.
+/// How far above a drawing's box, or an object's own box, its rotate handle sits, in pixels.
 const ROTATE_GAP: f32 = 22.0;
 
 /// A circular arrow in place of the pointer, over the rotate handle and while turning:
@@ -720,6 +725,9 @@ struct Drag {
     group: Vec<(usize, [f32; 4])>,
     /// What a move or resize of objects snaps to, and the lines it meets now (NEW-08).
     snapping: Snapping,
+    /// The object's turn when `orig` and `cur` are its own box (#238): while it is turned,
+    /// and while a tilted one is resized along its sides. 0 for anything else.
+    turn: f32,
 }
 
 /// The lines a move or resize of objects snaps to, read when it first follows the pointer,
@@ -837,7 +845,11 @@ struct Insp {
     stroke_on: bool,
     stroke: [f32; 3],
     width: f32,
+    /// Where it is and its size as if it weren't turned, as Word and PowerPoint show them:
+    /// its own box (#238).
     geom: [f32; 4],
+    /// How far it is turned, in degrees clockwise: its Rotation.
+    turn: f32,
     /// The line as it is in the document.
     orig: Styled,
     /// Undo and redo inside the line, until the change is kept.
@@ -865,7 +877,8 @@ impl Insp {
             stroke_on: o.has_stroke,
             stroke: o.stroke.unwrap_or([0.0; 3]),
             width: o.line_width.unwrap_or(1.0),
-            geom: o.bbox,
+            geom: o.frame,
+            turn: o.turn,
             fonts: None,
         }
     }
@@ -2417,12 +2430,142 @@ fn handle_pos(b: [f32; 4], h: usize) -> (f32, f32) {
     }
 }
 
-fn handle_cursor(h: usize) -> CursorIcon {
-    match h {
-        0 | 4 => CursorIcon::ResizeNwSe,
-        2 | 6 => CursorIcon::ResizeNeSw,
-        1 | 5 => CursorIcon::ResizeVertical,
-        _ => CursorIcon::ResizeHorizontal,
+/// Where handle `h` of box `b` turned `turn` degrees about its middle is (#238).
+fn handle_at((b, turn): ([f32; 4], f32), h: usize) -> (f32, f32) {
+    frame::turned(handle_pos(b, h), frame::middle(b), turn)
+}
+
+/// The cursor over handle `h` of a box turned `turn` degrees: the resize arrows nearest
+/// the way the handle pulls.
+fn handle_cursor(h: usize, turn: f32) -> CursorIcon {
+    // The way handle h points from the box's middle, in degrees clockwise from the right.
+    let way = ((h + 5) % 8) as f32 * 45.0 + turn;
+    match (way.rem_euclid(180.0) / 45.0).round() as usize % 4 {
+        0 => CursorIcon::ResizeHorizontal,
+        1 => CursorIcon::ResizeNwSe,
+        2 => CursorIcon::ResizeVertical,
+        _ => CursorIcon::ResizeNeSw,
+    }
+}
+
+/// Whether a turn leaves an object tilted: not a whole number of quarter turns. A tilted
+/// object's outline and handles are on its own box, turned; any other's on its box (#238).
+fn tilted(turn: f32) -> bool {
+    frame::quarter(turn).is_none()
+}
+
+/// The box the outline and handles of an object with box `bbox`, own box `own` and turn
+/// `turn` are on, and how far that is turned (see [`tilted`]).
+fn sides(bbox: [f32; 4], own: [f32; 4], turn: f32) -> ([f32; 4], f32) {
+    match tilted(turn) {
+        true => (own, turn),
+        false => (bbox, 0.0),
+    }
+}
+
+/// Where page object `o` is for a click: [`sides`].
+fn object_sides(o: &PageObject) -> ([f32; 4], f32) {
+    sides(o.bbox, o.frame, o.turn)
+}
+
+/// Whether `p` is on page object `o`, or within `tol` of it: in its own box when it is
+/// tilted, so a click in the empty corners round it goes through (#238), else in its box.
+fn on_object(o: &PageObject, p: Pos2, tol: f32) -> bool {
+    let (b, turn) = object_sides(o);
+    frame::contains(b, turn, (p.x, p.y), tol)
+}
+
+/// The area of what [`on_object`] takes as `o`, in square points.
+fn object_area(o: &PageObject) -> f32 {
+    let (b, _) = object_sides(o);
+    (b[2] - b[0]) * (b[3] - b[1])
+}
+
+/// Own box `orig` of an object turned `turn` degrees, resized by handle `h` dragged `d` on
+/// the page: along its own sides, the opposite side or corner staying where it is on the
+/// page; Shift (`keep_aspect`) keeps its proportions from a corner, as [`resize`] does (#238).
+fn resize_turned(
+    orig: [f32; 4],
+    turn: f32,
+    h: usize,
+    d: (f32, f32),
+    keep_aspect: bool,
+) -> [f32; 4] {
+    let (dx, dy) = frame::turned(d, (0.0, 0.0), -turn);
+    let b = resize(orig, h, dx, dy, keep_aspect);
+    // Turned about the new middle, everything that kept its place on the own box moves by
+    // the same: it is moved back.
+    let (was, now) = (frame::middle(orig), frame::middle(b));
+    let (x, y) = frame::turned(was, now, turn);
+    shifted(b, was.0 - x, was.1 - y)
+}
+
+/// Outline box `b` turned `turn` degrees about its middle (page points; `to_screen` puts
+/// them on the screen): just outside it when upright, as a selection always was.
+fn outline(
+    painter: &egui::Painter,
+    (b, turn): ([f32; 4], f32),
+    to_screen: impl Fn(f32, f32) -> Pos2,
+    st: Stroke,
+) {
+    if turn == 0.0 {
+        let r = Rect::from_min_max(to_screen(b[0], b[1]), to_screen(b[2], b[3]));
+        painter.rect_stroke(r, 0.0, st, StrokeKind::Outside);
+    } else {
+        let ring = frame::corners(b, turn).map(|(x, y)| to_screen(x, y));
+        painter.add(egui::Shape::closed_line(ring.to_vec(), st));
+    }
+}
+
+/// The turn an object will have, `deg` degrees clockwise, by the pointer while it is
+/// turned by its handle (#238): from 0 to 359, as an inspector's Rotation reads.
+fn turn_by_pointer(ctx: &egui::Context, deg: f32) {
+    let Some(at) = ctx.pointer_latest_pos() else {
+        return;
+    };
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("turn-by-pointer"),
+    ));
+    let text = format!("{}°", (frame::normal(deg).round() as i32).rem_euclid(360));
+    let galley = painter.layout_no_wrap(
+        text,
+        egui::FontId::proportional(13.0),
+        Color32::from_gray(20),
+    );
+    let corner = at + Vec2::new(16.0, 16.0);
+    let back = Rect::from_min_size(corner, galley.size()).expand(3.0);
+    let edge = Stroke::new(1.0, Color32::from_gray(60));
+    painter.rect_filled(back, 3.0, Color32::WHITE.gamma_multiply(0.9));
+    painter.rect_stroke(back, 3.0, edge, StrokeKind::Inside);
+    painter.galley(corner, galley, Color32::from_gray(20));
+}
+
+/// A selected object as it is shown: moved, resized or turned along while it is dragged.
+/// The box round it, its own box and its turn (#238).
+#[derive(Clone, Copy, Debug)]
+struct Shown {
+    id: usize,
+    bbox: [f32; 4],
+    frame: [f32; 4],
+    turn: f32,
+}
+
+impl Shown {
+    /// The box its outline and handles are on ([`sides`]).
+    fn sides(&self) -> ([f32; 4], f32) {
+        sides(self.bbox, self.frame, self.turn)
+    }
+
+    /// Where its own box's top middle is on the page, and its turn handle `gap` points
+    /// above it, turned with it (#238), as a drawing's is above its box.
+    fn knob(&self, gap: f32) -> (Pos2, Pos2) {
+        let (f, c) = (self.frame, frame::middle(self.frame));
+        let on = |y: f32| {
+            let (x, y) = frame::turned((c.0, y), c, self.turn);
+            Pos2::new(x, y)
+        };
+        (on(f[1]), on(f[1] - gap))
     }
 }
 
@@ -4245,9 +4388,9 @@ impl Editor {
         self.select_objects(page, ids);
     }
 
-    /// The selected objects on `page`, with their boxes as they are shown: moved along while
-    /// they are being dragged.
-    fn held_boxes(&self, page: usize) -> Vec<(usize, [f32; 4])> {
+    /// The selected objects on `page` as they are shown: moved, resized or turned along
+    /// while they are being dragged.
+    fn held(&self, page: usize) -> Vec<Shown> {
         let Some((on, held)) = self.selection.objects().filter(|(p, _)| *p == page) else {
             return Vec::new();
         };
@@ -4256,24 +4399,50 @@ impl Editor {
             .drag
             .as_ref()
             .filter(|d| d.page == page && d.annot.is_none());
-        // A move takes them all (its group is what is selected), a resize the one.
+        // A move takes them all (its group is what is selected), a resize or turn the one.
         let moved = drag
             .filter(|d| matches!(d.mode, Mode::Move) && !d.group.is_empty())
             .map(|d| (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]));
-        let resized = drag.filter(|d| d.group.is_empty()).map(|d| (d.id, d.cur));
+        let one = drag.filter(|d| d.group.is_empty());
         held.iter()
             .filter_map(|h| {
-                let b = objs.get(h.id)?.bbox;
-                Some((
-                    h.id,
-                    match (moved, resized) {
-                        (Some((dx, dy)), _) => shifted(b, dx, dy),
-                        (_, Some((id, cur))) if id == h.id => cur,
-                        _ => b,
-                    },
-                ))
+                let o = objs.get(h.id)?;
+                let mut s = Shown {
+                    id: h.id,
+                    bbox: o.bbox,
+                    frame: o.frame,
+                    turn: o.turn,
+                };
+                match (moved, one.filter(|d| d.id == h.id)) {
+                    (Some((dx, dy)), _) => {
+                        s.bbox = shifted(s.bbox, dx, dy);
+                        s.frame = shifted(s.frame, dx, dy);
+                    }
+                    (_, Some(d)) if matches!(d.mode, Mode::Rotate) => {
+                        s.frame = d.orig;
+                        s.turn = frame::normal(d.turn + d.cur[0]);
+                        s.bbox = frame::bounds(s.frame, s.turn);
+                    }
+                    (_, Some(d)) if tilted(d.turn) => {
+                        s.frame = d.cur;
+                        s.bbox = frame::bounds(d.cur, d.turn);
+                    }
+                    (_, Some(d)) => {
+                        // Turned a whole number of quarters, its own box is its box turned.
+                        s.bbox = d.cur;
+                        s.frame = frame::bounds(d.cur, s.turn);
+                    }
+                    _ => {}
+                }
+                Some(s)
             })
             .collect()
+    }
+
+    /// The selected objects on `page`, with the boxes round them as they are shown
+    /// ([`Self::held`]).
+    fn held_boxes(&self, page: usize) -> Vec<(usize, [f32; 4])> {
+        (self.held(page).iter()).map(|h| (h.id, h.bbox)).collect()
     }
 
     /// The selected object's page and index.
@@ -4710,11 +4879,10 @@ impl Editor {
     /// shows what is under it ([`PageObject::see_through`], a highlight flattened into the
     /// page, say), a line's underline or strike-through, nor one covering most of the page,
     /// such as a scan with its recognised text under it or a background; none before the
-    /// page is drawn.
+    /// page is drawn. A turned one's box is its own box, turned (#238).
     fn cover_at(&self, page: usize, p: Pos2) -> Option<usize> {
         let objs = self.objs.get(&page)?;
         let area = *self.page_areas.get(&page)?;
-        let holds = |b: [f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
         objs.iter().rposition(|o| {
             let b = o.bbox;
             let hides = match o.kind {
@@ -4722,7 +4890,10 @@ impl Editor {
                 ObjectKind::Path => o.has_fill && o.decorates.is_none(),
                 _ => false,
             };
-            hides && !o.see_through && holds(b) && (b[2] - b[0]) * (b[3] - b[1]) < 0.8 * area
+            hides
+                && !o.see_through
+                && on_object(o, p, 0.0)
+                && (b[2] - b[0]) * (b[3] - b[1]) < 0.8 * area
         })
     }
 
@@ -4732,13 +4903,14 @@ impl Editor {
     fn cover_over_text(&self, page: usize, p: Pos2) -> Option<usize> {
         let cover = self.cover_at(page, p)?;
         let objs = self.objs.get(&page)?;
-        let holds = |b: [f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
-        let last_text = (objs.iter()).rposition(|o| o.kind == ObjectKind::Text && holds(o.bbox));
+        let on_text = |o: &PageObject| o.kind == ObjectKind::Text && on_object(o, p, 0.0);
+        let last_text = objs.iter().rposition(on_text);
         last_text.is_none_or(|t| t < cover).then_some(cover)
     }
 
     /// The smallest object under `p` (within `tol`) that `keep` accepts; invisible text
-    /// only while it is shown. What a picture or a filled shape drawn after it hides there
+    /// only while it is shown. A turned object is under `p` in its own box, turned, and is
+    /// as small as that (#238). What a picture or a filled shape drawn after it hides there
     /// isn't under `p` ([`Self::cover_at`]). A line's underline or strike-through is its line
     /// ([`PageObject::decorates`]): a click on it selects the line.
     fn hit_where(
@@ -4758,26 +4930,20 @@ impl Editor {
                 keep(line)
                     && cover.is_none_or(|c| i >= c)
                     && (self.show_hidden || !line.hidden)
-                    && p.x >= o.bbox[0] - tol
-                    && p.x <= o.bbox[2] + tol
-                    && p.y >= o.bbox[1] - tol
-                    && p.y <= o.bbox[3] + tol
+                    && on_object(o, p, tol)
             })
             .min_by(|(ia, a), (ib, b)| {
-                let (aa, ab) = (
-                    (a.bbox[2] - a.bbox[0]) * (a.bbox[3] - a.bbox[1]),
-                    (b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]),
-                );
-                aa.partial_cmp(&ab)
+                (object_area(a).partial_cmp(&object_area(b)))
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then(ib.cmp(ia))
             })
             .map(|(i, _)| own(i))
     }
 
-    fn handle_hit(&self, b: [f32; 4], p: Pos2, tol: f32) -> Option<usize> {
+    /// Which handle of box `b`, turned `turn` degrees about its middle, `p` is on.
+    fn handle_hit(&self, (b, turn): ([f32; 4], f32), p: Pos2, tol: f32) -> Option<usize> {
         (0..8).find(|&h| {
-            let (x, y) = handle_pos(b, h);
+            let (x, y) = handle_at((b, turn), h);
             (p.x - x).abs() <= tol && (p.y - y).abs() <= tol
         })
     }
@@ -5032,11 +5198,12 @@ impl Editor {
         self.annots(pdf, page);
         let sel_here = self.sel().filter(|s| s.0 == page);
         // The objects selected here, as shown, and the box round them all.
-        let held_here = self.held_boxes(page);
-        let held_box = held_here.iter().map(|h| h.1).reduce(union);
+        let held_here = self.held(page);
+        let held_box = held_here.iter().map(|h| h.bbox).reduce(union);
         let on_held = |p: Pos2| {
-            held_here.iter().any(|(_, b)| {
-                p.x >= b[0] - tol && p.x <= b[2] + tol && p.y >= b[1] - tol && p.y <= b[3] + tol
+            held_here.iter().any(|h| {
+                let (b, turn) = h.sides();
+                frame::contains(b, turn, (p.x, p.y), tol)
             })
         };
         let sel_annot = self
@@ -5063,28 +5230,31 @@ impl Editor {
             .filter(|a| a.kind == AnnotKind::Ink)
             .map(|a| (a.id, a.bbox, a.paths.clone()));
         let rotate_at = |b: [f32; 4]| Pos2::new((b[0] + b[2]) / 2.0, b[1] - ROTATE_GAP / k);
-        let rotate_hit = |p: Pos2| {
-            sel_ink
-                .as_ref()
-                .is_some_and(|(_, b, _)| p.distance(rotate_at(*b)) <= htol)
-        };
         let sel_note = self
             .selected_annot()
             .is_some_and(|a| a.kind == AnnotKind::Note);
-        let sel_box = sel_here
-            .and_then(|(_, id)| held_here.iter().find(|h| h.0 == id).map(|h| h.1))
-            .or_else(|| {
-                let (id, b, _) = sel_annot?;
-                let d = self.drag.as_ref().filter(|d| d.annot == Some(id));
-                let d = d.filter(|d| !matches!(d.mode, Mode::Rotate));
-                Some(shown_box(sel_note, d.map_or(b, |d| d.cur), k))
-            });
+        let sel_held = sel_here.and_then(|(_, id)| held_here.iter().find(|h| h.id == id));
+        // The box with the selection's outline, and how far it is turned (#238).
+        let sel_box = sel_held.map(Shown::sides).or_else(|| {
+            let (id, b, _) = sel_annot?;
+            let d = self.drag.as_ref().filter(|d| d.annot == Some(id));
+            let d = d.filter(|d| !matches!(d.mode, Mode::Rotate));
+            Some((shown_box(sel_note, d.map_or(b, |d| d.cur), k), 0.0))
+        });
         // The box that has handles: not a note's, nor page text's with the read tool, nor
         // several objects' (they move together, one resizes alone).
         let sized_box = sel_box.filter(|_| match sel_annot {
             Some((_, _, r)) => r,
             None => sel_here.is_some() && self.arrangeable(),
         });
+        // An object with handles has a turn handle above its own box's top, as a drawing
+        // has above its box (#238): the object, its top's middle and the handle.
+        let knob = (sel_held.filter(|_| sel_annot.is_none() && sized_box.is_some()))
+            .map(|h| (*h, h.knob(ROTATE_GAP / k)));
+        let rotate_hit = |p: Pos2| {
+            let ink = (sel_ink.as_ref()).is_some_and(|(_, b, _)| p.distance(rotate_at(*b)) <= htol);
+            ink || knob.is_some_and(|(_, (_, at))| p.distance(at) <= htol)
+        };
         // With the read tool, a press on the selected item (or its handles) moves it.
         let grabs = |ed: &mut Self, p: Pos2| {
             let on_handle = sized_box.is_some_and(|b| ed.handle_hit(b, p, htol).is_some());
@@ -5106,6 +5276,7 @@ impl Editor {
             cur: a.bbox,
             group: Vec::new(),
             snapping: Snapping::default(),
+            turn: 0.0,
         };
         // A press at `p` starts moving, resizing or turning: by the selected item's
         // handles; else with the arrow whatever is under it, which is selected, and with
@@ -5128,6 +5299,22 @@ impl Editor {
                     cur: [0.0; 4],
                     group: Vec::new(),
                     snapping: Snapping::default(),
+                    turn: 0.0,
+                });
+            } else if let Some((h, _)) = knob.filter(|(_, (_, at))| p.distance(*at) <= htol) {
+                // Turned about its own box's middle, from the turn it has.
+                ed.drag = Some(Drag {
+                    page,
+                    id: h.id,
+                    annot: None,
+                    fields: Vec::new(),
+                    mode: Mode::Rotate,
+                    start: p,
+                    orig: h.frame,
+                    cur: [0.0; 4],
+                    group: Vec::new(),
+                    snapping: Snapping::default(),
+                    turn: h.turn,
                 });
             } else if let (Some(i), Some((id, ends))) = (end_hit(p), sel_line) {
                 ed.drag = Some(Drag {
@@ -5141,6 +5328,7 @@ impl Editor {
                     cur: ends,
                     group: Vec::new(),
                     snapping: Snapping::default(),
+                    turn: 0.0,
                 });
             } else if let (Some(h), Some(a)) = (h, &selected) {
                 ed.drag = Some(annot_drag(a, Mode::Handle(h), p));
@@ -5266,14 +5454,15 @@ impl Editor {
                     resp = resp.on_hover_text_at_pointer(tip);
                 }
                 if let Some(p) = hover_pt.filter(|_| !took.hover) {
-                    let over_handle = sized_box.and_then(|b| self.handle_hit(b, p, htol));
+                    let over_handle =
+                        sized_box.and_then(|b| self.handle_hit(b, p, htol).map(|h| (h, b.1)));
                     let over_annot = self.annot_at(pdf, page, p).cloned();
                     if rotate_hit(p) && !self.dragging() {
                         rotate_cursor(ui.ctx());
                     } else if end_hit(p).is_some() {
                         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                    } else if let Some(h) = over_handle {
-                        ui.ctx().set_cursor_icon(handle_cursor(h));
+                    } else if let Some((h, turn)) = over_handle {
+                        ui.ctx().set_cursor_icon(handle_cursor(h, turn));
                     } else if let Some(a) = over_annot {
                         if movable(&a) {
                             ui.ctx().set_cursor_icon(CursorIcon::Grab);
@@ -5290,12 +5479,8 @@ impl Editor {
                         }
                         if !held {
                             if let Some(o) = self.objs.get(&page).and_then(|v| v.get(i)) {
-                                painter.rect_stroke(
-                                    screen_rect(o.bbox),
-                                    0.0,
-                                    Stroke::new(1.0, accent_strong.gamma_multiply(0.7)),
-                                    StrokeKind::Outside,
-                                );
+                                let st = Stroke::new(1.0, accent_strong.gamma_multiply(0.7));
+                                outline(&painter, object_sides(o), to_screen, st);
                             }
                         }
                     }
@@ -5365,13 +5550,14 @@ impl Editor {
                     (!on_text(ed, p)).then_some(i)
                 };
                 if let Some(p) = hover_pt.filter(|_| !over_link && !self.text_drag) {
-                    let handle = sized_box.and_then(|b| self.handle_hit(b, p, htol));
+                    let handle =
+                        sized_box.and_then(|b| self.handle_hit(b, p, htol).map(|h| (h, b.1)));
                     if rotate_hit(p) && !self.dragging() {
                         rotate_cursor(ui.ctx());
                     } else if end_hit(p).is_some() {
                         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                    } else if let Some(h) = handle {
-                        ui.ctx().set_cursor_icon(handle_cursor(h));
+                    } else if let Some((h, turn)) = handle {
+                        ui.ctx().set_cursor_icon(handle_cursor(h, turn));
                     } else if grabs(self, p) {
                         ui.ctx().set_cursor_icon(CursorIcon::Grab);
                     } else if on_text(self, p) {
@@ -5381,12 +5567,8 @@ impl Editor {
                     {
                         // What a click would select is outlined.
                         if let Some(o) = self.objs.get(&page).and_then(|v| v.get(i)) {
-                            painter.rect_stroke(
-                                screen_rect(o.bbox),
-                                0.0,
-                                Stroke::new(1.0, accent_strong.gamma_multiply(0.7)),
-                                StrokeKind::Outside,
-                            );
+                            let st = Stroke::new(1.0, accent_strong.gamma_multiply(0.7));
+                            outline(&painter, object_sides(o), to_screen, st);
                         }
                     }
                 }
@@ -5897,12 +6079,18 @@ impl Editor {
                 painter.circle_filled(knob, 5.0, Color32::WHITE);
                 painter.circle_stroke(knob, 5.0, Stroke::new(1.5, accent_strong));
             }
+            if let Some((_, (top, at))) = knob {
+                // An object's turn handle, as a drawing's, turned with it.
+                let (top, at) = (to_screen(top.x, top.y), to_screen(at.x, at.y));
+                painter.line_segment([top, at], Stroke::new(1.0, accent_strong));
+                painter.circle_filled(at, 5.0, Color32::WHITE);
+                painter.circle_stroke(at, 5.0, Stroke::new(1.5, accent_strong));
+            }
             if held_here.len() > 1 {
                 // Several: each outlined, and a dashed box round them all, with no handles.
-                for (_, b) in &held_here {
-                    let sr = screen_rect(*b);
-                    let st = Stroke::new(1.5, accent_strong);
-                    painter.rect_stroke(sr, 0.0, st, StrokeKind::Outside);
+                let st = Stroke::new(1.5, accent_strong);
+                for h in &held_here {
+                    outline(&painter, h.sides(), to_screen, st);
                 }
                 if let Some(b) = held_box {
                     let sr = screen_rect(b).expand(4.0);
@@ -5912,16 +6100,10 @@ impl Editor {
                     painter.extend(egui::Shape::dashed_line(&ring, st, 5.0, 3.0));
                 }
             } else if let Some(b) = sel_box {
-                let sr = screen_rect(b);
-                painter.rect_stroke(
-                    sr,
-                    0.0,
-                    Stroke::new(1.5, accent_strong),
-                    StrokeKind::Outside,
-                );
+                outline(&painter, b, to_screen, Stroke::new(1.5, accent_strong));
                 let handles = if sized_box.is_some() { 0..8 } else { 0..0 };
                 for h in handles {
-                    let (x, y) = handle_pos(b, h);
+                    let (x, y) = handle_at(b, h);
                     let c = to_screen(x, y);
                     let hr = Rect::from_center_size(c, Vec2::splat(7.0));
                     painter.rect_filled(hr, 1.0, Color32::WHITE);
@@ -6094,13 +6276,13 @@ impl Editor {
         let handle = |ed: &Self, p: Pos2| {
             selected
                 .as_ref()
-                .and_then(|l| ed.handle_hit(l.bbox, p, tol))
+                .and_then(|l| ed.handle_hit((l.bbox, 0.0), p, tol))
         };
         let mut tip = None;
         let still = self.link_drag.is_none() && self.draw.is_none();
         if let Some(p) = resp.hover_pos().map(to_pt).filter(|_| still) {
             let icon = match (handle(self, p), self.link_under(pdf, page, p).cloned()) {
-                (Some(h), _) => handle_cursor(h),
+                (Some(h), _) => handle_cursor(h, 0.0),
                 (None, Some(l)) => {
                     tip = Some(link_tip(&l.target));
                     if Some(l.id) == selected.as_ref().map(|s| s.id) {
@@ -6316,8 +6498,11 @@ impl Editor {
         }
     }
 
+    /// Start resizing object `id` on `page` by a handle (`mode`), from `start`: by its box,
+    /// or along its own sides when it is tilted (#238).
     fn start_drag(&mut self, page: usize, id: usize, mode: Mode, start: Pos2) {
         if let Some(o) = self.objs.get(&page).and_then(|v| v.get(id)) {
+            let (b, turn) = object_sides(o);
             self.drag = Some(Drag {
                 page,
                 id,
@@ -6325,15 +6510,17 @@ impl Editor {
                 fields: Vec::new(),
                 mode,
                 start,
-                orig: o.bbox,
-                cur: o.bbox,
+                orig: b,
+                cur: b,
                 group: Vec::new(),
                 snapping: Snapping::default(),
+                turn,
             });
         }
     }
 
-    /// Start moving the objects selected on `page` together, from `start`.
+    /// Start moving the objects selected on `page` together, from `start`: by the boxes
+    /// round them, turned or not.
     fn start_move(&mut self, page: usize, start: Pos2) {
         let group = self.held_boxes(page);
         let Some(b) = group.iter().map(|g| g.1).reduce(union) else {
@@ -6350,6 +6537,7 @@ impl Editor {
             cur: b,
             group,
             snapping: Snapping::default(),
+            turn: 0.0,
         });
     }
 
@@ -6455,8 +6643,14 @@ impl Editor {
         };
         let (dx, dy) = (p.x - d.start.x, p.y - d.start.y);
         // The lines, read the first time: the page's, and those of the other objects a click
-        // could select. Comments, a line's ends and turns don't snap.
-        let objects = d.annot.is_none() && matches!(d.mode, Mode::Move | Mode::Handle(_));
+        // could select. Comments, a line's ends and turns don't snap, nor a tilted object's
+        // resize, whose sides no line meets along their length (#238).
+        let objects = d.annot.is_none()
+            && match d.mode {
+                Mode::Move => true,
+                Mode::Handle(_) => !tilted(d.turn),
+                _ => false,
+            };
         let (id, group) = (d.id, &d.group);
         let snaps = match snap && objects {
             true => Some(&*d.snapping.lines.get_or_insert_with(|| {
@@ -6486,6 +6680,7 @@ impl Editor {
                     None => b,
                 }
             }
+            Mode::Handle(h) if tilted(d.turn) => resize_turned(d.orig, d.turn, h, (dx, dy), shift),
             Mode::Handle(h) => {
                 let pointer = (dx, dy);
                 let (dx, dy) =
@@ -6512,7 +6707,8 @@ impl Editor {
                 (e[2 * i], e[2 * i + 1]) = (q.x, q.y);
                 e
             }
-            // The angle swept about the box's middle since the press.
+            // The angle swept about the box's middle since the press; with Shift, to a turn
+            // of a whole number of 15° steps (an object's from the turn it had).
             Mode::Rotate => {
                 let o = d.orig;
                 let c = Pos2::new((o[0] + o[2]) / 2.0, (o[1] + o[3]) / 2.0);
@@ -6520,7 +6716,7 @@ impl Editor {
                 let mut deg = (angle(p) - angle(d.start)).to_degrees();
                 deg = (deg + 180.0).rem_euclid(360.0) - 180.0;
                 if shift {
-                    deg = (deg / 15.0).round() * 15.0;
+                    deg = ((d.turn + deg) / 15.0).round() * 15.0 - d.turn;
                 }
                 [deg, 0.0, 0.0, 0.0]
             }
@@ -6528,9 +6724,14 @@ impl Editor {
         d.snapping.guides = guides;
         match d.mode {
             Mode::Move => ctx.set_cursor_icon(CursorIcon::Grabbing),
-            Mode::Handle(h) => ctx.set_cursor_icon(handle_cursor(h)),
+            Mode::Handle(h) => ctx.set_cursor_icon(handle_cursor(h, d.turn)),
             Mode::End(_) => ctx.set_cursor_icon(CursorIcon::Crosshair),
-            Mode::Rotate => rotate_cursor(ctx),
+            Mode::Rotate => {
+                rotate_cursor(ctx);
+                if d.annot.is_none() {
+                    turn_by_pointer(ctx, d.turn + d.cur[0]);
+                }
+            }
         }
     }
 
@@ -6558,6 +6759,14 @@ impl Editor {
                 (Some(id), Mode::End(_)) => Action::LineEnds(d.page, id, d.cur),
                 (Some(id), Mode::Rotate) => Action::RotateInk(d.page, id, d.cur[0]),
                 (Some(id), _) => Action::MoveAnnot(d.page, id, d.cur),
+                // Turned about its own box's middle, or resized along its sides (#238).
+                (None, Mode::Rotate) => {
+                    let turn = frame::normal(d.turn + d.cur[0]);
+                    Action::SetFrames(d.page, vec![(d.id, d.orig, turn)])
+                }
+                (None, Mode::Handle(_)) if tilted(d.turn) => {
+                    Action::SetFrames(d.page, vec![(d.id, d.cur, d.turn)])
+                }
                 (None, Mode::Move) => Action::SetBox(
                     d.page,
                     (d.group.iter())
@@ -6678,13 +6887,20 @@ impl Editor {
 
     /// The page and box (page points) of the selected objects (the box round them all) or
     /// words, for placing the floating toolbar. For words, the part on the page where the
-    /// selection's moving end is. A drawing's box includes its rotate handle, so the toolbar
-    /// doesn't cover it.
+    /// selection's moving end is. A drawing's box includes its rotate handle, and an
+    /// object's its turn handle, wherever its turn puts it (#238), so the toolbar doesn't
+    /// cover it.
     pub fn selection_box(&self) -> Option<(usize, [f32; 4])> {
         if let Some((page, held)) = self.selection.objects() {
             let objs = self.objs.get(&page)?;
             let b = (held.iter()).filter_map(|h| objs.get(h.id).map(|o| o.bbox));
-            return Some((page, b.reduce(union)?));
+            let mut b = b.reduce(union)?;
+            let one = self.held(page).pop().filter(|_| held.len() == 1);
+            if let Some(h) = one.filter(|_| self.arranging() && self.arrangeable()) {
+                let (_, at) = h.knob((ROTATE_GAP + 8.0) / self.zoom.max(0.01));
+                b = union(b, [at.x, at.y, at.x, at.y]);
+            }
+            return Some((page, b));
         }
         if let Some(a) = self.selected_annot() {
             let mut b = a.bbox;
@@ -6933,6 +7149,22 @@ impl Editor {
             return;
         };
         self.actions.push(Action::Restack(page, ids, order));
+    }
+
+    /// Turn the objects selected as far as `how` says, each about its own middle (#238's
+    /// Q2), if the tool in use can move them, in one change.
+    pub fn turn(&mut self, how: Turn) {
+        let Some((page, held)) = self.selection.objects().filter(|_| self.object_moves()) else {
+            return;
+        };
+        let objs = self.objs.get(&page).map_or(&[][..], |v| v);
+        let to = |id: usize, o: &PageObject| (id, o.frame, frame::normal(o.turn + how.degrees()));
+        let frames: Vec<_> = (held.iter())
+            .filter_map(|h| Some(to(h.id, objs.get(h.id)?)))
+            .collect();
+        if !frames.is_empty() {
+            self.actions.push(Action::SetFrames(page, frames));
+        }
     }
 
     /// Give the form fields selected the width, height or both of the one framed with
@@ -8263,7 +8495,7 @@ impl Editor {
 
         // Position and size, in a section that starts closed and stays as it was left from
         // one object to the next; a field a row, as the section's indent leaves no room for
-        // two.
+        // two. They are as if it weren't turned, and its Rotation is last (#238).
         ui.add_space(4.0);
         let (mut x, mut y, mut w, mut h) = (
             insp.geom[0],
@@ -8271,6 +8503,7 @@ impl Editor {
             insp.geom[2] - insp.geom[0],
             insp.geom[3] - insp.geom[1],
         );
+        let mut turn = insp.turn;
         let geom_done = section(ui, section_name("Position and size"))
             .id_salt("position-and-size")
             .show(ui, |ui| {
@@ -8290,21 +8523,22 @@ impl Editor {
                         done |= ui.add(field).changed();
                         ui.end_row();
                     }
+                    ui.label("Rotation");
+                    let field = Spin::new(&mut turn, -360.0..=360.0).suffix("°");
+                    done |= ui.add(field.name("Rotation")).changed();
+                    ui.end_row();
                 });
                 done
             })
             .body_returned
             .unwrap_or(false);
         insp.geom = [x, y, x + w, y + h];
-        if geom_done
-            && insp
-                .geom
-                .iter()
-                .zip(&obj.bbox)
-                .any(|(a, b)| (a - b).abs() > 0.05)
-        {
-            self.actions
-                .push(Action::SetBox(page, vec![(id, insp.geom)]));
+        insp.turn = frame::normal(turn);
+        let moved = (insp.geom.iter().zip(&obj.frame)).any(|(a, b)| (a - b).abs() > 0.05);
+        let turned = ((insp.turn - obj.turn + 180.0).rem_euclid(360.0) - 180.0).abs() > 0.05;
+        if geom_done && (moved || turned) {
+            let to = vec![(id, insp.geom, insp.turn)];
+            self.actions.push(Action::SetFrames(page, to));
         }
 
         ui.add_space(6.0);

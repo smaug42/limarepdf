@@ -5,7 +5,7 @@
 //! last. The commands are the registry's ([`crate::actions`]); this is only where they go.
 
 use crate::actions::{self, Act, Ctx, PageMove};
-use crate::editor::{Align, Axis, Extent, TextAlign, Tool};
+use crate::editor::{Align, Axis, Extent, TextAlign, Tool, Turn};
 use crate::markup::Mark;
 use crate::selection::Toward;
 use crate::settings::{Accent, Layout, PageLook};
@@ -162,6 +162,13 @@ static EDIT: &[Entry] = &[
             Cmd(Act::Order(Order::Forward)),
             Cmd(Act::Order(Order::Backward)),
             Cmd(Act::Order(Order::Back)),
+        ],
+    ),
+    Sub(
+        "Rotate",
+        &[
+            Cmd(Act::Turn(Turn::Clockwise)),
+            Cmd(Act::Turn(Turn::CounterClockwise)),
         ],
     ),
 ];
@@ -400,8 +407,8 @@ static HELP: &[Entry] = &[
 ];
 
 /// The commands left out of the menu, with the kind the command search files each under:
-/// what keys alone do (moving and extending the selection, Esc, F6), as word processors
-/// leave it out of their menus; the hyphens' commands, Accept word as read, Delete the
+/// what keys alone do (moving and extending the selection, turning objects by 15°, Esc, F6),
+/// as word processors leave it out of their menus; the hyphens' commands, Accept word as read, Delete the
 /// object, Lock and Unlock field and Use this look for new fields, which the right-click
 /// menus offer where they act; and Keep recovery copies, which is in Settings.
 pub const LEFT_OUT: &[(Act, &str)] = &[
@@ -416,6 +423,8 @@ pub const LEFT_OUT: &[(Act, &str)] = &[
     (Act::Extend(Toward::Down), "Edit"),
     (Act::Extend(Toward::LineStart), "Edit"),
     (Act::Extend(Toward::LineEnd), "Edit"),
+    (Act::Turn(Turn::StepClockwise), "Edit"),
+    (Act::Turn(Turn::StepCounterClockwise), "Edit"),
     (Act::JoinHyphen, "Edit"),
     (Act::KeepHyphen, "Edit"),
     (Act::AcceptUncertain, "Edit"),

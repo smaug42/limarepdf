@@ -385,7 +385,8 @@ resize objects) selects any object, page text and full-page pictures included: c
 drag a handle to resize (Shift keeps the proportions), and arrow keys to nudge.
 
 Pictures, shapes and lines of text snap into line with the page and other objects as you drag them, a guide
-showing where; hold **Alt** (Option on a Mac) to place them freely (see [Line up objects](#line-up-objects)).
+showing where; hold **Alt** (Option on a Mac) to place them freely (see [Line up objects](#line-up-objects)). The
+round handle above a selected object turns it ([Rotate objects](#rotate-objects)).
 
 ## Select several objects
 
@@ -406,7 +407,8 @@ move them together; Delete or Backspace deletes them all. The inspector says how
 width change the shapes; a value they don't share shows blank or mixed. X and Y under **Position** move
 them all. Right-click one of them for Cut and Copy ([Copy and paste objects](#copy-and-paste-objects)), Copy the
 selected text lines (in reading order), **Align objects** (to line them up or space them out), **Order** (to put
-them in front of the others or behind them) and Delete. Each change is one undo step.
+them in front of the others or behind them), **Rotate** (to turn each about its own middle) and Delete. Each change
+is one undo step.
 
 Several objects are selected on one page at a time. They move, restyle and delete together, and line up or space
 out evenly with **Align objects** (see [Line up objects](#line-up-objects)), but are resized one at a time.
@@ -490,6 +492,37 @@ and so does its tag for screen readers when the tag holds that line alone.
 Order acts on what the tool in use can move, as Align objects does: with the arrow, any object, page text
 included; with the read tool, pictures and shapes, and page text only after **Move or resize text** or text you
 have just added. Otherwise it is greyed, and says "Select something the tool in use can move first."
+
+## Rotate objects
+
+Pictures, shapes and lines of text turn as they do in PowerPoint or Google Slides:
+
+- **The turn handle:** a selected object has a round handle above the middle of its top, as a drawing has. Drag
+  it round: the object turns about its middle, its outline following and the angle showing by the pointer. Hold
+  **Shift** to turn in steps of 15° (to 0°, 15°, 30° and so on, from whatever angle it had).
+- **Rotate ▾**, after Order ▾ in the **Arrange** group of **Edit** in the band, has **Rotate clockwise 90°** and
+  **Rotate counter-clockwise 90°**. The same are in ☰ > Edit > Rotate, in the command search (Ctrl+Shift+P: type
+  "rotate"), and in a **Rotate** submenu when you right-click selected objects.
+- **Alt+→** and **Alt+←** (Option on a Mac) turn the selected objects 15° clockwise or counter-clockwise.
+- **Rotation**, under **Position and size** in the inspector, sets the angle in degrees, clockwise, from 0 to 359.
+
+Several objects selected each turn about their own middle, staying where they are, as in Word and PowerPoint. Each
+turn is one undo step, and the objects stay selected.
+
+A turned object has its outline and handles on its own turned sides. Drag a handle to make it longer or wider
+along its sides: the opposite side or corner stays where it is, and Shift on a corner keeps the proportions. A
+click in the empty corners of the upright box around it goes to what is behind. In the inspector, X, Y, Width and
+Height are where it is and its size as if it weren't turned, as Word and PowerPoint show them, so turning it
+doesn't change them. It moves and snaps by the upright box around it. Resizing it doesn't snap, unless it is
+turned a whole quarter or half turn.
+
+Many apps cut a picture to its own box when they draw it. A picture cut like that turns, moves and resizes whole,
+with its cut, and so does a picture with a soft mask that shows only it. A turned line of text stays page text:
+double-click it to edit it ([Limits](#limits)).
+
+Rotate acts on what the tool in use can move, as Order does: with the arrow, any object; with the read tool,
+pictures and shapes, and page text only after **Move or resize text** or text you have just added. Otherwise it is
+greyed, and says "Select something the tool in use can move first."
 
 ## Copy and paste objects
 
@@ -575,7 +608,9 @@ can be undone with Ctrl+Z, up to 100 steps back ([Undo](gui.md#undo)).
 LimarePDF splits a page's content into objects, one per line of text, drawn shape or picture, and edits them in
 the page itself.
 
-- **Moving or resizing** places the object anew, leaving its drawing as it is.
+- **Moving, resizing or turning** places the object anew, leaving its drawing as it is. A clip or soft mask that
+  shapes only what is moved, all by the same amount, goes with it; the page is read back before the change is
+  kept, and one that would look different is refused, changing nothing.
 - **A line of text** is one object whatever its styles: a bold word or a superscript in it is a part of the line,
   not an object of its own.
 - **Editing text** keeps each part's own font when it can: a part left as it was is written exactly as it was, so
@@ -683,14 +718,19 @@ detail is in [How it is built](developer/architecture.md#content-editing).
   give them for a font that isn't one of the standard 14, or a CID font's characters can't be told apart, they are
   estimated, so that text can move a little. In vertical writing the text after a changed line still moves with
   the change: LimarePDF measures vertical text as if it ran across, so it doesn't know where such a line ends.
-- A clip region set before an object stays where it was, so a moved or enlarged object can be cut off by its old
-  clip. A path that is itself used as a clip (`W n`) cannot be selected.
+- A clip region set before an object goes with it only when it shapes nothing else (a picture cut to its own box,
+  say) or only other objects moved with it by the same amount. A clip around other things too stays where it was,
+  so a moved, enlarged or turned object can be cut off by it. A path that is itself used as a clip (`W n`) cannot
+  be selected.
+- Recognised (OCR) text over a picture stays where it is when the picture is moved, turned, deleted, copied or put
+  in front or behind.
 - Shading and pattern fills can be selected, but their colour cannot be changed in the inspector (it may apply a flat
   colour instead). Colours in colour spaces other than RGB, grey and CMYK are shown approximately.
 - Inline images can be moved, resized and deleted, but not replaced. Pages whose inline images cannot be located
   safely are refused rather than risk losing them.
 - Replacing an image fits the new picture inside the old box, centred, upright as a photo's own orientation asks.
-- Rotating objects and grouping are not implemented.
+- Grouping is not implemented, so several objects turn each about its own middle, never together about the box
+  around them all.
 - **Copy** refuses, with a message saying why: text that clips what is drawn after it, what is drawn inside such
   a clip, and inline images. A copy loses its tag for screen readers, so apps that read a tagged PDF in its tags'
   order skip it, and links over copied text stay with the original.

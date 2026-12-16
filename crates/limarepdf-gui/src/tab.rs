@@ -980,6 +980,12 @@ impl Tab {
         Some((t.id(), self.stale.contains(&page)))
     }
 
+    /// Whether a picture of page `page` is still being drawn (its thumbnail and tiles aside).
+    #[cfg(test)]
+    pub fn picture_coming(&self, page: usize) -> bool {
+        (self.pending.iter()).any(|k| k.0 == page && k.1 != 0 && k.2.is_none())
+    }
+
     /// The thumbnail page `page` shows.
     #[cfg(test)]
     pub fn thumbnail(&self, page: usize) -> Option<egui::TextureId> {
@@ -1458,6 +1464,23 @@ impl Tab {
                     if self.edit_pages(ctx, &[p], set) {
                         // Each is to be found where it was put.
                         let to: HashMap<usize, [f32; 4]> = boxes.into_iter().collect();
+                        self.ed.selection.expect(p, |h| {
+                            if let Some(&b) = to.get(&h.id) {
+                                h.bbox = b;
+                            }
+                        });
+                    }
+                }
+                Action::SetFrames(p, frames) => {
+                    let set = |pdf: &mut Pdf| {
+                        let done = pdf.set_object_frames(p, &frames);
+                        several(done, frames.len(), "turned")
+                    };
+                    if self.edit_pages(ctx, &[p], set) {
+                        // Each is to be found in the box round where it was put.
+                        let to: HashMap<usize, [f32; 4]> = (frames.into_iter())
+                            .map(|(id, own, turn)| (id, limarepdf_core::frame::bounds(own, turn)))
+                            .collect();
                         self.ed.selection.expect(p, |h| {
                             if let Some(&b) = to.get(&h.id) {
                                 h.bbox = b;

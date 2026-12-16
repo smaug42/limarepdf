@@ -815,7 +815,7 @@ impl Editor {
             .map(|s| (s.0, s.1));
         let handle = |ed: &Self, p: Pos2| {
             let (_, b) = lead_box?;
-            ed.handle_hit(b, p, htol)
+            ed.handle_hit((b, 0.0), p, htol)
         };
         let under = |ed: &mut Self, p: Pos2| {
             let comment = ed.tool == Tool::Select && ed.annot_at(pdf, page, p).is_some();
@@ -826,7 +826,7 @@ impl Editor {
         };
         if let Some(p) = at.hover.filter(|_| !self.dragging()) {
             if let Some(h) = handle(self, p) {
-                ui.ctx().set_cursor_icon(handle_cursor(h));
+                ui.ctx().set_cursor_icon(handle_cursor(h, 0.0));
                 took.hover = true;
             } else if let Some((id, _)) = under(self, p) {
                 let held = sel.iter().any(|s| s.0 == id);
@@ -851,6 +851,7 @@ impl Editor {
                 cur: b,
                 group: Vec::new(),
                 snapping: Snapping::default(),
+                turn: 0.0,
             })
         };
         if let Some(p) = at.begins {
