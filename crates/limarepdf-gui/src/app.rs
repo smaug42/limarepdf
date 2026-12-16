@@ -19553,6 +19553,23 @@ mod tests {
             self.pause(app);
         }
 
+        /// Page `page`'s picture once the one at this zoom has come, frames drawn meanwhile:
+        /// on a slow machine it can still be on its way, and come later as if drawn again
+        /// (CI's finding on macOS).
+        fn drawn(&self, app: &mut App, page: usize) -> (egui::TextureId, bool) {
+            for _ in 0..400 {
+                if !app.tabs[app.active].picture_coming(page) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                self.frame(app, vec![]);
+            }
+            let tab = &app.tabs[app.active];
+            let n = page + 1;
+            assert!(!tab.picture_coming(page), "page {n}'s picture still coming");
+            tab.picture(page).expect("its picture")
+        }
+
         /// Where the active tab's first page is on screen, and the size of its points.
         fn page(&self, app: &mut App) -> (egui::Pos2, f32) {
             let tree = self.pause(app);

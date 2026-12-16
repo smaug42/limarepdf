@@ -321,7 +321,7 @@ fn spelling_changes_draw_again_only_their_pages() {
         tree = ty.frame(&mut app, vec![]);
     }
     let place = app.tabs[0].place();
-    let last = app.tabs[0].picture(2).expect("page 3's picture");
+    let last = ty.drawn(&mut app, 2);
     ty.click(&mut app, middle(&tree, "Change all"));
     ty.pause(&mut app);
     let notes = app.tabs[0].pdf.annotations();

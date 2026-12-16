@@ -980,6 +980,12 @@ impl Tab {
         Some((t.id(), self.stale.contains(&page)))
     }
 
+    /// Whether a picture of page `page` is still being drawn (its thumbnail and tiles aside).
+    #[cfg(test)]
+    pub fn picture_coming(&self, page: usize) -> bool {
+        (self.pending.iter()).any(|k| k.0 == page && k.1 != 0 && k.2.is_none())
+    }
+
     /// The thumbnail page `page` shows.
     #[cfg(test)]
     pub fn thumbnail(&self, page: usize) -> Option<egui::TextureId> {
