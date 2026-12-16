@@ -85,3 +85,72 @@ fn places_and_sizes_are_shown_and_typed_in_the_units_chosen() {
     app.act(&ctx, Act::Units(Unit::In));
     assert_eq!(shown_in(&mut app, &ctx, "X"), "1 in");
 }
+
+/// A right-click at `p` on the screen.
+fn right_click(app: &mut App, ctx: &egui::Context, p: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let right = vec![egui::Event::PointerMoved(p), button(true), button(false)];
+    window(app, ctx, 1400.0, right);
+    settle(app, ctx);
+}
+
+/// #242: View's Rulers (in its Rulers and grid group, also in ☰ > View > Rulers and grid
+/// and the command search) shows rulers along the top and left of the pages, which move
+/// over for them; the setting is kept. A right-click on a ruler offers the units and Hide
+/// rulers.
+#[test]
+fn rulers_are_shown_from_view_and_offer_the_units() {
+    let (ctx, mut app, _) = picture_tab();
+    click_named(&mut app, &ctx, "View");
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    assert!(node(&tree, "Top ruler").is_none(), "shown at first");
+    let (page, _) = node(&tree, "Page 1").expect("the page");
+    super::paragraphs::click_band_at(&mut app, &ctx, "Rulers", 1400.0);
+    assert!(app.settings.rulers, "not shown");
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let (top, _) = node(&tree, "Top ruler").expect("the top ruler");
+    let (left, _) = node(&tree, "Left ruler").expect("the left ruler");
+    let (moved, _) = node(&tree, "Page 1").expect("the page");
+    assert!(top.bottom() <= moved.top() && left.right() <= moved.left());
+    let down = moved.top() - page.top();
+    assert!(
+        (down - crate::rulers::THICK).abs() < 1.0,
+        "{page:?} to {moved:?}"
+    );
+    let title = actions::spoken_title(actions::get(Act::ToggleRulers));
+    assert_eq!(title, "Rulers and grid: Rulers");
+
+    // A right-click on the top ruler: the units, then Hide rulers.
+    right_click(&mut app, &ctx, top.center());
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    for item in ["Inches", "Millimetres", "Points"] {
+        assert!(node(&tree, item).is_some(), "no {item}");
+    }
+    click_named(&mut app, &ctx, "Millimetres");
+    settle(&mut app, &ctx);
+    assert_eq!(app.settings.units, Some(Unit::Mm));
+    // So on the left one; Rulers there hides them.
+    right_click(&mut app, &ctx, left.center());
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let menu_rulers = (tree.nodes.iter())
+        .filter(|(_, n)| n.label() == Some("Rulers"))
+        .filter_map(|(_, n)| n.bounds())
+        .max_by(|a, b| a.y0.total_cmp(&b.y0))
+        .expect("Rulers in the menu");
+    let at = egui::pos2(
+        (menu_rulers.x0 + menu_rulers.x1) as f32 / 2.0,
+        (menu_rulers.y0 + menu_rulers.y1) as f32 / 2.0,
+    );
+    window(&mut app, &ctx, 1400.0, vec![egui::Event::PointerMoved(at)]);
+    window(&mut app, &ctx, 1400.0, vec![super::press(at, true)]);
+    window(&mut app, &ctx, 1400.0, vec![super::press(at, false)]);
+    settle(&mut app, &ctx);
+    assert!(!app.settings.rulers, "still shown");
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    assert!(node(&tree, "Top ruler").is_none());
+}

@@ -2287,6 +2287,7 @@ pub struct Prefs {
     pub snap: bool,
     /// The units lengths are shown in (#242).
     pub units: crate::units::Unit,
+    pub rulers: bool,
     pub spelling: bool,
     pub stamp_name_date: bool,
     /// The spelling languages' names, and which is chosen.
@@ -2417,6 +2418,7 @@ pub fn settings(ctx: &Context, p: &mut Prefs) -> SettingsOut {
             });
             // View's group of the same name (#242).
             group(ui, "Rulers and grid", |ui| {
+                tick(ui, &mut p.rulers, Act::ToggleRulers);
                 let units = crate::units::Unit::ALL.map(|u| (u, Act::Units(u)));
                 pick(ui, "Units", &mut p.units, &units);
             });

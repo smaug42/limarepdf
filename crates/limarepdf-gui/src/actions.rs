@@ -184,6 +184,8 @@ pub enum Act {
     /// Show lengths in these units: the rulers, and the boxes for places, sizes and margins
     /// (#242).
     Units(crate::units::Unit),
+    /// Show rulers along the top and left of the pages, or hide them (#242).
+    ToggleRulers,
     /// Move the moving end of the words selected (Shift with an arrow, Home or End).
     Extend(Toward),
     /// Cancel what is in progress: new text, a drawing tool, or the selection.
@@ -500,6 +502,7 @@ impl Act {
             | Act::ToggleMinimal
             | Act::ToggleSnap
             | Act::Units(_)
+            | Act::ToggleRulers
             | Act::Accent(_)
             | Act::NextField
             | Act::PrevField
@@ -626,6 +629,8 @@ pub struct Ctx {
     pub snap: bool,
     /// See [`Act::Units`].
     pub units: crate::units::Unit,
+    /// See [`Act::ToggleRulers`].
+    pub rulers: bool,
     pub accent: Accent,
     /// Text is being typed on the page: new text, a line of page text, a note or a text
     /// box, open whether or not it has the keyboard just now.
@@ -1669,6 +1674,17 @@ pub static ACTIONS: &[Action] = &[
         enabled: always,
         checked: Some(|c| c.units == crate::units::Unit::Pt),
         hint: "Show the rulers, places, sizes and margins in points, 72 to the inch.",
+        ..BASE
+    },
+    // PowerPoint's View > Ruler; Ctrl+R is Align right, as Word's (#242).
+    Action {
+        act: Act::ToggleRulers,
+        label: "Rulers",
+        icon: icon::RULER,
+        enabled: always,
+        checked: Some(|c| c.rulers),
+        hint: "Show rulers along the top and left of the pages, measuring from the page \
+               under the pointer. Right-click one to change the units.",
         ..BASE
     },
     // Word's and Google Docs' Order (#237), with PowerPoint's keys. Shift+] arrives as
@@ -3090,6 +3106,21 @@ pub fn typing_menu(ui: &mut egui::Ui, c: &Ctx, acts: &mut Vec<Act>) {
     menu_of(ui, TYPING, c, acts);
 }
 
+/// A ruler's right-click menu (#242): the units, as Acrobat's, then Hide rulers.
+const RULER_MENU: &[&[Act]] = &[
+    &[
+        Act::Units(crate::units::Unit::In),
+        Act::Units(crate::units::Unit::Mm),
+        Act::Units(crate::units::Unit::Pt),
+    ],
+    &[Act::ToggleRulers],
+];
+
+/// Fill a ruler's right-click menu.
+pub fn ruler_menu(ui: &mut egui::Ui, c: &Ctx, acts: &mut Vec<Act>) {
+    menu_of(ui, RULER_MENU, c, acts);
+}
+
 fn menu_of(ui: &mut egui::Ui, groups: &[&[Act]], c: &Ctx, acts: &mut Vec<Act>) {
     let mut first = true;
     for group in groups {
@@ -3800,6 +3831,7 @@ mod tests {
                 | Act::ToggleMinimal
                 | Act::ToggleSnap
                 | Act::Units(_)
+                | Act::ToggleRulers
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::PageColours(_)

@@ -3666,6 +3666,39 @@ impl Tab {
     /// A right-click menu for what is selected, its commands queued in `requested`. The
     /// state is `base` updated for this tab, since the click may just have changed the
     /// selection.
+    /// The rulers (#242) in their strips `top` and `left` beside the pages' view `view`,
+    /// measuring from the page under the pointer, else the page being read, of the pages
+    /// `drawn` (with where each is on the screen) at `k` screen points a point; a right-click
+    /// on one opens its menu.
+    fn rulers_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        base: &Ctx,
+        (top, left, view): (Rect, Rect, Rect),
+        drawn: &[(usize, Rect)],
+        k: f32,
+    ) {
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let over_pages = pointer.filter(|p| view.contains(*p));
+        let Some((_, page)) = crate::rulers::zero_page(drawn, over_pages, self.current) else {
+            return;
+        };
+        let rulers = crate::rulers::Rulers {
+            top,
+            left,
+            page,
+            k,
+            unit: base.units,
+        };
+        let id = ui.scope_id().with(("rulers", self.id));
+        let responses = rulers.show(ui, id, pointer);
+        let mut c = *base;
+        self.fill_ctx(&mut c);
+        for r in &responses {
+            r.context_menu(|ui| actions::ruler_menu(ui, &c, &mut self.requested));
+        }
+    }
+
     fn context_menu(&mut self, resp: &egui::Response, base: &Ctx) {
         let mut c = *base;
         self.fill_ctx(&mut c);
@@ -3916,17 +3949,24 @@ impl Tab {
         if zd != 1.0 {
             self.set_zoom(self.zoom * zd);
         }
+        // The rulers along the view's top and left (#242), the pages in what is left.
+        let n = self.sizes.len();
+        let rulers = base.rulers && n > 0;
+        let view = ui.available_rect_before_wrap();
+        let (top_ruler, left_ruler, pages_view) = match rulers {
+            true => crate::rulers::strips(view),
+            false => (Rect::NOTHING, Rect::NOTHING, view),
+        };
         // Fitting: the widest page (two side by side when facing) fills the width between
         // the side panels, whatever the window size or which panels are open.
         let cols = if base.layout == Layout::Facing { 2 } else { 1 };
         if self.fit {
-            let z = fit_zoom(&self.sizes, ui.available_width(), cols);
+            let z = fit_zoom(&self.sizes, pages_view.width(), cols);
             self.zoom_to(z);
         }
 
         // The rows of pages shown: in single-page layout, just the page being gone to or
         // the current one.
-        let n = self.sizes.len();
         let single = base.layout == Layout::Single;
         // Single-page layout: a wheel step past the page's top or bottom turns the page.
         // Positive: scrolling up. Ctrl or Cmd with the wheel zooms instead.
@@ -4030,7 +4070,10 @@ impl Tab {
         let mut tiled = false;
         let mut visible = (usize::MAX, 0usize);
         let mut probe = shown;
-        let out = area.show_viewport(ui, |ui, vp| {
+        // The pages drawn, and where on the screen, for the rulers.
+        let mut drawn_at: Vec<(usize, Rect)> = Vec::new();
+        let mut in_view = ui.new_child(egui::UiBuilder::new().max_rect(pages_view));
+        let out = area.show_viewport(&mut in_view, |ui, vp| {
             let avail_w = ui.available_width().max(content_w);
             // While the crop is set, a click beside the pages ends it, as a click away from
             // a picture ends Word's crop: a click target for the pointer, not a Tab stop
@@ -4071,6 +4114,7 @@ impl Tab {
                 visible.0 = visible.0.min(i);
                 visible.1 = visible.1.max(i);
                 let r = page_rect(i, place);
+                drawn_at.push((i, r));
                 painter.add(theme::page_shadow(dark).as_shape(r, 0));
                 painter.rect_filled(r, 0.0, paper);
                 // F6 brought the keyboard to the pages: it shows on the page being read.
@@ -4165,6 +4209,11 @@ impl Tab {
                 probe = row[0].0;
             }
         });
+        ui.advance_cursor_after_rect(view);
+        if rulers {
+            let strips = (top_ruler, left_ruler, pages_view);
+            self.rulers_ui(ui, base, strips, &drawn_at, scale);
+        }
         // Remember the place at the top of the view (the row's first page, and points down
         // the row), so a zoom change can keep it there.
         let top = out.state.clamped_offset().y;

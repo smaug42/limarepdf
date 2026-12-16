@@ -17,6 +17,7 @@ use crate::markup::{self, Mark};
 use crate::settings::{Accent, Layout, PageLook};
 use crate::signing::SignMenu;
 use crate::theme;
+use crate::units::Unit;
 use eframe::egui::{self, Rect, RichText, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
 use limarepdf_core::SignRole;
@@ -589,6 +590,22 @@ static VIEW: &[Group] = &[
                 &[Act::ToggleInspector, Act::ToggleDock],
             ),
         ],
+    ),
+    // PowerPoint's Show group (#242): the rulers, with their units, as Word's Options
+    // has them.
+    group(
+        "Rulers and grid",
+        &[split(
+            Act::ToggleRulers,
+            "Rulers",
+            icon::RULER,
+            &[
+                Act::ToggleRulers,
+                Act::Units(Unit::In),
+                Act::Units(Unit::Mm),
+                Act::Units(Unit::Pt),
+            ],
+        )],
     ),
     group(
         "Appearance",
@@ -1740,8 +1757,6 @@ mod tests {
                         | Act::UserGuide
                         | Act::ReportProblem
                         | Act::About
-                        // ☰ > View > Rulers and grid, and the Settings window.
-                        | Act::Units(_)
                 )
         };
         for a in actions::ACTIONS {

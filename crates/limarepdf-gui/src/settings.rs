@@ -330,6 +330,8 @@ pub struct Settings {
     /// The units lengths are shown in (#242): the rulers, and the boxes for places, sizes
     /// and margins; `None` until chosen, the region's then (`App::units`).
     pub units: Option<crate::units::Unit>,
+    /// Rulers along the top and left of the pages (View's Rulers, #242; off unless shown).
+    pub rulers: bool,
     /// The zoom Organise shows the pages at, as cards (NEW-14).
     pub organise_zoom: f32,
     /// Spelling is checked as one types (Review > Proofing > Language's Check spelling as
@@ -556,6 +558,7 @@ impl Settings {
             paragraphs: false,
             snap: true,
             units: None,
+            rulers: false,
             organise_zoom: ORGANISE_ZOOM,
             spelling: true,
             spelling_language: None,
@@ -650,6 +653,7 @@ impl Settings {
                 "text_editing" => s.paragraphs = value == "paragraphs",
                 "snap_to_objects" => s.snap = value != "false",
                 "units" => s.units = crate::units::from_key(value),
+                "rulers" => s.rulers = value == "shown",
                 "spelling_as_you_type" => s.spelling = value != "false",
                 "spelling_language" if !value.is_empty() => {
                     s.spelling_language = Some(value.into());
@@ -944,6 +948,8 @@ impl Settings {
         if let Some(u) = self.units {
             text += &format!("units = {}\n", crate::units::key(u));
         }
+        let rulers = if self.rulers { "shown" } else { "hidden" };
+        text += &format!("rulers = {rulers}\n");
         text += &format!("spelling_as_you_type = {}\n", self.spelling);
         if let Some(lang) = &self.spelling_language {
             let lang = lang.lines().next().unwrap_or("").trim();
@@ -1271,7 +1277,15 @@ mod tests {
             assert_eq!(Settings::from_file(Some(f.clone())).units, Some(u));
         }
         std::fs::write(&f, "units = furlongs\n").unwrap();
-        assert_eq!(Settings::from_file(Some(f)).units, None);
+        assert_eq!(Settings::from_file(Some(f.clone())).units, None);
+        // The rulers hidden until shown.
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert!(!s.rulers);
+        s.rulers = true;
+        s.save();
+        assert!(Settings::from_file(Some(f.clone())).rulers);
+        std::fs::write(&f, "rulers = walrus\n").unwrap();
+        assert!(!Settings::from_file(Some(f)).rulers);
     }
 
     /// The band's commands full unless made compact, and the desktop's accent unless

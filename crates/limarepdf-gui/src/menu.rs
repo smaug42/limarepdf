@@ -367,6 +367,8 @@ static VIEW: &[Entry] = &[
     Sub(
         "Rulers and grid",
         &[
+            Cmd(Act::ToggleRulers),
+            Sep,
             Cmd(Act::Units(Unit::In)),
             Cmd(Act::Units(Unit::Mm)),
             Cmd(Act::Units(Unit::Pt)),

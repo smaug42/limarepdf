@@ -115,6 +115,7 @@ pub const PUSH_PIN: &str = "\u{E3E2}";
 pub const QUESTION: &str = "\u{E3E8}";
 pub const RADIO_BUTTON: &str = "\u{EB08}";
 pub const ROWS: &str = "\u{E5A2}";
+pub const RULER: &str = "\u{E6B8}";
 pub const SCAN: &str = "\u{EBB6}";
 pub const SCISSORS: &str = "\u{EAE0}";
 pub const SCRIBBLE: &str = "\u{E806}";

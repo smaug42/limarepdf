@@ -5252,6 +5252,10 @@ impl App {
                 self.settings.save();
                 crate::units::set(ctx, u);
             }
+            Act::ToggleRulers => {
+                self.settings.rulers = !self.settings.rulers;
+                self.settings.save();
+            }
             Act::Extend(toward) => {
                 let t = &mut self.tabs[self.active];
                 t.ed.extend_by(&t.pdf, toward);
@@ -5743,6 +5747,7 @@ impl App {
             paragraphs: s.paragraphs,
             snap: s.snap,
             units: self.units(),
+            rulers: s.rulers,
             spelling: s.spelling,
             stamp_name_date: s.stamp_name_date,
             languages,
@@ -5809,6 +5814,7 @@ impl App {
         s.page_labels = p.page_labels;
         s.fields_shown = p.fields;
         s.snap = p.snap;
+        s.rulers = p.rulers;
         s.spelling = p.spelling;
         s.stamp_name_date = p.stamp_name_date;
         for t in &mut self.tabs {
@@ -8392,6 +8398,7 @@ impl App {
             minimal: self.settings.minimal,
             snap: self.settings.snap,
             units: self.units(),
+            rulers: self.settings.rulers,
             spelling: self.settings.spelling,
             ocr_language: self.settings.ocr_language,
             ocr_ready: self.ocr_readable.contains(&self.settings.ocr_language),
@@ -13176,14 +13183,14 @@ mod tests {
         // Planned features alone go first: View's Optional assistance (Your AI) before the
         // groups of built commands. Review's Proofing went first while Spelling was planned,
         // and Forms and sign's Authoring while Create fields was (#231); built, they fold as
-        // the others do.
+        // the others do. View has room for it at `WIDE` since its Rulers and grid (#242).
         app.band = Band::View;
         let ai = "Your AI — Planned";
-        let tree = settled_at(&mut app, &ctx, 1400.0);
-        assert!(node(&tree, ai).is_some());
-        let tree = settled_at(&mut app, &ctx, 600.0);
-        assert!(node(&tree, ai).is_none(), "shown at 600");
-        assert!(node(&tree, "Fit width").is_some(), "folded at 600");
+        let tree = settled_at(&mut app, &ctx, WIDE);
+        assert!(node(&tree, ai).is_some(), "no {ai} at {WIDE}");
+        let tree = settled_at(&mut app, &ctx, 700.0);
+        assert!(node(&tree, ai).is_none(), "shown at 700");
+        assert!(node(&tree, "Fit width").is_some(), "folded at 700");
         app.band = Band::Review;
         let tree = settled_at(&mut app, &ctx, 1400.0);
         assert!(node(&tree, "Spelling").is_some(), "no Spelling at 1400");

@@ -29,6 +29,7 @@ mod recent;
 mod recovery;
 mod reduce_size;
 mod regions;
+mod rulers;
 mod search;
 mod selection;
 mod settings;
