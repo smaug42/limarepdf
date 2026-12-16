@@ -5239,6 +5239,7 @@ impl App {
             Act::SameSize(how) => self.tabs[self.active].ed.same_size(how),
             Act::Order(order) => self.tabs[self.active].ed.order(order),
             Act::Turn(how) => self.tabs[self.active].ed.turn(how),
+            Act::Flip(how) => self.tabs[self.active].ed.flip(how),
             Act::ToggleSnap => {
                 self.settings.snap = !self.settings.snap;
                 self.settings.save();
@@ -11490,6 +11491,7 @@ mod tests {
     mod destinations;
     mod digital_sign;
     mod finding;
+    mod flipping;
     mod form_buttons;
     mod form_data;
     mod form_detect;

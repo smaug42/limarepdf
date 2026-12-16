@@ -463,6 +463,9 @@ pub enum Action {
     /// Objects of a page turned, or resized along their own sides: each to the own box and
     /// turn given ([`limarepdf_core::Pdf::set_object_frames`], #238).
     SetFrames(usize, Vec<(usize, [f32; 4], f32)>),
+    /// Objects of a page flipped, each about its own middle
+    /// ([`limarepdf_core::Pdf::flip_objects`], #239).
+    Flip(usize, Vec<usize>, limarepdf_core::Flip),
     /// Objects of a page deleted.
     Delete(usize, Vec<usize>),
     /// Objects of a page put in front of the others or behind them
@@ -7165,6 +7168,20 @@ impl Editor {
         if !frames.is_empty() {
             self.actions.push(Action::SetFrames(page, frames));
         }
+    }
+
+    /// Flip the objects selected, each across the line through its own middle (#239); none
+    /// with a line of text among them, which mirrored couldn't be read or edited.
+    pub fn flip(&mut self, how: limarepdf_core::Flip) {
+        let Some((page, held)) = self.selection.objects().filter(|_| self.object_moves()) else {
+            return;
+        };
+        let text = (held.iter()).any(|h| matches!(h.kind, ObjKind::Text | ObjKind::HiddenText));
+        if held.is_empty() || text {
+            return;
+        }
+        let ids = held.iter().map(|h| h.id).collect();
+        self.actions.push(Action::Flip(page, ids, how));
     }
 
     /// Give the form fields selected the width, height or both of the one framed with

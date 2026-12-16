@@ -12,7 +12,7 @@ use crate::signing::SignPick;
 use crate::theme;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
-use limarepdf_core::{NewField, Order, SignRole};
+use limarepdf_core::{Flip, NewField, Order, SignRole};
 
 /// A command. Running one goes through `App::act`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -173,6 +173,9 @@ pub enum Act {
     Order(Order),
     /// Turn the selected objects, each about its own middle (Edit > Arrange's Rotate; #238).
     Turn(Turn),
+    /// Mirror the selected objects, each across the line through its own middle (Rotate's
+    /// Flip horizontally and Flip vertically; #239).
+    Flip(limarepdf_core::Flip),
     /// Snap objects moved or resized to the page's and the other objects' edges and
     /// middles, or not.
     ToggleSnap,
@@ -396,6 +399,7 @@ impl Act {
             | Act::SameSize(_)
             | Act::Order(_)
             | Act::Turn(_)
+            | Act::Flip(_)
             | Act::SignDigital
             | Act::Certify
             | Act::DigitalPlaced
@@ -818,6 +822,10 @@ fn orderable(c: &Ctx) -> bool {
 /// Objects selected that the current tool can move (#238): what Rotate turns.
 fn turnable(c: &Ctx) -> bool {
     c.object_moves && !c.held
+}
+/// What Rotate turns, but a line of text, which mirrored couldn't be read or edited (#239).
+fn flippable(c: &Ctx) -> bool {
+    turnable(c) && !lines_among(c)
 }
 /// Three or more of them, which Distribute spaces out.
 fn distributable(c: &Ctx) -> bool {
@@ -1695,6 +1703,24 @@ pub static ACTIONS: &[Action] = &[
         keys: &[k(A, Key::ArrowLeft)],
         enabled: turnable,
         hint: "Turn the selected objects 15° counter-clockwise, each about its own middle.",
+        ..BASE
+    },
+    // Google Slides' Flip (#239), each object across the line through its own middle; no
+    // keys, as in PowerPoint.
+    Action {
+        act: Act::Flip(Flip::Horizontal),
+        label: "Flip horizontally",
+        icon: icon::FLIP_HORIZONTAL,
+        enabled: flippable,
+        hint: "Mirror the selected objects left to right, each about its own middle.",
+        ..BASE
+    },
+    Action {
+        act: Act::Flip(Flip::Vertical),
+        label: "Flip vertically",
+        icon: icon::FLIP_VERTICAL,
+        enabled: flippable,
+        hint: "Mirror the selected objects top to bottom, each about its own middle.",
         ..BASE
     },
     Action {
@@ -2980,12 +3006,14 @@ pub const ORDER: [Act; 4] = [
     Act::Order(Order::Back),
 ];
 
-/// Rotate clockwise 90° and Rotate counter-clockwise 90° (#238): the objects' right-click
-/// menu's submenu Rotate, after Order, and the band's Rotate menu, as Google Slides has
-/// them. Alt and the arrows' 15° turns are keys.
-pub const ROTATE: [Act; 2] = [
+/// Rotate clockwise 90°, Rotate counter-clockwise 90° (#238), Flip horizontally and Flip
+/// vertically (#239): the objects' right-click menu's submenu Rotate, after Order, and the
+/// band's Rotate menu, as Google Slides has them. Alt and the arrows' 15° turns are keys.
+pub const ROTATE: [Act; 4] = [
     Act::Turn(Turn::Clockwise),
     Act::Turn(Turn::CounterClockwise),
+    Act::Flip(Flip::Horizontal),
+    Act::Flip(Flip::Vertical),
 ];
 
 /// The text styles, as word processors' menus and bars list them.
@@ -3086,6 +3114,10 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     if !c.doc {
         return "Open a document first.";
     }
+    // Objects that could be flipped but for a line of text among them (#239).
+    if matches!(a.act, Act::Flip(_)) && lines_among(c) {
+        return "Lines of text can't be flipped.";
+    }
     // An XFA-only form's fields are out of reach: said as that, not as no fields (#233).
     if matches!(a.act, Act::ImportFormData | Act::ExportFormData) && c.xfa_only {
         return "This form was made for Adobe Reader (an XFA form): only Adobe software can \
@@ -3157,8 +3189,12 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
             },
             SELECT_LINE,
         ),
+        // A picture in place of a line: no lines among them then (Flip).
         (
-            |d| (d.object, d.obj_kind) = (true, Some(ObjKind::Image)),
+            |d| {
+                (d.object, d.obj_kind) = (true, Some(ObjKind::Image));
+                (d.obj_text, d.obj_lines, d.obj_only_text) = (false, false, false);
+            },
             SELECT_PICTURE,
         ),
         (|d| d.object = true, "Select something on the page first."),

@@ -11,7 +11,7 @@ use crate::selection::Toward;
 use crate::settings::{Accent, Layout, PageLook};
 use eframe::egui::{self, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
-use limarepdf_core::{Order, SignRole};
+use limarepdf_core::{Flip, Order, SignRole};
 use std::path::{Path, PathBuf};
 
 /// A place in the menu.
@@ -169,6 +169,9 @@ static EDIT: &[Entry] = &[
         &[
             Cmd(Act::Turn(Turn::Clockwise)),
             Cmd(Act::Turn(Turn::CounterClockwise)),
+            Sep,
+            Cmd(Act::Flip(Flip::Horizontal)),
+            Cmd(Act::Flip(Flip::Vertical)),
         ],
     ),
 ];

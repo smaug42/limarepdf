@@ -1488,6 +1488,10 @@ impl Tab {
                         });
                     }
                 }
+                // Each in the box round it as before: found again where it was.
+                Action::Flip(p, ids, how) => {
+                    self.edit_pages(ctx, &[p], |pdf: &mut Pdf| pdf.flip_objects(p, &ids, how));
+                }
                 Action::Delete(p, ids) => {
                     let delete =
                         |pdf: &mut Pdf| several(pdf.delete_objects(p, &ids), ids.len(), "deleted");
