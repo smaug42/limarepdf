@@ -4907,6 +4907,7 @@ impl App {
                     .unwrap_or_default();
                 let reduce = dlg::Reduce {
                     quality: self.settings.reduce_quality,
+                    delete_cropped: true,
                     all: selected.is_empty(),
                     selected,
                     pages: t.page_count(),
@@ -7891,7 +7892,7 @@ impl App {
                         let opts = limarepdf_core::ReduceOptions {
                             quality: s.quality,
                             jpeg_quality: None,
-                            delete_cropped: true,
+                            delete_cropped: s.delete_cropped,
                         };
                         self.spawn_job(ctx, REDUCE_JOB, Vec::new(), move |p| {
                             let r = p.reduce_pictures(&pages, &opts)?;
@@ -17853,6 +17854,7 @@ mod tests {
                     app.asked(),
                     Box::new(dlg::Reduce {
                         quality: limarepdf_core::PictureQuality::Web,
+                        delete_cropped: true,
                         all: false,
                         selected: vec![0, 1],
                         pages: 3,

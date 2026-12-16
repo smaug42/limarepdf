@@ -6,8 +6,9 @@ use eframe::egui;
 use limarepdf_core::{Pdf, PictureQuality, ReduceOptions, ReducePreview, Reduced};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-/// What the thread is asked: the choice's number, the pages and the quality.
-type Ask = (u64, Vec<usize>, PictureQuality);
+/// What the thread is asked: the choice's number, the pages, the quality and whether the
+/// parts of pictures that can't show are deleted (#239).
+type Ask = (u64, Vec<usize>, PictureQuality, bool);
 
 enum Came {
     /// The size the document would be saved at now.
@@ -30,7 +31,7 @@ pub struct Estimate {
     ask: Sender<Ask>,
     came: Receiver<Came>,
     /// The newest choice's number, and the choice.
-    asked: Option<(u64, Vec<usize>, PictureQuality)>,
+    asked: Option<Ask>,
     pub now: Option<Result<usize, String>>,
     /// The newest choice worked out; `None` while it is under way.
     pub shown: Option<Result<Shown, String>>,
@@ -54,11 +55,11 @@ impl Estimate {
                 while let Ok(newer) = asks.try_recv() {
                     next = newer;
                 }
-                let (n, pages, quality) = next;
+                let (n, pages, quality, delete_cropped) = next;
                 let opts = ReduceOptions {
                     quality,
                     jpeg_quality: None,
-                    delete_cropped: true,
+                    delete_cropped,
                 };
                 let r = crate::guard(|| pdf.reduce_preview(&pages, &opts))
                     .map_err(|e| format!("{e:#}"));
@@ -77,16 +78,17 @@ impl Estimate {
         }
     }
 
-    /// Asks for `pages` at `quality`, unless that is what was asked last.
-    pub fn ask(&mut self, pages: Vec<usize>, quality: PictureQuality) {
-        if let Some((_, p, q)) = &self.asked {
-            if *p == pages && *q == quality {
+    /// Asks for `pages` at `quality`, deleting the parts of pictures that can't show or not
+    /// (`delete_cropped`), unless that is what was asked last.
+    pub fn ask(&mut self, pages: Vec<usize>, quality: PictureQuality, delete_cropped: bool) {
+        if let Some((_, p, q, d)) = &self.asked {
+            if *p == pages && *q == quality && *d == delete_cropped {
                 return;
             }
         }
         let n = self.asked.as_ref().map_or(0, |a| a.0 + 1);
-        let _ = self.ask.send((n, pages.clone(), quality));
-        self.asked = Some((n, pages, quality));
+        let _ = self.ask.send((n, pages.clone(), quality, delete_cropped));
+        self.asked = Some((n, pages, quality, delete_cropped));
         self.shown = None;
     }
 
@@ -136,14 +138,27 @@ pub fn size_text(bytes: usize) -> String {
     }
 }
 
-/// What reducing did, for the message after it: how many pictures, the size once saved,
-/// and what was left and why.
+/// The pictures whose cropped areas were deleted (#239), for the dialog: "Deleted from 2
+/// pictures".
+pub fn cut_text(cut: usize) -> String {
+    match cut {
+        0 => "None to delete".to_string(),
+        1 => "Deleted from 1 picture".to_string(),
+        n => format!("Deleted from {n} pictures"),
+    }
+}
+
+/// What reducing did, for the message after it: how many pictures, of them how many had
+/// their cropped areas deleted, the size once saved, and what was left and why.
 pub fn reduced_text(r: &Reduced, saved: usize) -> String {
     let mut text = match r.pictures {
         0 => "No pictures were made smaller.".to_string(),
         1 => "1 picture was made smaller.".to_string(),
         n => format!("{n} pictures were made smaller."),
     };
+    if r.cut > 0 {
+        text += &format!(" Cropped areas were {}.", cut_text(r.cut).to_lowercase());
+    }
     if r.pictures > 0 {
         text += &format!(" The file will be about {} when saved.", size_text(saved));
     }
@@ -186,5 +201,18 @@ mod tests {
         );
         let none = reduced_text(&Reduced::default(), 0);
         assert_eq!(none, "No pictures were made smaller.");
+        // Cropped areas deleted from some of them (#239).
+        let cut = Reduced {
+            pictures: 2,
+            cut: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            reduced_text(&cut, 400_000),
+            "2 pictures were made smaller. Cropped areas were deleted from 1 picture. The \
+             file will be about 400 KB when saved."
+        );
+        assert_eq!(cut_text(0), "None to delete");
+        assert_eq!(cut_text(3), "Deleted from 3 pictures");
     }
 }

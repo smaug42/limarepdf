@@ -187,8 +187,10 @@ enum Cmd {
         #[arg(long)]
         no_despeckle: bool,
     },
-    /// Make the file smaller: pictures above the quality's resolution are scaled down and
-    /// saved again (Word's Compress Pictures choices); text, fonts, forms and comments stay
+    /// Make the file smaller: the parts of pictures that can't show (cut away by their crop,
+    /// the page's crop box or the box of a drawing they are in) are deleted, and pictures
+    /// above the quality's resolution are scaled down and saved again (Word's Compress
+    /// Pictures choices; high-fidelity only deletes); text, fonts, forms and comments stay
     /// as they are. Every save is compact; this makes the pictures smaller too
     Reduce {
         #[command(flatten)]
@@ -201,6 +203,10 @@ enum Cmd {
         /// 1 to 100
         #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
         jpeg_quality: Option<u8>,
+        /// Keep the parts of pictures that can't show, so a cropped picture can still be
+        /// shown whole
+        #[arg(long)]
+        keep_cropped: bool,
     },
     /// Recognise text on scans and pages without text and add it as an invisible,
     /// searchable layer. Reads one language, or the languages of one script: by default
@@ -4041,6 +4047,7 @@ fn run(cmd: Cmd) -> Result<()> {
             pages,
             quality,
             jpeg_quality,
+            keep_cropped,
         } => {
             let (mut p, original) = open_io(&io)?;
             // Saving a signed document adds the changes after what was signed, so it can
@@ -4052,21 +4059,26 @@ fn run(cmd: Cmd) -> Result<()> {
             }
             let idx = parse_page_range(&pages, p.page_count())?;
             let quality = PictureQuality::from(quality);
+            let delete_cropped = !keep_cropped;
             let r = p.reduce_pictures(
                 &idx,
                 &ReduceOptions {
                     quality,
                     jpeg_quality,
-                    delete_cropped: true,
+                    delete_cropped,
                 },
             )?;
-            if quality.ppi().is_some() {
+            // High fidelity with the cropped parts kept leaves the pictures as they are.
+            if quality.ppi().is_some() || delete_cropped {
                 out!(
                     "pictures made smaller: {}, {} -> {}",
                     r.pictures,
                     kb(r.before),
                     kb(r.after)
                 );
+                if delete_cropped {
+                    out!("pictures with cropped areas deleted: {}", r.cut);
+                }
                 for (why, n) in &r.kept {
                     out!("kept as they are: {n}, {}", why.describe());
                 }

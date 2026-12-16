@@ -1,8 +1,9 @@
 //! `reduce` (ENH-19): pictures scaled down to the quality chosen, what was left said, the
-//! sizes before and after; a signed document refused.
+//! sizes before and after; the parts of cropped pictures that can't show deleted, unless
+//! `--keep-cropped` (#239); a signed document refused.
 
 use limarepdf_core::render::{encode, Bitmap, ImageFormat};
-use limarepdf_core::Pdf;
+use limarepdf_core::{ObjectKind, Pdf};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -88,14 +89,59 @@ fn reduces_the_pictures_and_says_what_it_did() {
     let kept = "kept as they are: 1, already at or under the resolution";
     assert!(out.contains(kept), "{out}");
 
-    // High fidelity: the pictures as they are, the file saved compactly.
+    // High fidelity: only the parts that can't show deleted, none here; with them kept,
+    // the pictures as they are and nothing said of them, the file saved compactly.
     let hifi = "reduce in.pdf -o hifi.pdf --quality high-fidelity";
     let out = ok(&dir, &hifi.split(' ').collect::<Vec<_>>());
+    let none = "pictures with cropped areas deleted: 0";
+    assert!(out.contains(none), "{out}");
+    assert_eq!(picture_width(&dir, "hifi.pdf"), 1200);
+    let kept = "reduce in.pdf -o hifi.pdf --quality high-fidelity --keep-cropped";
+    let out = ok(&dir, &kept.split(' ').collect::<Vec<_>>());
     assert!(!out.contains("pictures"), "{out}");
     assert_eq!(picture_width(&dir, "hifi.pdf"), 1200);
 
     let zero = ["reduce", "in.pdf", "-o", "x.pdf", "--jpeg-quality", "0"];
     assert!(!run(&dir, &zero).status.success());
+}
+
+/// The photo cropped to its left half (#239): the part that can't show is deleted, at High
+/// fidelity alone or before the picture is scaled down, and said so; `--keep-cropped` keeps
+/// it, the picture whole.
+#[test]
+fn a_cropped_picture_is_cut_to_what_shows_unless_kept() {
+    let dir = folder("cropped");
+    photo_pdf(&dir);
+    let mut p = Pdf::open(dir.join("in.pdf"), None).unwrap();
+    let objs = p.page_objects(0).unwrap();
+    let id = objs.iter().position(|o| o.kind == ObjectKind::Image);
+    let whole = [72.0, 200.0, 360.0, 392.0];
+    let left_half = [72.0, 200.0, 216.0, 392.0];
+    p.crop_picture(0, id.unwrap(), whole, left_half).unwrap();
+    std::fs::write(dir.join("cropped.pdf"), p.to_bytes().unwrap()).unwrap();
+    let said = "pictures with cropped areas deleted: 1";
+
+    let hifi = "reduce cropped.pdf -o hifi.pdf --quality high-fidelity";
+    let out = ok(&dir, &hifi.split(' ').collect::<Vec<_>>());
+    let made = out.contains("pictures made smaller: 1, ");
+    assert!(made && out.contains(said), "{out}");
+    let w = picture_width(&dir, "hifi.pdf");
+    assert!((600..=604).contains(&w), "{w}");
+    let kept = "reduce cropped.pdf -o kept.pdf --quality high-fidelity --keep-cropped";
+    let out = ok(&dir, &kept.split(' ').collect::<Vec<_>>());
+    assert!(!out.contains("pictures"), "{out}");
+    assert_eq!(picture_width(&dir, "kept.pdf"), 1200);
+
+    // At Web's 150 pixels per inch: the 2-inch part 300 pixels wide; the whole picture 600.
+    let web = "reduce cropped.pdf -o web.pdf --quality web";
+    let out = ok(&dir, &web.split(' ').collect::<Vec<_>>());
+    assert!(out.contains(said), "{out}");
+    let w = picture_width(&dir, "web.pdf");
+    assert!((298..=303).contains(&w), "{w}");
+    let kept = "reduce cropped.pdf -o web-kept.pdf --quality web --keep-cropped";
+    let out = ok(&dir, &kept.split(' ').collect::<Vec<_>>());
+    assert!(!out.contains("cropped areas"), "{out}");
+    assert_eq!(picture_width(&dir, "web-kept.pdf"), 600);
 }
 
 #[test]
