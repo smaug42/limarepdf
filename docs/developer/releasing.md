@@ -47,9 +47,10 @@ How a release is made, for maintainers.
      cut down to the part the page is about. `tools/docshots/docshots.sh` takes `comments`, `editable-text`,
      `fill-and-sign`, `form-field`, `forms`, `inspector`, `limarepdf`, `making-forms`, `making-forms-button`,
      `making-forms-copy-pages`, `making-forms-detect`, `making-forms-order`, `making-forms-properties`,
-     `making-forms-several`, `minimal`, `organise`, `picture-text`, `recognised-text`, `redaction`,
-     `signatures-panel`, `window-tour` (its numbers drawn on) and `xfa-answers` this way (its header says how). `icon` is `icon.ico`'s 256-pixel image; the other five (`create-signature`,
-     `insert-link`, `print`, `print-more`, `reduce-file-size`) are compared with the app by eye.
+     `making-forms-several`, `minimal`, `organise`, `picture-crop`, `picture-text`, `recognised-text`, `redaction`,
+     `reduce-file-size`, `signatures-panel`, `window-tour` (its numbers drawn on) and `xfa-answers` this way (its
+     header says how). `icon` is `icon.ico`'s 256-pixel image; the other four (`create-signature`, `insert-link`,
+     `print`, `print-more`) are compared with the app by eye.
 2. Open a pull request. CI builds, tests and packages every platform; check the archives in the run's artifacts.
    Merge when it is green.
 3. On `main`, after pulling the merge, make a signed tag and push it:

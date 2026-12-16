@@ -265,7 +265,9 @@ How each picture is saved:
   colour profile isn't sRGB, or that has a calibration, is saved this way too. Other apps would show the JPEG file
   without the document's colour profile, so its colours would change.
 
-Neither changes the document. A picture is saved whole, even when the page shows only part of it. Pictures inside
+Neither changes the document. **Save image as…** saves a [cropped](content-editing.md#crop-a-picture) picture as
+it shows, the part its crop leaves, as a PNG. **Save all images** saves each picture whole, even when the page
+shows only part of it. Pictures inside
 comments, stamps and form fields aren't saved, and a picture inside a group (a form XObject) can't be selected
 alone, though Save all images saves it.
 

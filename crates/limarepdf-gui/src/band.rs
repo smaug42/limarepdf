@@ -1715,6 +1715,7 @@ mod tests {
                         | Act::KeepHyphen
                         | Act::AcceptUncertain
                         | Act::ReplaceImage
+                        | Act::CropImage
                         | Act::SaveImage
                         | Act::ReplaceMatch
                         | Act::ReplaceAll

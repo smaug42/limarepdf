@@ -19,6 +19,7 @@ mod cms_check;
 mod cms_write;
 mod colour;
 mod compact;
+mod crop;
 mod decorate;
 pub mod disk;
 mod display;
@@ -119,6 +120,7 @@ mod trust;
 mod typefaces;
 mod uncertain;
 mod unfillable;
+mod unseen;
 mod viewprefs;
 mod xfa;
 
@@ -143,7 +145,7 @@ pub use doc::pages_seam;
 pub use doc::{
     existing, part_file_name, write_file, write_file_expecting, Info, NeedsPassword, Pdf, SplitBy,
 };
-pub use edit::{KeptPiece, PartFont, PathStyle, Shape, TextEdit, TextPart};
+pub use edit::{Flip, KeptPiece, PartFont, PathStyle, Shape, TextEdit, TextPart};
 pub use embed::{
     bundled_face, emoji_sequence, liberation, refusal, unwritten_script, writable, LIBERATION,
 };

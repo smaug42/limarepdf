@@ -8,8 +8,8 @@
 # xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
 # Liberation Serif and Liberation Sans fonts. The made-up report and form (mkreport.py; the form also as
 # printed, without fields, for Detect fields, and as made for Adobe Reader alone, filled in), the field notes
-# scanned for the Recognised text and Editable text pictures, and the report page with a gauge log pictured
-# in it for the Picture text one, go into OUT/fix.
+# scanned for the Recognised text and Editable text pictures, the report page with a gauge log pictured in
+# it for the Picture text and Picture crop ones, and two photos for Reduce file size go into OUT/fix.
 # Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
 # removed after): the light theme, LimarePDF's teal, "Pat Example" as the name for comments, and Sam Lee's
 # typed signatures and initials saved. The app's output goes to OUT/app-NAME.log. Only the Digital signatures
@@ -155,6 +155,17 @@ pictured() {
   magick -seed 3 -size 1350x600 -units PixelsPerInch -density 300 xc:gray96 -fill gray15 "${args[@]}" \
     -blur 0x0.8 -attenuate 0.3 +noise Gaussian -alpha off -colorspace Gray -depth 8 "gray:$OUT/fix/gauge-log.gray"
   python3 -I "$HERE/mkreport.py" "$OUT/fix/gauge-log.pdf" --picture "$OUT/fix/gauge-log.gray"
+}
+
+# photos: two made-up photos, 2400 x 1600 at 300 dpi (soft seeded plasma, saved as JPEG), a page each, as
+# OUT/fix/photos.pdf.
+photos() {
+  local n
+  for n in 1 2; do
+    magick -seed $((n + 4)) -size 2400x1600 plasma:fractal -blur 0x6 -units PixelsPerInch -density 300 \
+      -quality 92 "$OUT/fix/photo-$n.jpg"
+  done
+  "$C" images "$OUT/fix/photo-1.jpg" "$OUT/fix/photo-2.jpg" -o "$OUT/fix/photos.pdf" >/dev/null
 }
 
 # shot PICTURE FILE STEP...: runs the app on FILE, takes the steps, and saves the window as PICTURE. The
@@ -372,7 +383,24 @@ take() {
     picture-text)
       pictured
       shot "$OUT/raw/picture-text.png" "$OUT/fix/gauge-log.pdf" p:2 c:1060,1170 p:1 h:1000,40 p:0.6
-      crop picture-text 1580x915+420+300 ;;
+      crop picture-text 1620x915+380+300 ;;
+    # As picture-text, then the floating bar's Crop image, the crop's bottom handle dragged up past the last
+    # line and its right handle (now at the part's middle) in: the picture and its bar.
+    picture-crop)
+      pictured
+      shot "$OUT/raw/picture-crop.png" "$OUT/fix/gauge-log.pdf" p:2 c:1060,1170 p:1 c:709,803 p:1 \
+        d:817,1191,817,1104 p:0.8 d:1128,1010,1045,1010 p:0.8 h:1000,40 p:0.6
+      crop picture-crop 860x450+390+760 ;;
+    # Two photos; Select > Select, move and resize objects, the first photo clicked, the inspector's Crop
+    # image, its right handle dragged in to under half, Esc, then Reduce file size from the command search
+    # (Ctrl+Shift+P): its window, at Print, worked out. The window is 840 points high, so the dialog shows
+    # whole.
+    reduce-file-size)
+      photos
+      H=1680 SCREEN=2400x1800 shot "$OUT/raw/reduce-file-size.png" "$OUT/fix/photos.pdf" p:2 c:1672,214 p:1 \
+        c:1520,334 p:0.8 c:960,800 p:1 c:1730,456 p:1 d:1534,794,1200,794 p:0.8 k:Escape p:0.5 \
+        k:ctrl+shift+p p:0.8 t:reduce p:0.8 k:Return p:4 h:1000,40 p:0.6
+      crop reduce-file-size 944x1530+528+134 ;;
     # The scanned field notes; View > Appearance > Show > Show recognised text, then a double-click on the
     # date's misread "1", which opens its line with the "1" selected.
     recognised-text)
@@ -409,7 +437,7 @@ take() {
 
 ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
   making-forms-copy-pages making-forms-detect making-forms-order making-forms-properties making-forms-several minimal organise
-  picture-text recognised-text redaction signatures-panel window-tour xfa-answers"
+  picture-crop picture-text recognised-text redaction reduce-file-size signatures-panel window-tour xfa-answers"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"

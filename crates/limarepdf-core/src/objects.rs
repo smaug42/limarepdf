@@ -42,6 +42,10 @@ pub struct PageObject {
     /// the way its own across points (a picture's or a form's, a path's own space's, a
     /// line's). One drawn mirrored reads the way nearer upright ([`crate::frame`]).
     pub turn: f32,
+    /// For a cropped picture (#239): the whole picture's own box, turned `turn` as `frame`
+    /// is, where it is under its crop; `bbox` and `frame` are the part that shows. None for
+    /// a picture shown whole and anything else (`crop.rs`).
+    pub uncropped: Option<[f32; 4]>,
     pub text: Option<String>,
     pub font_name: Option<String>,
     pub font_size: Option<f32>,
@@ -1276,19 +1280,31 @@ impl Pdf {
             decorates.extend(d.paths.iter().map(|&p| (p, *line)));
             decorations.entry(*line).or_default().push(d.clone());
         }
+        let crops = crate::crop::crops(parsed);
         Ok(parsed
             .objs
             .iter()
             .enumerate()
             .map(|(id, o)| {
                 let bbox = mx::transform_rect(to_vis, o.bbox);
-                let (turn, frame) = own_frame(o, to_vis, bbox);
+                let (turn, frame) = own_frame(o, o.own, to_vis, bbox);
+                // A cropped picture is the part that shows, the whole one beside it.
+                let cut = crops[id].as_ref().filter(|c| c.cropped).zip(o.own);
+                let (bbox, frame, uncropped) = match cut {
+                    Some((c, (m, _))) => {
+                        let shown = mx::transform_rect(to_vis, mx::transform_rect(m, c.part));
+                        let (_, part) = own_frame(o, Some((m, c.part)), to_vis, shown);
+                        (shown, part, Some(frame))
+                    }
+                    None => (bbox, frame, None),
+                };
                 let mut po = PageObject {
                     id,
                     kind: o.kind,
                     bbox,
                     frame,
                     turn,
+                    uncropped,
                     text: None,
                     font_name: None,
                     font_size: None,
@@ -1760,9 +1776,12 @@ fn caret_stops(pieces: &[Piece], to_vis: M, origin: (f32, f32), dir: (f32, f32))
 }
 
 /// Object `o`'s turn and own box on the displayed page ([`PageObject::turn`],
-/// [`PageObject::frame`]), `to_vis` taking user space there, `bbox` the box round it there.
-fn own_frame(o: &Obj, to_vis: M, bbox: [f32; 4]) -> (f32, [f32; 4]) {
-    let own = match (&o.text, o.own) {
+/// [`PageObject::frame`]), `to_vis` taking user space there, `bbox` the box round it there;
+/// not for a line, `own` the box it takes up in its own space ([`Obj::own`], or a cropped
+/// picture's part that shows).
+fn own_frame(o: &Obj, own: Option<(M, [f32; 4])>, to_vis: M, bbox: [f32; 4]) -> (f32, [f32; 4]) {
+    let at = own;
+    let own = match (&o.text, at) {
         (Some(t), _) => mul(t.runs[0].tm, o.ctm),
         (None, Some((m, _))) => m,
         (None, None) => return (0.0, bbox),
@@ -1780,7 +1799,7 @@ fn own_frame(o: &Obj, to_vis: M, bbox: [f32; 4]) -> (f32, [f32; 4]) {
         return (turn, crate::frame::own_box(bbox, turn, [], 0.0));
     }
     let shown = |(x, y): (f32, f32)| apply(to_vis, x, y);
-    let points: Vec<(f32, f32)> = match (&o.text, o.own) {
+    let points: Vec<(f32, f32)> = match (&o.text, at) {
         (Some(t), _) => (line_points(&t.pieces, &t.text).into_iter())
             .map(shown)
             .collect(),

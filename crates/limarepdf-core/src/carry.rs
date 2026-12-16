@@ -7,7 +7,8 @@
 //! first operator, or its `gs`), its `Q` where the depth comes back after the last of them,
 //! and the objects inside are left as they were. One round other things too stays where it
 //! is, and so do those it holds. [`Pdf::transform_objects`] reads the result back before it
-//! keeps it.
+//! keeps it. The clips that go with a picture moved alone are its crop ([`own_clips`],
+//! `crop.rs`).
 //!
 //! [`Pdf::transform_objects`]: crate::Pdf::transform_objects
 
@@ -86,6 +87,131 @@ impl Places {
     }
 }
 
+/// Where the clips and soft masks made at some operators of a content end: what carrying
+/// them looks at.
+struct Scopes<'a> {
+    ops: &'a [Operation],
+    places: Places,
+    /// For each maker asked for, by its operator, the `Q` that takes the depth back below
+    /// its own; none when the content ends first.
+    ends: HashMap<usize, usize>,
+}
+
+impl<'a> Scopes<'a> {
+    /// The scopes of the makers at operators `makers` of `ops`.
+    fn of(ops: &'a [Operation], makers: impl IntoIterator<Item = usize>) -> Self {
+        let places = Places::of(ops);
+        let mut wanted: Vec<usize> = makers.into_iter().collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut ends: HashMap<usize, usize> = HashMap::new();
+        let mut waiting: Vec<Vec<usize>> = Vec::new();
+        let mut next = wanted.iter().peekable();
+        for (i, o) in ops.iter().enumerate() {
+            if o.operator == "Q" {
+                let d = places.depth[i];
+                for at in waiting.get_mut(d).map(std::mem::take).unwrap_or_default() {
+                    ends.insert(at, i);
+                }
+            }
+            while let Some(&&at) = next.peek().filter(|&&&at| at == i) {
+                let d = places.depth[at];
+                if waiting.len() <= d {
+                    waiting.resize(d + 1, Vec::new());
+                }
+                waiting[d].push(at);
+                next.next();
+            }
+        }
+        Scopes { ops, places, ends }
+    }
+
+    /// Where the scope of the maker at `at` ends: its `Q`, or the content's end.
+    fn scope(&self, at: usize) -> usize {
+        *self.ends.get(&at).unwrap_or(&self.ops.len())
+    }
+
+    /// Where the `Q` of the maker at `at`, made outside text, goes when it is carried with
+    /// `held`, the objects drawn in its scope: after the last of them, where the depth comes
+    /// back, outside text and in the marked content it was made in. None when it can't go
+    /// with them: one isn't wholly inside it, or there is no such place.
+    fn end(&self, at: usize, held: &[Obj]) -> Option<usize> {
+        let (scope, depth) = (self.scope(at), self.places.depth[at]);
+        if self.places.in_text[at] || held.is_empty() || held.iter().any(|o| o.last >= scope) {
+            return None;
+        }
+        let last = held.iter().map(|o| o.last).max()?;
+        let back = |j: &usize| self.places.depth[*j] == depth && !self.places.in_text[*j];
+        let end = (last + 1..=scope).find(back)?;
+        (self.places.marks[end] == self.places.marks[at]).then_some(end)
+    }
+
+    /// The move `d` (page user space) as the maker at `at` draws: in the transform there.
+    fn moved(&self, at: usize, d: M) -> Option<M> {
+        let ctm = self.places.ctm[at];
+        Some(mul(mul(ctm, d), mx::inv(ctm)?))
+    }
+}
+
+/// A clip that goes with an object when it moves alone ([`own_clips`]): its path's operators
+/// from `from` to `to`, the one painting it, drawn in transform `ctm` (to page user space).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OwnClip {
+    pub from: usize,
+    pub to: usize,
+    pub ctm: M,
+}
+
+/// For each of objects `ks` of the page `parsed` reads, the clips it is drawn in that go
+/// with it when it moves alone, by [`carried`]'s rule, the outermost first: a picture's crop
+/// (`crop.rs`).
+pub(crate) fn own_clips(parsed: &Parsed, ks: &[usize]) -> Vec<Vec<OwnClip>> {
+    let clips = |o: &Obj| -> Vec<(usize, usize)> {
+        let mut at: Vec<(usize, usize)> = (o.drawn.made.newest_first())
+            .filter_map(|m| match m {
+                Made::Clip(from, to) => Some((from, to)),
+                _ => None,
+            })
+            .collect();
+        at.reverse();
+        at
+    };
+    let all: Vec<Vec<(usize, usize)>> = ks.iter().map(|&k| clips(&parsed.objs[k])).collect();
+    if all.iter().all(Vec::is_empty) {
+        return vec![Vec::new(); ks.len()];
+    }
+    let ops = &parsed.ops;
+    let scopes = Scopes::of(ops, all.iter().flatten().map(|c| c.0));
+    // How many operators before each draw something.
+    let mut drawing = Vec::with_capacity(ops.len() + 1);
+    let mut count = 0usize;
+    for o in ops {
+        drawing.push(count);
+        count += usize::from(paints(parsed, o));
+    }
+    drawing.push(count);
+    (ks.iter().zip(all))
+        .map(|(&k, clips)| {
+            let o = &parsed.objs[k];
+            // Moved alone, what it draws itself is all that is moved.
+            let own = drawing[o.last + 1] - drawing[o.first];
+            (clips.into_iter())
+                .filter(|&(at, _)| {
+                    let scope = scopes.scope(at);
+                    drawing[scope] - drawing[at] == own
+                        && scopes.end(at, std::slice::from_ref(o)).is_some()
+                        && scopes.moved(at, mx::ID).is_some()
+                })
+                .map(|(from, to)| OwnClip {
+                    from,
+                    to,
+                    ctm: scopes.places.ctm[from],
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Whether operator `o` draws something: paints a path, shows text, draws an XObject, a
 /// shading or an inline picture.
 fn paints(parsed: &Parsed, o: &Operation) -> bool {
@@ -155,7 +281,7 @@ pub(crate) fn carried(
     if makers.iter().all(Vec::is_empty) {
         return none;
     }
-    let places = Places::of(ops);
+    let scopes = Scopes::of(ops, makers.iter().flatten().copied());
     // How many operators before each draw what isn't moved.
     let mut unmoved = Vec::with_capacity(ops.len() + 1);
     let mut count = 0usize;
@@ -164,57 +290,28 @@ pub(crate) fn carried(
         count += usize::from(owner[i].is_none() && paints(parsed, o));
     }
     unmoved.push(count);
-    // Where each maker's scope ends: the `Q` that takes the depth back below its own.
-    let mut wanted: Vec<usize> = makers.iter().flatten().copied().collect();
-    wanted.sort_unstable();
-    wanted.dedup();
-    let mut ends: HashMap<usize, usize> = HashMap::new();
-    let mut waiting: Vec<Vec<usize>> = Vec::new();
-    let mut next = wanted.iter().peekable();
-    for (i, o) in ops.iter().enumerate() {
-        if o.operator == "Q" {
-            let d = places.depth[i];
-            for at in waiting.get_mut(d).map(std::mem::take).unwrap_or_default() {
-                ends.insert(at, i);
-            }
-        }
-        while let Some(&&at) = next.peek().filter(|&&&at| at == i) {
-            let d = places.depth[at];
-            if waiting.len() <= d {
-                waiting.resize(d + 1, Vec::new());
-            }
-            waiting[d].push(at);
-            next.next();
-        }
-    }
     // Whether the maker at `at` can go with the objects it holds, and how.
     let mut verdicts: HashMap<usize, Option<Carried>> = HashMap::new();
     let mut verdict = |at: usize| -> Option<Carried> {
         *verdicts.entry(at).or_insert_with(|| {
-            let scope = *ends.get(&at).unwrap_or(&ops.len());
-            let depth = places.depth[at];
-            if places.in_text[at] || unmoved[scope] != unmoved[at] {
+            let scope = scopes.scope(at);
+            if unmoved[scope] != unmoved[at] {
                 return None;
             }
-            // The moved objects in its scope, wholly inside it, all moved by one move.
+            // The moved objects in its scope, all moved by one move.
             let from = objs.partition_point(|o| o.first < at);
             let upto = objs.partition_point(|o| o.first < scope);
-            let held = &objs[from..upto];
-            let d = *ds.get(from).filter(|_| !held.is_empty())?;
-            let whole = held.iter().all(|o| o.last < scope);
-            if !whole || !(from..upto).all(|k| same(ds[k], d)) {
+            let d = *ds.get(from).filter(|_| upto > from)?;
+            if !(from..upto).all(|k| same(ds[k], d)) {
                 return None;
             }
-            // Its `Q` where the depth comes back after the last of them, outside text.
-            let last = held.iter().map(|o| o.last).max()?;
-            let back = |j: &usize| places.depth[*j] == depth && !places.in_text[*j];
-            let end = (last + 1..=scope).find(back)?;
-            if places.marks[end] != places.marks[at] {
-                return None;
-            }
-            let ctm = places.ctm[at];
-            let m = mul(mul(ctm, d), mx::inv(ctm)?);
-            Some(Carried { at, end, d, m })
+            let end = scopes.end(at, &objs[from..upto])?;
+            Some(Carried {
+                at,
+                end,
+                d,
+                m: scopes.moved(at, d)?,
+            })
         })
     };
     let mut inside = vec![None; objs.len()];

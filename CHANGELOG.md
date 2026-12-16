@@ -25,6 +25,24 @@
   middle. A turned object keeps its handles and outline on its own sides and is resized along them. Each turn is
   one undo step ([Rotate objects](docs/content-editing.md#rotate-objects)) (#238).
 - `limarepdf-cli objects` says how far a turned object is turned ("turned 30°") (#238).
+- Flip pictures and shapes: **Flip horizontally** and **Flip vertically**, after the quarter turns in **Edit >
+  Rotate ▾**, ☰ > Edit > Rotate, the right-click menu's Rotate and the command search, mirror each selected object
+  about its own middle where it is, as in PowerPoint and Google Slides; a turned picture's turn is mirrored too.
+  Each flip is one undo step. Lines of text aren't flipped, and with one selected the flips are greyed and say why
+  ([Rotate objects](docs/content-editing.md#rotate-objects)) (#239).
+- Crop a picture, as in Word: **Crop image**, on a selected picture's floating toolbar, its right-click menu,
+  beside Replace image… in the inspector, in ☰ > Edit and the command search, shows the whole picture with what
+  the crop leaves out dimmed; drag the white handles to choose what shows, or the picture to move it under the
+  crop. A turned picture is cropped along its own sides. Esc, Enter or a click away finishes. Each drag is one
+  undo step, and the parts cropped away stay in the file, so the picture can be shown whole again. A cropped
+  picture moves, resizes, turns and flips with its crop, and Replace image… puts the new picture in the part that
+  showed ([Crop a picture](docs/content-editing.md#crop-a-picture)) (#239).
+- **Reduce file size** has **Delete cropped areas of pictures**, ticked at first as in Word: the parts of pictures
+  that can't show, cut away by their crop or outside the page or the drawing they are in, are deleted, the
+  pictures showing as before. With High fidelity it is all Reduce does, so Reduce is no longer greyed there. On
+  the command line, `limarepdf-cli reduce` deletes them too, says from how many pictures, and keeps them with
+  `--keep-cropped` ([Reduce file size](docs/gui.md#reduce-file-size)) (#239).
+- `limarepdf-cli objects` marks a cropped picture "cropped", its box the part that shows (#239).
 
 ### Changed
 
@@ -45,9 +63,15 @@
 - A clip or soft mask that shapes only the objects moved, resized or turned goes with them: a picture cut to its
   own box, or shown through a soft mask of its own, keeps its shape where it goes. Before, the clip stayed where
   it was and cut the moved picture off (#238).
+- A picture another app cropped to a rectangle along its sides, as LibreOffice does, is read as cropped: its
+  outline and handles, and X, Y, Width and Height in the inspector, are the part that shows, and Copy and **Save
+  image as…** take that part (a cropped JPEG as a PNG); **Save all images** still saves each picture whole. Before,
+  the outline was the whole picture, most of it not showing, and the picture was copied and saved whole (#239).
 
 ### Fixed
 
+- A screen reader hears which of the floating toolbar's alignment buttons is pressed; before, it heard each as a
+  plain button (#239).
 - A shape or a line filled with a gradient or a pattern keeps it when moved or resized; before, it showed blank
   there, as a pattern lies on the page, not on what it fills (#240).
 - A page whose content stream has a tab or a space before the word that ends it (`endstream`), where the PDF format

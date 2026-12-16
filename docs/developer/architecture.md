@@ -2649,6 +2649,25 @@ filters other than DCT, Flate, LZW, run length and the ASCII ones, a JPEG whose 
 a mask that isn't 8-bit grey, inline pictures. `Reduced::most` names the picture that lost the most bytes, for the
 app's preview; of several that lost as much, the first in object order.
 
+**Deleting what can't show** (#239; `unseen.rs`, `ReduceOptions::delete_cropped`): the walk keeps, at each `q`,
+what can show as a convex `Region` in page user space (behind an `Rc`, so a `q` costs a pointer): the page box
+(CropBox in MediaBox) at first, cut by each clip path's convex hull when its `W`/`W*` is painted (a path over 256
+points by the box round it, a region over 64 corners likewise) and by each form's `/BBox`; text clips and soft
+masks aren't counted, so what they hide counts as showing. Each `Do` records the box of the region through the
+inverse CTM, in the unit square (`part_in`). The parts are joined over every use, rounded out to whole pixels and
+one more (`to_keep`), a JPEG to its 16-pixel blocks, and left whole when more than 95% (`LEFT`) would stay. The
+picture is cut (`Samples::part`) and its masks with it when they are its size (else it stays whole), and saved as
+it was: a JPEG at its own quality (`imgs::jpeg_quality`, else 85; not CMYK), a fax picture as fax, others
+losslessly; then scaled as before, a scale refused by its kind falling back to the cut alone. Each `Do` is drawn
+again as `q C cm Do Q`, `C` placing the part where it was in the whole one's square (`placed`), in the page's or
+form's content (`place_cut`). Only pictures cut alone are cut, each `Do` site drawing that picture alone
+(`placeable`), and only when every reference to it, its resources and the forms that draw it is one the walk took
+(`drawn_where_walked`, by key paths: `/Resources`, `/Resources /XObject`, a name in it, or a plain dictionary's
+`/XObject`; anything else, say a structure element's `OBJR` or an annotation's appearance, keeps it whole). A
+picture with `/Alternates` or `/OPI` stays whole. All of it in one `atomically`. At High fidelity only pictures
+with something to cut are counted; the preview takes the middle of the part kept, with half-pixel insets, so
+before and after are the same pixels.
+
 **Reduce file size in the app** (ENH-19's stage 2): `Act::ReduceSize` (File group, so no band place; greyed by
 `reducible` while busy, saving or for a signed tab, `Ctx::signed` from `Tab::signed`, whose `why_not` fix gives
 `actions::SIGNED_KEEPS`) opens `Dialog::ReduceSize(Asked, Box<dlg::Reduce>)`. `dlg::Reduce` holds the quality
@@ -2659,7 +2678,27 @@ choice `Estimate::ask`s (numbered; only the newest is worked out, older ones dra
 before and after with `picture_part`); `collect` turns the parts into textures. Dropping the dialog drops the
 sender, so the thread ends after what it is doing. Reduce goes through `App::spawn_job` (`REDUCE_JOB`):
 `reduce_pictures` and `saved_size` on the tab's copy, applied as one undo step when a picture changed, and
-`reduce_size::reduced_text` as the job's message; nothing changed, nothing is applied.
+`reduce_size::reduced_text` as the job's message; nothing changed, nothing is applied. `dlg::Reduce::delete_cropped`
+(Delete cropped areas of pictures, #239) starts ticked, goes into each `Estimate::ask` and the job's
+`ReduceOptions`; at High fidelity with it unticked Reduce is greyed, and the window's Cropped areas fact and the
+message use `reduce_size::cut_text`.
+
+**Flip and crop in the app** (#239): `Act::Flip` is in `actions::ROTATE` (the band's Rotate ▾, ☰ > Edit > Rotate,
+the objects' right-click menu, the search; `toolbar_items` leaves ROTATE out), enabled by `flippable` (Rotate's
+`turnable`, no line of text, whose `why_not` says so first); `Editor::flip` queues `Action::Flip`. `Act::CropImage`
+is in the pictures' `[ReplaceImage, CropImage, SaveImage]` group (the right-click menu, the floating toolbar and the
+inspector's top, its button pressed by `checked`, said to screen readers as `selected`), ☰ > Edit, and the
+inspector's own button beside Replace image…. `Editor::crop_image` starts or ends `PictureCrop` (the page, the
+object, a `CropDrag`); `picture_crop` is it while the picture is still selected alone with a tool that moves it,
+and `settle_crop` drops it otherwise. While it lasts, `page_ui` hands the page to `crop_ui`: the dimmed strips and
+handles drawn in the whole picture's own space unturned about its middle (`crop_unturned`, `crop_turned`), a drag
+worked out by `crop_dragged` (a handle's sides inside the whole and `MIN_PART` apart; a move clamped so the part
+stays inside), one `Action::CropPicture` on release; a press away ends it and goes on to what it does there.
+`Tab::show_whole_picture`, after each batch of actions, keeps `Tab::whole_picture` in step and redraws the pages it
+leaves and enters; `shown_snapshot` draws from `whole_picture_snapshot` meanwhile (the document as it is when the
+picture has gone, by an undo say). Esc (`Editor::escape`: a drag first), Enter (`App::update`), a click beside the
+pages (the canvas's click, as the page crop's) and `set_tool` end it; the status bar says "Cropping a picture:
+click away or press Esc to finish".
 
 **A new blank document** (NEW-09's stage 1): `Act::NewBlank` (Ctrl+N; ☰ first, the start
 screen's `empty_state`) runs `App::new_blank`: `Pdf::new` with one page of core's `print::new_document_size` (the
@@ -3742,6 +3781,24 @@ form XObject, and per inline image.
   their own sides through it (`frames_to`, then `transform_objects`), and `set_object_boxes` goes through it too:
   upright as before, a quarter-turned object's own box its new box turned, a tilted one only moved (another size is
   refused). The CLI's `objects` says "turned 30°".
+- **Flipping objects** (#239; `edit.rs`'s `flip_objects`): each object is given the displayed-page mirror across
+  the line through its own box's middle (`[-1 0 0 1 2x 0]` or `[1 0 0 -1 0 2y]`) through `transform_objects`, so
+  a clip or soft mask shaping it alone goes with it and the page is read back as a move is. A line of text is
+  refused. A mirrored object's turn reads the way nearer upright, so 30° flipped across reads 330°.
+- **Cropping pictures** (#239; `crop.rs`). A picture's crop is the clips that go with it when it moves alone
+  (`carry::own_clips`: its app's clip round it, in its own space or the page's, not one round other things too):
+  `crops` gives each object its `Crop`, the box round each clip's path in the picture's unit square intersected
+  (`part`), with which clips are rectangles along its sides; within `EDGE` (0.1 point) of the edges all round is no
+  crop, as ImageMagick clips every picture to its own box. `objects_of` reads a cropped picture's `bbox` and
+  `frame` from the part and its whole own box into `PageObject::uncropped`; redaction's `Obj::bbox` stays the
+  whole picture's, all of whose pixels are in the file. `crop_picture(page, id, whole, part)` (displayed-page
+  boxes, each turned as the picture is) puts the picture's `cm` where `whole` asks and one `x y w h re W n` in its
+  own space round the part, in place of the rectangle clips (another app's too; a clip of another shape stays),
+  inside the picture's own `q … Q`; the page is read back (the picture placed and cropped as asked) before it is
+  kept, else refused. `whole_picture_snapshot` is `app_snapshot` with those clip
+  operators left out, for the app to draw it whole while it is cropped. `replace_image` puts the new picture in
+  the part that showed, not cropped; `picture_pixels` and `picture_file` (Copy, Save image as…) cut the picture
+  drawn alone to the part's pixels, saved as PNG. The CLI's `objects` says "cropped".
 - **Copying objects** (#240; `object_copy.rs`, on `lift.rs` and `graft.rs`): `copy_objects` takes the objects
   asked for and their lines' underlines and strike-throughs (`with_decorations`), each drawn again from the
   page's default state (`lift::drawn_again`, as Order draws them), refused as Order refuses them (`liftable_to`:

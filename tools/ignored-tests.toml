@@ -397,6 +397,14 @@ group = "G6"
 needs = ["pdftoppm"]
 
 [[test]]
+name = "cropping::cross_check_cropped_pictures_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/cropping.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
 name = "decoration::cross_check_a_staff_with_its_label_edited_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"
@@ -427,6 +435,14 @@ target = "--test all"
 file = "crates/limarepdf-core/tests/digital_ids.rs"
 group = "G6"
 needs = ["openssl"]
+
+[[test]]
+name = "flipping::cross_check_flipped_objects_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/flipping.rs"
+group = "G6"
+needs = ["pdftoppm"]
 
 [[test]]
 name = "form_calc::cross_check_worked_out_values_with_poppler_and_qpdf"
@@ -886,6 +902,14 @@ needs = ["pdftoppm", "pdftotext"]
 
 [[test]]
 name = "reduce::poppler_shows_a_picture_in_a_colour_space_named_g_as_grey"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/reduce.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
+name = "reduce::cross_check_cut_pictures_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"
 file = "crates/limarepdf-core/tests/reduce.rs"

@@ -2026,6 +2026,9 @@ pub fn sheet_row(ctx: &Context, file: Option<&str>, s: &mut SheetRow) -> Outcome
 /// Reduce file size's choices and what they would do (ENH-19's stage 2).
 pub struct Reduce {
     pub quality: limarepdf_core::PictureQuality,
+    /// Delete cropped areas of pictures (#239, Word's name): the parts that can't show.
+    /// Ticked at first.
+    pub delete_cropped: bool,
     /// All pages, or the selected ones (`selected`, when there are any).
     pub all: bool,
     pub selected: Vec<usize>,
@@ -2048,7 +2051,7 @@ impl Reduce {
 fn quality_tip(q: limarepdf_core::PictureQuality) -> &'static str {
     use limarepdf_core::PictureQuality as Q;
     match q {
-        Q::HighFidelity => "Keeps the pictures as they are.",
+        Q::HighFidelity => "Keeps the pictures at their own quality.",
         Q::Hd => "Good for high-definition displays.",
         Q::Print => "Excellent quality on most printers and screens.",
         Q::Web => "Good for web pages and projectors.",
@@ -2056,20 +2059,28 @@ fn quality_tip(q: limarepdf_core::PictureQuality) -> &'static str {
     }
 }
 
-/// Reduce file size: the picture quality, the pages, the size now and once reduced (worked
-/// out in the background as the choice changes), and the picture losing most, before and
-/// after, side by side (stacked when there's no room).
+/// What Delete cropped areas of pictures does, for its tooltip (#239).
+const DELETE_CROPPED_TIP: &str = "Deletes the parts of pictures that don't show: cut away by \
+                                  their crop, or outside the page. The file gets smaller, but \
+                                  the parts cut away can't be shown again.";
+
+/// Reduce file size: the picture quality, whether cropped areas are deleted (#239; at High
+/// fidelity that is all it does), the pages, the size now and once reduced (worked out in
+/// the background as the choice changes), and the picture losing most, before and after,
+/// side by side (stacked when there's no room).
 pub fn reduce_size(ctx: &Context, file: Option<&str>, s: &mut Reduce) -> Outcome {
-    use crate::reduce_size::{kept_text, size_text};
+    use crate::reduce_size::{cut_text, kept_text, size_text};
     use limarepdf_core::PictureQuality as Q;
     s.estimate.collect(ctx);
-    let keep = s.quality == Q::HighFidelity;
+    let keep = s.quality == Q::HighFidelity && !s.delete_cropped;
     if !keep {
-        s.estimate.ask(s.chosen(), s.quality);
+        s.estimate.ask(s.chosen(), s.quality, s.delete_cropped);
     }
     let mut reduce = Btn::primary("Reduce").enabled(!keep);
     if keep {
-        reduce = reduce.tip(quality_tip(Q::HighFidelity));
+        let why = "High fidelity keeps the pictures as they are: tick Delete cropped areas of \
+                   pictures to delete the parts that don't show.";
+        reduce = reduce.tip(why);
     }
     let shell = Shell::new("Reduce file size").file(file);
     modal(ctx, shell, reduce, true, |ui| {
@@ -2078,6 +2089,9 @@ pub fn reduce_size(ctx: &Context, file: Option<&str>, s: &mut Reduce) -> Outcome
                 ui.radio_value(&mut s.quality, q, q.name())
                     .on_hover_text(quality_tip(q));
             }
+            ui.add_space(GAP / 2.0);
+            let name = "Delete cropped areas of pictures";
+            (ui.checkbox(&mut s.delete_cropped, name)).on_hover_text(DELETE_CROPPED_TIP);
         });
         if !s.selected.is_empty() {
             group(ui, "Apply to", |ui| {
@@ -2115,6 +2129,9 @@ pub fn reduce_size(ctx: &Context, file: Option<&str>, s: &mut Reduce) -> Outcome
                         n => format!("{n} made smaller"),
                     };
                     fact(ui, "Pictures", made);
+                    if s.delete_cropped {
+                        fact(ui, "Cropped areas", cut_text(shown.report.cut));
+                    }
                     let kept = kept_text(&shown.report);
                     if !kept.is_empty() {
                         ui.add(egui::Label::new(RichText::new(kept.trim_start()).weak()).wrap());

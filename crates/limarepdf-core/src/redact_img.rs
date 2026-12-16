@@ -77,6 +77,38 @@ impl Samples {
         }
     }
 
+    /// The pixels `r` (`[x0, y0, x1, y1]`, row 0 at the top, within these) as samples of
+    /// their own, saved again as these are.
+    pub(crate) fn part(&self, r: [usize; 4]) -> Samples {
+        let (w, h) = (r[2] - r[0], r[3] - r[1]);
+        let mut out = Samples {
+            w,
+            h,
+            n: self.n,
+            bpc: self.bpc,
+            data: Vec::new(),
+            codec: self.codec,
+        };
+        let stride = self.stride();
+        if self.bpc.is_multiple_of(8) {
+            let (s, e) = self.bits(r[0], r[2]);
+            for y in r[1]..r[3] {
+                let row = &self.data[y * stride..(y + 1) * stride];
+                out.data.extend_from_slice(&row[s / 8..e / 8]);
+            }
+            return out;
+        }
+        out.data = vec![0; out.stride() * h];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..self.n {
+                    out.set_sample(x, y, c, self.sample(r[0] + x, r[1] + y, c));
+                }
+            }
+        }
+        out
+    }
+
     /// Sample `c` of pixel (`x`, `y`).
     pub(crate) fn sample(&self, x: usize, y: usize, c: usize) -> u16 {
         let bit = (x * self.n + c) * self.bpc;

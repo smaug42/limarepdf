@@ -456,6 +456,88 @@ struct PictureNote {
     fresh: bool,
 }
 
+/// The picture being cropped (#239), as Word crops one: object `id` of page `page`, drawn
+/// whole with what its crop leaves out dimmed, and the drag on it.
+struct PictureCrop {
+    page: usize,
+    id: usize,
+    drag: Option<CropDrag>,
+}
+
+/// A drag cropping a picture by handle `handle` of its crop ([`handle_pos`]'s numbering),
+/// or moving it under its crop (`None`), from `start`: the whole picture's own box and the
+/// part that shows, as it began (`from`) and as the pointer has them now (`now`), each turned
+/// `turn` degrees about its middle (displayed-page points, y down).
+#[derive(Clone, Copy)]
+struct CropDrag {
+    handle: Option<usize>,
+    start: Pos2,
+    turn: f32,
+    from: ([f32; 4], [f32; 4]),
+    now: ([f32; 4], [f32; 4]),
+}
+
+/// The least a crop leaves of a picture, across and down, in points: as the page crop's.
+const MIN_PART: f32 = 4.0;
+
+/// The whole picture `whole` and the part that shows `part` (each turned `turn` about its
+/// middle) put in the whole one's own space unturned, about its middle: the whole one is as
+/// it was, the part where it is on it.
+fn crop_unturned(whole: [f32; 4], part: [f32; 4], turn: f32) -> [f32; 4] {
+    let (m, (w, h)) = (frame::middle(part), size_of(part));
+    let (x, y) = frame::turned(m, frame::middle(whole), -turn);
+    [x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0]
+}
+
+/// Box `b`, in the unturned space of a whole picture whose own box, turned `turn` about its
+/// middle, was `was`, put back on the page: turned `turn` about its own middle.
+fn crop_turned(b: [f32; 4], was: [f32; 4], turn: f32) -> [f32; 4] {
+    let (m, (w, h)) = (frame::middle(b), size_of(b));
+    let (x, y) = frame::turned(m, frame::middle(was), turn);
+    [x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0]
+}
+
+fn size_of(b: [f32; 4]) -> (f32, f32) {
+    (b[2] - b[0], b[3] - b[1])
+}
+
+/// A crop dragged `d` (page points) from `from` (whole, part), turned `turn`: by handle
+/// `handle` its sides go along with the pointer, inside the whole picture and leaving
+/// [`MIN_PART`] of it; with none the whole picture moves under the part, which stays inside
+/// it (Word). Both on the page, as [`Pdf::crop_picture`](limarepdf_core::Pdf::crop_picture)
+/// takes them.
+fn crop_dragged(
+    from: ([f32; 4], [f32; 4]),
+    turn: f32,
+    handle: Option<usize>,
+    d: (f32, f32),
+) -> ([f32; 4], [f32; 4]) {
+    let (whole, part) = from;
+    let (dx, dy) = frame::turned(d, (0.0, 0.0), -turn);
+    let mut p = crop_unturned(whole, part, turn);
+    let w = whole;
+    let Some(h) = handle else {
+        // The part stays inside: the whole one's sides go no further than its own.
+        let dx = dx.clamp(p[2] - w[2], p[0] - w[0]);
+        let dy = dy.clamp(p[3] - w[3], p[1] - w[1]);
+        let moved = shifted(w, dx, dy);
+        return (crop_turned(moved, whole, turn), crop_turned(p, whole, turn));
+    };
+    if matches!(h, 0 | 6 | 7) {
+        p[0] = (p[0] + dx).min(p[2] - MIN_PART).max(w[0]);
+    }
+    if matches!(h, 2..=4) {
+        p[2] = (p[2] + dx).max(p[0] + MIN_PART).min(w[2]);
+    }
+    if matches!(h, 0..=2) {
+        p[1] = (p[1] + dy).min(p[3] - MIN_PART).max(w[1]);
+    }
+    if matches!(h, 4..=6) {
+        p[3] = (p[3] + dy).max(p[1] + MIN_PART).min(w[3]);
+    }
+    (whole, crop_turned(p, whole, turn))
+}
+
 /// A change requested by the interface, applied by the tab after the frame is drawn.
 pub enum Action {
     /// Objects of a page moved or resized: each to the box given.
@@ -463,6 +545,12 @@ pub enum Action {
     /// Objects of a page turned, or resized along their own sides: each to the own box and
     /// turn given ([`limarepdf_core::Pdf::set_object_frames`], #238).
     SetFrames(usize, Vec<(usize, [f32; 4], f32)>),
+    /// Objects of a page flipped, each about its own middle
+    /// ([`limarepdf_core::Pdf::flip_objects`], #239).
+    Flip(usize, Vec<usize>, limarepdf_core::Flip),
+    /// A picture of a page cropped: the whole picture's own box and the part that shows
+    /// ([`limarepdf_core::Pdf::crop_picture`], #239).
+    CropPicture(usize, usize, [f32; 4], [f32; 4]),
     /// Objects of a page deleted.
     Delete(usize, Vec<usize>),
     /// Objects of a page put in front of the others or behind them
@@ -2038,6 +2126,8 @@ pub struct Editor {
     picture_drag: Option<(usize, [f32; 4])>,
     /// The note offering to recognise a picture's text, after such a drag (#369).
     picture_note: Option<PictureNote>,
+    /// The picture being cropped, as Crop image began it (#239).
+    picture_crop: Option<PictureCrop>,
     /// The uncertain word being checked (#353), its line open with it selected, or to open
     /// on its page's next draw.
     check: Option<Check>,
@@ -2225,6 +2315,7 @@ impl Default for Editor {
             scan_line: None,
             picture_drag: None,
             picture_note: None,
+            picture_crop: None,
             check: None,
             check_next: None,
             words: HashMap::new(),
@@ -4031,6 +4122,8 @@ impl Editor {
         self.scan_line = None;
         self.picture_drag = None;
         self.picture_note = None;
+        // Another tool ends cropping, as in Word.
+        self.picture_crop = None;
         if t == Tool::Read {
             self.selection.clear_object();
             self.insp = None;
@@ -4093,6 +4186,7 @@ impl Editor {
         self.scan_line = None;
         self.picture_drag = None;
         self.picture_note = None;
+        self.picture_crop = None;
         self.stop_check();
         self.actions.clear();
         self.later.clear();
@@ -5068,6 +5162,138 @@ impl Editor {
     /// Handle pointer interaction and draw overlays for one visible page. `r` is the page's screen rectangle
     /// and `k` the screen size of one PDF point. Returns the page's response, for its
     /// right-click menu.
+    /// The picture being cropped on page `page` (#239), the page at `r`, `k` pixels per
+    /// point. The page shows it whole ([`limarepdf_core::Pdf::whole_picture_snapshot`]); what
+    /// its crop leaves out is dimmed, and the part that shows outlined, with the page crop's
+    /// white handles on its edges and corners, turned with it. A handle dragged crops it, a
+    /// drag on it moves it under its crop (Word), each one undo step. A press away from it
+    /// ends cropping and goes on to do what it does there (false); otherwise the page takes
+    /// nothing else (true).
+    fn crop_ui(
+        &mut self,
+        ui: &egui::Ui,
+        page: usize,
+        r: Rect,
+        k: f32,
+        resp: &egui::Response,
+    ) -> bool {
+        let to_screen = |x: f32, y: f32| Pos2::new(r.min.x + x * k, r.min.y + y * k);
+        let to_pt = |p: Pos2| Pos2::new((p.x - r.min.x) / k, (p.y - r.min.y) / k);
+        let Some(c) = self.picture_crop.as_ref() else {
+            return false;
+        };
+        let (id, drag) = (c.id, c.drag);
+        let objs = self.objs.get(&page).map_or(&[][..], |v| v);
+        let Some(o) = objs.get(id).filter(|o| o.kind == ObjectKind::Image) else {
+            self.picture_crop = None;
+            return false;
+        };
+        let turn = o.turn;
+        let at_rest = (o.uncropped.unwrap_or(o.frame), o.frame);
+        let htol = 6.0 / k;
+        // What a press at `p` takes: a handle of the crop, or the picture to move under it.
+        let grab = |(whole, part): ([f32; 4], [f32; 4]), p: Pos2| {
+            let near = |h: &usize| {
+                let (x, y) = handle_at((part, turn), *h);
+                (p.x - x).abs() <= htol && (p.y - y).abs() <= htol
+            };
+            match (0..8).find(near) {
+                Some(h) => Some(Some(h)),
+                None => frame::contains(whole, turn, (p.x, p.y), 0.0).then_some(None),
+            }
+        };
+        let origin = ui.input(|i| i.pointer.press_origin()).map(to_pt);
+        let pressed = match (resp.drag_started(), resp.clicked()) {
+            (true, _) => origin,
+            (_, true) => resp.interact_pointer_pos().map(to_pt),
+            _ => None,
+        };
+        if let Some(p) = pressed.filter(|_| drag.is_none()) {
+            match grab(at_rest, p) {
+                None => {
+                    self.picture_crop = None;
+                    return false;
+                }
+                Some(handle) if resp.drag_started() => {
+                    let d = CropDrag {
+                        handle,
+                        start: p,
+                        turn,
+                        from: at_rest,
+                        now: at_rest,
+                    };
+                    if let Some(c) = self.picture_crop.as_mut() {
+                        c.drag = Some(d);
+                    }
+                }
+                // A click on it leaves it being cropped.
+                Some(_) => {}
+            }
+        }
+        let c = self.picture_crop.as_mut().expect("being cropped");
+        if let Some(d) = c.drag.as_mut() {
+            if let Some(p) = resp.interact_pointer_pos().map(to_pt) {
+                let moved = (p.x - d.start.x, p.y - d.start.y);
+                d.now = crop_dragged(d.from, d.turn, d.handle, moved);
+            }
+            if resp.drag_stopped() {
+                let d = *d;
+                c.drag = None;
+                if d.now != d.from {
+                    let (whole, part) = d.now;
+                    let crop = Action::CropPicture(page, id, whole, part);
+                    self.actions.push(crop);
+                }
+            }
+        }
+        let live = self.picture_crop.as_ref().and_then(|c| c.drag);
+        let (whole, part) = live.map_or(at_rest, |d| d.now);
+        let over = live.map(|d| d.handle).or_else(|| {
+            let p = resp.hover_pos().map(to_pt)?;
+            grab((whole, part), p)
+        });
+        if let Some(g) = over {
+            ui.ctx().set_cursor_icon(match g {
+                Some(h) => handle_cursor(h, turn),
+                None => CursorIcon::Move,
+            });
+        }
+        // What the crop leaves out dimmed: the whole picture's strips round the part, in its
+        // own space, turned onto the page.
+        let painter = ui.painter();
+        let accent = ui.visuals().selection.stroke.color;
+        let (w, p) = (whole, crop_unturned(whole, part, turn));
+        let on_page = |x: f32, y: f32| {
+            let (x, y) = frame::turned((x, y), frame::middle(whole), turn);
+            to_screen(x, y)
+        };
+        let dim = Color32::from_black_alpha(110);
+        for s in [
+            [w[0], w[1], w[2], p[1]],
+            [w[0], p[3], w[2], w[3]],
+            [w[0], p[1], p[0], p[3]],
+            [p[2], p[1], w[2], p[3]],
+        ] {
+            if s[2] > s[0] && s[3] > s[1] {
+                let ring = [(s[0], s[1]), (s[2], s[1]), (s[2], s[3]), (s[0], s[3])];
+                let ring = ring.map(|(x, y)| on_page(x, y)).to_vec();
+                painter.add(egui::Shape::convex_polygon(ring, dim, Stroke::NONE));
+            }
+        }
+        let faint = Stroke::new(1.0, accent.gamma_multiply(0.6));
+        outline(painter, (whole, turn), to_screen, faint);
+        outline(painter, (part, turn), to_screen, Stroke::new(1.5, accent));
+        let half = 3.5 / k;
+        for h in 0..8 {
+            let (x, y) = handle_at((part, turn), h);
+            let square = frame::corners([x - half, y - half, x + half, y + half], turn);
+            let square = square.map(|(x, y)| to_screen(x, y)).to_vec();
+            let edge = Stroke::new(1.0, accent);
+            painter.add(egui::Shape::convex_polygon(square, Color32::WHITE, edge));
+        }
+        true
+    }
+
     pub fn page_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -5107,6 +5333,18 @@ impl Editor {
             let p = resp.interact_pointer_pos().map(to_pt);
             let area = (r.width() / k) * (r.height() / k);
             self.select_for_menu(pdf, page, p, 3.0 / k, area);
+        }
+        // A picture being cropped (#239): its page takes only the crop's drags, unless a
+        // press away ends it; a press on another page ends it too.
+        if let Some(on) = self.picture_crop.as_ref().map(|c| c.page) {
+            if on == page {
+                self.objects(pdf, page);
+                if self.crop_ui(ui, page, r, k, &resp) {
+                    return resp;
+                }
+            } else if resp.clicked() || resp.drag_started() {
+                self.picture_crop = None;
+            }
         }
         // Links are followed with a click in the read tool, and with Ctrl+click in the
         // editing tools, so they don't get in the way of editing. A drag that starts on a
@@ -6900,6 +7138,11 @@ impl Editor {
                 let (_, at) = h.knob((ROTATE_GAP + 8.0) / self.zoom.max(0.01));
                 b = union(b, [at.x, at.y, at.x, at.y]);
             }
+            // A picture being cropped is drawn whole (#239): the bar goes beside all of it.
+            let cropped = self.picture_crop().and_then(|(_, id)| objs.get(id));
+            if let Some(o) = cropped {
+                b = union(b, frame::bounds(o.uncropped.unwrap_or(o.frame), o.turn));
+            }
             return Some((page, b));
         }
         if let Some(a) = self.selected_annot() {
@@ -7001,6 +7244,7 @@ impl Editor {
             || self.marquee.is_some()
             || self.text_drag
             || self.link_drag.is_some()
+            || (self.picture_crop.as_ref()).is_some_and(|c| c.drag.is_some())
     }
 
     /// One line of page text is selected, for Edit text to edit on the page.
@@ -7167,6 +7411,62 @@ impl Editor {
         }
     }
 
+    /// Flip the objects selected, each across the line through its own middle (#239); none
+    /// with a line of text among them, which mirrored couldn't be read or edited.
+    pub fn flip(&mut self, how: limarepdf_core::Flip) {
+        let Some((page, held)) = self.selection.objects().filter(|_| self.object_moves()) else {
+            return;
+        };
+        let text = (held.iter()).any(|h| matches!(h.kind, ObjKind::Text | ObjKind::HiddenText));
+        if held.is_empty() || text {
+            return;
+        }
+        let ids = held.iter().map(|h| h.id).collect();
+        self.actions.push(Action::Flip(page, ids, how));
+    }
+
+    /// Crop image (#239): the one picture selected is cropped, as Word crops one
+    /// ([`Self::crop_ui`]), until Esc, Enter, a click away, Crop image again, another tool or
+    /// another selection ends it.
+    pub fn crop_image(&mut self) {
+        if self.picture_crop.take().is_some() {
+            return;
+        }
+        let Some((page, [one])) = self.selection.objects() else {
+            return;
+        };
+        if one.kind == ObjKind::Image && self.arrangeable() {
+            let id = one.id;
+            self.commit_insp();
+            self.drag = None;
+            let drag = None;
+            self.picture_crop = Some(PictureCrop { page, id, drag });
+        }
+    }
+
+    /// The picture being cropped: its page and its place among the page's objects, while it
+    /// is still what is selected, alone, with a tool that moves it.
+    pub fn picture_crop(&self) -> Option<(usize, usize)> {
+        let c = self.picture_crop.as_ref()?;
+        let still = match self.selection.objects() {
+            Some((page, [one])) => page == c.page && one.id == c.id && one.kind == ObjKind::Image,
+            _ => false,
+        };
+        (still && self.arrangeable()).then_some((c.page, c.id))
+    }
+
+    /// Stop cropping the picture (Enter, a click beside the pages); a drag on it is put back.
+    pub fn end_picture_crop(&mut self) {
+        self.picture_crop = None;
+    }
+
+    /// Cropping ends once the picture isn't what is selected, as another selection ends it.
+    pub fn settle_crop(&mut self) {
+        if self.picture_crop().is_none() {
+            self.picture_crop = None;
+        }
+    }
+
     /// Give the form fields selected the width, height or both of the one framed with
     /// handles (#402), each keeping its top left corner, unless one of them is locked or
     /// signed, in one change.
@@ -7205,6 +7505,13 @@ impl Editor {
     /// word or object selection (read tool); otherwise leave a drawing tool for the arrow, or
     /// with the arrow clear the selection.
     pub fn escape(&mut self) {
+        // A picture being cropped: its drag put back, then cropping ends (#239).
+        if let Some(c) = self.picture_crop.as_mut() {
+            if c.drag.take().is_none() {
+                self.picture_crop = None;
+            }
+            return;
+        }
         if self.dragging() || self.pen_stroke.is_some() {
             self.drag = None;
             self.draw = None;
@@ -8385,6 +8692,9 @@ impl Editor {
             return;
         }
         let para_state = self.para_state();
+        // A picture's Crop image, pressed while it is cropped (#239).
+        let cropping = self.picture_crop().is_some();
+        let mut crop_asked = false;
         let Some(insp) = self.insp.as_mut() else {
             return;
         };
@@ -8473,6 +8783,13 @@ impl Editor {
                             self.actions.push(Action::ReplaceImage(page, id, bytes));
                         }
                     }
+                    // Beside it, inline pictures too.
+                    let (on, name) = (cropping, "Crop image");
+                    let b = egui::Button::new((theme::icon(icon::CROP), name)).selected(on);
+                    let r = ui.add(b);
+                    let info = egui::WidgetInfo::selected(egui::Role::Button, true, on, name);
+                    r.widget_info(|| info.clone());
+                    crop_asked = r.clicked();
                     // Its text, even on a page with text of its own, which recognising
                     // pages leaves alone (#226).
                     if theme::glyph_button(ui, icon::SCAN, "Recognise text").clicked() {
@@ -8539,6 +8856,9 @@ impl Editor {
         if geom_done && (moved || turned) {
             let to = vec![(id, insp.geom, insp.turn)];
             self.actions.push(Action::SetFrames(page, to));
+        }
+        if crop_asked {
+            self.crop_image();
         }
 
         ui.add_space(6.0);

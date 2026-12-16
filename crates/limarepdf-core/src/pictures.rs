@@ -66,30 +66,38 @@ struct Found<'a> {
 }
 
 impl Pdf {
-    /// How the picture that is object `id` of page `page_index` (0-based) is saved.
+    /// How the picture that is object `id` of page `page_index` (0-based) is saved: a
+    /// cropped one is a PNG.
     pub fn picture_format(&self, page_index: usize, id: usize) -> Result<PictureFormat> {
-        let (s, shown) = self.picture_at(page_index, id)?;
-        Ok(format_of(&self.doc, &s, shown))
+        let (s, shown, part) = self.picture_at(page_index, id)?;
+        Ok(match part {
+            Some(_) => PictureFormat::Png,
+            None => format_of(&self.doc, &s, shown),
+        })
     }
 
     /// The picture that is object `id` of page `page_index` (0-based) as a file: its JPEG
-    /// data as it is, or a PNG as it shows.
+    /// data as it is, or a PNG as it shows; a cropped one, the part that shows (#239).
     pub fn picture_file(&self, page_index: usize, id: usize) -> Result<(PictureFormat, Vec<u8>)> {
-        let (s, shown) = self.picture_at(page_index, id)?;
-        let format = format_of(&self.doc, &s, shown);
+        let (s, shown, part) = self.picture_at(page_index, id)?;
+        let format = match part {
+            Some(_) => PictureFormat::Png,
+            None => format_of(&self.doc, &s, shown),
+        };
         let bytes = match format {
             PictureFormat::Jpeg => s.content.clone(),
-            PictureFormat::Png => self.picture_png(&s, shown)?,
+            PictureFormat::Png => png_file(&self.picture_bitmap(&s, shown, part)?)?,
         };
         Ok((format, bytes))
     }
 
     /// The picture that is object `id` of page `page_index` (0-based) as it shows on the page,
-    /// at its own pixel size, turned and flipped as it shows: its colours not multiplied by
-    /// its transparency, as the system's clipboard takes a picture (NEW-09's stage 3).
+    /// at its own pixel size, turned and flipped as it shows, a cropped one the part that
+    /// shows: its colours not multiplied by its transparency, as the system's clipboard takes
+    /// a picture (NEW-09's stage 3).
     pub fn picture_pixels(&self, page_index: usize, id: usize) -> Result<render::Bitmap> {
-        let (s, shown) = self.picture_at(page_index, id)?;
-        self.picture_bitmap(&s, shown)
+        let (s, shown, part) = self.picture_at(page_index, id)?;
+        self.picture_bitmap(&s, shown, part)
     }
 
     /// The file names [`Pdf::save_all_pictures`] gives every picture the pages draw, in page
@@ -207,9 +215,10 @@ impl Pdf {
         mx::inv(self.vis_down(page).0)
     }
 
-    /// The picture that is object `id` of page `page_index`, as a picture object, and where it
-    /// shows on the displayed page.
-    fn picture_at(&self, page_index: usize, id: usize) -> Result<(Stream, M)> {
+    /// The picture that is object `id` of page `page_index`, as a picture object, where it
+    /// shows on the displayed page, and when it is cropped, the part of its unit square that
+    /// shows.
+    fn picture_at(&self, page_index: usize, id: usize) -> Result<(Stream, M, Option<[f32; 4]>)> {
         let page = self.page_id_at(page_index)?;
         let parsed = self.parse_page(page_index)?;
         let obj = Self::pick(&parsed, id)?;
@@ -241,24 +250,50 @@ impl Pdf {
         let to_vis = self
             .to_vis(page)
             .ok_or_else(|| anyhow!("the page can't be read"))?;
-        Ok((picture, mx::mul(obj.ctm, to_vis)))
+        let part = crate::crop::cropped_part(&parsed, id);
+        Ok((picture, mx::mul(obj.ctm, to_vis), part))
     }
 
     /// Picture `s`, shown as `shown` on the displayed page, as a PNG: drawn alone at its own
     /// pixel size, turned and flipped as it shows, on a clear backdrop.
     fn picture_png(&self, s: &Stream, shown: M) -> Result<Vec<u8>> {
-        png_file(&self.picture_bitmap(s, shown)?)
+        png_file(&self.picture_bitmap(s, shown, None)?)
     }
 
     /// Picture `s`, shown as `shown` on the displayed page, drawn alone at its own pixel size,
-    /// turned and flipped as it shows, on a clear backdrop.
-    fn picture_bitmap(&self, s: &Stream, shown: M) -> Result<render::Bitmap> {
+    /// turned and flipped as it shows, on a clear backdrop; only `part` of its unit square
+    /// when given, the pixels it covers.
+    fn picture_bitmap(
+        &self,
+        s: &Stream,
+        shown: M,
+        part: Option<[f32; 4]>,
+    ) -> Result<render::Bitmap> {
         let (w, h) = size(s).ok_or_else(|| anyhow!("the picture has no usable size"))?;
         let (place, pw, ph) = placed(shown, w, h)?;
         if pw as u64 * ph as u64 > render::MAX_PIXELS {
             bail!("the picture is too large to save ({pw} × {ph} pixels)");
         }
-        drawn_alone(&self.doc, s, place, pw, ph)
+        let b = drawn_alone(&self.doc, s, place, pw, ph)?;
+        let Some(part) = part else {
+            return Ok(b);
+        };
+        // From the unit square to the drawing's pixels (y down).
+        let down = mx::mul(place, [1.0, 0.0, 0.0, -1.0, 0.0, ph as f32]);
+        let [x0, y0, x1, y1] = mx::transform_rect(down, part);
+        let edge = |v: f32, most: u32| (v.round().max(0.0) as u32).min(most);
+        let (x0, y0) = (edge(x0, pw - 1), edge(y0, ph - 1));
+        let (x1, y1) = (edge(x1, pw).max(x0 + 1), edge(y1, ph).max(y0 + 1));
+        let row = b.width * 4;
+        let rgba = (y0 as usize..y1 as usize)
+            .flat_map(|y| &b.rgba[y * row + x0 as usize * 4..y * row + x1 as usize * 4])
+            .copied()
+            .collect();
+        Ok(render::Bitmap {
+            width: (x1 - x0) as usize,
+            height: (y1 - y0) as usize,
+            rgba,
+        })
     }
 }
 

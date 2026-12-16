@@ -1062,6 +1062,15 @@ impl Default for PathStyle {
     }
 }
 
+/// Which way [`Pdf::flip_objects`] flips, as Google Slides names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flip {
+    /// Left to right: across the upright line through the object's middle.
+    Horizontal,
+    /// Top to bottom: across the level line through its middle.
+    Vertical,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Rect,
@@ -1543,6 +1552,36 @@ impl Pdf {
                     bail!("the object would become too small");
                 }
                 Ok((id, frame::reframe(old, o.turn, new, turn)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.transform_objects(page_index, &moves)
+    }
+
+    /// Flip several objects of one page at once, each mirrored across the line through its
+    /// own middle (its [`PageObject::frame`]'s, the part that shows of a cropped picture),
+    /// upright for [`Flip::Horizontal`], level for [`Flip::Vertical`], on the displayed page,
+    /// as PowerPoint and Google Slides flip: one turned 30° is then turned 330°, and a
+    /// cropped picture's crop goes with it. One rewrite of the page's content; the ids are
+    /// as the page is now. A line of text is refused, mirrored text couldn't be read or
+    /// edited; if any can't be flipped, nothing is.
+    pub fn flip_objects(&mut self, page_index: usize, ids: &[usize], flip: Flip) -> Result<()> {
+        let objs = self.page_objects(page_index)?;
+        let moves = (ids.iter())
+            .map(|&id| {
+                let o = objs
+                    .get(id)
+                    .ok_or_else(|| anyhow!("object {id} no longer exists"))?;
+                if o.kind == ObjectKind::Text {
+                    bail!("Lines of text can't be flipped.");
+                }
+                let (x, y) = frame::middle(o.frame);
+                Ok((
+                    id,
+                    match flip {
+                        Flip::Horizontal => [-1.0, 0.0, 0.0, 1.0, 2.0 * x, 0.0],
+                        Flip::Vertical => [1.0, 0.0, 0.0, -1.0, 0.0, 2.0 * y],
+                    },
+                ))
             })
             .collect::<Result<Vec<_>>>()?;
         self.transform_objects(page_index, &moves)
@@ -2806,7 +2845,9 @@ impl Pdf {
     }
 
     /// Replace the picture of an image object with a PNG/JPEG file; the new picture is fitted
-    /// inside the old box, upright as the file's orientation asks.
+    /// inside the old box, upright as the file's orientation asks. In a cropped picture's
+    /// place, it fits the part that showed, and the crop is taken away (`crop.rs`): all of
+    /// it shows.
     pub fn replace_image(&mut self, page_index: usize, id: usize, bytes: &[u8]) -> Result<()> {
         let (page, parsed) = self.load_edit(page_index)?;
         let obj = Self::pick(&parsed, id)?.clone();
@@ -2815,20 +2856,28 @@ impl Pdf {
         }
         let (img, w, h, turn) = self.add_upright_image(bytes)?;
         let nm = self.add_resource(page, "XObject", "LimareIm", Object::Reference(img))?;
+        let crop = crate::crop::crops(&parsed).swap_remove(id);
+        let gone = crop.as_ref().map(|c| c.operators(true)).unwrap_or_default();
+        let cut = crop.filter(|c| c.cropped);
+        let [x0, y0, x1, y1] = cut.map_or([0.0, 0.0, 1.0, 1.0], |c| c.part);
+        let (pw, ph) = (x1 - x0, y1 - y0);
         let (bw, bh) = (
-            obj.ctm[0].hypot(obj.ctm[1]).max(1e-3),
-            obj.ctm[2].hypot(obj.ctm[3]).max(1e-3),
+            (obj.ctm[0].hypot(obj.ctm[1]) * pw).max(1e-3),
+            (obj.ctm[2].hypot(obj.ctm[3]) * ph).max(1e-3),
         );
         let a = w / h;
         let fit = if a > bw / bh {
             let sy = (bw / a) / bh;
-            [1.0, 0.0, 0.0, sy, 0.0, (1.0 - sy) / 2.0]
+            [pw, 0.0, 0.0, sy * ph, x0, y0 + (1.0 - sy) * ph / 2.0]
         } else {
             let sx = (bh * a) / bw;
-            [sx, 0.0, 0.0, 1.0, (1.0 - sx) / 2.0, 0.0]
+            [sx * pw, 0.0, 0.0, ph, x0 + (1.0 - sx) * pw / 2.0, y0]
         };
         let mut out = Vec::with_capacity(parsed.ops.len() + 3);
         for (i, o) in parsed.ops.iter().enumerate() {
+            if gone.contains(&i) {
+                continue;
+            }
             if i == obj.first {
                 out.extend([op("q", vec![]), cm(fit)]);
                 out.extend(upright(turn));
