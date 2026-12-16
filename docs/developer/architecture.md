@@ -1193,10 +1193,30 @@ and otherwise `edit_pages` runs `Pdf::restack`, one undo step, the selection fol
 Edit (`menu::EDIT`), `band::ORDER` beside Align objects in Edit > Arrange, and Bring to front and Send to back
 alone on the floating bar (`toolbar_items`' `FRONT_BACK`). The keys are PowerPoint's: Front is `k(CS, CloseBracket)`
 and `k(CS, CloseCurlyBracket)`, as egui matches the key a layout gives (Shift+] is `}` on most), Back the same with
-`[` and `{`, Forward and Backward Ctrl+] and Ctrl+[. With Order beside Align objects, Arrange shows whole from
-about 1280 points wide; narrower, it folds as a group of menus alone does (`band::folded_group`), to its first
-menu's icon and a caret, so that the docs' 1000-point window still shows Editing whole (its name alone pushed
-Editing into a fold there; `groups_without_room_fold_into_their_names`).
+`[` and `{`, Forward and Backward Ctrl+] and Ctrl+[. With Order and Rotate (#238) beside Align objects, Arrange
+shows whole from about 1390 points wide, Edit's whole band from about 1500 (Alignment folding first, the tests'
+`WIDE` window showing it whole); narrower, it folds as a group of menus alone does (`band::folded_group`), to its
+first menu's icon and a caret, so that the docs' 1000-point window still shows Editing whole (its name alone
+pushed Editing into a fold there; `groups_without_room_fold_into_their_names`).
+
+Turning (#238) in the app goes by core's own boxes ([Own boxes and turns](#content-editing)). `tilted` (not a
+whole number of quarter turns) decides whether an object's outline, handles and clicks are on its own box turned
+(`sides`, `on_object`, `object_area`, `handle_at`; `handle_cursor` turned to the nearest arrows) or on its box as
+before, so a click in the empty corners round a tilted one goes through (`hit_where`, `cover_at`,
+`cover_over_text`). `Editor::held` gives each selected object as it is shown (`Shown`: its box, own box and
+turn, moved, resized or turned along while dragged; `held_boxes` its boxes). The turn handle is drawings'
+(`ROTATE_GAP` above, `rotate_cursor`, `Mode::Rotate`) above the own box's top, turned with it (`Shown::knob`);
+`Drag::turn` holds the turn it had, so Shift's 15° steps go to whole steps of the turn (a drawing's from 0, as
+before), `turn_by_pointer` shows the angle, and `selection_box` takes the knob in so the floating bar stays clear
+of it. A tilted object's resize goes along its sides (`resize_turned`: the pointer's move turned into its own
+space, then the drift a new middle gives moved back, so the opposite side stays) and doesn't snap; moves go by the
+box round it, through `Action::SetBox`. `Action::SetFrames` (from the handle, such a resize, `Editor::turn` for
+`Act::Turn(Turn)`, and the inspector) runs `set_object_frames`, one undo step, the selection expecting the box
+round each. Rotate's quarter turns are `actions::ROTATE`: the right-click menu's Rotate after Order
+(`menu_of`), `band::ROTATE_OBJECTS` after Order ▾ and ☰ > Edit, not the floating bar (`toolbar_items`).
+Alt+→ and Alt+← (`k(A, …)`) turn 15°, Shift taken exactly in the key matching (`exact`), so Alt+Shift's page
+moves don't turn too. The inspector's `Insp::geom` is the own box and `Insp::turn` its Rotation (Word's and
+PowerPoint's X, Y, Width and Height as if not turned).
 
 Gestures (PB-14): `Editor::escape` first lets go of a move, resize or turn (`drag`), a shape (`draw`), a selection
 rectangle (`marquee`), a pen stroke or a word selection being dragged (`text_drag`), changing nothing and keeping the
@@ -3698,6 +3718,30 @@ form XObject, and per inline image.
   patterns it is drawn in (`lift::patterns_again`, its fill and stroke when they are patterns, and those its own
   operators name) as new ones whose `/Matrix` takes the move along (`moved_pattern`), set again inside the `q cm`
   and renamed in its operators (#240).
+- **A clip or soft mask goes with what it shapes** (#238; `carry.rs`). The matrix in an object's `q m cm` is the
+  displayed-page move in its own space (CTM·D·CTM⁻¹). A clip (`Made::Clip`) or a `gs` setting a soft mask is
+  carried when its scope (to the `Q` bringing the depth back below its own; `Places::of` reads each operator's
+  depth, text, marked content and CTM) paints only objects being moved, all by the same move (`same`: 1e-5 in the
+  linear part, 1e-3 in the translation), and it is made outside text: the move's `q m cm` goes before it and its
+  `Q` at the first place after the last of them where the depth is back and outside text, with marked content as
+  deep at both ends. The outermost one wins, the wrappers never overlap, and the objects inside are written as they
+  were (a pattern fill set again in its own `q … Q`). The page is read back before it is kept (as many objects, of
+  the same kinds, each CTM as expected), else the move is refused with nothing changed (`Pdf::atomically`). A clip
+  round other things too stays where it was. Many apps clip a picture to its own box (210 of the render corpus's
+  539 files have one; the acceptance set's ImageMagick tutorial all 18 of its pictures), so before this a picture
+  moved was cut off at its old place.
+- **Own boxes and turns** (#238; `frame.rs`). `PageObject::frame` is the object's size as if it weren't turned,
+  about its middle, and `turn` how far it is turned, in degrees clockwise on the displayed page, in [0, 360): read
+  from its own across direction (`objects.rs`'s `Obj::own`: a picture's or inline image's CTM on the unit square,
+  a form's `/Matrix`·CTM on its `/BBox`, a path's CTM on its points with its line width's reach; a line's first
+  run's text matrix) by `frame::turn_of` and `own_box`. A mirrored object reads the way nearer upright, and within
+  0.05° of a quarter turn is that quarter. An upright object's own box is its `bbox` exactly, a quarter-turned
+  one's its `bbox` turned (`frame::bounds`, which gives the box round any own box turned). `frame::reframe` is the
+  displayed-page matrix taking one own box and turn to another: the box round it corner to corner when both are
+  the same whole quarters, as boxes always moved. `Pdf::set_object_frames` turns objects and resizes them along
+  their own sides through it (`frames_to`, then `transform_objects`), and `set_object_boxes` goes through it too:
+  upright as before, a quarter-turned object's own box its new box turned, a tilted one only moved (another size is
+  refused). The CLI's `objects` says "turned 30°".
 - **Copying objects** (#240; `object_copy.rs`, on `lift.rs` and `graft.rs`): `copy_objects` takes the objects
   asked for and their lines' underlines and strike-throughs (`with_decorations`), each drawn again from the
   page's default state (`lift::drawn_again`, as Order draws them), refused as Order refuses them (`liftable_to`:

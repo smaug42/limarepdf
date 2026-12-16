@@ -17,6 +17,14 @@
   on, and the first after Cut back where they were. **Duplicate** (Ctrl+D) puts a copy beside them. Other apps
   get lines' text, and a picture of anything else as it shows. Before, only a picture could be copied, as pixels,
   and a shape not at all ([Copy and paste objects](docs/content-editing.md#copy-and-paste-objects)) (#240).
+- Rotate pictures, shapes and lines of text, as in PowerPoint: drag the round handle above a selected object to
+  turn it about its middle (Shift for steps of 15°), or choose **Edit > Rotate ▾**, beside Order, for **Rotate
+  clockwise 90°** and **Rotate counter-clockwise 90°**, also in ☰ > Edit > Rotate, the right-click menu and the
+  command search. **Alt+→** and **Alt+←** (Option on a Mac) turn by 15°, and the inspector's **Rotation** sets
+  the angle, its X, Y, Width and Height being the object's own. Several selected objects turn each about its own
+  middle. A turned object keeps its handles and outline on its own sides and is resized along them. Each turn is
+  one undo step ([Rotate objects](docs/content-editing.md#rotate-objects)) (#238).
+- `limarepdf-cli objects` says how far a turned object is turned ("turned 30°") (#238).
 
 ### Changed
 
@@ -31,8 +39,12 @@
   isn't found there, as was so before only for text under a picture. A large picture over a small shape is what a
   click selects, and an object brought to the front is clicked again. A see-through shape or picture, such as a
   highlight flattened into the page, hides nothing (#237).
-- With Order beside Align objects, Edit's Arrange group shows whole in windows from about 1280 points wide; in
-  narrower ones, the default 1200 among them, it folds to the Align objects icon with a ▾, which opens it (#237).
+- With Order and Rotate beside Align objects, Edit's Arrange group shows whole in windows from about 1390 points
+  wide, and Edit's Alignment beside it from about 1500; in narrower ones, the default 1200 among them, Alignment
+  folds to one icon first, then Arrange to the Align objects icon, each with a ▾ that opens it (#237, #238).
+- A clip or soft mask that shapes only the objects moved, resized or turned goes with them: a picture cut to its
+  own box, or shown through a soft mask of its own, keeps its shape where it goes. Before, the clip stayed where
+  it was and cut the moved picture off (#238).
 
 ### Fixed
 

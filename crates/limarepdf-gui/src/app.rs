@@ -11543,7 +11543,7 @@ mod tests {
     const TEST_HEIGHT: f32 = 1000.0;
 
     /// A window wide enough for Edit's band to show every group whole, its Alignment among
-    /// them: from about 1490 points since Arrange has Rotate ▾ (#238). At the tests' usual
+    /// them: from about 1500 points since Arrange has Rotate ▾ (#238). At the tests' usual
     /// 1400, Alignment folds to one icon.
     const WIDE: f32 = 1600.0;
 

@@ -4,8 +4,8 @@
 
 use crate::common;
 
-use common::compare::Image;
-use common::saved::Saved;
+use common::compare::{differences, Image};
+use common::saved::{tools, Saved};
 use limarepdf_core::{frame, render, ObjectKind, PageObject, Pdf};
 use lopdf::{dictionary, Dictionary, Stream};
 
@@ -494,4 +494,32 @@ fn a_clip_inside_nested_saves_goes_with_its_picture() {
     assert_eq!(at(&img, (425.0, 667.0)), GREEN);
     let objs = p.page_objects(0).unwrap();
     assert_eq!(objs[1].fill, Some([0.0, 1.0, 0.0]));
+}
+
+/// Poppler draws turned objects as LimarePDF does: a picture turned 30°, one clipped to its
+/// own box turned with its clip, and a turned one made wider along its sides, saved, show
+/// the same in Poppler's drawing as in hayro's, each into its corners. Opt-in: needs
+/// `pdftoppm`.
+#[test]
+#[ignore = "opt-in: needs poppler"]
+fn cross_check_turned_objects_with_poppler() {
+    let cut = clipped(100.0, 300.0, 100.0, 50.0);
+    let mut p = page(&format!("{UPRIGHT}{cut}{}", turned_picture()));
+    let objs = p.page_objects(0).unwrap();
+    let mut frames: Vec<_> = (objs.iter()).map(|o| (o.id, o.frame, 30.0)).collect();
+    frames[2].1 = [220.0, 375.0, 380.0, 425.0];
+    p.set_object_frames(0, &frames).unwrap();
+    let bytes = Saved::of(&mut p).bytes;
+    let mut back = Pdf::from_bytes(&bytes, None).unwrap();
+    let (ours, theirs) = (drawn(&mut back), tools::pdftoppm(&bytes));
+    assert_eq!((ours.width, ours.height), (theirs.width, theirs.height));
+    let mask = differences(&ours, &theirs, 8).0;
+    let unlike = mask.iter().filter(|&&d| d).count();
+    assert_eq!(unlike, 0, "pixels unlike");
+    for o in back.page_objects(0).unwrap() {
+        assert!(turned(&o, 30.0), "{}", o.turn);
+        for c in inside_corners(o.frame, o.turn) {
+            assert_eq!(at(&theirs, c), RED, "{c:?}");
+        }
+    }
 }
