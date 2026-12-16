@@ -429,7 +429,7 @@ page, can be made editable on its own, whether the page has text of its own or n
 **Make text editable** in the inspector, or choose **Make text editable** in the note after recognising a picture
 or an area ([Reading an area](#reading-an-area)).
 
-<img src="images/picture-text.png" width="790" alt="A report page with a picture of a typed gauge log under its own text, the picture selected; the inspector, headed Image, shows Replace image…, Recognise text and Make text editable">
+<img src="images/picture-text.png" width="810" alt="A report page with a picture of a typed gauge log under its own text, the picture selected; the inspector, headed Image, shows Replace image…, Crop image, Recognise text and Make text editable">
 
 - **What is written:** the recognised lines wholly inside the picture or the area, as on a whole page, their print
   taken out of the picture under them. The page's own text, recognised lines outside the area and other pictures

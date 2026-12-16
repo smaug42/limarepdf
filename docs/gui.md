@@ -105,7 +105,7 @@ Click in a form field first.", then what it does.
 
 | Name | Groups and buttons |
 | --- | --- |
-| Edit | Paste, Cut and Copy; the **Font** group: the font, size, Bold, Italic, Underline, Strikethrough and text colour of the text selected or being typed ([Style words](content-editing.md#style-words-you-select-while-reading)); the **Alignment** group: Align left, Centre, Align right and Justify for the paragraph or line being edited, or the paragraphs of the words or lines selected, and the first three for new text and text boxes, its own pressed ([Align text](content-editing.md#align-text)); Edit text, Find, Replace ([a match at a time or all at once](reading-and-finding.md#replace-words)), and Select ▾ (Read and select text, the arrow, select all text, objects or pages); Text flow: **Paragraph**, pressed while text is edited a paragraph at a time ([Edit a paragraph](content-editing.md#edit-a-paragraph)), remembered between runs; Arrange: **Align objects ▾** (the six alignments, distribute horizontally or vertically, Same width, Same height and Same size for form fields, and Snap to objects, remembered between runs; [Line up objects](content-editing.md#line-up-objects), [Line fields up and size them](making-forms.md#line-fields-up-and-size-them)), **Order ▾** (Bring to front, Bring forward, Send backward, Send to back; [Put objects in front or behind](content-editing.md#put-objects-in-front-or-behind)) and **Rotate ▾** (Rotate clockwise 90°, Rotate counter-clockwise 90°; [Rotate objects](content-editing.md#rotate-objects)) |
+| Edit | Paste, Cut and Copy; the **Font** group: the font, size, Bold, Italic, Underline, Strikethrough and text colour of the text selected or being typed ([Style words](content-editing.md#style-words-you-select-while-reading)); the **Alignment** group: Align left, Centre, Align right and Justify for the paragraph or line being edited, or the paragraphs of the words or lines selected, and the first three for new text and text boxes, its own pressed ([Align text](content-editing.md#align-text)); Edit text, Find, Replace ([a match at a time or all at once](reading-and-finding.md#replace-words)), and Select ▾ (Read and select text, the arrow, select all text, objects or pages); Text flow: **Paragraph**, pressed while text is edited a paragraph at a time ([Edit a paragraph](content-editing.md#edit-a-paragraph)), remembered between runs; Arrange: **Align objects ▾** (the six alignments, distribute horizontally or vertically, Same width, Same height and Same size for form fields, and Snap to objects, remembered between runs; [Line up objects](content-editing.md#line-up-objects), [Line fields up and size them](making-forms.md#line-fields-up-and-size-them)), **Order ▾** (Bring to front, Bring forward, Send backward, Send to back; [Put objects in front or behind](content-editing.md#put-objects-in-front-or-behind)) and **Rotate ▾** (Rotate clockwise 90°, Rotate counter-clockwise 90°, Flip horizontally, Flip vertically; [Rotate objects](content-editing.md#rotate-objects)) |
 | Insert | Blank page and Pages from PDF…, added after the page you are on, as Pages > Insert pages ▾ adds them ([Add pages](organising-pages.md#add-pages-and-merge-documents)); Text and Image; Header and footer, Watermark; Link ([add or change a link](reading-and-finding.md#add-a-link)) |
 | Review | Note, Comments ▾ (your name for comments), Previous, Next (comment); Highlight ▾ (underline comment, strike-out comment, squiggly underline and the colours), Text box, Draw ▾ (the pen, rectangle, ellipse, line or arrow), Stamp; Spelling ▾ (the [spelling](spelling.md) language, Check spelling as you type, Add a dictionary…); Flatten… |
 | Pages | Rotate ▾, Extract, Delete ▾ (remove blank pages); Insert pages ▾ (a blank page, images, other PDFs' pages, or other PDFs at the end), Move ▾ (earlier, later, to the start or the end), Split, Organise ([every page at once](organising-pages.md#see-every-page-at-once)); Crop, Page labels; Recognise text ▾ (the [area tool](scanning-and-ocr.md#reading-an-area)), Optimise |
@@ -283,18 +283,25 @@ opened, with nothing on its pages changed.
 
 To make a file with many pictures smaller, as for sending it by email, choose **☰ > Reduce file size…**. As in
 Word's Compress Pictures, choose a **Picture quality**: **HD (330 ppi)**, **Print (220 ppi)**, **Web (150 ppi)**
-or **Email (96 ppi)**, the smaller the file the softer its pictures; **High fidelity** keeps them as they are.
-With pages selected, **Apply to** chooses all pages or the selected ones. While you choose, the window works out
-the size the file would be saved at now and once reduced, and shows the same part of the picture that loses the
-most, before and after, at its own size. **Reduce** makes the pictures smaller, as one change Undo takes back;
-the file is changed when you save. Text, fonts, form fields and comments stay as they are.
+or **Email (96 ppi)**, the smaller the file the softer its pictures; **High fidelity** keeps them at their own
+quality. **Delete cropped areas of pictures**, ticked at first as in Word, deletes the parts of pictures that
+don't show: cut away by their [crop](content-editing.md#crop-a-picture), or outside the page or the drawing they
+are in. Those parts can't be shown again afterwards, as its tooltip says; with High fidelity, it is all Reduce
+does, and with it unticked as well, Reduce is greyed. With pages selected, **Apply to** chooses all pages or the
+selected ones. While you choose, the window works out the size the file would be saved at now and once reduced,
+how many pictures are made smaller and from how many their cropped areas are deleted, and shows the same part of
+the picture that loses the most, before and after, at its own size. **Reduce** makes the pictures smaller, as one
+change Undo takes back; the file is changed when you save. Text, fonts, form fields and comments stay as they are.
 
-<img src="images/reduce-file-size.png" width="472" alt="The Reduce file size window for photos.pdf: Picture quality with High fidelity, HD (330 ppi), Print (220 ppi, chosen), Web (150 ppi) and Email (96 ppi); Size: if saved now 9.3 MB, once reduced about 326 KB, 2 pictures made smaller; a Preview of the same part of a photo Before and After side by side; and the Reduce and Cancel buttons">
+<img src="images/reduce-file-size.png" width="472" alt="The Reduce file size window for photos.pdf, changed since it was saved: Picture quality with High fidelity, HD (330 ppi), Print (220 ppi, chosen), Web (150 ppi) and Email (96 ppi), and Delete cropped areas of pictures ticked; Size: if saved now 660 KB, once reduced about 284 KB, 2 pictures made smaller, cropped areas deleted from 1 picture; a Preview of the same part of a photo Before and After side by side; and the Reduce and Cancel buttons">
 
 Each picture is measured where the pages show it largest. Pictures already at or under the quality chosen are
 left as they are, and so are those of kinds LimarePDF can't make smaller (CMYK, palette and black-and-white
 pictures among them) and those also drawn where they aren't being reduced, or inside drawings nested more than 8
-deep, too deep to measure; the message after says how many and why. A digitally signed document can't be reduced: its saves keep exactly what was signed. On the command line:
+deep, too deep to measure; the message after says how many and why. A picture drawn in several places is cut to
+what shows in any of them; one also drawn where it isn't being reduced, with a mask of another size, or with
+another picture to print in its place keeps its cropped areas. A digitally signed document can't be reduced: its
+saves keep exactly what was signed. On the command line:
 `limarepdf-cli reduce` ([command line](cli.md#images-and-scans)).
 
 The file is written in the background: while it is, the status bar shows **Saving** with the file's name, and you
@@ -540,8 +547,10 @@ paste objects](content-editing.md#copy-and-paste-objects)). Selected objects and
 objects** submenu of the Align, Distribute and (for fields) Same size commands that apply ([Line up
 objects](content-editing.md#line-up-objects)), and selected objects an **Order** submenu of Bring to front, Bring
 forward, Send backward and Send to back ([Put objects in front or
-behind](content-editing.md#put-objects-in-front-or-behind)), then a **Rotate** submenu of Rotate clockwise 90° and
-Rotate counter-clockwise 90° ([Rotate objects](content-editing.md#rotate-objects)). In text you are
+behind](content-editing.md#put-objects-in-front-or-behind)), then a **Rotate** submenu of Rotate clockwise 90°,
+Rotate counter-clockwise 90°, Flip horizontally and Flip vertically ([Rotate
+objects](content-editing.md#rotate-objects)). A selected picture's menu has **Replace image…**, **Crop image**
+([Crop a picture](content-editing.md#crop-a-picture)) and **Save image as…**. In text you are
 typing on the page (a line being edited, new text, a note or a text box), a right-click on what is selected keeps
 it selected, and the menu has Cut, Copy and Paste, then Bold, Italic, Underline and Strikethrough where they
 apply, as in a word processor. A selected object or run of words also gets a small floating toolbar with the same
@@ -684,7 +693,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Alt+Right, Alt+Left (Option on a Mac) | Turn the selected objects 15° clockwise or counter-clockwise, each about its own middle, as in PowerPoint ([Rotate objects](content-editing.md#rotate-objects)) |
 | Shift while dragging an object's or a drawing's turn handle | Turn it in steps of 15° |
 | Alt while dragging a picture's box (Insert > Image) | Stretch the picture to fill the box, in place of keeping its proportions ([Add a picture](content-editing.md#add-a-picture)) |
-| Esc | Cancel: close an open list, menu or colour picker (only that), cancel a move, resize, shape, pen stroke, selection rectangle, word selection or pages being dragged (only that), finish (and keep) new text, a line, a note, a text box or a form field being typed, take back pages cut, take away Organise's insertion bar, clear the selection, or leave a tool for the read tool. In a box of Edit > Font or the inspector (the font size, say) while typing is open on the page, it drops what was typed in the box and goes back to the typing |
+| Esc | Cancel: close an open list, menu or colour picker (only that), cancel a move, resize, shape, pen stroke, selection rectangle, word selection or pages being dragged (only that), finish (and keep) new text, a line, a note, a text box or a form field being typed, finish cropping a picture or the pages, take back pages cut, take away Organise's insertion bar, clear the selection, or leave a tool for the read tool. In a box of Edit > Font or the inspector (the font size, say) while typing is open on the page, it drops what was typed in the box and goes back to the typing |
 | Ctrl+B, Ctrl+I, Ctrl+U | Bold, Italic, Underline for the words selected with the read tool, or the lines selected with the arrow; in new text being typed (Add text) or a line being edited on the page, for the words selected there, or with nothing selected, the word at the caret, or what is typed next between words |
 | ⌘⇧X (on a Mac only) | Strikethrough, for the same text as Ctrl+U, as in Word for Mac. On Windows and Linux it has no key, as in Word: use the Font group's **S**, the right-click menu or the command search |
 | Ctrl+L, Ctrl+E, Ctrl+R, Ctrl+J (in page text being edited, or with words or lines selected; in new text or a text box) | Align left, Centre, Align right, Justify their paragraphs, as in Word; Centre, Align right or Justify again puts them back to the left. New text's lines and a text box's are aligned left, centred or right, not justified |

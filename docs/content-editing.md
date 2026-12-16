@@ -2,8 +2,8 @@
 
 # Editing text and pictures
 
-Change the text already on a page, add new text and pictures, and move, resize, line up, restyle or delete what is
-there. A double-click edits a line; turn on **Paragraph** to edit whole paragraphs instead, their lines rewrapping
+Change the text already on a page, add new text and pictures, and move, resize, line up, turn, flip, crop, restyle
+or delete what is there. A double-click edits a line; turn on **Paragraph** to edit whole paragraphs instead, their lines rewrapping
 as you type (see [Edit a paragraph](#edit-a-paragraph)). Shortcuts are written with Ctrl; on a Mac, use ⌘
 (Command) instead.
 
@@ -364,7 +364,8 @@ floating toolbar, and paste it on any page, in this document or another; other a
 page, turned or flipped as the page shows it ([Copy and paste objects](#copy-and-paste-objects)).
 
 To save a picture on a page as a file, select it and choose **Save image as…** from its right-click menu or its
-floating toolbar ([details](export-and-printing.md#pictures)).
+floating toolbar ([details](export-and-printing.md#pictures)). To show only part of a picture, see [Crop a
+picture](#crop-a-picture).
 
 ## Move, resize or delete
 
@@ -407,8 +408,8 @@ move them together; Delete or Backspace deletes them all. The inspector says how
 width change the shapes; a value they don't share shows blank or mixed. X and Y under **Position** move
 them all. Right-click one of them for Cut and Copy ([Copy and paste objects](#copy-and-paste-objects)), Copy the
 selected text lines (in reading order), **Align objects** (to line them up or space them out), **Order** (to put
-them in front of the others or behind them), **Rotate** (to turn each about its own middle) and Delete. Each change
-is one undo step.
+them in front of the others or behind them), **Rotate** (to turn or flip each about its own middle) and Delete.
+Each change is one undo step.
 
 Several objects are selected on one page at a time. They move, restyle and delete together, and line up or space
 out evenly with **Align objects** (see [Line up objects](#line-up-objects)), but are resized one at a time.
@@ -501,13 +502,21 @@ Pictures, shapes and lines of text turn as they do in PowerPoint or Google Slide
   it round: the object turns about its middle, its outline following and the angle showing by the pointer. Hold
   **Shift** to turn in steps of 15° (to 0°, 15°, 30° and so on, from whatever angle it had).
 - **Rotate ▾**, after Order ▾ in the **Arrange** group of **Edit** in the band, has **Rotate clockwise 90°** and
-  **Rotate counter-clockwise 90°**. The same are in ☰ > Edit > Rotate, in the command search (Ctrl+Shift+P: type
-  "rotate"), and in a **Rotate** submenu when you right-click selected objects.
+  **Rotate counter-clockwise 90°**, then **Flip horizontally** and **Flip vertically**. The same are in ☰ > Edit >
+  Rotate, in the command search (Ctrl+Shift+P: type "rotate" or "flip"), and in a **Rotate** submenu when you
+  right-click selected objects.
 - **Alt+→** and **Alt+←** (Option on a Mac) turn the selected objects 15° clockwise or counter-clockwise.
 - **Rotation**, under **Position and size** in the inspector, sets the angle in degrees, clockwise, from 0 to 359.
 
 Several objects selected each turn about their own middle, staying where they are, as in Word and PowerPoint. Each
 turn is one undo step, and the objects stay selected.
+
+**Flip horizontally** mirrors each selected picture or shape left to right, and **Flip vertically** top to bottom,
+each about its own middle and staying where it is, as in PowerPoint and Google Slides. A turned picture's turn is
+mirrored too, so one turned 30° flipped horizontally is turned 330°. Each flip is one undo step, and flipping again
+puts it back. The flips have no keys and aren't on the floating toolbar, as in PowerPoint. A line of text can't be
+flipped, as mirrored text couldn't be read or edited: with one among the objects selected, the flips are greyed
+and say "Lines of text can't be flipped."
 
 A turned object has its outline and handles on its own turned sides. Drag a handle to make it longer or wider
 along its sides: the opposite side or corner stays where it is, and Shift on a corner keeps the proportions. A
@@ -523,6 +532,33 @@ double-click it to edit it ([Limits](#limits)).
 Rotate acts on what the tool in use can move, as Order does: with the arrow, any object; with the read tool,
 pictures and shapes, and page text only after **Move or resize text** or text you have just added. Otherwise it is
 greyed, and says "Select something the tool in use can move first."
+
+## Crop a picture
+
+Crop a picture to the part you want to show, as in Word:
+
+1. Select the picture, with the read tool or the arrow.
+2. Choose **Crop image**: on its floating toolbar, in its right-click menu, beside **Replace image…** in the
+   inspector, in ☰ > Edit, or in the command search (Ctrl+Shift+P: type "crop"). The button shows pressed, and the
+   status bar says "Cropping a picture: click away or press Esc to finish".
+3. The whole picture shows, with the part the crop leaves out dimmed. Drag the white handles on the crop's edges and
+   corners to choose what shows, or drag the picture to move it under the crop, which stays where it is.
+4. Press **Esc** or **Enter**, click away from the picture or beside the pages, or choose **Crop image** again.
+   Choosing another tool or selecting something else finishes cropping too.
+
+<img src="images/picture-crop.png" width="430" alt="A picture of a typed gauge log being cropped, Crop image pressed on its floating toolbar: the whole picture shows, its last line and right edge outside the crop dimmed, and the crop outlined with white square handles on its edges and corners">
+
+Each drag is one undo step. The handles stop at the picture's edges and leave at least 4 points of it. A turned
+picture is cropped along its own sides, its handles turned with it.
+
+A cropped picture moves, resizes, turns and flips with its crop: its outline and handles, and X, Y, Width and Height
+in the inspector, are those of the part that shows, as in Word. A picture another app cropped to a rectangle along
+its sides is cropped the same way, and dragging its handles out to its edges shows it whole again. **Copy** and
+**Save image as…** take the part that shows.
+
+The parts cropped away stay in the file, so that the picture can be shown whole again; **Reduce file size** deletes
+them ([Reduce file size](gui.md#reduce-file-size)). **Replace image…** on a cropped picture puts the new picture in
+the part that showed, not cropped.
 
 ## Copy and paste objects
 
@@ -583,10 +619,10 @@ will be written, and changes as you type:
 - **Font chosen**: all of it in a font you picked in **Edit > Font**.
 
 (See [How it works](#how-it-works).) For shapes it shows the fill, outline and width; for pictures,
-**Replace image…**, **Recognise text**, which reads the text in the picture
-([Reading an area](scanning-and-ocr.md#reading-an-area)), and **Make text editable**, which writes it as text that
-can be edited ([A picture or an area](scanning-and-ocr.md#a-picture-or-an-area)). Below these, **Position and size** opens to show the
-object's X, Y, width and height; it stays open or closed as you left it. Changes in the band and the inspector
+**Replace image…**, **Crop image** ([Crop a picture](#crop-a-picture)), **Recognise text**, which reads the text
+in the picture ([Reading an area](scanning-and-ocr.md#reading-an-area)), and **Make text editable**, which writes
+it as text that can be edited ([A picture or an area](scanning-and-ocr.md#a-picture-or-an-area)). Below these,
+**Position and size** opens to show the object's X, Y, width and height; it stays open or closed as you left it. Changes in the band and the inspector
 are kept as you make them, without an Apply button: typed text when you press Enter or leave the box, a number
 when you press Enter, leave its box or step it with its ▲ and ▼ ([number boxes](gui.md#number-boxes)), a colour
 when its picker closes. Each is one undo step.
@@ -608,9 +644,12 @@ can be undone with Ctrl+Z, up to 100 steps back ([Undo](gui.md#undo)).
 LimarePDF splits a page's content into objects, one per line of text, drawn shape or picture, and edits them in
 the page itself.
 
-- **Moving, resizing or turning** places the object anew, leaving its drawing as it is. A clip or soft mask that
-  shapes only what is moved, all by the same amount, goes with it; the page is read back before the change is
-  kept, and one that would look different is refused, changing nothing.
+- **Moving, resizing, turning or flipping** places the object anew, leaving its drawing as it is. A clip or soft
+  mask that shapes only what is moved, all by the same amount, goes with it; the page is read back before the
+  change is kept, and one that would look different is refused, changing nothing.
+- **Cropping** a picture clips it to one rectangle in its own space, in place of the rectangles along its sides
+  that cropped it before (another app's too), so all of the picture stays in the file. **Reduce file size** cuts
+  away the pixels that can't show, and draws what is left where the whole picture's part was.
 - **A line of text** is one object whatever its styles: a bold word or a superscript in it is a part of the line,
   not an object of its own.
 - **Editing text** keeps each part's own font when it can: a part left as it was is written exactly as it was, so
@@ -726,11 +765,15 @@ detail is in [How it is built](developer/architecture.md#content-editing).
   in front or behind.
 - Shading and pattern fills can be selected, but their colour cannot be changed in the inspector (it may apply a flat
   colour instead). Colours in colour spaces other than RGB, grey and CMYK are shown approximately.
-- Inline images can be moved, resized and deleted, but not replaced. Pages whose inline images cannot be located
-  safely are refused rather than risk losing them.
-- Replacing an image fits the new picture inside the old box, centred, upright as a photo's own orientation asks.
-- Grouping is not implemented, so several objects turn each about its own middle, never together about the box
-  around them all.
+- Inline images can be moved, resized, cropped and deleted, but not replaced. Pages whose inline images cannot be
+  located safely are refused rather than risk losing them.
+- Replacing an image fits the new picture inside the old box (a cropped one's part that showed), centred, upright as
+  a photo's own orientation asks.
+- Grouping is not implemented, so several objects turn and flip each about its own middle, never together about the
+  box around them all.
+- Lines of text aren't flipped, and only pictures are cropped: a shape or a line of text has no Crop image. A crop
+  is a rectangle along the picture's sides; a clip of another shape another app set round a picture (a circle, say)
+  stays as it is, under the crop. The parts cropped away stay in the file until **Reduce file size** deletes them.
 - **Copy** refuses, with a message saying why: text that clips what is drawn after it, what is drawn inside such
   a clip, and inline images. A copy loses its tag for screen readers, so apps that read a tagged PDF in its tags'
   order skip it, and links over copied text stay with the original.
