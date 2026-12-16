@@ -5247,6 +5247,11 @@ impl App {
                 self.settings.snap = !self.settings.snap;
                 self.settings.save();
             }
+            Act::Units(u) => {
+                self.settings.units = Some(u);
+                self.settings.save();
+                crate::units::set(ctx, u);
+            }
             Act::Extend(toward) => {
                 let t = &mut self.tabs[self.active];
                 t.ed.extend_by(&t.pdf, toward);
@@ -5708,6 +5713,11 @@ impl App {
         }
     }
 
+    /// The units lengths are shown in: those chosen, else the region's (#242).
+    pub(crate) fn units(&self) -> crate::units::Unit {
+        self.settings.units.unwrap_or_else(region_units)
+    }
+
     /// What the Settings window shows: the settings as they are, the page layout the one new
     /// documents open in.
     fn prefs(&self, ctx: &egui::Context) -> dlg::Prefs {
@@ -5732,6 +5742,7 @@ impl App {
             fields: s.fields_shown,
             paragraphs: s.paragraphs,
             snap: s.snap,
+            units: self.units(),
             spelling: s.spelling,
             stamp_name_date: s.stamp_name_date,
             languages,
@@ -5766,6 +5777,9 @@ impl App {
         }
         if p.minimal != was.minimal {
             self.act(ctx, Act::ToggleMinimal);
+        }
+        if p.units != was.units {
+            self.act(ctx, Act::Units(p.units));
         }
         // Changed here, the default and the document in front change, as View's commands
         // change them; otherwise both stay (#450).
@@ -8377,6 +8391,7 @@ impl App {
             compact: self.settings.compact_commands,
             minimal: self.settings.minimal,
             snap: self.settings.snap,
+            units: self.units(),
             spelling: self.settings.spelling,
             ocr_language: self.settings.ocr_language,
             ocr_ready: self.ocr_readable.contains(&self.settings.ocr_language),
@@ -10201,6 +10216,28 @@ fn broken_state(ui: &mut egui::Ui, why: &str, acts: &mut Vec<Act>) {
 /// The locale whose region sets a new document's paper: on Linux and the BSDs the paper's
 /// own setting, in POSIX's order (`LC_ALL`, `LC_PAPER`, `LANG`); elsewhere, and when none
 /// is set, the system's language setting, which names the region on Windows and macOS.
+/// The units of the system's region, for lengths until others are chosen (#242): on Linux
+/// its measurement locale's. Asked once. Tests measure in points, as before, whatever the
+/// computer's region.
+#[cfg(not(test))]
+fn region_units() -> crate::units::Unit {
+    static UNITS: std::sync::OnceLock<crate::units::Unit> = std::sync::OnceLock::new();
+    *UNITS.get_or_init(|| {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        for name in ["LC_ALL", "LC_MEASUREMENT", "LANG"] {
+            if let Some(v) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
+                return limarepdf_core::units_for(Some(&v));
+            }
+        }
+        limarepdf_core::units_for(sys_locale::get_locale().as_deref())
+    })
+}
+
+#[cfg(test)]
+fn region_units() -> crate::units::Unit {
+    crate::units::Unit::Pt
+}
+
 fn paper_locale() -> Option<String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     for name in ["LC_ALL", "LC_PAPER", "LANG"] {
@@ -10544,6 +10581,8 @@ impl eframe::App for App {
         // them, in every tab (a tab opened since too); the fields numbered where the Form
         // fields view is shown.
         let side = self.side.shown();
+        // The units every length box and the rulers show (#242).
+        crate::units::set(&ctx, self.units());
         for t in &mut self.tabs {
             t.ed.paragraphs = self.settings.paragraphs;
             t.ed.snap = self.settings.snap;
@@ -11535,6 +11574,7 @@ mod tests {
     mod reduce;
     mod replace;
     mod review;
+    mod rulers;
     mod save_image;
     mod security;
     mod settings_window;

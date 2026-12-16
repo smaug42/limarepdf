@@ -327,6 +327,9 @@ pub struct Settings {
     /// Objects moved or resized snap to the page's and other objects' edges and middles
     /// (Edit > Arrange's Snap to objects, NEW-08; on unless turned off).
     pub snap: bool,
+    /// The units lengths are shown in (#242): the rulers, and the boxes for places, sizes
+    /// and margins; `None` until chosen, the region's then (`App::units`).
+    pub units: Option<crate::units::Unit>,
     /// The zoom Organise shows the pages at, as cards (NEW-14).
     pub organise_zoom: f32,
     /// Spelling is checked as one types (Review > Proofing > Language's Check spelling as
@@ -552,6 +555,7 @@ impl Settings {
             minimal: false,
             paragraphs: false,
             snap: true,
+            units: None,
             organise_zoom: ORGANISE_ZOOM,
             spelling: true,
             spelling_language: None,
@@ -645,6 +649,7 @@ impl Settings {
                 "interface" => s.minimal = value == "minimal",
                 "text_editing" => s.paragraphs = value == "paragraphs",
                 "snap_to_objects" => s.snap = value != "false",
+                "units" => s.units = crate::units::from_key(value),
                 "spelling_as_you_type" => s.spelling = value != "false",
                 "spelling_language" if !value.is_empty() => {
                     s.spelling_language = Some(value.into());
@@ -936,6 +941,9 @@ impl Settings {
         };
         text += &format!("text_editing = {editing}\n");
         text += &format!("snap_to_objects = {}\n", self.snap);
+        if let Some(u) = self.units {
+            text += &format!("units = {}\n", crate::units::key(u));
+        }
         text += &format!("spelling_as_you_type = {}\n", self.spelling);
         if let Some(lang) = &self.spelling_language {
             let lang = lang.lines().next().unwrap_or("").trim();
@@ -1248,6 +1256,22 @@ mod tests {
         assert!(!Settings::from_file(Some(f.clone())).snap);
         std::fs::write(&f, "snap_to_objects = walrus\n").unwrap();
         assert!(Settings::from_file(Some(f)).snap);
+    }
+
+    /// #242: the units are the region's until chosen, and the choice is kept.
+    #[test]
+    fn the_units_chosen_are_remembered() {
+        use crate::units::Unit;
+        let f = file("units");
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.units, None);
+        for u in Unit::ALL {
+            s.units = Some(u);
+            s.save();
+            assert_eq!(Settings::from_file(Some(f.clone())).units, Some(u));
+        }
+        std::fs::write(&f, "units = furlongs\n").unwrap();
+        assert_eq!(Settings::from_file(Some(f)).units, None);
     }
 
     /// The band's commands full unless made compact, and the desktop's accent unless

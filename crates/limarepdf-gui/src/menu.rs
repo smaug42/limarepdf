@@ -9,6 +9,7 @@ use crate::editor::{Align, Axis, Extent, TextAlign, Tool, Turn};
 use crate::markup::Mark;
 use crate::selection::Toward;
 use crate::settings::{Accent, Layout, PageLook};
+use crate::units::Unit;
 use eframe::egui::{self, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
 use limarepdf_core::{Flip, Order, SignRole};
@@ -361,6 +362,16 @@ static VIEW: &[Entry] = &[
     Cmd(Act::SearchView),
     Cmd(Act::ToggleInspector),
     Cmd(Act::ToggleDock),
+    Sep,
+    // View's group of the same name (#242).
+    Sub(
+        "Rulers and grid",
+        &[
+            Cmd(Act::Units(Unit::In)),
+            Cmd(Act::Units(Unit::Mm)),
+            Cmd(Act::Units(Unit::Pt)),
+        ],
+    ),
     Sep,
     Sub(
         "Theme",

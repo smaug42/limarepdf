@@ -181,6 +181,9 @@ pub enum Act {
     /// Snap objects moved or resized to the page's and the other objects' edges and
     /// middles, or not.
     ToggleSnap,
+    /// Show lengths in these units: the rulers, and the boxes for places, sizes and margins
+    /// (#242).
+    Units(crate::units::Unit),
     /// Move the moving end of the words selected (Shift with an arrow, Home or End).
     Extend(Toward),
     /// Cancel what is in progress: new text, a drawing tool, or the selection.
@@ -496,6 +499,7 @@ impl Act {
             | Act::ToggleCompact
             | Act::ToggleMinimal
             | Act::ToggleSnap
+            | Act::Units(_)
             | Act::Accent(_)
             | Act::NextField
             | Act::PrevField
@@ -620,6 +624,8 @@ pub struct Ctx {
     pub minimal: bool,
     /// See [`Act::ToggleSnap`].
     pub snap: bool,
+    /// See [`Act::Units`].
+    pub units: crate::units::Unit,
     pub accent: Accent,
     /// Text is being typed on the page: new text, a line of page text, a note or a text
     /// box, open whether or not it has the keyboard just now.
@@ -1638,6 +1644,31 @@ pub static ACTIONS: &[Action] = &[
         hint: "Pictures, shapes and text you move or resize line up with the edges and \
                middles of the page and of other objects, a guide showing. Hold Alt to place \
                them freely.",
+        ..BASE
+    },
+    // The units, as a ruler's right-click menu and Word's Options have them (#242).
+    Action {
+        act: Act::Units(crate::units::Unit::In),
+        label: "Inches",
+        enabled: always,
+        checked: Some(|c| c.units == crate::units::Unit::In),
+        hint: "Show the rulers, places, sizes and margins in inches.",
+        ..BASE
+    },
+    Action {
+        act: Act::Units(crate::units::Unit::Mm),
+        label: "Millimetres",
+        enabled: always,
+        checked: Some(|c| c.units == crate::units::Unit::Mm),
+        hint: "Show the rulers, places, sizes and margins in millimetres.",
+        ..BASE
+    },
+    Action {
+        act: Act::Units(crate::units::Unit::Pt),
+        label: "Points",
+        enabled: always,
+        checked: Some(|c| c.units == crate::units::Unit::Pt),
+        hint: "Show the rulers, places, sizes and margins in points, 72 to the inch.",
         ..BASE
     },
     // Word's and Google Docs' Order (#237), with PowerPoint's keys. Shift+] arrives as
@@ -3768,6 +3799,7 @@ mod tests {
                 | Act::ToggleCompact
                 | Act::ToggleMinimal
                 | Act::ToggleSnap
+                | Act::Units(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::PageColours(_)

@@ -1740,6 +1740,8 @@ mod tests {
                         | Act::UserGuide
                         | Act::ReportProblem
                         | Act::About
+                        // ☰ > View > Rulers and grid, and the Settings window.
+                        | Act::Units(_)
                 )
         };
         for a in actions::ACTIONS {

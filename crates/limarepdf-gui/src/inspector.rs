@@ -1404,9 +1404,9 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> egui::Response) ->
     r
 }
 
-/// A page dimension in points, called `name`.
+/// A page dimension in points, called `name`, shown in the units set (#242).
 fn points<'a>(v: &'a mut f32, name: &'a str) -> Spin<'a, f32> {
-    Spin::new(v, 36.0..=14400.0).suffix(" pt").name(name)
+    Spin::new(v, 36.0..=14400.0).length().name(name)
 }
 
 fn blank_ui(ui: &mut Ui, size: &mut (f32, f32), after: usize) -> bool {
@@ -1498,7 +1498,7 @@ fn crop_ui(ui: &mut Ui, s: &mut Crop) -> Option<Option<&'static str>> {
             ("Right", 1, "crop-right"),
         ] {
             let v = &mut s.margins[i];
-            let field = Spin::new(v, 0.0..=14400.0).suffix(" pt").name(name);
+            let field = Spin::new(v, 0.0..=14400.0).length().name(name);
             if row(ui, name, |ui| ui.add(field)).changed() {
                 apply = Some(Some(key));
             }
@@ -1803,7 +1803,7 @@ fn header_footer_ui(ui: &mut Ui, scope: egui::Id, s: &mut Hf, linked: bool) -> P
             ui.add(Spin::new(&mut s.size, 5.0..=48.0).name("Font size"))
         });
         row(ui, "Margin", |ui| {
-            let margin = Spin::new(&mut s.margin, 10.0..=144.0).suffix(" pt");
+            let margin = Spin::new(&mut s.margin, 10.0..=144.0).length();
             ui.add(margin.name("Margin"))
         });
     });

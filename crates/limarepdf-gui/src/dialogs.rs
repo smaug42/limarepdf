@@ -2285,6 +2285,8 @@ pub struct Prefs {
     pub fields: bool,
     pub paragraphs: bool,
     pub snap: bool,
+    /// The units lengths are shown in (#242).
+    pub units: crate::units::Unit,
     pub spelling: bool,
     pub stamp_name_date: bool,
     /// The spelling languages' names, and which is chosen.
@@ -2412,6 +2414,11 @@ pub fn settings(ctx: &Context, p: &mut Prefs) -> SettingsOut {
                 ui.add_space(FIELD_GAP);
                 tick(ui, &mut p.page_labels, Act::TogglePageLabels);
                 tick(ui, &mut p.fields, Act::ToggleFields);
+            });
+            // View's group of the same name (#242).
+            group(ui, "Rulers and grid", |ui| {
+                let units = crate::units::Unit::ALL.map(|u| (u, Act::Units(u)));
+                pick(ui, "Units", &mut p.units, &units);
             });
             group(ui, "Editing", |ui| {
                 ui.checkbox(&mut p.paragraphs, "Edit page text a paragraph at a time");

@@ -1149,6 +1149,8 @@ fn size_box(
             range: (f64::from(*range.start()), f64::from(*range.end())),
             whole: false,
             number: &number,
+            // In points, as Word's font sizes, whatever the units (#242).
+            unit: None,
         };
         let (v, note) = reading.take(&text, size.map(f64::from));
         chosen = v.map(|v| v as f32).filter(|v| Some(*v) != size);
@@ -7700,7 +7702,7 @@ impl Editor {
                 egui::Grid::new("geom").num_columns(2).show(ui, |ui| {
                     for (label, v) in [("X", &mut x), ("Y", &mut y)] {
                         ui.label(label);
-                        let field = Spin::new(v, -5000.0..=20000.0).name(label);
+                        let field = Spin::new(v, -5000.0..=20000.0).length().name(label);
                         // Typed (Enter, or leaving it) or stepped.
                         done |= ui.add(field).changed();
                         ui.end_row();
@@ -8835,7 +8837,7 @@ impl Editor {
                         ui.label(label);
                         // A rule's height under 1 pt is shown as it is: raised, it would
                         // be made with the next change.
-                        let field = Spin::new(v, lo..=20000.0).name(label);
+                        let field = Spin::new(v, lo..=20000.0).length().name(label);
                         // Typed (Enter, or leaving it) or stepped.
                         done |= ui.add(field).changed();
                         ui.end_row();
@@ -9437,6 +9439,7 @@ mod tests {
             range: (1.0, 400.0),
             whole: false,
             number: &number,
+            unit: None,
         };
         let read = |text: &str| reading.take(text, Some(12.0)).0;
         assert_eq!(read(" 13.5 "), Some(13.5));
