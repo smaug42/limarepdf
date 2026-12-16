@@ -110,6 +110,34 @@ fn a_turned_object_says_how_far() {
     assert!(!lines[1].contains("turned"), "{text}");
 }
 
+/// A cropped picture says so (#239), its box the part that shows; one shown whole says
+/// nothing.
+#[test]
+fn a_cropped_picture_says_so() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("objects-cropped");
+    let picture = "q 100 0 0 50 20 20 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x7f EI Q";
+    let content = format!(
+        "q 40 30 60 30 re W n {picture} Q {}",
+        picture.replace("20 20", "20 120")
+    );
+    let pdf = write_pdf(&dir, &content);
+    let out = limarepdf_core::child_seam::output(
+        Command::new(env!("CARGO_BIN_EXE_limarepdf-cli"))
+            .arg("objects")
+            .arg(&pdf),
+    )
+    .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("Image")).collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(
+        lines[0].contains("[40.0 140.0 100.0 170.0] cropped"),
+        "{text}"
+    );
+    assert!(!lines[1].contains("cropped"), "{text}");
+}
+
 /// A recognised line's words marked uncertain (#353) are named on a line of their own after
 /// it; a line with none has no such line.
 #[test]

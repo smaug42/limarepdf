@@ -12,6 +12,7 @@ mod annots;
 mod atomicity;
 mod blank;
 mod compact;
+mod cropping;
 mod decoration;
 mod destructive;
 mod digital_ids;

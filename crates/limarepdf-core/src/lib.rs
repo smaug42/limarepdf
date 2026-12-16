@@ -19,6 +19,7 @@ mod cms_check;
 mod cms_write;
 mod colour;
 mod compact;
+mod crop;
 mod decorate;
 pub mod disk;
 mod display;

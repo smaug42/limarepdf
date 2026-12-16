@@ -4722,8 +4722,14 @@ fn run(cmd: Cmd) -> Result<()> {
                         0.0 | 360.0 => String::new(),
                         t => format!(" turned {t}°"),
                     };
+                    // A cropped picture's box is the part that shows (#239).
+                    let cropped = if o.uncropped.is_some() {
+                        " cropped"
+                    } else {
+                        ""
+                    };
                     out!(
-                        "#{:<3} {:?}{} [{:.1} {:.1} {:.1} {:.1}]{} {}",
+                        "#{:<3} {:?}{} [{:.1} {:.1} {:.1} {:.1}]{}{} {}",
                         o.id,
                         o.kind,
                         if o.hidden { " (hidden)" } else { "" },
@@ -4732,6 +4738,7 @@ fn run(cmd: Cmd) -> Result<()> {
                         o.bbox[2],
                         o.bbox[3],
                         turned,
+                        cropped,
                         o.text
                             .as_deref()
                             .map(|t| format!(

@@ -397,6 +397,14 @@ group = "G6"
 needs = ["pdftoppm"]
 
 [[test]]
+name = "cropping::cross_check_cropped_pictures_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/cropping.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
 name = "decoration::cross_check_a_staff_with_its_label_edited_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

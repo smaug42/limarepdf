@@ -500,6 +500,7 @@ mod tests {
             bbox,
             frame: bbox,
             turn: 0.0,
+            uncropped: None,
             text: text.map(String::from),
             font_name: None,
             font_size: None,

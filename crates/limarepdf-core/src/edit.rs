@@ -2806,7 +2806,9 @@ impl Pdf {
     }
 
     /// Replace the picture of an image object with a PNG/JPEG file; the new picture is fitted
-    /// inside the old box, upright as the file's orientation asks.
+    /// inside the old box, upright as the file's orientation asks. In a cropped picture's
+    /// place, it fits the part that showed, and the crop is taken away (`crop.rs`): all of
+    /// it shows.
     pub fn replace_image(&mut self, page_index: usize, id: usize, bytes: &[u8]) -> Result<()> {
         let (page, parsed) = self.load_edit(page_index)?;
         let obj = Self::pick(&parsed, id)?.clone();
@@ -2815,20 +2817,28 @@ impl Pdf {
         }
         let (img, w, h, turn) = self.add_upright_image(bytes)?;
         let nm = self.add_resource(page, "XObject", "LimareIm", Object::Reference(img))?;
+        let crop = crate::crop::crops(&parsed).swap_remove(id);
+        let gone = crop.as_ref().map(|c| c.operators(true)).unwrap_or_default();
+        let cut = crop.filter(|c| c.cropped);
+        let [x0, y0, x1, y1] = cut.map_or([0.0, 0.0, 1.0, 1.0], |c| c.part);
+        let (pw, ph) = (x1 - x0, y1 - y0);
         let (bw, bh) = (
-            obj.ctm[0].hypot(obj.ctm[1]).max(1e-3),
-            obj.ctm[2].hypot(obj.ctm[3]).max(1e-3),
+            (obj.ctm[0].hypot(obj.ctm[1]) * pw).max(1e-3),
+            (obj.ctm[2].hypot(obj.ctm[3]) * ph).max(1e-3),
         );
         let a = w / h;
         let fit = if a > bw / bh {
             let sy = (bw / a) / bh;
-            [1.0, 0.0, 0.0, sy, 0.0, (1.0 - sy) / 2.0]
+            [pw, 0.0, 0.0, sy * ph, x0, y0 + (1.0 - sy) * ph / 2.0]
         } else {
             let sx = (bh * a) / bw;
-            [sx, 0.0, 0.0, 1.0, (1.0 - sx) / 2.0, 0.0]
+            [sx * pw, 0.0, 0.0, ph, x0 + (1.0 - sx) * pw / 2.0, y0]
         };
         let mut out = Vec::with_capacity(parsed.ops.len() + 3);
         for (i, o) in parsed.ops.iter().enumerate() {
+            if gone.contains(&i) {
+                continue;
+            }
             if i == obj.first {
                 out.extend([op("q", vec![]), cm(fit)]);
                 out.extend(upright(turn));
