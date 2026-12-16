@@ -186,6 +186,10 @@ pub enum Act {
     Units(crate::units::Unit),
     /// Show rulers along the top and left of the pages, or hide them (#242).
     ToggleRulers,
+    /// Show the grid over the pages, or hide it (#242).
+    ToggleGrid,
+    /// Snap what is moved or resized to the grid's lines while it shows, or not (#242).
+    ToggleSnapGrid,
     /// Move the moving end of the words selected (Shift with an arrow, Home or End).
     Extend(Toward),
     /// Cancel what is in progress: new text, a drawing tool, or the selection.
@@ -503,6 +507,8 @@ impl Act {
             | Act::ToggleSnap
             | Act::Units(_)
             | Act::ToggleRulers
+            | Act::ToggleGrid
+            | Act::ToggleSnapGrid
             | Act::Accent(_)
             | Act::NextField
             | Act::PrevField
@@ -631,6 +637,10 @@ pub struct Ctx {
     pub units: crate::units::Unit,
     /// See [`Act::ToggleRulers`].
     pub rulers: bool,
+    /// See [`Act::ToggleGrid`] and [`Act::ToggleSnapGrid`], and the grid set.
+    pub grid: bool,
+    pub snap_grid: bool,
+    pub grid_lines: crate::rulers::Grid,
     pub accent: Accent,
     /// Text is being typed on the page: new text, a line of page text, a note or a text
     /// box, open whether or not it has the keyboard just now.
@@ -1685,6 +1695,27 @@ pub static ACTIONS: &[Action] = &[
         checked: Some(|c| c.rulers),
         hint: "Show rulers along the top and left of the pages, measuring from the page \
                under the pointer. Right-click one to change the units.",
+        ..BASE
+    },
+    // Acrobat's graph paper; Ctrl+U is Underline, as Word's.
+    Action {
+        act: Act::ToggleGrid,
+        label: "Grid",
+        icon: icon::GRID_NINE,
+        enabled: always,
+        checked: Some(|c| c.grid),
+        hint: "Show a grid over the pages, as graph paper, to line things up by. It isn't \
+               printed or saved. Its spacing is in Settings.",
+        ..BASE
+    },
+    Action {
+        act: Act::ToggleSnapGrid,
+        label: "Snap to grid",
+        icon: icon::MAGNET,
+        enabled: always,
+        checked: Some(|c| c.snap_grid),
+        hint: "While the grid shows, pictures, shapes and text you move or resize line up \
+               with its lines. Hold Alt to place them freely.",
         ..BASE
     },
     // Word's and Google Docs' Order (#237), with PowerPoint's keys. Shift+] arrives as
@@ -3832,6 +3863,8 @@ mod tests {
                 | Act::ToggleSnap
                 | Act::Units(_)
                 | Act::ToggleRulers
+                | Act::ToggleGrid
+                | Act::ToggleSnapGrid
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::PageColours(_)

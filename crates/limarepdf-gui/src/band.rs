@@ -249,8 +249,8 @@ const fn group(name: &'static str, items: &'static [Item]) -> Group {
 
 /// Align objects' menu (NEW-08), as Word's Align: the six alignments, the two ways to
 /// distribute, the form fields' three sizes (#402; the fields' right-click menu's
-/// [`actions::FIELD_ALIGNS`]), then Snap to objects.
-const ALIGN_MENU: [Act; 12] = [
+/// [`actions::FIELD_ALIGNS`]), then Snap to objects and Snap to grid (#242).
+const ALIGN_MENU: [Act; 13] = [
     Act::Align(Align::Left),
     Act::Align(Align::Centre),
     Act::Align(Align::Right),
@@ -263,6 +263,7 @@ const ALIGN_MENU: [Act; 12] = [
     Act::SameSize(Extent::Height),
     Act::SameSize(Extent::Both),
     Act::ToggleSnap,
+    Act::ToggleSnapGrid,
 ];
 
 /// The text's alignments (NEW-15), as Word's Paragraph group has them.
@@ -595,17 +596,25 @@ static VIEW: &[Group] = &[
     // has them.
     group(
         "Rulers and grid",
-        &[split(
-            Act::ToggleRulers,
-            "Rulers",
-            icon::RULER,
-            &[
+        &[
+            split(
                 Act::ToggleRulers,
-                Act::Units(Unit::In),
-                Act::Units(Unit::Mm),
-                Act::Units(Unit::Pt),
-            ],
-        )],
+                "Rulers",
+                icon::RULER,
+                &[
+                    Act::ToggleRulers,
+                    Act::Units(Unit::In),
+                    Act::Units(Unit::Mm),
+                    Act::Units(Unit::Pt),
+                ],
+            ),
+            split(
+                Act::ToggleGrid,
+                "Grid",
+                icon::GRID_NINE,
+                &[Act::ToggleGrid, Act::ToggleSnapGrid],
+            ),
+        ],
     ),
     group(
         "Appearance",

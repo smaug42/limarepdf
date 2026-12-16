@@ -91,6 +91,92 @@ pub fn ticks(unit: Unit, k: f32, from: f32, to: f32) -> Vec<Tick> {
         .collect()
 }
 
+/// Grid lines at least this far apart on the screen: closer ones are left out.
+const GRID_APART: f32 = 6.0;
+
+/// The grid (#242), as graph paper, Acrobat's: a line every `spacing` points from each
+/// page's top-left, and fainter lines dividing each space into `divisions`. Drawn over the
+/// pages only, never printed, saved or exported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub spacing: f32,
+    pub divisions: u32,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Grid::first(Unit::Pt)
+    }
+}
+
+impl Grid {
+    /// The grid at first in `unit`: a line every inch, quarter inches between; every 10 mm,
+    /// 5 mm between; every 72 points, 18 between.
+    pub fn first(unit: Unit) -> Grid {
+        let (spacing, divisions) = match unit {
+            Unit::In | Unit::Pt => (72.0, 4),
+            Unit::Mm => (Unit::Mm.points(10.0), 2),
+        };
+        Grid { spacing, divisions }
+    }
+
+    /// The grid set: its `spacing` (points) and `divisions` where set, else `unit`'s at
+    /// first.
+    pub fn of(unit: Unit, spacing: Option<f32>, divisions: Option<u32>) -> Grid {
+        let first = Grid::first(unit);
+        Grid {
+            spacing: spacing.unwrap_or(first.spacing),
+            divisions: divisions.unwrap_or(first.divisions),
+        }
+    }
+
+    /// How far apart the lines that show at `k` screen points a point are, in points: those
+    /// between the main lines when they stay `GRID_APART`, else the main lines, else every
+    /// second, fourth and so on of those. What snaps to the grid snaps to these.
+    pub fn step(&self, k: f32) -> f32 {
+        let spacing = self.spacing.max(0.01);
+        let fine = spacing / self.divisions.max(1) as f32;
+        if fine * k >= GRID_APART {
+            return fine;
+        }
+        let mut s = spacing;
+        while s * k < GRID_APART && s < 1e6 {
+            s *= 2.0;
+        }
+        s
+    }
+
+    /// The lines that show at `k` across a page `len` points long, from its edge: each
+    /// line's place, and whether it is a main line.
+    pub fn lines(&self, len: f32, k: f32) -> Vec<(f32, bool)> {
+        let step = self.step(k);
+        let n = (len / step + 1e-3).floor().clamp(0.0, 100_000.0) as usize;
+        (0..=n)
+            .map(|i| {
+                let at = i as f32 * step;
+                let main = at / self.spacing;
+                (at, (main - main.round()).abs() < 1e-3)
+            })
+            .collect()
+    }
+
+    /// Draws the lines that show on page `page` on the screen, `k` screen points a point.
+    pub fn draw(&self, painter: &egui::Painter, page: Rect, k: f32) {
+        let main = egui::Color32::from_rgba_unmultiplied(40, 110, 200, 90);
+        let fine = egui::Color32::from_rgba_unmultiplied(40, 110, 200, 40);
+        let painter = painter.with_clip_rect(page.intersect(painter.clip_rect()));
+        let colour = |is_main| if is_main { main } else { fine };
+        for (at, is_main) in self.lines(page.width() / k, k) {
+            let x = page.left() + at * k;
+            painter.vline(x, page.y_range(), Stroke::new(1.0, colour(is_main)));
+        }
+        for (at, is_main) in self.lines(page.height() / k, k) {
+            let y = page.top() + at * k;
+            painter.hline(page.x_range(), y, Stroke::new(1.0, colour(is_main)));
+        }
+    }
+}
+
 /// Which page the rulers measure from: the one under the pointer, else `current` if it is
 /// shown, else the first shown. `pages` are the pages shown, with where each is on the
 /// screen.
@@ -266,6 +352,28 @@ mod tests {
         assert_eq!(labels(&t), [(-72.0, "-1"), (0.0, "0")]);
         assert!(ticks(Unit::Pt, 0.0, 0.0, 10.0).is_empty());
         assert!(ticks(Unit::Pt, 1.0, 10.0, 0.0).is_empty());
+    }
+
+    /// Q2 A: graph paper at first, every inch in quarters, every 10 mm in halves, every 72
+    /// points in quarters; the lines closer than a few screen points left out, the fainter
+    /// first, then every other main line.
+    #[test]
+    fn the_grid_is_graph_paper_and_thins_out_zoomed_out() {
+        let inch = Grid::first(Unit::In);
+        assert_eq!((inch.spacing, inch.divisions), (72.0, 4));
+        let mm = Grid::first(Unit::Mm);
+        assert!((mm.spacing - 28.346).abs() < 1e-3 && mm.divisions == 2);
+        assert_eq!(Grid::first(Unit::Pt), inch);
+        let set = Grid::of(Unit::Mm, Some(36.0), None);
+        assert_eq!((set.spacing, set.divisions), (36.0, 2));
+        assert_eq!(inch.step(1.0), 18.0);
+        assert_eq!(inch.step(0.25), 72.0);
+        assert_eq!(inch.step(0.05), 144.0);
+        let lines = inch.lines(144.0, 1.0);
+        let main: Vec<f32> = lines.iter().filter(|l| l.1).map(|l| l.0).collect();
+        assert_eq!(lines.len(), 9);
+        assert_eq!(main, [0.0, 72.0, 144.0]);
+        assert_eq!(inch.lines(100.0, 0.25), [(0.0, true), (72.0, true)]);
     }
 
     #[test]

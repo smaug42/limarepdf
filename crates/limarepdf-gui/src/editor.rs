@@ -2080,6 +2080,8 @@ pub struct Editor {
     /// Objects moved or resized snap to the page's and other objects' edges and middles
     /// (Edit > Arrange's Snap to objects, the app's setting, lent to each tab).
     pub snap: bool,
+    /// The grid they snap to, while it shows and Snap to grid is on (#242).
+    pub grid: Option<crate::rulers::Grid>,
     /// The editor a switch between Paragraph and One line opens once what was typed is in
     /// the document.
     then: Option<Then>,
@@ -2299,6 +2301,7 @@ impl Default for Editor {
             blocks: HashMap::new(),
             paragraphs: false,
             snap: true,
+            grid: None,
             then: None,
             switch: None,
             hyphens_wanted: None,
@@ -6853,8 +6856,9 @@ impl Editor {
     /// Follow the pointer, at `p` (page points) on `page`, with the move, resize or turn
     /// being dragged. Shift keeps proportions, lines at 45° and turns to steps of 15°. With
     /// Snap to objects on, a move or resize of objects snaps to the edges and middles of the
-    /// page (`size`, its width and height) and of its other objects, unless `free` (Alt
-    /// held, as word processors place freely).
+    /// page (`size`, its width and height) and of its other objects, and with Snap to grid
+    /// to the grid's lines that show (#242), unless `free` (Alt held, as word processors
+    /// place freely).
     fn drag_to(
         &mut self,
         ctx: &egui::Context,
@@ -6865,6 +6869,7 @@ impl Editor {
     ) {
         let objs = self.objs.get(&page).map_or(&[][..], |v| v);
         let (snap, shown) = (self.snap && !free, self.show_hidden);
+        let grid = (self.grid.filter(|_| !free)).map(|g| g.step(self.zoom));
         let reach = arrange::SNAP_PX / self.zoom.max(0.01);
         // Form fields snap to the page's other fields too (#231), not those moving with them.
         let moved: Vec<(u32, u16)> = (self.drag.iter())
@@ -6892,7 +6897,7 @@ impl Editor {
                 _ => false,
             };
         let (id, group) = (d.id, &d.group);
-        let snaps = match snap && objects {
+        let snaps = match (snap || grid.is_some()) && objects {
             true => Some(&*d.snapping.lines.get_or_insert_with(|| {
                 let moving =
                     |i: usize| moved.is_empty() && (i == id || group.iter().any(|g| g.0 == i));
@@ -6901,7 +6906,14 @@ impl Editor {
                     .filter(|(_, o)| o.decorates.is_none())
                     .map(|(_, o)| o.bbox)
                     .chain(fields);
-                arrange::Snaps::new(size, others)
+                let lines = match snap {
+                    true => arrange::Snaps::new(size, others),
+                    false => arrange::Snaps::default(),
+                };
+                match grid {
+                    Some(step) => lines.with_grid(step, size),
+                    None => lines,
+                }
             })),
             false => None,
         };

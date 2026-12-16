@@ -1,8 +1,9 @@
 //! Lining objects up on a page (NEW-08, batch 46's stage 5): Align and Distribute for the
 //! objects or form fields selected with the arrow, Same width, height and size for the
 //! fields (#402), and the snapping of an object moved or resized to the page's and the
-//! other objects' edges and middles, as word processors line up shapes and pictures. Boxes
-//! are page points as shown, y down: `[left, top, right, bottom]`.
+//! other objects' edges and middles, as word processors line up shapes and pictures, and to
+//! the grid's lines (#242). Boxes are page points as shown, y down: `[left, top, right,
+//! bottom]`.
 
 use super::{shifted, union};
 
@@ -164,11 +165,14 @@ pub struct Guide {
 
 /// What a move or resize on a page snaps to: the page's edges and middles, and the edges
 /// and middles of the page's other objects, each a line upright (where across) or level
-/// (where down), with the box it is of.
+/// (where down), with the box it is of; and the grid's lines (#242).
 #[derive(Default)]
 pub struct Snaps {
     upright: Vec<(f32, [f32; 4])>,
     level: Vec<(f32, [f32; 4])>,
+    /// The grid's lines that show, this far apart from the page's top-left, and the
+    /// page's width and height: lines worked out where they are wanted, not listed.
+    grid: Option<(f32, (f32, f32))>,
 }
 
 impl Snaps {
@@ -186,6 +190,24 @@ impl Snaps {
         s
     }
 
+    /// These lines and the grid's on page `page` (its width and height), `step` points
+    /// apart from its top-left.
+    pub fn with_grid(self, step: f32, page: (f32, f32)) -> Self {
+        let grid = (step > 0.0 && step.is_finite()).then_some((step, page));
+        Snaps { grid, ..self }
+    }
+
+    /// The grid's lines either side of `f` (where across, or with `level` where down), on
+    /// the page.
+    fn grid_lines(&self, level: bool, f: f32) -> impl Iterator<Item = f32> {
+        let lines = self.grid.map(|(step, (w, h))| {
+            let len = if level { h } else { w };
+            let below = (f / step).floor() * step;
+            [below, below + step].map(move |g| (g >= -0.01 && g <= len + 0.01).then_some(g))
+        });
+        lines.into_iter().flatten().flatten()
+    }
+
     fn lines(&self, level: bool) -> &[(f32, [f32; 4])] {
         if level {
             &self.level
@@ -199,7 +221,8 @@ impl Snaps {
     fn nearest(&self, level: bool, at: &[f32], reach: f32) -> Option<f32> {
         let mut best: Option<f32> = None;
         for &f in at {
-            for &(line, _) in self.lines(level) {
+            let objects = self.lines(level).iter().map(|&(line, _)| line);
+            for line in objects.chain(self.grid_lines(level, f)) {
                 let d = line - f;
                 if d.abs() <= reach && best.is_none_or(|b| d.abs() < b.abs()) {
                     best = Some(d);
@@ -461,6 +484,34 @@ mod tests {
         let (dx, dy) = s.snap_resize(b, 4, (7.0, 3.5), true, 4.0);
         let r = crate::editor::resize(b, 4, dx, dy, true);
         assert!(close(r, [200.0, 500.0, 300.0, 550.0]), "{r:?}");
+    }
+
+    /// #242: with the grid's lines 18 points apart, a move or resize snaps to the nearest
+    /// within reach, on the page only; the nearest line of any kind wins.
+    #[test]
+    fn moves_and_resizes_snap_to_the_grid_and_the_nearest_wins() {
+        let grid = Snaps::default().with_grid(18.0, PAGE);
+        // Its middle across 1 short of 126; its top 2 past 198.
+        let b = [100.0, 200.0, 150.0, 250.0];
+        assert_eq!(grid.snap_move(b, 4.0), (1.0, -2.0));
+        assert_eq!(grid.snap_move(b, 0.5), (0.0, 0.0));
+        // The right handle (3) dragged to 147: back to 144; with Shift on a corner (4), the
+        // nearer edge meets its line.
+        let r = [100.0, 200.0, 140.0, 250.0];
+        assert_eq!(grid.snap_resize(r, 3, (7.0, 0.0), false, 4.0), (4.0, 0.0));
+        let (dx, dy) = grid.snap_resize(r, 4, (4.5, 5.5), true, 4.0);
+        let after = crate::editor::resize(r, 4, dx, dy, true);
+        assert!(close(after, [100.0, 200.0, 144.0, 255.0]), "{after:?}");
+        // No grid line past the page's edge: 20 apart, the last at 600 on a page 612 wide.
+        let twenty = Snaps::default().with_grid(20.0, PAGE);
+        assert_eq!(twenty.snap_move([616.0, 700.0, 626.0, 710.0], 5.0).0, 0.0);
+        assert_eq!(twenty.snap_move([603.0, 700.0, 613.0, 710.0], 5.0).0, -3.0);
+        // Beside the photo's edge at 100 and a grid line at 108, the nearer wins.
+        let both = Snaps::new(PAGE, [PHOTO]).with_grid(18.0, PAGE);
+        assert_eq!(both.snap_move([102.0, 500.0, 120.0, 510.0], 6.0).0, -2.0);
+        assert_eq!(both.snap_move([106.5, 500.0, 120.5, 510.0], 6.0).0, 1.5);
+        // The grid draws no line while snapping: only what lines up with objects does.
+        assert!(grid.guides(b, &[108.0], &[]).is_empty());
     }
 
     /// The guides run along the box and every box it lines up with there, one a line.

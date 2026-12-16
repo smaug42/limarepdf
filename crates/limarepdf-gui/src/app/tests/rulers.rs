@@ -86,6 +86,46 @@ fn places_and_sizes_are_shown_and_typed_in_the_units_chosen() {
     assert_eq!(shown_in(&mut app, &ctx, "X"), "1 in");
 }
 
+fn near(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(&b).all(|(p, q)| (p - q).abs() < 0.3)
+}
+
+/// #242, Q2 A: View's Grid shows graph paper over the pages, never in the document. With
+/// Snap to grid (its menu's, and Align objects'), a picture moved lines up with the
+/// nearest of the lines that show, every 18 points at first in points; not with Alt, nor
+/// while the grid is hidden. Snap to objects is off here, so only the grid snaps.
+#[test]
+fn a_picture_moved_snaps_to_the_grid_while_it_shows() {
+    let (ctx, mut app, picture) = picture_tab();
+    app.settings.snap = false;
+    let bytes = app.tabs[0].pdf.clone().to_bytes().unwrap();
+    click_named(&mut app, &ctx, "View");
+    super::paragraphs::click_band_at(&mut app, &ctx, "Grid", 1400.0);
+    assert!(app.settings.grid && !app.settings.snap_grid);
+    // Shown, the grid is nothing in the document and no change to undo.
+    assert_eq!(app.tabs[0].pdf.clone().to_bytes().unwrap(), bytes);
+    assert!(!app.tabs[0].dirty);
+    // Snap to grid on: moved 5 across and 3 down, the right edge meets 306 and the bottom 252.
+    app.act(&ctx, Act::ToggleSnapGrid);
+    assert!(app.settings.snap_grid);
+    let none = egui::Modifiers::NONE;
+    super::align::drag_with(&mut app, &ctx, (200.0, 175.0), (205.0, 178.0), none);
+    let b = box_of(&app, picture);
+    assert!(near(b, [106.0, 102.0, 306.0, 252.0]), "{b:?}");
+    app.act(&ctx, Act::Undo);
+    settle(&mut app, &ctx);
+    // With Alt, where it is dragged.
+    let alt = egui::Modifiers::ALT;
+    super::align::drag_with(&mut app, &ctx, (200.0, 175.0), (205.0, 178.0), alt);
+    assert!(near(box_of(&app, picture), [105.0, 103.0, 305.0, 253.0]));
+    app.act(&ctx, Act::Undo);
+    // The grid hidden: no snapping, though Snap to grid is on.
+    app.act(&ctx, Act::ToggleGrid);
+    settle(&mut app, &ctx);
+    super::align::drag_with(&mut app, &ctx, (200.0, 175.0), (205.0, 178.0), none);
+    assert!(near(box_of(&app, picture), [105.0, 103.0, 305.0, 253.0]));
+}
+
 /// A right-click at `p` on the screen.
 fn right_click(app: &mut App, ctx: &egui::Context, p: egui::Pos2) {
     let button = |pressed| egui::Event::PointerButton {

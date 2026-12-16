@@ -78,6 +78,7 @@ pub const FLOPPY_DISK: &str = "\u{E248}";
 pub const FOLDER_OPEN: &str = "\u{E256}";
 pub const FUNNEL_SIMPLE: &str = "\u{E268}";
 pub const GEAR_SIX: &str = "\u{E272}";
+pub const GRID_NINE: &str = "\u{EC8C}";
 pub const HIGHLIGHTER: &str = "\u{EC76}";
 pub const IDENTIFICATION_CARD: &str = "\u{E2C8}";
 pub const IMAGE: &str = "\u{E2CA}";

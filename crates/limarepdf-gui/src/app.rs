@@ -5088,6 +5088,28 @@ impl App {
                     self.add_dictionaries(ctx, &files);
                 }
             }
+            // Settings for every document, so they work with none open too.
+            Act::ToggleSnap => {
+                self.settings.snap = !self.settings.snap;
+                self.settings.save();
+            }
+            Act::Units(u) => {
+                self.settings.units = Some(u);
+                self.settings.save();
+                crate::units::set(ctx, u);
+            }
+            Act::ToggleRulers => {
+                self.settings.rulers = !self.settings.rulers;
+                self.settings.save();
+            }
+            Act::ToggleGrid => {
+                self.settings.grid = !self.settings.grid;
+                self.settings.save();
+            }
+            Act::ToggleSnapGrid => {
+                self.settings.snap_grid = !self.settings.snap_grid;
+                self.settings.save();
+            }
             _ if !has => {}
             Act::PageLabels => self.reveal_labels(),
             Act::PagesView => self.show_view(Side::Pages),
@@ -5243,19 +5265,6 @@ impl App {
             Act::Flip(how) => self.tabs[self.active].ed.flip(how),
             // On, or off again, as Word's Crop (#239).
             Act::CropImage => self.tabs[self.active].ed.crop_image(),
-            Act::ToggleSnap => {
-                self.settings.snap = !self.settings.snap;
-                self.settings.save();
-            }
-            Act::Units(u) => {
-                self.settings.units = Some(u);
-                self.settings.save();
-                crate::units::set(ctx, u);
-            }
-            Act::ToggleRulers => {
-                self.settings.rulers = !self.settings.rulers;
-                self.settings.save();
-            }
             Act::Extend(toward) => {
                 let t = &mut self.tabs[self.active];
                 t.ed.extend_by(&t.pdf, toward);
@@ -5722,6 +5731,12 @@ impl App {
         self.settings.units.unwrap_or_else(region_units)
     }
 
+    /// The grid as set, else the units' at first (#242).
+    pub(crate) fn grid(&self) -> crate::rulers::Grid {
+        let s = &self.settings;
+        crate::rulers::Grid::of(self.units(), s.grid_spacing, s.grid_divisions)
+    }
+
     /// What the Settings window shows: the settings as they are, the page layout the one new
     /// documents open in.
     fn prefs(&self, ctx: &egui::Context) -> dlg::Prefs {
@@ -5748,6 +5763,9 @@ impl App {
             snap: s.snap,
             units: self.units(),
             rulers: s.rulers,
+            grid: s.grid,
+            grid_lines: self.grid(),
+            snap_grid: s.snap_grid,
             spelling: s.spelling,
             stamp_name_date: s.stamp_name_date,
             languages,
@@ -5815,6 +5833,15 @@ impl App {
         s.fields_shown = p.fields;
         s.snap = p.snap;
         s.rulers = p.rulers;
+        s.grid = p.grid;
+        s.snap_grid = p.snap_grid;
+        // Set only when changed: the units' own until then.
+        if p.grid_lines.spacing != was.grid_lines.spacing {
+            s.grid_spacing = Some(p.grid_lines.spacing);
+        }
+        if p.grid_lines.divisions != was.grid_lines.divisions {
+            s.grid_divisions = Some(p.grid_lines.divisions);
+        }
         s.spelling = p.spelling;
         s.stamp_name_date = p.stamp_name_date;
         for t in &mut self.tabs {
@@ -8399,6 +8426,9 @@ impl App {
             snap: self.settings.snap,
             units: self.units(),
             rulers: self.settings.rulers,
+            grid: self.settings.grid,
+            snap_grid: self.settings.snap_grid,
+            grid_lines: self.grid(),
             spelling: self.settings.spelling,
             ocr_language: self.settings.ocr_language,
             ocr_ready: self.ocr_readable.contains(&self.settings.ocr_language),
@@ -10588,11 +10618,14 @@ impl eframe::App for App {
         // them, in every tab (a tab opened since too); the fields numbered where the Form
         // fields view is shown.
         let side = self.side.shown();
-        // The units every length box and the rulers show (#242).
+        // The units every length box and the rulers show, and the grid snapped to (#242).
         crate::units::set(&ctx, self.units());
+        let s = &self.settings;
+        let grid = (s.grid && s.snap_grid).then(|| self.grid());
         for t in &mut self.tabs {
             t.ed.paragraphs = self.settings.paragraphs;
             t.ed.snap = self.settings.snap;
+            t.ed.grid = grid;
             t.ed.numbering = side && t.side == Side::FormFields;
             if t.ed.new_looks != self.settings.field_looks {
                 t.ed.new_looks.clone_from(&self.settings.field_looks);

@@ -4156,6 +4156,10 @@ impl Tab {
                     tiled = true;
                     self.draw_tiles(&painter, i, r, q, &mut want_tiles, &mut keep_tiles);
                 }
+                // The grid over the page (#242): drawn here only, never in the document.
+                if base.grid && self.crop_view.is_none() {
+                    base.grid_lines.draw(&painter, r, self.zoom * BASE);
+                }
                 // Setting the crop: the page, drawn whole, takes only the crop box's drags.
                 if self.crop_view.is_some() {
                     self.crop_page_ui(ui, &previews, i, r, self.zoom * BASE);

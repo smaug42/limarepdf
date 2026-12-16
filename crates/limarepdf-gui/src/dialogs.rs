@@ -2288,6 +2288,10 @@ pub struct Prefs {
     /// The units lengths are shown in (#242).
     pub units: crate::units::Unit,
     pub rulers: bool,
+    pub grid: bool,
+    /// The grid's spacing (points) and divisions.
+    pub grid_lines: crate::rulers::Grid,
+    pub snap_grid: bool,
     pub spelling: bool,
     pub stamp_name_date: bool,
     /// The spelling languages' names, and which is chosen.
@@ -2421,6 +2425,19 @@ pub fn settings(ctx: &Context, p: &mut Prefs) -> SettingsOut {
                 tick(ui, &mut p.rulers, Act::ToggleRulers);
                 let units = crate::units::Unit::ALL.map(|u| (u, Act::Units(u)));
                 pick(ui, "Units", &mut p.units, &units);
+                ui.add_space(FIELD_GAP);
+                tick(ui, &mut p.grid, Act::ToggleGrid);
+                let g = &mut p.grid_lines;
+                let range = crate::settings::GRID_SPACINGS;
+                field(ui, "Grid spacing", |ui| {
+                    let spin = Spin::new(&mut g.spacing, range).length();
+                    ui.add(spin.name("Grid spacing"))
+                });
+                let parts = crate::settings::GRID_DIVISIONS;
+                field(ui, "Divisions", |ui| {
+                    ui.add(Spin::new(&mut g.divisions, parts).name("Divisions"))
+                });
+                tick(ui, &mut p.snap_grid, Act::ToggleSnapGrid);
             });
             group(ui, "Editing", |ui| {
                 ui.checkbox(&mut p.paragraphs, "Edit page text a paragraph at a time");

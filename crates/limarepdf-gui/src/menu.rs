@@ -155,6 +155,7 @@ static EDIT: &[Entry] = &[
             Cmd(Act::SameSize(Extent::Both)),
             Sep,
             Cmd(Act::ToggleSnap),
+            Cmd(Act::ToggleSnapGrid),
         ],
     ),
     Sub(
@@ -372,6 +373,8 @@ static VIEW: &[Entry] = &[
             Cmd(Act::Units(Unit::In)),
             Cmd(Act::Units(Unit::Mm)),
             Cmd(Act::Units(Unit::Pt)),
+            Sep,
+            Cmd(Act::ToggleGrid),
         ],
     ),
     Sep,
