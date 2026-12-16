@@ -155,6 +155,8 @@ pub enum Act {
     CreateSign(SignRole),
     /// Replace the selected image with one from a file.
     ReplaceImage,
+    /// Crop the selected picture on the page, or stop cropping it (#239), as Word's Crop.
+    CropImage,
     /// Save the selected picture as a file, as Word's Save as Picture (NEW-09's stage 2).
     SaveImage,
     DeleteObject,
@@ -392,6 +394,7 @@ impl Act {
             | Act::DetectFields
             | Act::MoveText
             | Act::ReplaceImage
+            | Act::CropImage
             | Act::DeleteObject
             | Act::Nudge(..)
             | Act::Align(_)
@@ -660,6 +663,8 @@ pub struct Ctx {
     pub marked: bool,
     /// The crop is being set: the pages shown whole with their crop box (Crop).
     pub cropping: bool,
+    /// The picture selected is being cropped (Crop image, #239).
+    pub picture_crop: bool,
     /// The search shown, for the query and the document as they are, has a current match
     /// Replace can type over.
     pub found_match: bool,
@@ -1387,6 +1392,16 @@ pub static ACTIONS: &[Action] = &[
         label: "Replace image…",
         icon: icon::IMAGE,
         enabled: |c| image_object(c) && !c.held,
+        ..BASE
+    },
+    Action {
+        act: Act::CropImage,
+        label: "Crop image",
+        icon: icon::CROP,
+        enabled: |c| image_object(c) && !c.held && !c.cropping,
+        checked: Some(|c| c.picture_crop),
+        hint: "Crop the selected picture: drag the handles to choose what shows, or drag the \
+               picture to move it under its crop.",
         ..BASE
     },
     Action {
@@ -2932,7 +2947,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         // Cut and Copy first, as Word's picture menu has them (#463, #240).
         Selection::Objects { .. } => &[
             &[Act::Cut, Act::Copy],
-            &[Act::ReplaceImage, Act::SaveImage],
+            &[Act::ReplaceImage, Act::CropImage, Act::SaveImage],
             &ALIGNS,
             &ORDER,
             &ROTATE,
@@ -3143,9 +3158,11 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 44] = [
+    let fixes: [Fix; 45] = [
         (|d| d.busy = false, BUSY),
         (|d| d.held = false, BUSY),
+        // A picture isn't cropped while the pages' crop is being set (#239).
+        (|d| d.cropping = false, "Finish cropping the pages first."),
         (|d| d.signed = false, SIGNED_KEEPS),
         (
             |d| d.xfa_only = false,
@@ -3453,18 +3470,21 @@ pub fn context_buttons(
             let b = egui::Button::new(glyph)
                 .frame_when_inactive(false)
                 .min_size(egui::vec2(26.0, 26.0));
-            // Centre pressed while the paragraph is centred, as the band's button is; the
-            // others have no pressed state here.
-            let b = match a.act {
-                Act::AlignText(_) => {
-                    let on = a.checked.is_some_and(|f| f(c));
-                    b.frame_when_inactive(on).selected(on)
-                }
-                _ => b,
+            // Centre pressed while the paragraph is centred, as the band's button is, and
+            // Crop image while the picture is cropped (#239), said so to a screen reader too;
+            // the others have no pressed state here.
+            let pressed = (matches!(a.act, Act::AlignText(_) | Act::CropImage))
+                .then(|| a.checked.is_some_and(|f| f(c)));
+            let b = match pressed {
+                Some(on) => b.frame_when_inactive(on).selected(on),
+                None => b,
             };
             let r = ui.add(b);
             let name = a.label.trim_end_matches('…');
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+            r.widget_info(|| match pressed {
+                Some(on) => egui::WidgetInfo::selected(egui::Role::Button, true, on, name),
+                None => egui::WidgetInfo::labeled(egui::Role::Button, true, name),
+            });
             if r.on_hover_text(tooltip(ui.ctx(), a)).clicked() {
                 acts.push(a.act);
             }

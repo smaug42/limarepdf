@@ -132,6 +132,7 @@ static EDIT: &[Entry] = &[
     Cmd(Act::MoveText),
     Cmd(Act::CopyObjectText),
     Cmd(Act::ReplaceImage),
+    Cmd(Act::CropImage),
     Cmd(Act::SaveImage),
     Sep,
     // Arrange.

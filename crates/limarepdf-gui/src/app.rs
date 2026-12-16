@@ -5240,6 +5240,8 @@ impl App {
             Act::Order(order) => self.tabs[self.active].ed.order(order),
             Act::Turn(how) => self.tabs[self.active].ed.turn(how),
             Act::Flip(how) => self.tabs[self.active].ed.flip(how),
+            // On, or off again, as Word's Crop (#239).
+            Act::CropImage => self.tabs[self.active].ed.crop_image(),
             Act::ToggleSnap => {
                 self.settings.snap = !self.settings.snap;
                 self.settings.save();
@@ -9451,6 +9453,7 @@ fn of_the_page(a: Act) -> bool {
             | Act::EditObjectText
             | Act::MoveText
             | Act::ReplaceImage
+            | Act::CropImage
             | Act::SaveImage
             | Act::NextField
             | Act::PrevField
@@ -10532,6 +10535,9 @@ impl eframe::App for App {
         let t = self.tabs.get_mut(self.active);
         if let Some(t) = t.filter(|t| enter && t.crop_view()) {
             t.end_crop();
+        } else if let Some(t) = self.tabs.get_mut(self.active).filter(|_| enter) {
+            // So with a picture being cropped (#239).
+            t.ed.end_picture_crop();
         }
         // Paragraph editing, snapping and the looks new form fields are given as the app has
         // them, in every tab (a tab opened since too); the fields numbered where the Form
@@ -10846,6 +10852,8 @@ impl eframe::App for App {
                         said.push(format!(
                             "Cropping {n} {pages}: click away or press Esc to finish"
                         ));
+                    } else if t.is_some_and(|t| t.ed.picture_crop().is_some()) {
+                        said.push("Cropping a picture: click away or press Esc to finish".into());
                     } else if let Some(t) = t.filter(|t| t.ed.owns_panel()) {
                         said.push(t.ed.heading());
                     }
@@ -11520,6 +11528,7 @@ mod tests {
     mod organise;
     mod overflow;
     mod paragraphs;
+    mod picture_crop;
     mod polish;
     mod redact_marks;
     mod reduce;

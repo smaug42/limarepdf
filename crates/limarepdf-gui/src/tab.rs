@@ -456,6 +456,9 @@ pub struct Tab {
     /// The crop box being dragged on a page: the page, which sides move (top, right,
     /// bottom, left), the margins when the drag started, and the margins now.
     crop_drag: Option<CropDrag>,
+    /// The picture being cropped as the pages are drawn (#239): its page and its place among
+    /// the page's objects; it is drawn whole.
+    pub whole_picture: Option<(usize, usize)>,
     /// The picture the watermark preview shows.
     wm_picture: Option<Picture>,
     /// The pages drawn with the watermark or headers and footers being set put on, once
@@ -685,6 +688,7 @@ impl Tab {
             last_setting: None,
             crop_view: None,
             crop_drag: None,
+            whole_picture: None,
             wm_picture: None,
             proofs: Proofs::default(),
             last_line: None,
@@ -1345,11 +1349,16 @@ impl Tab {
         self.thumbs.clear();
     }
 
-    /// What the pages are drawn from: the document, or, while the crop is being set, the
-    /// document with every page shown whole. Also brings the crop margins up to date.
+    /// What the pages are drawn from: the document; while a picture is cropped, with that
+    /// picture drawn whole (#239); or, while the crop is being set, the document with every
+    /// page shown whole. Also brings the crop margins up to date.
     fn shown_snapshot(&mut self) -> limarepdf_core::Result<Vec<u8>> {
         if self.crop_view.is_none() {
-            return self.pdf.app_snapshot();
+            // An undo may have taken the picture away: the page as it is then.
+            let whole = self.whole_picture;
+            let pdf = &mut self.pdf;
+            let whole = whole.and_then(|(p, id)| pdf.whole_picture_snapshot(p, id).ok());
+            return whole.map_or_else(|| self.pdf.app_snapshot(), Ok);
         }
         self.reread();
         self.pdf.uncropped_app_snapshot()
@@ -1491,6 +1500,19 @@ impl Tab {
                 // Each in the box round it as before: found again where it was.
                 Action::Flip(p, ids, how) => {
                     self.edit_pages(ctx, &[p], |pdf: &mut Pdf| pdf.flip_objects(p, &ids, how));
+                }
+                Action::CropPicture(p, id, whole, part) => {
+                    let crop = |pdf: &mut Pdf| pdf.crop_picture(p, id, whole, part);
+                    if self.edit_pages(ctx, &[p], crop) {
+                        // Found where it shows now, for the bar and the inspector.
+                        let objs = self.pdf.page_objects(p).unwrap_or_default();
+                        let at = objs.get(id).map(|o| o.bbox);
+                        self.ed.selection.expect(p, |h| {
+                            if let Some(b) = at.filter(|_| h.id == id) {
+                                h.bbox = b;
+                            }
+                        });
+                    }
                 }
                 Action::Delete(p, ids) => {
                     let delete =
@@ -2089,6 +2111,19 @@ impl Tab {
         }
         if let Some(said) = self.ed.align_note.take() {
             self.info = Some(said);
+        }
+        self.show_whole_picture(ctx);
+    }
+
+    /// The picture being cropped drawn whole on its page (#239), the clips cropping it left
+    /// out; once cropping ends, as it is.
+    fn show_whole_picture(&mut self, ctx: &egui::Context) {
+        self.ed.settle_crop();
+        let whole = self.ed.picture_crop();
+        if whole != self.whole_picture {
+            let was = std::mem::replace(&mut self.whole_picture, whole);
+            let pages: Vec<usize> = [was, whole].into_iter().flatten().map(|w| w.0).collect();
+            self.soft_refresh(ctx, &pages);
         }
     }
 
@@ -3615,6 +3650,7 @@ impl Tab {
         c.signing = self.ed.sign_items > 0;
         c.marked = self.ed.redact_marks > 0;
         c.cropping = self.crop_view();
+        c.picture_crop = self.ed.picture_crop().is_some();
         c.found_match = self.match_ready();
         c.search_waits = self.search_waits();
         c.search_running = self.search_running();
@@ -3998,18 +4034,22 @@ impl Tab {
             let avail_w = ui.available_width().max(content_w);
             // While the crop is set, a click beside the pages ends it, as a click away from
             // a picture ends Word's crop: a click target for the pointer, not a Tab stop
-            // (Enter ends it from the keyboard).
-            let sense = match self.crop_view {
-                Some(_) => Sense::CLICK,
-                None => Sense::hover(),
+            // (Enter ends it from the keyboard). So while a picture is cropped (#239).
+            let cropping = self.crop_view.is_some() || self.whole_picture.is_some();
+            let sense = match cropping {
+                true => Sense::CLICK,
+                false => Sense::hover(),
             };
             let (rect, canvas) = ui.allocate_exact_size(Vec2::new(avail_w, total_h), sense);
-            if self.crop_view.is_some() {
+            if cropping {
                 let name = "Beside the pages: a click ends cropping";
                 canvas.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, name));
             }
             if canvas.clicked() {
-                self.end_crop();
+                match self.crop_view {
+                    Some(_) => self.end_crop(),
+                    None => self.ed.end_picture_crop(),
+                }
             }
             let painter = ui.painter().clone();
             let spine = rect.min.x + avail_w / 2.0;
