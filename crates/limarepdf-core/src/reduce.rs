@@ -3,19 +3,29 @@
 //! the largest size those pages show it; above the chosen resolution it is scaled down and
 //! saved again, its soft mask with it, and replaced only when the result is smaller.
 //!
+//! Deleting cropped areas (Word's "Delete cropped areas of pictures", #239), the parts of a
+//! picture that show nowhere it is drawn go first: those its crop, the page's crop box or the
+//! box of a drawing it is in cut away ([`crate::unseen`]). What is left is saved again as it
+//! was, a JPEG at its own quality and on its blocks, its masks cut with it, and each place
+//! drawing it puts it where it was (`q … cm … Do Q`). High fidelity only cuts.
+//!
 //! A picture is replaced in place, and only when everything that refers to it was walked on
 //! the chosen pages. One also drawn on a page not chosen, or in a comment's or field's
 //! drawing, or a pattern, is left as it is: a smaller copy beside the original the rest
 //! still needs would make the file larger (pdfbox's `2990` grew by half when it was tried).
+//! It is cut only when every content drawing it was walked, so that each can place it.
 //!
-//! Text, fonts, form fields, comments and the pages' content are never changed; only the
-//! pictures' objects and, for a new one, the names in a page's resources.
+//! Text, fonts, form fields and comments are never changed, nor the pages' content but to
+//! place pictures cut; only the pictures' objects and, for a new one, the names in a page's
+//! resources.
 
 use crate::budget::{self, Work};
+use crate::edit::op;
 use crate::imgs::Space;
 use crate::matrix::{self as mx, M};
 use crate::objects::STEPS;
 use crate::redact_img::{self, Codec, Samples};
+use crate::unseen::{self, Region};
 use crate::{Pdf, Result};
 use image::imageops::FilterType;
 use image::{GrayImage, RgbImage};
@@ -23,6 +33,7 @@ use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 /// A picture within this share above the resolution is left as it is: scaling it down that
 /// little would cost a round of compression for next to nothing.
@@ -93,6 +104,9 @@ pub struct ReduceOptions {
     pub quality: PictureQuality,
     /// The JPEG quality instead of the quality's own, 1 to 100.
     pub jpeg_quality: Option<u8>,
+    /// Delete the parts of pictures that can't show: cut away by their crop, the page's
+    /// crop box or the box of a drawing they are in. They can't be shown again.
+    pub delete_cropped: bool,
 }
 
 impl Default for ReduceOptions {
@@ -100,6 +114,7 @@ impl Default for ReduceOptions {
         Self {
             quality: PictureQuality::Print,
             jpeg_quality: None,
+            delete_cropped: true,
         }
     }
 }
@@ -144,6 +159,8 @@ impl KeptWhy {
 pub struct Reduced {
     /// The pictures made smaller.
     pub pictures: usize,
+    /// Of them, those whose parts that can't show were deleted.
+    pub cut: usize,
     /// Their stored size (with their masks) before and after, in bytes.
     pub before: usize,
     pub after: usize,
@@ -162,6 +179,9 @@ pub struct Most {
     pub picture: ObjectId,
     pub before: usize,
     pub after: usize,
+    /// When it was cut, the pixels left of it as it was, `[x0, y0, x1, y1]` with row 0 at
+    /// the top.
+    pub cut: Option<[usize; 4]>,
 }
 
 /// The largest side of [`ReducePreview::parts`], in pixels.
@@ -184,12 +204,38 @@ struct Use {
     ctm: M,
     /// The object holding the `/XObject` dictionary its name was found in.
     home: ObjectId,
+    /// The `Do` drawing it.
+    site: Site,
+    /// The part of its unit square that can show there ([`unseen::Region::part_in`]).
+    part: Option<[f64; 4]>,
 }
+
+/// Content of a page, or of a drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Owner {
+    Page(ObjectId),
+    Form(ObjectId),
+}
+
+impl Owner {
+    fn id(self) -> ObjectId {
+        match self {
+            Owner::Page(id) | Owner::Form(id) => id,
+        }
+    }
+}
+
+/// An operator of a page's or a drawing's content, by its place in it.
+type Site = (Owner, usize);
 
 /// What walking the pages found.
 #[derive(Default)]
 pub(crate) struct Walk {
     uses: HashMap<ObjectId, Vec<Use>>,
+    /// The pages and drawings whose content was read.
+    read: HashSet<ObjectId>,
+    /// A page's content couldn't be read.
+    unread: bool,
     /// The `/ColorSpace` resources of the first place each picture is drawn.
     spaces: HashMap<ObjectId, Dictionary>,
     /// Inline pictures on each page.
@@ -230,14 +276,27 @@ struct Inside {
     work: Work,
 }
 
+/// Where content is walked from: whose it is, the transform it starts in and what of the
+/// page can show there (shared by the `q` operators saving it, as content may have millions).
+struct Place {
+    owner: Owner,
+    ctm: M,
+    shows: Rc<Region>,
+}
+
 impl Pdf {
     /// Reduce the pictures drawn on `pages` (0-based) as `opts` says. One change to the
     /// document; nothing else on the pages changes.
     pub fn reduce_pictures(&mut self, pages: &[usize], opts: &ReduceOptions) -> Result<Reduced> {
+        self.atomically(|p| p.reduce_with(pages, opts))
+    }
+
+    fn reduce_with(&mut self, pages: &[usize], opts: &ReduceOptions) -> Result<Reduced> {
         let mut report = Reduced::default();
-        let Some(target) = opts.quality.ppi() else {
+        let target = opts.quality.ppi();
+        if target.is_none() && !opts.delete_cropped {
             return Ok(report);
-        };
+        }
         let jpeg = opts
             .jpeg_quality
             .unwrap_or(opts.quality.jpeg_quality())
@@ -250,8 +309,9 @@ impl Pdf {
         // Every page is walked: a picture also drawn on a page not chosen keeps its original
         // there.
         let walk = self.walk_pages()?;
+        // Only cutting, inline pictures aren't counted: they aren't cut.
         for (page, n) in &walk.inline {
-            if chosen.contains(page) {
+            if chosen.contains(page) && target.is_some() {
                 *report.kept.entry(KeptWhy::Inline).or_default() += n;
             }
         }
@@ -264,16 +324,15 @@ impl Pdf {
             .map(|(id, _)| *id)
             .collect();
         let referrers = referrers(&self.doc, &wanted);
-
-        // Each picture everything refers to from the chosen pages, at the resolution it is
-        // shown largest.
-        struct Job<'a> {
+        // Each picture everything refers to from the chosen pages, and the part of it to keep
+        // when parts of it can't show.
+        struct Found {
             id: ObjectId,
-            ppi: Option<f32>,
-            spaces: &'a Dictionary,
+            alone: bool,
+            size: Option<(usize, usize)>,
+            cut: Option<[usize; 4]>,
         }
-        let empty = Dictionary::new();
-        let mut jobs = Vec::new();
+        let mut found = Vec::with_capacity(wanted.len());
         for &id in &wanted {
             let uses = &walk.uses[&id];
             let homes: HashSet<ObjectId> = uses.iter().map(|u| u.home).collect();
@@ -282,25 +341,64 @@ impl Pdf {
                 && referrers
                     .get(&id)
                     .is_none_or(|r| r.iter().all(|h| homes.contains(h)));
-            if !alone {
+            let stream = self.doc.get_object(id).and_then(Object::as_stream).ok();
+            let size = stream.and_then(|s| {
+                let (w, h) = (int(&s.dict, b"Width")?, int(&s.dict, b"Height")?);
+                Some((usize::try_from(w).ok()?, usize::try_from(h).ok()?))
+            });
+            let cut = size.filter(|_| opts.delete_cropped).and_then(|(w, h)| {
+                let filters = stream.and_then(|s| s.filters().ok());
+                let jpeg_in = filters == Some(vec![b"DCTDecode".as_slice()]);
+                let grid = if jpeg_in { unseen::JPEG_BLOCK } else { 1 };
+                unseen::to_keep(uses.iter().filter_map(|u| u.part), w, h, grid)
+            });
+            found.push(Found {
+                id,
+                alone,
+                size,
+                cut,
+            });
+        }
+        let to_cut: Vec<ObjectId> = (found.iter())
+            .filter(|f| f.alone && f.cut.is_some())
+            .map(|f| f.id)
+            .collect();
+        let placeable = self.placeable(&walk, &to_cut);
+
+        // Each of them at the resolution it is shown largest.
+        struct Job<'a> {
+            id: ObjectId,
+            ppi: Option<f32>,
+            spaces: &'a Dictionary,
+            cut: Option<[usize; 4]>,
+        }
+        let empty = Dictionary::new();
+        let mut jobs = Vec::new();
+        for f in found {
+            // Only cutting: a picture with nothing to cut isn't counted.
+            if target.is_none() && f.cut.is_none() {
+                continue;
+            }
+            if !f.alone {
                 *report.kept.entry(KeptWhy::Shared).or_default() += 1;
                 continue;
             }
-            let size = self
-                .doc
-                .get_object(id)
-                .ok()
-                .and_then(|o| o.as_stream().ok());
-            let ppi = size.and_then(|s| {
-                let (w, h) = (int(&s.dict, b"Width")?, int(&s.dict, b"Height")?);
+            let cut = f.cut.filter(|_| placeable.contains(&f.id));
+            if target.is_none() && cut.is_none() {
+                *report.kept.entry(KeptWhy::Shared).or_default() += 1;
+                continue;
+            }
+            let uses = &walk.uses[&f.id];
+            let ppi = f.size.and_then(|(w, h)| {
                 uses.iter()
                     .filter_map(|u| shown_ppi(w as f32, h as f32, u.ctm))
                     .reduce(f32::min)
             });
             jobs.push(Job {
-                id,
+                id: f.id,
                 ppi,
-                spaces: walk.spaces.get(&id).unwrap_or(&empty),
+                spaces: walk.spaces.get(&f.id).unwrap_or(&empty),
+                cut,
             });
         }
         let doc = &self.doc;
@@ -308,16 +406,16 @@ impl Pdf {
             .par_iter()
             .enumerate()
             .map(|(j, job)| {
-                let r = match (doc.get_object(job.id).and_then(Object::as_stream), job.ppi) {
-                    (Ok(s), Some(ppi)) => redo(doc, s, job.spaces, ppi, target, jpeg),
-                    // Drawn with no size: nothing of it shows.
-                    (Ok(_), None) => Err(KeptWhy::Resolution),
-                    (Err(_), _) => Err(KeptWhy::Unreadable),
+                let r = match doc.get_object(job.id).and_then(Object::as_stream) {
+                    Ok(s) => redo(doc, s, job.spaces, job.ppi, target, jpeg, job.cut),
+                    Err(_) => Err(KeptWhy::Unreadable),
                 };
                 (j, r)
             })
             .collect();
 
+        // Where each picture cut is drawn, to place it as it was.
+        let mut places: BTreeMap<Owner, BTreeMap<usize, M>> = BTreeMap::new();
         for (j, r) in done {
             let job = &jobs[j];
             let redone = match r {
@@ -328,14 +426,22 @@ impl Pdf {
                 }
             };
             let mut image = redone.image;
-            if let Some(mask) = redone.mask {
+            for (key, mask) in redone.masks {
                 let m = self.doc.add_object(mask);
-                image.dict.set("SMask", m);
+                image.dict.set(key, m);
             }
             self.doc.objects.insert(job.id, Object::Stream(image));
             report.pictures += 1;
             report.before += redone.before;
             report.after += redone.after;
+            if let Some(cut) = redone.cut {
+                report.cut += 1;
+                let (w, h) = redone.whole;
+                let m = unseen::placed(cut, w, h);
+                for u in &walk.uses[&job.id] {
+                    places.entry(u.site.0).or_default().insert(u.site.1, m);
+                }
+            }
             let page = walk.uses[&job.id].iter().map(|u| u.page).min().unwrap_or(0);
             let lost = redone.before - redone.after;
             if report
@@ -348,10 +454,80 @@ impl Pdf {
                     picture: job.id,
                     before: redone.before,
                     after: redone.after,
+                    cut: redone.cut,
                 });
             }
         }
+        for (owner, at) in places {
+            self.place_cut(owner, &at)?;
+        }
         Ok(report)
+    }
+
+    /// Of `pictures`, those that can be cut and placed again wherever they are drawn: every
+    /// content drawing them was walked, and each `Do` drawing one draws only it (a drawing
+    /// without resources of its own draws by a name whatever each place drawing it names so).
+    fn placeable(&self, walk: &Walk, pictures: &[ObjectId]) -> HashSet<ObjectId> {
+        if pictures.is_empty() {
+            return HashSet::new();
+        }
+        let mut drawn: HashMap<Site, HashSet<ObjectId>> = HashMap::new();
+        for (id, uses) in &walk.uses {
+            for u in uses {
+                drawn.entry(u.site).or_default().insert(*id);
+            }
+        }
+        let alone: Vec<ObjectId> = (pictures.iter().copied())
+            .filter(|id| walk.uses[id].iter().all(|u| drawn[&u.site].len() == 1))
+            .collect();
+        let pages: HashSet<ObjectId> = self.page_ids().into_iter().collect();
+        let walked = unseen::Walked {
+            pages: &pages,
+            read: &walk.read,
+            every_page: !walk.unread,
+        };
+        unseen::drawn_where_walked(&self.doc, &alone, &walked)
+    }
+
+    /// Put each picture drawn by `owner`'s content at the operators `at` where it was before
+    /// it was cut: each `Do` given `q m cm … Q`, `m` its own.
+    fn place_cut(&mut self, owner: Owner, at: &BTreeMap<usize, M>) -> Result<()> {
+        let most = crate::MAX_CONTENT;
+        let data = match owner {
+            Owner::Page(id) => self.doc.get_page_content_with_limit(id, most)?,
+            Owner::Form(id) => {
+                let s = self.doc.get_object(id)?.as_stream()?;
+                s.get_plain_content_with_limit(most)?
+            }
+        };
+        let changed = || anyhow::anyhow!("the content drawing a picture changed as it was cut");
+        let (plain, inline) = crate::inline::extract(&data).map_err(|_| changed())?;
+        let content = Content::decode(&plain).map_err(|_| changed())?;
+        let mut ops = Vec::with_capacity(content.operations.len() + 3 * at.len());
+        for (i, o) in content.operations.into_iter().enumerate() {
+            let Some(m) = at.get(&i) else {
+                ops.push(o);
+                continue;
+            };
+            if o.operator != "Do" {
+                return Err(changed());
+            }
+            let m = m.iter().map(|&v| Object::from(v)).collect();
+            ops.extend([op("q", vec![]), op("cm", m), o, op("Q", vec![])]);
+        }
+        let bytes = crate::edit::encoded(ops, 0, &inline)?;
+        match owner {
+            Owner::Page(id) => self.commit_encoded(id, bytes),
+            // As a form's content is written back (sanitise.rs).
+            Owner::Form(id) => {
+                let s = self.doc.get_object_mut(id)?.as_stream_mut()?;
+                s.dict.remove(b"Filter");
+                s.dict.remove(b"DecodeParms");
+                s.set_content(bytes);
+                let _ = s.compress();
+                Ok(())
+            }
+        }
     }
 
     /// How large the document would be saved now, in bytes: written as a save writes it, on
@@ -370,17 +546,28 @@ impl Pdf {
         let after = copy.to_bytes()?.len();
         let parts = report.most.as_ref().and_then(|m| {
             let (w, h) = self.picture_size(m.picture)?;
-            let side = w.min(h).min(PREVIEW_SIDE);
-            // The middle of the picture, the same fraction of each.
-            let (fw, fh) = (side as f32 / w as f32, side as f32 / h as f32);
-            let part = [
-                (1.0 - fw) / 2.0,
-                (1.0 - fh) / 2.0,
-                (1.0 + fw) / 2.0,
-                (1.0 + fh) / 2.0,
-            ];
-            let before = self.picture_part(m.picture, part, side, side).ok()?;
-            let after = copy.picture_part(m.picture, part, side, side).ok()?;
+            // The middle of what is left of it, in its pixels as it was.
+            let k = m.cut.unwrap_or([0, 0, w as usize, h as usize]);
+            let (kw, kh) = (k[2] - k[0], k[3] - k[1]);
+            let side = kw.min(kh).min(PREVIEW_SIDE as usize);
+            let (x, y) = (k[0] + (kw - side) / 2, k[1] + (kh - side) / 2);
+            // As fractions of a picture `pw` × `ph` from pixel (`x0`, `y0`) of the one as it
+            // was, half a pixel in from each side, so that each takes the same pixels.
+            let part = |x0: usize, y0: usize, pw: usize, ph: usize| {
+                let f = |v: usize, from: usize, of: usize, inset: f32| {
+                    ((v - from) as f32 + inset) / of as f32
+                };
+                [
+                    f(x, x0, pw, 0.5),
+                    f(y, y0, ph, 0.5),
+                    f(x + side, x0, pw, -0.5),
+                    f(y + side, y0, ph, -0.5),
+                ]
+            };
+            let (side_u, whole) = (side as u32, part(0, 0, w as usize, h as usize));
+            let before = self.picture_part(m.picture, whole, side_u, side_u).ok()?;
+            let left = part(k[0], k[1], kw, kh);
+            let after = copy.picture_part(m.picture, left, side_u, side_u).ok()?;
             Some((before, after))
         });
         Ok(ReducePreview {
@@ -448,6 +635,7 @@ impl Pdf {
                 .doc
                 .get_page_content_with_limit(page, crate::MAX_CONTENT)
             else {
+                walk.unread = true;
                 continue;
             };
             let res = self.resources_of(page, self.inherited(page, b"Resources").as_ref());
@@ -456,7 +644,12 @@ impl Pdf {
                 work: Work::new("finding the pictures", budget::limit(STEPS)),
             };
             inside.work.take(data.len() as u64 / 1024)?;
-            self.walk(i, &data, res.as_ref(), mx::ID, &mut inside, &mut walk)?;
+            let at = Place {
+                owner: Owner::Page(page),
+                ctm: mx::ID,
+                shows: Rc::new(Region::rect(self.page_box(page), mx::ID)),
+            };
+            self.walk(i, &data, res.as_ref(), at, &mut inside, &mut walk)?;
         }
         Ok(walk)
     }
@@ -506,7 +699,7 @@ impl Pdf {
         }
     }
 
-    /// Record every picture `data` draws (with resources `res`, from transform `ctm`) in
+    /// Record every picture `data` draws (with resources `res`, from where `at` says) in
     /// `walk`, following drawings it uses (as deep as [`crate::MAX_FORM_NESTING`]), within
     /// the page's budget.
     fn walk(
@@ -514,16 +707,20 @@ impl Pdf {
         page: usize,
         data: &[u8],
         res: Option<&Res>,
-        ctm: M,
+        at: Place,
         inside: &mut Inside,
         walk: &mut Walk,
     ) -> Result<()> {
+        let unread = |walk: &mut Walk| walk.unread |= matches!(at.owner, Owner::Page(_));
         let Ok((data, inline)) = crate::inline::extract(data) else {
+            unread(walk);
             return Ok(());
         };
         let Ok(content) = Content::decode(&data) else {
+            unread(walk);
             return Ok(());
         };
+        walk.read.insert(at.owner.id());
         let deref = |o: &Object| -> Option<Dictionary> {
             Some(self.doc.dereference(o).ok()?.1.as_dict().ok()?.clone())
         };
@@ -531,12 +728,23 @@ impl Pdf {
         let spaces = res
             .and_then(|r| deref(r.dict.get(b"ColorSpace").ok()?))
             .unwrap_or_default();
-        let (mut ctm, mut stack) = (ctm, Vec::new());
-        for op in &content.operations {
+        let (mut ctm, mut shows, mut stack) = (at.ctm, at.shows, Vec::new());
+        let mut path = unseen::Path::default();
+        for (i, op) in content.operations.iter().enumerate() {
             inside.work.take(1)?;
             match op.operator.as_str() {
-                "q" => stack.push(ctm),
-                "Q" => ctm = stack.pop().unwrap_or(ctm),
+                "q" => stack.push((ctm, shows.clone())),
+                "Q" => {
+                    if let Some((c, s)) = stack.pop() {
+                        (ctm, shows) = (c, s);
+                    }
+                }
+                "m" | "l" | "c" | "v" | "y" | "re" | "W" | "W*" | "S" | "s" | "f" | "F" | "f*"
+                | "B" | "B*" | "b" | "b*" | "n" => {
+                    if let Some(cut) = path.take(op, ctm, &shows) {
+                        shows = Rc::new(cut);
+                    }
+                }
                 "cm" => {
                     let n: Vec<f32> = op
                         .operands
@@ -566,6 +774,8 @@ impl Pdf {
                                 page,
                                 ctm,
                                 home: res.home,
+                                site: (at.owner, i),
+                                part: shows.part_in(ctm),
                             });
                             walk.seen.push(Seen {
                                 page,
@@ -594,15 +804,20 @@ impl Pdf {
                             // with.
                             let own = self.resources_of(*id, s.dict.get(b"Resources").ok());
                             let inner_res = own.as_ref().unwrap_or(res);
+                            let ctm = mx::mul(fm, ctm);
+                            // Only its box of it shows.
+                            let bbox = s.dict.get(b"BBox").ok().and_then(|o| self.rect(o));
+                            let shows = match bbox {
+                                Some(b) => Rc::new(shows.clip(&Region::rect(b, ctm))),
+                                None => shows.clone(),
+                            };
+                            let at = Place {
+                                owner: Owner::Form(*id),
+                                ctm,
+                                shows,
+                            };
                             inside.forms.push(*id);
-                            self.walk(
-                                page,
-                                &inner,
-                                Some(inner_res),
-                                mx::mul(fm, ctm),
-                                inside,
-                                walk,
-                            )?;
+                            self.walk(page, &inner, Some(inner_res), at, inside, walk)?;
                             inside.forms.pop();
                         }
                         _ => {}
@@ -664,9 +879,13 @@ fn referrers(doc: &Document, ids: &BTreeSet<ObjectId>) -> HashMap<ObjectId, Hash
 /// A picture saved again.
 struct Redone {
     image: Stream,
-    mask: Option<Stream>,
+    /// Its masks saved again, each under its key.
+    masks: Vec<(&'static str, Stream)>,
     before: usize,
     after: usize,
+    /// The pixels left of it ([`unseen::to_keep`]) when it was cut, and its size before.
+    cut: Option<[usize; 4]>,
+    whole: (usize, usize),
 }
 
 /// How many colour components `cs` has when it is grey or RGB (in any of their forms), or
@@ -681,18 +900,122 @@ fn plain_components(doc: &Document, cs: &Object, spaces: &Dictionary) -> Option<
 }
 
 /// Picture `s` (with `/ColorSpace` resources `spaces`), shown at `ppi`, saved again at
-/// `target` pixels per inch, or why it is kept.
+/// `target` pixels per inch and cut to pixels `cut` first, or why it is kept. One that can't
+/// be scaled is still cut.
 fn redo(
     doc: &Document,
     s: &Stream,
     spaces: &Dictionary,
-    ppi: f32,
-    target: f32,
+    ppi: Option<f32>,
+    target: Option<f32>,
     jpeg: u8,
+    cut: Option<[usize; 4]>,
 ) -> std::result::Result<Redone, KeptWhy> {
-    if ppi <= target * SLACK {
-        return Err(KeptWhy::Resolution);
+    // A mask of another size than the picture's isn't cut with it, so it is kept whole; so is
+    // one with pictures to draw in its place (`/Alternates`, `/OPI`): drawn whole where the
+    // picture cut goes, they would be squeezed.
+    let size = |d: &Dictionary| (int(d, b"Width"), int(d, b"Height"));
+    let fits = |key: &[u8]| match s.dict.get(key).and_then(|o| doc.dereference(o)) {
+        Ok((_, Object::Stream(m))) => size(&m.dict) == size(&s.dict),
+        _ => true,
+    };
+    let stands_in = s.dict.has(b"Alternates") || s.dict.has(b"OPI");
+    let cut = cut.filter(|_| fits(b"SMask") && fits(b"Mask") && !stands_in);
+    let scale = match (ppi, target) {
+        (Some(ppi), Some(target)) if ppi > target * SLACK => Some(target / ppi),
+        _ => None,
+    };
+    match (scale, cut) {
+        (None, None) if target.is_some() => Err(KeptWhy::Resolution),
+        (None, None) => Err(KeptWhy::Kind),
+        (None, Some(cut)) => cut_only(doc, s, spaces, cut),
+        (Some(scale), cut) => match scaled(doc, s, spaces, scale, jpeg, cut) {
+            Err(KeptWhy::Kind) if cut.is_some() => cut_only(doc, s, spaces, cut.unwrap()),
+            r => r,
+        },
     }
+}
+
+/// Picture `s` cut to pixels `cut`, saved again as it was: a JPEG at its own quality, the
+/// rest without loss.
+fn cut_only(
+    doc: &Document,
+    s: &Stream,
+    spaces: &Dictionary,
+    cut: [usize; 4],
+) -> std::result::Result<Redone, KeptWhy> {
+    let filters: Vec<&[u8]> = s.filters().unwrap_or_default();
+    let readable = match filters.as_slice() {
+        [b"DCTDecode"] => crate::imgs::jpeg_components(&s.content).is_some_and(|n| n != 4),
+        [b"CCITTFaxDecode"] => true,
+        f => f.iter().all(|f| LOSSLESS.contains(f)),
+    };
+    if !readable {
+        return Err(KeptWhy::Kind);
+    }
+    let px = redact_img::decode(doc, s, spaces, false).map_err(|_| KeptWhy::Unreadable)?;
+    let whole = (px.w, px.h);
+    if cut[2] > px.w || cut[3] > px.h {
+        return Err(KeptWhy::Unreadable);
+    }
+    let mut part = px.part(cut);
+    if let Codec::Jpeg(_) = part.codec {
+        let own = crate::imgs::jpeg_quality(&s.content);
+        part.codec = Codec::Jpeg(own.unwrap_or(JPEG_UNKNOWN));
+    }
+    let image = redact_img::encode(s, part).map_err(|_| KeptWhy::Unreadable)?;
+    let mut before = s.content.len();
+    let mut masks = Vec::new();
+    for (key, stencil) in [("SMask", false), ("Mask", true)] {
+        let mask = s.dict.get(key.as_bytes()).and_then(|o| doc.dereference(o));
+        let Ok((_, Object::Stream(ms))) = mask else {
+            continue;
+        };
+        let mp = redact_img::decode(doc, ms, spaces, stencil).map_err(|_| KeptWhy::Unreadable)?;
+        if (mp.w, mp.h) != whole {
+            return Err(KeptWhy::Kind);
+        }
+        before += ms.content.len();
+        let m = redact_img::encode(ms, mp.part(cut)).map_err(|_| KeptWhy::Unreadable)?;
+        masks.push((key, m));
+    }
+    let after = image.content.len() + masks.iter().map(|(_, m)| m.content.len()).sum::<usize>();
+    if after >= before {
+        return Err(KeptWhy::NotSmaller);
+    }
+    Ok(Redone {
+        image,
+        masks,
+        before,
+        after,
+        cut: Some(cut),
+        whole,
+    })
+}
+
+/// The filters a picture compressed without loss may have.
+const LOSSLESS: [&[u8]; 6] = [
+    b"FlateDecode",
+    b"LZWDecode",
+    b"RunLengthDecode",
+    b"ASCII85Decode",
+    b"ASCIIHexDecode",
+    b"BrotliDecode",
+];
+
+/// The quality a JPEG whose own can't be told is saved at once cut.
+const JPEG_UNKNOWN: u8 = 85;
+
+/// Picture `s` cut to pixels `cut` when given, then scaled by `scale` and saved again: grey
+/// and RGB pictures of 8 bits a colour only.
+fn scaled(
+    doc: &Document,
+    s: &Stream,
+    spaces: &Dictionary,
+    scale: f32,
+    jpeg: u8,
+    cut: Option<[usize; 4]>,
+) -> std::result::Result<Redone, KeptWhy> {
     let d = &s.dict;
     let stencil = d
         .get(b"ImageMask")
@@ -726,6 +1049,14 @@ fn redo(
     if px.n != n || px.bpc != 8 {
         return Err(KeptWhy::Kind);
     }
+    let whole = (px.w, px.h);
+    if cut.is_some_and(|c| c[2] > px.w || c[3] > px.h) {
+        return Err(KeptWhy::Unreadable);
+    }
+    let px = match cut {
+        Some(c) => px.part(c),
+        None => px,
+    };
     let mask = match d.get(b"SMask") {
         Ok(m) => {
             let ms = doc
@@ -739,11 +1070,15 @@ fn redo(
             if mp.n != 1 || mp.bpc != 8 {
                 return Err(KeptWhy::Kind);
             }
+            let mp = match cut {
+                Some(c) if (mp.w, mp.h) == whole => mp.part(c),
+                Some(_) => return Err(KeptWhy::Kind),
+                None => mp,
+            };
             Some((ms, mp))
         }
         Err(_) => None,
     };
-    let scale = target / ppi;
     let size = |w: usize, h: usize| {
         (
             ((w as f32 * scale).round() as usize).max(1),
@@ -800,9 +1135,11 @@ fn redo(
     }
     Ok(Redone {
         image,
-        mask,
+        masks: mask.into_iter().map(|m| ("SMask", m)).collect(),
         before,
         after,
+        cut,
+        whole,
     })
 }
 

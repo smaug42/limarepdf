@@ -1,10 +1,12 @@
 //! Reducing pictures (ENH-19): Word's Compress Pictures choices, measured where each picture
 //! is drawn largest, masks following their pictures, shared pictures left, kinds that can't
-//! be redone left, and nothing else on the page changed.
+//! be redone left, and nothing else on the page changed; the parts of pictures that can't
+//! show deleted (#239), each picture left drawn as before.
 
 use crate::common;
 
-use limarepdf_core::{render, KeptWhy, Pdf, PictureQuality, ReduceOptions, Reduced};
+use limarepdf_core::{render, KeptWhy, ObjectKind, PageObject, Pdf, PictureQuality};
+use limarepdf_core::{ReduceOptions, Reduced};
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
 
 const W: f32 = 612.0;
@@ -77,6 +79,17 @@ fn reduce(p: &mut Pdf, pages: &[usize], quality: PictureQuality) -> Reduced {
     let opts = ReduceOptions {
         quality,
         jpeg_quality: None,
+        delete_cropped: true,
+    };
+    p.reduce_pictures(pages, &opts).unwrap()
+}
+
+/// [`reduce`] keeping the cropped parts of pictures.
+fn reduce_keeping(p: &mut Pdf, pages: &[usize], quality: PictureQuality) -> Reduced {
+    let opts = ReduceOptions {
+        quality,
+        jpeg_quality: None,
+        delete_cropped: false,
     };
     p.reduce_pictures(pages, &opts).unwrap()
 }
@@ -510,6 +523,7 @@ fn colour_spaces_naming_themselves_child() {
     let opts = ReduceOptions {
         quality: PictureQuality::Email,
         jpeg_quality: None,
+        delete_cropped: true,
     };
     let r = p.reduce_preview(&[0], &opts).unwrap().report;
     let kind = r.kept.get(&KeptWhy::Kind).copied().unwrap_or(0);
@@ -705,6 +719,7 @@ fn the_preview_says_what_reducing_would_do_and_changes_nothing() {
     let opts = ReduceOptions {
         quality: PictureQuality::Email,
         jpeg_quality: None,
+        delete_cropped: true,
     };
     let preview = p.reduce_preview(&[0], &opts).unwrap();
     assert!(p.doc.objects == before, "the document is changed");
@@ -733,6 +748,455 @@ fn a_page_past_the_end_is_refused() {
     let mut p = pages(1);
     let opts = ReduceOptions::default();
     assert!(p.reduce_pictures(&[1], &opts).is_err());
+}
+
+/// A 1,200 × 800 picture at [`AT_300`] clipped in its own space to its middle half: columns
+/// 300 to 900 and rows 200 to 600 show, at 144 to 288 points across and 248 to 344 down.
+const MIDDLE: &str = "q 288 0 0 192 72 400 cm 0.25 0.25 0.5 0.5 re W n /Im1 Do Q";
+
+/// The operators of page `page`'s content, by name.
+fn operators(p: &Pdf, page: usize) -> String {
+    let content = p.doc.get_page_content(p.page_ids()[page]);
+    let ops = lopdf::content::Content::decode(&content).unwrap();
+    let names: Vec<String> = ops.operations.into_iter().map(|o| o.operator).collect();
+    names.join(" ")
+}
+
+/// The box of the picture on page `page`, as selected, and the whole picture's.
+fn picture_box(p: &Pdf, page: usize) -> (usize, [f32; 4], Option<[f32; 4]>) {
+    let objects = p.page_objects(page).unwrap();
+    let image = |o: &&PageObject| o.kind == ObjectKind::Image;
+    let o = objects.iter().find(image).unwrap();
+    (o.id, o.frame, o.uncropped)
+}
+
+fn near(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 0.01)
+}
+
+/// The mean difference, per channel, of two drawings of page `page` at `scale` (1: 72 dpi),
+/// within `area` (pixels of the drawing, `[x0, y0, x1, y1]`).
+fn drift_in(a: &mut Pdf, b: &mut Pdf, page: usize, scale: f32, area: [usize; 4]) -> f64 {
+    let draw = |p: &mut Pdf| {
+        let d = render::load(p.to_bytes().unwrap(), None).unwrap();
+        render::Renderer::new(&d).render(page, scale).unwrap()
+    };
+    let (x, y) = (draw(a), draw(b));
+    let (mut sum, mut n) = (0u64, 0u64);
+    for row in area[1]..area[3] {
+        for col in area[0]..area[2] {
+            let i = (row * x.width + col) * 4;
+            let d = (0..3).map(|k| u64::from(x.rgba[i + k].abs_diff(y.rgba[i + k])));
+            sum += d.sum::<u64>();
+            n += 3;
+        }
+    }
+    sum as f64 / n as f64
+}
+
+/// [`MIDDLE`]'s part at 300 dpi, where each of the picture's pixels is one of the drawing's.
+const MIDDLE_AT_300: [usize; 4] = [600, 1034, 1200, 1433];
+
+/// The `n` samples of pixel (`x`, `y`) of 8-bit samples `data`, `w` pixels wide.
+fn pixel(data: &[u8], w: usize, n: usize, x: usize, y: usize) -> &[u8] {
+    let i = (y * w + x) * n;
+    &data[i..i + n]
+}
+
+/// Cropped, a picture's parts cut away are deleted: what is left is a picture of its own,
+/// placed where it was inside its crop, drawn and read as before. High fidelity only cuts:
+/// the pixels left are the same.
+#[test]
+fn the_cropped_parts_of_a_picture_are_deleted_and_it_shows_as_before() {
+    let mut p = pages(1);
+    let im = p.doc.add_object(photo(1200, 800));
+    draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => im});
+    let mut was = p.clone();
+    let whole = stream(&p, im).decompressed_content().unwrap();
+    let (_, frame, uncropped) = picture_box(&p, 0);
+    assert!(near(frame, [144.0, 248.0, 288.0, 344.0]), "{frame:?}");
+    assert!(near(uncropped.unwrap(), [72.0, 200.0, 360.0, 392.0]));
+    // Kept when asked to: High fidelity changes nothing then.
+    let before = p.doc.objects.clone();
+    let r = reduce_keeping(&mut p, &[0], PictureQuality::HighFidelity);
+    assert_eq!(r, Reduced::default());
+    assert!(p.doc.objects == before);
+
+    let r = reduce(&mut p, &[0], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (1, 1), "{r:?}");
+    assert!(r.after * 2 < r.before, "{r:?}");
+    assert!(r.kept.is_empty(), "{r:?}");
+    assert_eq!(picture_of(&p, 0, "Im1"), im, "replaced in place");
+    // Columns 300 to 900 and rows 200 to 600, a pixel more each side.
+    assert_eq!(size_of(&p, im), (602, 402));
+    assert_eq!(filter_of(&p, im), b"FlateDecode");
+    let cut = stream(&p, im).decompressed_content().unwrap();
+    for (x, y) in [(0, 0), (300, 200), (601, 401), (601, 0), (0, 401)] {
+        let was = pixel(&whole, 1200, 3, x + 299, y + 199);
+        assert_eq!(pixel(&cut, 602, 3, x, y), was, "({x}, {y})");
+    }
+    // Placed where it was, inside its crop.
+    let ops = "BT Tf Td Tj ET q cm re W n q cm Do Q Q";
+    assert_eq!(operators(&p, 0), ops);
+    assert_eq!(p.page_text(0).trim(), "Words on the page");
+    let d = drift_in(&mut was, &mut p, 0, 300.0 / 72.0, MIDDLE_AT_300);
+    assert!(d < 0.5, "mean difference {d:.2}");
+    // Read as before: the same part shows, the whole picture now what is left.
+    let (id, now, left) = picture_box(&p, 0);
+    assert!(near(now, frame), "{now:?}");
+    let left = left.unwrap();
+    assert!(near(left, [143.76, 247.76, 288.24, 344.24]), "{left:?}");
+    // And shown whole, what is left shows.
+    p.crop_picture(0, id, left, left).unwrap();
+    assert_eq!(picture_box(&p, 0).2, None);
+}
+
+#[test]
+fn a_picture_is_cut_to_the_pages_crop_box() {
+    let mut p = pages(1);
+    let im = p.doc.add_object(photo(1200, 800));
+    at_300(&mut p, 0, im);
+    // The page shows up to 500 points up: the lowest 100 points of the picture's 192.
+    let page = p.page_ids()[0];
+    let crop = vec![0.into(), 0.into(), W.into(), 500.into()];
+    p.doc.get_dictionary_mut(page).unwrap().set("CropBox", crop);
+    let mut was = p.clone();
+    let r = reduce(&mut p, &[0], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (1, 1), "{r:?}");
+    // From 800 × 92 / 192 ≈ 383.3 rows down: row 383 and the one above it on.
+    assert_eq!(size_of(&p, im), (1200, 418));
+    let d = drift(&mut was, &mut p, 0);
+    assert!(d < 0.5, "mean difference {d:.2}");
+}
+
+#[test]
+fn a_picture_is_cut_to_the_box_of_the_drawing_it_is_in() {
+    let mut p = pages(1);
+    let im = p.doc.add_object(photo(1200, 800));
+    let form = drawing(&mut p, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], im);
+    // The drawing's box only the picture's left half.
+    let bbox = vec![0.into(), 0.into(), 0.5f32.into(), 1.into()];
+    let s = p.doc.get_object_mut(form).unwrap().as_stream_mut().unwrap();
+    s.dict.set("BBox", bbox);
+    let content = "q 288 0 0 192 72 400 cm /F Do Q";
+    draw(&mut p, 0, content, dictionary! {"F" => form});
+    let content = p.doc.get_page_content(p.page_ids()[0]);
+    let mut was = p.clone();
+    let r = reduce(&mut p, &[0], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (1, 1), "{r:?}");
+    assert_eq!(size_of(&p, im), (601, 800));
+    // The drawing places it where it was; the page is as it was.
+    let inner = stream(&p, form).decompressed_content().unwrap();
+    let ops = lopdf::content::Content::decode(&inner).unwrap().operations;
+    let names: Vec<&str> = ops.iter().map(|o| o.operator.as_str()).collect();
+    assert_eq!(names, ["q", "cm", "Do", "Q"]);
+    assert_eq!(p.doc.get_page_content(p.page_ids()[0]), content);
+    let d = drift(&mut was, &mut p, 0);
+    assert!(d < 0.5, "mean difference {d:.2}");
+}
+
+#[test]
+fn a_picture_drawn_in_two_places_is_cut_to_what_both_show() {
+    let mut p = pages(2);
+    let im = p.doc.add_object(photo(1200, 800));
+    // Page 1 shows the picture's top left quarter, page 2 the top of its middle.
+    let left = "q 288 0 0 192 72 400 cm 0 0.5 0.5 0.5 re W n /Im1 Do Q";
+    let middle = "q 288 0 0 192 72 400 cm 0.25 0.5 0.5 0.5 re W n /Im1 Do Q";
+    draw(&mut p, 0, left, dictionary! {"Im1" => im});
+    draw(&mut p, 1, middle, dictionary! {"Im1" => im});
+    let mut was = p.clone();
+    // Page 1 alone: also drawn on page 2, it is kept whole.
+    let before = p.doc.objects.clone();
+    let r = reduce(&mut p, &[0], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (0, 0), "{r:?}");
+    assert_eq!(r.kept.get(&KeptWhy::Shared), Some(&1), "{r:?}");
+    assert!(p.doc.objects == before);
+    let r = reduce(&mut p, &[0, 1], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (1, 1), "{r:?}");
+    // Columns to 900 and rows to 400, a pixel more.
+    assert_eq!(size_of(&p, im), (901, 401));
+    for page in 0..2 {
+        let ops = "BT Tf Td Tj ET q cm re W n q cm Do Q Q";
+        assert_eq!(operators(&p, page), ops, "page {}", page + 1);
+        let d = drift(&mut was, &mut p, page);
+        assert!(d < 0.5, "page {}: mean difference {d:.2}", page + 1);
+    }
+}
+
+/// A stamp's drawing uses the page's resources, so it draws the picture too, whole, where
+/// the pages aren't walked: the picture is made smaller, as it is drawn from the page, but
+/// not cut.
+#[test]
+fn a_cropped_picture_whose_resources_a_comments_drawing_also_uses_is_kept_whole() {
+    let mut p = pages(1);
+    let im = p.doc.add_object(photo(1200, 800));
+    draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => im});
+    let page = p.page_ids()[0];
+    let d = p.doc.get_dictionary(page).unwrap();
+    let res = d.get(b"Resources").unwrap().clone();
+    let res = p.doc.add_object(res);
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    d.set("Resources", res);
+    let ap = p.doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => res,
+        },
+        b"q 100 0 0 100 0 0 cm /Im1 Do Q".to_vec(),
+    ));
+    let annot = p.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Stamp",
+        "Rect" => vec![300.into(), 100.into(), 400.into(), 200.into()],
+        "AP" => dictionary! {"N" => ap},
+    });
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    d.set("Annots", vec![Object::Reference(annot)]);
+    let content = p.doc.get_page_content(page);
+    let r = reduce(&mut p, &[0], PictureQuality::Email);
+    assert_eq!((r.pictures, r.cut), (1, 0), "{r:?}");
+    assert_eq!(size_of(&p, im), (384, 256));
+    assert_eq!(p.doc.get_page_content(page), content);
+}
+
+/// A soft mask the picture's size is cut with it; one of another size can't be, so the
+/// picture is kept whole.
+#[test]
+fn a_cropped_picture_is_cut_with_its_soft_mask_only_when_they_are_one_size() {
+    for (side, cut) in [(1200i64, true), (600, false)] {
+        let mut p = pages(1);
+        let (mw, mh) = (side, side * 2 / 3);
+        let data: Vec<u8> = (0..mw * mh).map(|i| (i % mw / 5) as u8).collect();
+        let mask = p.doc.add_object(picture(mw, mh, "DeviceGray", data));
+        let mut pic = photo(1200, 800);
+        pic.dict.set("SMask", mask);
+        let im = p.doc.add_object(pic);
+        draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => im});
+        let before = p.doc.objects.clone();
+        let r = reduce(&mut p, &[0], PictureQuality::HighFidelity);
+        if !cut {
+            assert_eq!((r.pictures, r.cut), (0, 0), "{r:?}");
+            assert!(p.doc.objects == before);
+            continue;
+        }
+        assert_eq!((r.pictures, r.cut), (1, 1), "{r:?}");
+        let d = &stream(&p, im).dict;
+        let m = d.get(b"SMask").unwrap().as_reference().unwrap();
+        assert_eq!(size_of(&p, m), (602, 402));
+        assert_eq!(filter_of(&p, m), b"FlateDecode");
+    }
+}
+
+/// A picture with another to print in its place (`/Alternates`) is kept whole: the other,
+/// drawn whole where the picture cut goes, would be squeezed.
+#[test]
+fn a_cropped_picture_with_another_to_print_in_its_place_is_kept_whole() {
+    let mut p = pages(1);
+    let other = p.doc.add_object(photo(600, 400));
+    let mut pic = photo(1200, 800);
+    let alternate = dictionary! {"Image" => other, "DefaultForPrinting" => true};
+    let alternates = vec![Object::Dictionary(alternate)];
+    pic.dict.set("Alternates", alternates);
+    let im = p.doc.add_object(pic);
+    draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => im});
+    let before = p.doc.objects.clone();
+    let r = reduce(&mut p, &[0], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (0, 0), "{r:?}");
+    assert!(p.doc.objects == before);
+}
+
+/// A JPEG is cut out to the 16-pixel blocks it is saved in, so its blocks stay as they were,
+/// and saved again as JPEG at its own quality.
+#[test]
+fn a_cropped_jpeg_is_cut_on_its_blocks_and_saved_as_jpeg() {
+    let mut p = pages(1);
+    let img = image::RgbImage::from_fn(1200, 800, |x, y| {
+        image::Rgb([(x / 5) as u8, (y / 4) as u8, ((x + y) / 8) as u8])
+    });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
+        .encode_image(&img)
+        .unwrap();
+    let im = p.doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 1200, "Height" => 800,
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8, "Filter" => "DCTDecode",
+        },
+        jpeg.clone(),
+    ));
+    draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => im});
+    let mut was = p.clone();
+    let r = reduce(&mut p, &[0], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (1, 1), "{r:?}");
+    assert_eq!(filter_of(&p, im), b"DCTDecode");
+    // Columns 299 to 901 and rows 199 to 601, out to the blocks: 288 to 912, 192 to 608.
+    assert_eq!(size_of(&p, im), (624, 416));
+    let data = &stream(&p, im).content;
+    let small = image::load_from_memory(data).unwrap();
+    assert_eq!((small.width(), small.height()), (624, 416));
+    // A third of the pixels at the same quality: well under half the bytes.
+    let (cut, whole) = (data.len(), jpeg.len());
+    assert!(cut * 2 < whole, "{cut} of {whole}");
+    let d = drift_in(&mut was, &mut p, 0, 300.0 / 72.0, MIDDLE_AT_300);
+    assert!(d < 1.0, "mean difference {d:.2}");
+}
+
+/// A black and white fax picture is cut without loss, and saved again as fax.
+#[test]
+fn a_cropped_fax_picture_is_cut_without_loss() {
+    use fax::{decoder, encoder::Encoder, Color, VecWriter};
+    let mut p = pages(1);
+    let (w, h) = (1200u32, 800u32);
+    // A grid: a line two pixels wide every 10 across and every 25 down.
+    let black = |x: u32, y: u32| x % 10 < 2 || y % 25 < 2;
+    let mut enc = Encoder::new(VecWriter::new());
+    for y in 0..h {
+        let row = (0..w).map(|x| match black(x, y) {
+            true => Color::Black,
+            false => Color::White,
+        });
+        enc.encode_line(row, w).unwrap();
+    }
+    let parms = dictionary! { "K" => -1, "Columns" => w as i64, "Rows" => h as i64 };
+    let im = p.doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => w as i64,
+            "Height" => h as i64, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 1,
+            "Filter" => "CCITTFaxDecode", "DecodeParms" => parms,
+        },
+        enc.finish().unwrap().finish(),
+    ));
+    draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => im});
+    let mut was = p.clone();
+    let r = reduce(&mut p, &[0], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (1, 1), "{r:?}");
+    assert_eq!(filter_of(&p, im), b"CCITTFaxDecode");
+    assert_eq!(size_of(&p, im), (602, 402));
+    let data = stream(&p, im).content.clone();
+    let mut rows: Vec<Vec<bool>> = Vec::new();
+    decoder::decode_g4(data.into_iter(), 602, Some(402), |t| {
+        rows.push(decoder::pels(t, 602).map(|c| c == Color::Black).collect());
+    });
+    assert_eq!(rows.len(), 402);
+    let same = (rows.iter().enumerate()).all(|(y, row)| {
+        (row.iter().enumerate()).all(|(x, &b)| b == black(x as u32 + 299, y as u32 + 199))
+    });
+    assert!(same, "the pixels left aren't the picture's");
+    let d = drift_in(&mut was, &mut p, 0, 300.0 / 72.0, MIDDLE_AT_300);
+    assert!(d < 1.0, "mean difference {d:.2}");
+}
+
+/// Above the resolution, a cropped picture is cut, then scaled as one uncropped is.
+#[test]
+fn a_cropped_picture_above_the_resolution_is_cut_then_scaled() {
+    let mut p = pages(1);
+    let im = p.doc.add_object(photo(1200, 800));
+    draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => im});
+    let mut was = p.clone();
+    let r = reduce(&mut p, &[0], PictureQuality::Print);
+    assert_eq!((r.pictures, r.cut), (1, 1), "{r:?}");
+    // 602 × 402 at 220 of its 300 pixels per inch.
+    assert_eq!(size_of(&p, im), (441, 295));
+    assert_eq!(filter_of(&p, im), b"DCTDecode");
+    let d = drift(&mut was, &mut p, 0);
+    assert!(d < 3.0, "mean difference {d:.2}");
+    // Kept whole when asked: only scaled.
+    let mut q = was.clone();
+    let r = reduce_keeping(&mut q, &[0], PictureQuality::Print);
+    assert_eq!((r.pictures, r.cut), (1, 0), "{r:?}");
+    assert_eq!(size_of(&q, im), (880, 587));
+}
+
+/// A drawing without resources of its own draws whatever each page names `/P`: two pictures
+/// through one `Do`, which can't be placed for both, so both are kept whole.
+#[test]
+fn pictures_one_drawing_draws_by_one_name_are_kept_whole() {
+    let mut p = pages(2);
+    let a = p.doc.add_object(photo(1200, 800));
+    let b = p.doc.add_object(photo(900, 600));
+    let form = p.doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 0.5f32.into(), 1.into()],
+        },
+        b"/P Do".to_vec(),
+    ));
+    for (page, im) in [(0, a), (1, b)] {
+        let content = "q 288 0 0 192 72 400 cm /F Do Q";
+        draw(&mut p, page, content, dictionary! {"F" => form, "P" => im});
+    }
+    let before = p.doc.objects.clone();
+    let r = reduce(&mut p, &[0, 1], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (0, 0), "{r:?}");
+    assert!(p.doc.objects == before);
+}
+
+/// The preview of a picture cut compares the same part of it: cut without loss, alike.
+#[test]
+fn the_preview_of_a_picture_cut_compares_the_same_part() {
+    let mut p = pages(1);
+    let im = p.doc.add_object(photo(1200, 800));
+    draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => im});
+    let opts = ReduceOptions {
+        quality: PictureQuality::HighFidelity,
+        jpeg_quality: None,
+        delete_cropped: true,
+    };
+    let preview = p.reduce_preview(&[0], &opts).unwrap();
+    assert_eq!((preview.report.pictures, preview.report.cut), (1, 1));
+    let (a, b) = preview.parts.unwrap();
+    assert!(a.rgba == b.rgba, "not the same part");
+}
+
+/// Three pages, each a smooth picture cut on its own: by its own crop ([`MIDDLE`]), by the
+/// page's crop box, by the box of the drawing it is in. Smooth, so that drawings differing in
+/// how they scale it differ little.
+fn cut_cases() -> Pdf {
+    let mut p = pages(3);
+    let (w, h) = (1200, 800);
+    let smooth = || {
+        let px = (0..w * h).flat_map(|i| [(i % w * 255 / w) as u8, (i / w * 255 / h) as u8, 128]);
+        picture(w, h, "DeviceRGB", px.collect())
+    };
+    let pictures: Vec<ObjectId> = (0..3).map(|_| p.doc.add_object(smooth())).collect();
+    draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => pictures[0]});
+    at_300(&mut p, 1, pictures[1]);
+    let page = p.page_ids()[1];
+    let crop = vec![0.into(), 0.into(), W.into(), 500.into()];
+    p.doc.get_dictionary_mut(page).unwrap().set("CropBox", crop);
+    let form = drawing(&mut p, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], pictures[2]);
+    let bbox = vec![0.into(), 0.into(), 0.5f32.into(), 1.into()];
+    let s = p.doc.get_object_mut(form).unwrap().as_stream_mut().unwrap();
+    s.dict.set("BBox", bbox);
+    let content = "q 288 0 0 192 72 400 cm /F Do Q";
+    draw(&mut p, 2, content, dictionary! {"F" => form});
+    p
+}
+
+/// How many pixels of two drawings of one size, from row `from` down, differ by more than 8
+/// in a colour.
+fn unlike(a: &common::compare::Image, b: &common::compare::Image, from: usize) -> usize {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let rows = (from..a.height).flat_map(|y| (0..a.width).map(move |x| (x, y)));
+    let far = |(x, y): (usize, usize)| (0..3).any(|k| a.px(x, y)[k].abs_diff(b.px(x, y)[k]) > 8);
+    rows.filter(|&p| far(p)).count()
+}
+
+/// Poppler draws each picture cut as it drew it whole.
+#[test]
+#[ignore = "opt-in: needs poppler"]
+fn cross_check_cut_pictures_with_poppler() {
+    let mut p = cut_cases();
+    let before = p.to_bytes().unwrap();
+    let r = reduce(&mut p, &[0, 1, 2], PictureQuality::HighFidelity);
+    assert_eq!((r.pictures, r.cut), (3, 3), "{r:?}");
+    let after = p.to_bytes().unwrap();
+    // pdftoppm draws the whole media box: page 2's crop box is its rows from 292 down.
+    for (page, from) in [(1, 0), (2, 292), (3, 0)] {
+        let a = common::saved::tools::pdftoppm_page(&before, page);
+        let b = common::saved::tools::pdftoppm_page(&after, page);
+        assert_eq!(unlike(&a, &b, from), 0, "page {page}: pixels unlike");
+    }
 }
 
 /// Opt-in: every fetched sample's pictures reduced for email, saved, read again and its
@@ -773,6 +1237,7 @@ fn reduce_pictures_on_the_corpus() {
         let opts = ReduceOptions {
             quality: PictureQuality::Email,
             jpeg_quality: None,
+            delete_cropped: true,
         };
         let r = match p.reduce_pictures(&pages, &opts) {
             Ok(r) => r,

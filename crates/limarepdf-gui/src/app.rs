@@ -7888,6 +7888,7 @@ impl App {
                         let opts = limarepdf_core::ReduceOptions {
                             quality: s.quality,
                             jpeg_quality: None,
+                            delete_cropped: true,
                         };
                         self.spawn_job(ctx, REDUCE_JOB, Vec::new(), move |p| {
                             let r = p.reduce_pictures(&pages, &opts)?;

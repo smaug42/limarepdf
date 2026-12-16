@@ -120,6 +120,7 @@ mod trust;
 mod typefaces;
 mod uncertain;
 mod unfillable;
+mod unseen;
 mod viewprefs;
 mod xfa;
 

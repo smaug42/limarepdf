@@ -4057,6 +4057,7 @@ fn run(cmd: Cmd) -> Result<()> {
                 &ReduceOptions {
                     quality,
                     jpeg_quality,
+                    delete_cropped: true,
                 },
             )?;
             if quality.ppi().is_some() {

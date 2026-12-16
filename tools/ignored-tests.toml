@@ -909,6 +909,14 @@ group = "G6"
 needs = ["pdftoppm"]
 
 [[test]]
+name = "reduce::cross_check_cut_pictures_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/reduce.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
 name = "sanitise::cross_check_removed_information_with_poppler_and_ghostscript"
 crate = "limarepdf-core"
 target = "--test all"

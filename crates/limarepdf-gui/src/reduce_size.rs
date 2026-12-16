@@ -58,6 +58,7 @@ impl Estimate {
                 let opts = ReduceOptions {
                     quality,
                     jpeg_quality: None,
+                    delete_cropped: true,
                 };
                 let r = crate::guard(|| pdf.reduce_preview(&pages, &opts))
                     .map_err(|e| format!("{e:#}"));
