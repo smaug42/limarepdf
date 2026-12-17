@@ -6875,9 +6875,9 @@ impl Editor {
     /// Follow the pointer, at `p` (page points) on `page`, with the move, resize or turn
     /// being dragged. Shift keeps proportions, lines at 45° and turns to steps of 15°. With
     /// Snap to objects on, a move or resize of objects snaps to the edges and middles of the
-    /// page (`size`, its width and height) and of its other objects, and with Snap to grid
-    /// to the grid's lines that show (#242), unless `free` (Alt held, as word processors
-    /// place freely).
+    /// page (`size`, its width and height) and of its other objects, with Snap to grid to
+    /// the grid's lines that show, and to the page's guides while they show (#242), unless
+    /// `free` (Alt held, as word processors place freely).
     fn drag_to(
         &mut self,
         ctx: &egui::Context,

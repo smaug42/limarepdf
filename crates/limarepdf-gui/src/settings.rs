@@ -247,13 +247,12 @@ pub const ORGANISE_MAX: f32 = 0.6;
 /// The panel widths kept, in points: from the narrowest a panel goes
 /// ([`crate::panels::NARROWEST`]) to half the widest window.
 const PANEL_WIDTHS: std::ops::RangeInclusive<f32> = crate::panels::NARROWEST..=WINDOW_MAX[0] / 2.0;
-
-/// The number in a setting's `text`; `None` when it isn't a finite one (L-03), as "NaN",
-/// "inf" and a number too big to hold (which reads as infinity) aren't sizes.
 /// The grid's spacings, in points, from a millimetre to ten inches, and its divisions (#242).
 pub const GRID_SPACINGS: std::ops::RangeInclusive<f32> = 2.8..=720.0;
 pub const GRID_DIVISIONS: std::ops::RangeInclusive<u32> = 1..=20;
 
+/// The number in a setting's `text`; `None` when it isn't a finite one (L-03), as "NaN",
+/// "inf" and a number too big to hold (which reads as infinity) aren't sizes.
 fn finite(text: &str) -> Option<f32> {
     text.trim().parse::<f32>().ok().filter(|v| v.is_finite())
 }

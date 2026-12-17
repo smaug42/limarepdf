@@ -525,6 +525,9 @@ pub struct Tab {
     /// The page of the guide whose right-click menu is open, which its Clear guides on this
     /// page clears.
     guide_menu: Option<usize>,
+    /// Whether any page has guides, and the revision it was looked at, so the pages aren't
+    /// gone through each frame ([`Tab::guides_ctx`]).
+    guided: std::cell::Cell<Option<(u64, bool)>>,
     /// An area whose text is to be recognised (page, box in displayed-page points, whether
     /// it is a picture's), read by the app in the background after the frame (#226).
     pub read_area: Option<(usize, [f32; 4], bool)>,
@@ -725,6 +728,7 @@ impl Tab {
             guide_drag: None,
             own_guides: HashMap::new(),
             guide_menu: None,
+            guided: std::cell::Cell::new(None),
             read_area: None,
             make_editable: None,
             edit_area: None,

@@ -1674,8 +1674,8 @@ pub static ACTIONS: &[Action] = &[
         enabled: always,
         checked: Some(|c| c.snap),
         hint: "Pictures, shapes and text you move or resize line up with the edges and \
-               middles of the page and of other objects, a guide showing. Hold Alt to place \
-               them freely.",
+               middles of the page and of other objects, a pink line showing where. Hold \
+               Alt to place them freely.",
         ..BASE
     },
     // The units, as a ruler's right-click menu and Word's Options have them (#242).

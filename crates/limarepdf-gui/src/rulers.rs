@@ -1,8 +1,9 @@
 //! Rulers along the top and left of the document view (#242), as Word and Acrobat have
 //! them: measured in the units chosen ([`crate::units`]) from the top-left corner of the
 //! page under the pointer (else the page being read), the page's span light and beyond it
-//! grey, with labelled ticks that step with the zoom and the pointer's place marked. A
-//! right-click on one offers the units and Hide rulers.
+//! grey, with labelled ticks that step with the zoom (the left one's labels turned a
+//! quarter) and the pointer's place marked. A right-click on one offers the units, Rulers
+//! and the guides' Clear commands; a drag from one makes a guide.
 
 use crate::units::Unit;
 use eframe::egui::{self, Pos2, Rect, Sense, Stroke};
@@ -68,6 +69,13 @@ fn number(v: f32) -> String {
 /// it is dragged).
 pub fn length(unit: Unit, points: f32) -> String {
     format!("{} {}", number(unit.of_points(points)), unit.name())
+}
+
+/// A page `size` (points) in `unit`: "8.5 × 13 in" (the inspector's Paper, for a size
+/// without a name).
+pub fn size(unit: Unit, (w, h): (f32, f32)) -> String {
+    let [w, h] = [w, h].map(|v| number(unit.of_points(v)));
+    format!("{w} × {h} {}", unit.name())
 }
 
 /// The ticks of a ruler in `unit` from `from` to `to` points from its zero, `k` screen
@@ -280,12 +288,18 @@ impl Rulers {
                     false => painter.hline((edge - len)..=edge, at, stroke),
                 };
                 if let Some(label) = t.label {
-                    let p = match across {
-                        true => Pos2::new(at + 2.0, strip.top() + 1.0),
-                        false => Pos2::new(strip.left() + 1.0, at + 2.0),
-                    };
-                    let align = egui::Align2::LEFT_TOP;
-                    painter.text(p, align, label, font.clone(), ink);
+                    let galley = painter.layout_no_wrap(label, font.clone(), ink);
+                    match across {
+                        true => painter.galley(Pos2::new(at + 2.0, strip.top() + 1.0), galley, ink),
+                        // Turned a quarter, reading upwards, as Acrobat's: a label of any
+                        // length (1200 points) fits across the ruler, clear of its ticks.
+                        false => {
+                            let p = Pos2::new(strip.left() + 1.0, at + 2.0 + galley.size().x);
+                            let turn = -std::f32::consts::FRAC_PI_2;
+                            let text = egui::epaint::TextShape::new(p, galley, ink);
+                            painter.add(text.with_angle(turn));
+                        }
+                    }
                 }
             }
             // Where the pointer is.

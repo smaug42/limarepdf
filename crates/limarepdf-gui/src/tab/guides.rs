@@ -105,13 +105,19 @@ impl Tab {
     }
 
     /// The guides' part of the command state: whether the page Clear guides on this page
-    /// clears has guides, and whether any page has.
+    /// clears has guides, and whether any page has, looked at again once the document has
+    /// changed.
     pub(super) fn guides_ctx(&self, c: &mut Ctx) {
         let page = self.guide_menu.unwrap_or(self.current);
         c.page_guides = !self.guides(page).is_empty();
-        c.any_guides = match self.signed {
-            true => !self.own_guides.is_empty(),
-            false => !self.pdf.pages_with_guides().is_empty(),
+        c.any_guides = match (self.signed, self.guided.get()) {
+            (true, _) => !self.own_guides.is_empty(),
+            (false, Some((rev, any))) if rev == self.revision => any,
+            (false, _) => {
+                let any = !self.pdf.pages_with_guides().is_empty();
+                self.guided.set(Some((self.revision, any)));
+                any
+            }
         };
     }
 

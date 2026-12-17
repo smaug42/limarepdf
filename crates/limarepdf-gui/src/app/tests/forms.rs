@@ -935,7 +935,7 @@ fn the_inspector_says_what_became_of_a_hybrid_form_s_xfa_part() {
     assert!(app.add_tab(&ctx, hybrid_form(), None, None, false));
     ty.pause(&mut app);
     let xfa = |app: &App| {
-        let facts = inspector::document_facts(&app.tabs[0]);
+        let facts = inspector::document_facts(&app.tabs[0], crate::units::Unit::Pt);
         (facts.iter().find(|r| r.0 == "XFA part")).map(|r| r.1.clone())
     };
     let kept = Some("Kept, for Adobe Reader".to_string());
@@ -1066,7 +1066,7 @@ fn an_xfa_only_form_s_answers_are_shown_read_only() {
     let copied = copied_by(&mut app, &ctx, vec![press(p, true), press(p, false)]);
     assert!(copied.is_empty(), "{copied:?}");
 
-    let facts = inspector::document_facts(&app.tabs[0]);
+    let facts = inspector::document_facts(&app.tabs[0], crate::units::Unit::Pt);
     let fact = |k: &str| (facts.iter().find(|r| r.0 == k)).map(|r| r.1.as_str());
     assert_eq!(fact("Answers"), Some("7, read only"));
     assert_eq!(fact("Form"), Some("For Adobe Reader alone (XFA)"));

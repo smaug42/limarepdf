@@ -22,15 +22,6 @@ pub fn get(ctx: &egui::Context) -> Unit {
     ctx.data(|d| d.get_temp(id())).unwrap_or(Unit::Pt)
 }
 
-/// The unit's name in menus and the Settings window.
-pub fn label(unit: Unit) -> &'static str {
-    match unit {
-        Unit::In => "Inches",
-        Unit::Mm => "Millimetres",
-        Unit::Pt => "Points",
-    }
-}
-
 /// The unit's name in the settings file.
 pub fn key(unit: Unit) -> &'static str {
     match unit {
@@ -96,7 +87,6 @@ mod tests {
             assert_eq!(from_key(key(u)), Some(u));
         }
         assert_eq!(from_key("furlongs"), None);
-        assert_eq!(label(Unit::Mm), "Millimetres");
         let ctx = egui::Context::default();
         assert_eq!(get(&ctx), Unit::Pt);
         set(&ctx, Unit::In);
