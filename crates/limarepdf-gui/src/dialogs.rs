@@ -2292,6 +2292,7 @@ pub struct Prefs {
     /// The grid's spacing (points) and divisions.
     pub grid_lines: crate::rulers::Grid,
     pub snap_grid: bool,
+    pub guides: bool,
     pub spelling: bool,
     pub stamp_name_date: bool,
     /// The spelling languages' names, and which is chosen.
@@ -2438,6 +2439,8 @@ pub fn settings(ctx: &Context, p: &mut Prefs) -> SettingsOut {
                     ui.add(Spin::new(&mut g.divisions, parts).name("Divisions"))
                 });
                 tick(ui, &mut p.snap_grid, Act::ToggleSnapGrid);
+                ui.add_space(FIELD_GAP);
+                tick(ui, &mut p.guides, Act::ToggleGuides);
             });
             group(ui, "Editing", |ui| {
                 ui.checkbox(&mut p.paragraphs, "Edit page text a paragraph at a time");

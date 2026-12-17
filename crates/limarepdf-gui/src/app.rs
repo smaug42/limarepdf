@@ -5110,7 +5110,13 @@ impl App {
                 self.settings.snap_grid = !self.settings.snap_grid;
                 self.settings.save();
             }
+            Act::ToggleGuides => {
+                self.settings.guides = !self.settings.guides;
+                self.settings.save();
+            }
             _ if !has => {}
+            Act::ClearPageGuides => self.tabs[self.active].clear_page_guides(ctx),
+            Act::ClearGuides => self.tabs[self.active].clear_guides(ctx),
             Act::PageLabels => self.reveal_labels(),
             Act::PagesView => self.show_view(Side::Pages),
             Act::SearchView => self.show_view(Side::Search),
@@ -5766,6 +5772,7 @@ impl App {
             grid: s.grid,
             grid_lines: self.grid(),
             snap_grid: s.snap_grid,
+            guides: s.guides,
             spelling: s.spelling,
             stamp_name_date: s.stamp_name_date,
             languages,
@@ -5835,6 +5842,7 @@ impl App {
         s.rulers = p.rulers;
         s.grid = p.grid;
         s.snap_grid = p.snap_grid;
+        s.guides = p.guides;
         // Set only when changed: the units' own until then.
         if p.grid_lines.spacing != was.grid_lines.spacing {
             s.grid_spacing = Some(p.grid_lines.spacing);
@@ -8429,6 +8437,7 @@ impl App {
             grid: self.settings.grid,
             snap_grid: self.settings.snap_grid,
             grid_lines: self.grid(),
+            guides: self.settings.guides,
             spelling: self.settings.spelling,
             ocr_language: self.settings.ocr_language,
             ocr_ready: self.ocr_readable.contains(&self.settings.ocr_language),

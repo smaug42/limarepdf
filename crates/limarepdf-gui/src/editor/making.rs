@@ -771,6 +771,15 @@ impl Editor {
 
     /// The selected form fields on `page`: each one's widget, its box as it is or being
     /// dragged, and whether it can change (not locked nor signed).
+    /// Which handle `p` is on of the form field framed with them on `page`: the lead one
+    /// selected, if it can change.
+    pub(super) fn field_handle(&self, page: usize, p: Pos2, htol: f32) -> Option<usize> {
+        let lead = self.selection.lead_field().filter(|l| l.0 == page)?;
+        let sel = self.selected_on(page);
+        let (_, b, _) = sel.into_iter().find(|s| s.0 == lead.1 && s.2)?;
+        self.handle_hit((b, 0.0), p, htol)
+    }
+
     fn selected_on(&self, page: usize) -> Vec<((u32, u16), [f32; 4], bool)> {
         let d = self.drag.as_ref().filter(|d| d.page == page);
         let (dx, dy) = d.map_or((0.0, 0.0), |d| (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]));
@@ -813,10 +822,7 @@ impl Editor {
         let lead_box = (sel.iter())
             .find(|s| lead.is_some_and(|l| l.1 == s.0) && s.2)
             .map(|s| (s.0, s.1));
-        let handle = |ed: &Self, p: Pos2| {
-            let (_, b) = lead_box?;
-            ed.handle_hit((b, 0.0), p, htol)
-        };
+        let handle = |ed: &Self, p: Pos2| ed.field_handle(page, p, htol);
         let under = |ed: &mut Self, p: Pos2| {
             let comment = ed.tool == Tool::Select && ed.annot_at(pdf, page, p).is_some();
             if comment {

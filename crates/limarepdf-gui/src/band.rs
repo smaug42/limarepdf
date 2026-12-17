@@ -592,8 +592,9 @@ static VIEW: &[Group] = &[
             ),
         ],
     ),
-    // PowerPoint's Show group (#242): the rulers, with their units, as Word's Options
-    // has them.
+    // PowerPoint's Show group (#242): the rulers, with their units and the guides dragged
+    // from them (Acrobat's Rulers & Grids), and the grid. Two buttons: a third leaves View
+    // too wide for its groups at 1,400 points.
     group(
         "Rulers and grid",
         &[
@@ -606,6 +607,9 @@ static VIEW: &[Group] = &[
                     Act::Units(Unit::In),
                     Act::Units(Unit::Mm),
                     Act::Units(Unit::Pt),
+                    Act::ToggleGuides,
+                    Act::ClearPageGuides,
+                    Act::ClearGuides,
                 ],
             ),
             split(

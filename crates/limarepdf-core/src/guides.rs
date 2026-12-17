@@ -100,14 +100,30 @@ impl Pdf {
     /// each kind from the left or top; none where the page keeps none, or keeps them in a
     /// way LimarePDF doesn't write.
     pub fn guides(&self, index: usize) -> Result<Vec<Guide>> {
-        let page = self.page_id_at(index)?;
+        Ok(self.guides_of(self.page_id_at(index)?))
+    }
+
+    /// The pages (0-based, in order) with guides on them as shown.
+    pub fn pages_with_guides(&self) -> Vec<usize> {
+        let ids = self.page_ids();
+        (0..ids.len())
+            .filter(|&i| !self.guides_of(ids[i]).is_empty())
+            .collect()
+    }
+
+    /// [`Pdf::guides`] of the page with object `page`.
+    fn guides_of(&self, page: ObjectId) -> Vec<Guide> {
+        let lines = self.guide_lines(page);
+        if lines.is_empty() {
+            return Vec::new();
+        }
         let (m, w, h) = self.vis_down(page);
         let on = |g: &Guide| (0.0..=if g.upright { w } else { h }).contains(&g.at);
-        let lines = self.guide_lines(page).into_iter();
+        let lines = lines.into_iter();
         let mut guides: Vec<Guide> = lines.map(|l| shown(&m, l)).filter(on).collect();
         guides.sort_by(|a, b| (b.upright.cmp(&a.upright)).then(a.at.total_cmp(&b.at)));
         guides.dedup();
-        Ok(guides)
+        guides
     }
 
     /// Make `guides` the guides on the page at `index` (0-based) as it is shown, in place of

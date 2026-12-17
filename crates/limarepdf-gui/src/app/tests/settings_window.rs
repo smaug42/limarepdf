@@ -48,17 +48,18 @@ fn view_settings_change_with_no_document_open() {
     use crate::units::Unit;
     let ctx = egui::Context::default();
     let (mut app, _) = settings_app("settings-no-document");
-    let of = |s: &Settings| (s.snap, s.rulers, s.grid, s.snap_grid);
-    let (snap, rulers, grid, snap_grid) = of(&app.settings);
+    let of = |s: &Settings| [s.snap, s.rulers, s.grid, s.snap_grid, s.guides];
+    let was = of(&app.settings);
     for a in [
         Act::ToggleSnap,
         Act::ToggleRulers,
         Act::ToggleGrid,
         Act::ToggleSnapGrid,
+        Act::ToggleGuides,
     ] {
         app.act(&ctx, a);
     }
-    assert_eq!(of(&app.settings), (!snap, !rulers, !grid, !snap_grid));
+    assert_eq!(of(&app.settings), was.map(|on| !on));
     app.act(&ctx, Act::Units(Unit::In));
     assert_eq!(app.settings.units, Some(Unit::In));
     assert_eq!(crate::units::get(&ctx), Unit::In);
@@ -88,6 +89,7 @@ fn each_change_takes_effect_at_once_and_is_kept() {
         "Grid spacing",
         "Divisions",
         "Snap to grid",
+        "Guides",
         "Check spelling as you type",
         "Spelling language",
         "Add a dictionary…",
@@ -117,11 +119,13 @@ fn each_change_takes_effect_at_once_and_is_kept() {
         divisions: 3,
     };
     p.snap_grid = true;
+    assert!(p.guides);
+    p.guides = false;
     frame(&mut app, &ctx);
     // At once, with the window still open.
     assert!(matches!(app.dialog, Dialog::Settings(_)));
     let s = &app.settings;
-    assert!(s.rulers && s.grid && s.snap_grid);
+    assert!(s.rulers && s.grid && s.snap_grid && !s.guides);
     assert_eq!(s.units, Some(crate::units::Unit::Mm));
     assert_eq!((s.grid_spacing, s.grid_divisions), (Some(36.0), Some(3)));
     assert_eq!(crate::units::get(&ctx), crate::units::Unit::Mm);
@@ -141,7 +145,7 @@ fn each_change_takes_effect_at_once_and_is_kept() {
     assert_eq!(kept.theme, egui::ThemePreference::Dark);
     let sepia = PageLook::Fixed(limarepdf_core::page_colours::PageColours::Sepia);
     assert_eq!(kept.page_look, sepia);
-    assert!(kept.rulers && kept.grid && kept.snap_grid);
+    assert!(kept.rulers && kept.grid && kept.snap_grid && !kept.guides);
     assert_eq!(kept.units, Some(crate::units::Unit::Mm));
     let lines = (kept.grid_spacing, kept.grid_divisions);
     assert_eq!(lines, (Some(36.0), Some(3)));

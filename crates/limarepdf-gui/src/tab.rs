@@ -34,6 +34,7 @@ mod backdrop;
 mod bookmarks;
 mod comments;
 mod form_fields;
+mod guides;
 mod organise;
 mod previews;
 mod proofs;
@@ -516,6 +517,14 @@ pub struct Tab {
     stale: HashSet<usize>,
     /// Commands chosen from a right-click menu, run by the app after the frame.
     pub requested: Vec<Act>,
+    /// The guide being dragged (#242).
+    guide_drag: Option<guides::Drag>,
+    /// The guides of a signed document, by page: kept while it is open, its pages left as
+    /// they were signed.
+    own_guides: HashMap<usize, Vec<limarepdf_core::Guide>>,
+    /// The page of the guide whose right-click menu is open, which its Clear guides on this
+    /// page clears.
+    guide_menu: Option<usize>,
     /// An area whose text is to be recognised (page, box in displayed-page points, whether
     /// it is a picture's), read by the app in the background after the frame (#226).
     pub read_area: Option<(usize, [f32; 4], bool)>,
@@ -713,6 +722,9 @@ impl Tab {
             broken: None,
             ed: Editor::for_tab(id),
             requested: Vec::new(),
+            guide_drag: None,
+            own_guides: HashMap::new(),
+            guide_menu: None,
             read_area: None,
             make_editable: None,
             edit_area: None,
@@ -3661,6 +3673,7 @@ impl Tab {
         c.hyphen = self.ed.hyphen_here();
         c.aligns = self.ed.aligns_text();
         c.text_align = self.ed.text_align();
+        self.guides_ctx(c);
     }
 
     /// A right-click menu for what is selected, its commands queued in `requested`. The
@@ -3692,6 +3705,7 @@ impl Tab {
         };
         let id = ui.scope_id().with(("rulers", self.id));
         let responses = rulers.show(ui, id, pointer);
+        self.ruler_drags(&responses, base);
         let mut c = *base;
         self.fill_ctx(&mut c);
         for r in &responses {
@@ -3952,6 +3966,9 @@ impl Tab {
         // The rulers along the view's top and left (#242), the pages in what is left.
         let n = self.sizes.len();
         let rulers = base.rulers && n > 0;
+        // A guide's menu says which page it is of while it is open (#242).
+        self.guide_menu = None;
+        let pointer = ui.input(|i| i.pointer.latest_pos());
         let view = ui.available_rect_before_wrap();
         let (top_ruler, left_ruler, pages_view) = match rulers {
             true => crate::rulers::strips(view),
@@ -4164,13 +4181,22 @@ impl Tab {
                 if self.crop_view.is_some() {
                     self.crop_page_ui(ui, &previews, i, r, self.zoom * BASE);
                 } else {
+                    // Its guides (#242), and the one being dragged onto it.
+                    let guides = match base.guides {
+                        true => self.guides(i),
+                        false => Vec::new(),
+                    };
+                    let at = (i, r, self.zoom * BASE);
+                    self.draw_guides(&painter, at, &guides, pointer);
                     self.draw_previews(ui, &previews, i, r, self.zoom * BASE);
                     let matches = self.matches.get(&i).map_or(&[][..], |v| v.as_slice());
                     self.ed
                         .overlay(ui, &self.pdf, i, r, self.zoom * BASE, matches, current);
+                    self.ed.page_guides.clone_from(&guides);
                     let resp = self
                         .ed
                         .page_ui(ui, &self.pdf, self.id, i, r, self.zoom * BASE);
+                    self.guides_ui(ui, base, at, &guides);
                     self.context_menu(&resp, base);
                     // The right-click menu replaces the toolbar while it is open.
                     let typing_menu = self.ed.typing_box.as_ref();
@@ -4201,6 +4227,10 @@ impl Tab {
             });
             if let Some((g, place)) = held.filter(|_| self.crop_view.is_none()) {
                 let r = page_rect(g, place);
+                self.ed.page_guides = match base.guides {
+                    true => self.guides(g),
+                    false => Vec::new(),
+                };
                 self.ed
                     .page_ui(ui, &self.pdf, self.id, g, r, self.zoom * BASE);
             }
@@ -4218,6 +4248,7 @@ impl Tab {
             let strips = (top_ruler, left_ruler, pages_view);
             self.rulers_ui(ui, base, strips, &drawn_at, scale);
         }
+        self.guide_drag_ui(ui, base, &drawn_at, (pages_view, self.zoom * BASE));
         // Remember the place at the top of the view (the row's first page, and points down
         // the row), so a zoom change can keep it there.
         let top = out.state.clamped_offset().y;

@@ -64,6 +64,12 @@ fn number(v: f32) -> String {
     }
 }
 
+/// `points` as a length in `unit`, with the unit's name: "1.25 in" (a guide's place while
+/// it is dragged).
+pub fn length(unit: Unit, points: f32) -> String {
+    format!("{} {}", number(unit.of_points(points)), unit.name())
+}
+
 /// The ticks of a ruler in `unit` from `from` to `to` points from its zero, `k` screen
 /// points a point.
 pub fn ticks(unit: Unit, k: f32, from: f32, to: f32) -> Vec<Tick> {

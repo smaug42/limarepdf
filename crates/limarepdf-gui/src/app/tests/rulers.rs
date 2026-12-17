@@ -4,7 +4,7 @@
 use super::*;
 use crate::units::Unit;
 use limarepdf_core::render::{self, Bitmap, ImageFormat};
-use limarepdf_core::ObjectKind;
+use limarepdf_core::{Guide, ObjectKind};
 
 /// The picture's box (page points, y down).
 const PHOTO: [f32; 4] = [100.0, 100.0, 300.0, 250.0];
@@ -193,4 +193,208 @@ fn rulers_are_shown_from_view_and_offer_the_units() {
     assert!(!app.settings.rulers, "still shown");
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(node(&tree, "Top ruler").is_none());
+}
+
+fn up(at: f32) -> Guide {
+    Guide { upright: true, at }
+}
+
+fn level(at: f32) -> Guide {
+    Guide { upright: false, at }
+}
+
+/// The first page's guides, each to a tenth of a point.
+fn guides_of(app: &App) -> Vec<Guide> {
+    let tenth = |g: Guide| Guide {
+        at: (g.at * 10.0).round() / 10.0,
+        ..g
+    };
+    app.tabs[0].guides(0).into_iter().map(tenth).collect()
+}
+
+/// A drag on the screen from `a` to `b` with `keys` held, let go there.
+fn drag_screen(
+    app: &mut App,
+    ctx: &egui::Context,
+    (a, b): (egui::Pos2, egui::Pos2),
+    keys: egui::Modifiers,
+) {
+    window_held(app, ctx, vec![egui::Event::PointerMoved(a)], keys);
+    window_held(app, ctx, vec![press(a, true)], keys);
+    for i in 1..=4 {
+        let p = a + (b - a) * (i as f32 / 4.0);
+        window_held(app, ctx, vec![egui::Event::PointerMoved(p)], keys);
+    }
+    window_held(app, ctx, vec![press(b, false)], keys);
+    window_held(app, ctx, vec![], egui::Modifiers::NONE);
+    settle(app, ctx);
+}
+
+/// [`picture_tab`] with the rulers shown: where page points are on the screen.
+fn with_rulers() -> (egui::Context, App, usize, impl Fn(f32, f32) -> egui::Pos2) {
+    let (ctx, mut app, picture) = picture_tab();
+    app.act(&ctx, Act::ToggleRulers);
+    settle(&mut app, &ctx);
+    let (min, k) = page_on_screen(&mut app, &ctx);
+    (ctx, app, picture, move |x, y| min + egui::vec2(x, y) * k)
+}
+
+/// A ruler of the window's, by name.
+fn ruler(app: &mut App, ctx: &egui::Context, name: &str) -> egui::Rect {
+    let tree = settled_at(app, ctx, 1400.0);
+    node(&tree, name).unwrap_or_else(|| panic!("no {name}")).0
+}
+
+/// #242, Q1 A: a guide dragged from the top ruler is level, from the left one upright, put
+/// on the page under the pointer where it is let go; each one undo step, the document
+/// changed, and saved with it. Let go off the pages, nothing is added.
+#[test]
+fn a_guide_dragged_from_a_ruler_goes_on_the_page_under_the_pointer() {
+    let (ctx, mut app, _, at) = with_rulers();
+    let none = egui::Modifiers::NONE;
+    let top = ruler(&mut app, &ctx, "Top ruler");
+    let from = egui::pos2(at(450.0, 0.0).x, top.center().y);
+    drag_screen(&mut app, &ctx, (from, at(450.0, 300.0)), none);
+    assert_eq!(guides_of(&app), [level(300.0)]);
+    assert!(app.tabs[0].dirty);
+    let left = ruler(&mut app, &ctx, "Left ruler");
+    let from = egui::pos2(left.center().x, at(0.0, 320.0).y);
+    drag_screen(&mut app, &ctx, (from, at(500.0, 320.0)), none);
+    assert_eq!(guides_of(&app), [up(500.0), level(300.0)]);
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    assert!(node(&tree, "Upright guide").is_some() && node(&tree, "Level guide").is_some());
+    // One undo step each.
+    app.act(&ctx, Act::Undo);
+    settle(&mut app, &ctx);
+    assert_eq!(guides_of(&app), [level(300.0)]);
+    app.act(&ctx, Act::Redo);
+    settle(&mut app, &ctx);
+    // Saved, and there when opened again.
+    let bytes = app.tabs[0].pdf.clone().to_bytes().unwrap();
+    let again = Pdf::from_bytes(&bytes, None).unwrap();
+    assert_eq!(again.guides(0).unwrap().len(), 2);
+    // Let go on the ruler again, or past the page, nothing.
+    drag_screen(&mut app, &ctx, (from, left.center()), none);
+    let past = egui::pos2(at(700.0, 0.0).x, at(0.0, 320.0).y);
+    drag_screen(&mut app, &ctx, (from, past), none);
+    assert_eq!(guides_of(&app).len(), 2);
+}
+
+/// #242: a guide is moved by dragging it, one undo step, and removed by letting it go off
+/// its page or on a ruler, or by its right-click menu's Remove guide, which also has Clear
+/// guides on this page and Clear all guides; the commands too.
+#[test]
+fn a_guide_is_moved_and_removed() {
+    let (ctx, mut app, _, at) = with_rulers();
+    let none = egui::Modifiers::NONE;
+    let t = &mut app.tabs[0];
+    t.set_guides(&ctx, 0, vec![up(400.0), level(340.0)]);
+    settle(&mut app, &ctx);
+    drag_screen(&mut app, &ctx, (at(400.0, 300.0), at(450.0, 300.0)), none);
+    assert_eq!(guides_of(&app), [up(450.0), level(340.0)]);
+    app.act(&ctx, Act::Undo);
+    settle(&mut app, &ctx);
+    assert_eq!(guides_of(&app), [up(400.0), level(340.0)]);
+    // Onto the left ruler: removed.
+    let left = ruler(&mut app, &ctx, "Left ruler");
+    let onto = egui::pos2(left.center().x, at(0.0, 300.0).y);
+    drag_screen(&mut app, &ctx, (at(400.0, 300.0), onto), none);
+    assert_eq!(guides_of(&app), [level(340.0)]);
+    // The level one by its menu.
+    right_click(&mut app, &ctx, at(450.0, 340.0));
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    for item in ["Clear guides on this page", "Clear all guides"] {
+        let named = |(_, n): &(_, egui::accesskit::Node)| n.label().map(str::trim) == Some(item);
+        assert!(tree.nodes.iter().any(named), "no {item}");
+    }
+    click_named(&mut app, &ctx, "Remove guide");
+    settle(&mut app, &ctx);
+    assert!(guides_of(&app).is_empty());
+    // The commands.
+    let on = |app: &App, a: Act| (actions::get(a).enabled)(&app.state(&ctx));
+    assert!(!on(&app, Act::ClearGuides) && !on(&app, Act::ClearPageGuides));
+    let t = &mut app.tabs[0];
+    t.set_guides(&ctx, 0, vec![up(100.0)]);
+    assert!(on(&app, Act::ClearGuides) && on(&app, Act::ClearPageGuides));
+    app.act(&ctx, Act::ClearPageGuides);
+    assert!(guides_of(&app).is_empty());
+    app.tabs[0].set_guides(&ctx, 0, vec![up(100.0)]);
+    app.act(&ctx, Act::ClearGuides);
+    assert!(guides_of(&app).is_empty());
+    app.act(&ctx, Act::Undo);
+    assert_eq!(guides_of(&app), [up(100.0)]);
+}
+
+/// #242: a picture moved snaps to a guide while guides show, the nearest line winning; not
+/// with Alt, nor while they are hidden, when they aren't drawn either. Snap to objects is
+/// off here, so only the guide snaps.
+#[test]
+fn a_picture_moved_snaps_to_a_guide_while_guides_show() {
+    let (ctx, mut app, picture) = picture_tab();
+    app.settings.snap = false;
+    app.tabs[0].set_guides(&ctx, 0, vec![up(306.0)]);
+    settle(&mut app, &ctx);
+    let none = egui::Modifiers::NONE;
+    super::align::drag_with(&mut app, &ctx, (200.0, 175.0), (205.0, 178.0), none);
+    let b = box_of(&app, picture);
+    assert!(near(b, [106.0, 103.0, 306.0, 253.0]), "{b:?}");
+    app.act(&ctx, Act::Undo);
+    let alt = egui::Modifiers::ALT;
+    super::align::drag_with(&mut app, &ctx, (200.0, 175.0), (205.0, 178.0), alt);
+    assert!(near(box_of(&app, picture), [105.0, 103.0, 305.0, 253.0]));
+    app.act(&ctx, Act::Undo);
+    app.act(&ctx, Act::ToggleGuides);
+    assert!(!app.settings.guides);
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    assert!(node(&tree, "Upright guide").is_none());
+    super::align::drag_with(&mut app, &ctx, (200.0, 175.0), (205.0, 178.0), none);
+    assert!(near(box_of(&app, picture), [105.0, 103.0, 305.0, 253.0]));
+}
+
+/// #242: a press on a guide moves it, not the picture under it; on the selected picture's
+/// handle, which lies on a guide, the handle comes first. A guide dragged from a ruler while
+/// guides are hidden shows them.
+#[test]
+fn handles_come_before_guides_and_guides_before_objects() {
+    let (ctx, mut app, picture, at) = with_rulers();
+    app.settings.snap = false;
+    let none = egui::Modifiers::NONE;
+    app.tabs[0].set_guides(&ctx, 0, vec![up(200.0), up(300.0)]);
+    settle(&mut app, &ctx);
+    // Across the picture: the guide moves, the picture stays.
+    drag_screen(&mut app, &ctx, (at(200.0, 175.0), at(220.0, 175.0)), none);
+    assert_eq!(guides_of(&app), [up(220.0), up(300.0)]);
+    assert_eq!(box_of(&app, picture), PHOTO);
+    // Selected, its right handle on the guide at 300 resizes it.
+    select(&mut app, &ctx, &[picture]);
+    drag_screen(&mut app, &ctx, (at(300.0, 175.0), at(320.0, 175.0)), none);
+    let b = box_of(&app, picture);
+    assert!((b[2] - 320.0).abs() < 0.5, "{b:?}");
+    assert_eq!(guides_of(&app), [up(220.0), up(300.0)]);
+    // Hidden, a guide dragged from the top ruler shows them.
+    app.act(&ctx, Act::ToggleGuides);
+    settle(&mut app, &ctx);
+    let top = ruler(&mut app, &ctx, "Top ruler");
+    let from = egui::pos2(at(450.0, 0.0).x, top.center().y);
+    drag_screen(&mut app, &ctx, (from, at(450.0, 300.0)), none);
+    assert!(app.settings.guides);
+    assert_eq!(guides_of(&app).len(), 3);
+}
+
+/// #242: a signed document keeps its guides only while it is open, its pages left as they
+/// were signed.
+#[test]
+fn a_signed_documents_guides_are_kept_only_while_it_is_open() {
+    let (ctx, mut app, _, at) = with_rulers();
+    app.tabs[0].signed = true;
+    let bytes = app.tabs[0].pdf.clone().to_bytes().unwrap();
+    let top = ruler(&mut app, &ctx, "Top ruler");
+    let from = egui::pos2(at(450.0, 0.0).x, top.center().y);
+    let none = egui::Modifiers::NONE;
+    drag_screen(&mut app, &ctx, (from, at(450.0, 300.0)), none);
+    assert_eq!(guides_of(&app), [level(300.0)]);
+    assert_eq!(app.tabs[0].pdf.clone().to_bytes().unwrap(), bytes);
+    assert!(app.tabs[0].pdf.guides(0).unwrap().is_empty());
+    app.act(&ctx, Act::ClearGuides);
+    assert!(guides_of(&app).is_empty());
 }

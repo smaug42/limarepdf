@@ -28,6 +28,7 @@ fn guides_are_saved_and_opened_again() {
     let again = Pdf::from_bytes(&saved.bytes, None).unwrap();
     assert!(again.guides(0).unwrap().is_empty());
     assert_eq!(again.guides(1).unwrap(), [up(72.0), level(144.5)]);
+    assert_eq!(again.pages_with_guides(), [1]);
 }
 
 /// A page extracted, or inserted into another document, takes its guides with it; the

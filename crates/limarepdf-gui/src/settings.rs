@@ -346,6 +346,9 @@ pub struct Settings {
     /// What is moved or resized snaps to the grid's lines while it shows (Snap to grid; off
     /// unless turned on).
     pub snap_grid: bool,
+    /// The guides dragged onto the pages from the rulers show, and what is moved or resized
+    /// snaps to them (View's Guides, #242; shown unless hidden).
+    pub guides: bool,
     /// The zoom Organise shows the pages at, as cards (NEW-14).
     pub organise_zoom: f32,
     /// Spelling is checked as one types (Review > Proofing > Language's Check spelling as
@@ -577,6 +580,7 @@ impl Settings {
             grid_spacing: None,
             grid_divisions: None,
             snap_grid: false,
+            guides: true,
             organise_zoom: ORGANISE_ZOOM,
             spelling: true,
             spelling_language: None,
@@ -681,6 +685,7 @@ impl Settings {
                     s.grid_divisions = n.filter(|n| GRID_DIVISIONS.contains(n));
                 }
                 "snap_to_grid" => s.snap_grid = value == "true",
+                "guides" => s.guides = value != "hidden",
                 "spelling_as_you_type" => s.spelling = value != "false",
                 "spelling_language" if !value.is_empty() => {
                     s.spelling_language = Some(value.into());
@@ -985,6 +990,7 @@ impl Settings {
             text += &format!("grid_divisions = {n}\n");
         }
         text += &format!("snap_to_grid = {}\n", self.snap_grid);
+        text += &format!("guides = {}\n", shown(self.guides));
         text += &format!("spelling_as_you_type = {}\n", self.spelling);
         if let Some(lang) = &self.spelling_language {
             let lang = lang.lines().next().unwrap_or("").trim();
@@ -1334,9 +1340,17 @@ mod tests {
         assert_eq!(lines, (Some(36.0), Some(3)));
         let odd = "grid_spacing = 0\ngrid_divisions = 500\nsnap_to_grid = walrus\n";
         std::fs::write(&f, odd).unwrap();
-        let s = Settings::from_file(Some(f));
+        let s = Settings::from_file(Some(f.clone()));
         let lines = (s.grid_spacing, s.grid_divisions, s.snap_grid);
         assert_eq!(lines, (None, None, false));
+        // The guides shown until hidden.
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert!(s.guides);
+        s.guides = false;
+        s.save();
+        assert!(!Settings::from_file(Some(f.clone())).guides);
+        std::fs::write(&f, "guides = walrus\n").unwrap();
+        assert!(Settings::from_file(Some(f)).guides);
     }
 
     /// The band's commands full unless made compact, and the desktop's accent unless
