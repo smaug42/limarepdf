@@ -43,6 +43,19 @@
   the command line, `limarepdf-cli reduce` deletes them too, says from how many pictures, and keeps them with
   `--keep-cropped` ([Reduce file size](docs/gui.md#reduce-file-size)) (#239).
 - `limarepdf-cli objects` marks a cropped picture "cropped", its box the part that shows (#239).
+- Rulers, a grid and guides, as in Word, PowerPoint and Acrobat: **View > Rulers** shows rulers along the top and
+  left of the pages, measuring from the page under the pointer; **View > Grid** draws graph paper over the pages,
+  never saved or printed, its spacing and divisions in Settings, and with **Snap to grid** (in Grid ▾ and Align
+  objects ▾) what you move or resize snaps to it. Drag from a ruler onto a page for a guide, level from the top,
+  upright from the left; drag it to move it, off its page to remove it, or right-click it for Remove guide, Clear
+  guides on this page and Clear all guides. Each is one undo step. What you move or resize snaps to the guides
+  while they show (**Rulers ▾ > Guides**), and they are kept in the document with each page, which other apps
+  don't show ([Rulers, grid and guides](docs/content-editing.md#rulers-grid-and-guides)) (#242).
+- Lengths in inches, millimetres or points: right-click a ruler, use **View > Rulers ▾** or Settings' new **Rulers
+  and grid** group. They start as your region's, inches in the United States, millimetres in most other places,
+  and the inspector's X, Y, Width and Height, a blank page's size, crop margins, the header and footer margin and
+  the Paper of an odd size show in them. A box takes a length typed in other units too (`1 in`, `25 mm`, `2.5 cm`,
+  `72 pt`). Font sizes and line widths stay in points ([Number boxes](docs/gui.md#number-boxes)) (#242).
 
 ### Changed
 

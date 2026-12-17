@@ -1184,6 +1184,30 @@ leaves off the floating bar and the docked buttons (as word processors' bars do)
 File menu's separators between commands of one of its submenus (`actions::menu_list`, `menu::line_between`). `Ctx::objects` counts the objects held,
 for Distribute's three (`why_not`: "Select three or more objects first.").
 
+Rulers, the grid and guides (#242). The rulers (`rulers.rs`, `Tab::rulers_ui`) are two strips along the pages'
+view, `rulers::THICK` points thick, drawn while `Settings::rulers`: `rulers::ticks` gives each tick and label in
+the units for the zoom (labels at least `LABELS_APART`, ticks `TICKS_APART`), measured from the top-left corner of
+the page under the pointer, else the current page; a right-click opens `actions::ruler_menu` (the units,
+Rulers, the two Clears). The grid (`rulers::Grid`, `Settings::grid_spacing` and `grid_divisions`, the units' at
+first by `Grid::first`) is drawn over each page in `show_pages` from its corner, never into the document;
+`Grid::step` is the spacing of the lines that show at a zoom, and with `Settings::snap_grid` the editor's `grid`
+holds it, so `drag_to` adds those lines (`Snaps::with_grid`, worked out on the spot, no box). Guides are core's
+(`guides.rs`: `Pdf::guides`, `set_guides`, `pages_with_guides`), each a `Guide { upright, at }` in shown points
+from the page's top-left, kept in the page's user space as `/Guides << /X [...] /Y [...] >>` in `/PieceInfo
+/LimarePDF /Private` (`page_data.rs`, shared with the paragraphs' frames) through `vis_down`'s axis-aligned
+matrix, so a turned page swaps upright and level and a crop moves them by its corner; lines the crop leaves out
+stay in the file, at most 500 a page. The app's side is `tab/guides.rs`: `Tab::guides` and `set_guides` (one
+`edit_setting` undo step, the same guides again none; a signed tab's in `own_guides`, by page index, its file
+untouched), `draw_guides` in `show_pages` before the page, `guides_ui` after `page_ui` so a guide's strip
+(`NEAR` either side) wins the press over the objects under it, sensing hover only while `Editor::on_handle` (the
+raw pointer on a selection's or field's handle, worked out in `page_ui` before the guides are), `ruler_drags`
+starting a new one from a ruler and `guide_drag_ui` following it (the place in the units on a tooltip layer)
+and letting it go: on its page it is added or moved, anywhere else a new one is nothing and a moved one removed.
+While `Settings::guides`, the page's guides go to `Editor::page_guides` for `Snaps::with_guides`. The nearest
+line of any kind wins; only object lines (`Snaps::new`) draw the pink line. Rulers, units, grid, snapping and
+whether guides show are settings, handled in `App::act` before the arms that need a document, so they work with
+none open.
+
 The stacking order (#237): `Act::Order(Order)` runs `Editor::order`, which queues `Action::Restack` for the objects
 held when `object_moves` allows (`actions::orderable`, greyed as Align is). `Tab` asks the pure `Pdf::restacked`
 first, as `edit_inner` always pushes an undo step: `None` (already there) gives an `info` toast, which has no Undo
@@ -3163,6 +3187,14 @@ appears anywhere else in the app's source, so a new box is a spin box too. What 
 what was used, is `spin::Reading::take`'s, shared with the editor's font size box (`size_box`, a text box beside a
 list of the usual sizes), which shows its notes with `spin::post_note` and `show_note` (#456).
 
+Lengths (#242) are kept in points everywhere and shown in the units chosen: `units.rs` puts the app's
+`App::units` (the settings', else the region's: `limarepdf_core::units_for`, inches for the US, Liberia and
+Myanmar, else millimetres) into egui's data each frame, and `Spin::length` reads it there, so a box for a place,
+size or margin (the inspector's X, Y, Width and Height, a blank page's size, the crop margins, the header and footer
+margin, the grid's spacing) shows, steps (`units::step`) and takes typed values in it; `units::unit_typed` reads a
+unit's name after the number (`in`, `mm`, `cm`, `pt` and their long names), converting from it. The Paper fact
+names a paper without a name in them (`rulers::size`). Font sizes and line widths stay `suffix(" pt")`.
+
 A note or text box open for typing on the page (`Editor::writing`, drawn by `Editor::writing_ui`) closes on Esc,
 Ctrl+Enter or a click on the page outside it (a click on the page's own layer, outside the note's comment box). A
 note, new or existing, and a text box already on the page stay open through clicks in the inspector (ENH-13):
@@ -3563,8 +3595,9 @@ form XObject, and per inline image.
   first character), `keep_set_frame` records `[top bottom left right indent spacing]` for each paragraph written
   (its first and last baselines, the frame's edges, `frame_in`'s indent, which Enter's paragraphs take too, and
   `ParagraphSetting::leading`, the spacing the lines were set at) in the page's `/PieceInfo /LimarePDF /Private
-  /Frames` (ISO 32000's page-piece dictionary; other apps' entries kept; its `/LastModified` and the page's, as
-  the standard asks), replacing records of lines overlapping the edit's before or now (`keep_frames`, all of one
+  /Frames` (ISO 32000's page-piece dictionary, read and written by `page_data.rs`'s `page_data` and
+  `set_page_data`, which the guides share; other apps' entries kept; its `/LastModified` and the page's, as the
+  standard asks; emptied, the dictionaries go), replacing records of lines overlapping the edit's before or now (`keep_frames`, all of one
   edit's together), at most 500 a page; nothing is written for an edit of one paragraph in the frame read, so
   plain typing and Shift+Enter add nothing. A record of five numbers (none written since BUG-47) reads with no
   spacing. `Pdf::paragraph` takes a record's edges and indent, and its spacing where the paragraph has one line

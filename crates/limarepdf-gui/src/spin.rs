@@ -8,6 +8,7 @@
 
 use crate::icon;
 use crate::theme;
+use crate::units::Unit;
 use eframe::egui::{
     self, accesskit, emath::Numeric, text::CCursorRange, Align2, Color32, Key, Margin, Modifiers,
     Rect, Response, Sense, Ui, Vec2, Widget,
@@ -31,6 +32,7 @@ pub struct Spin<'a, N: Numeric> {
     name: &'a str,
     mixed: bool,
     width: Option<f32>,
+    length: bool,
 }
 
 impl<'a, N: Numeric> Spin<'a, N> {
@@ -45,6 +47,17 @@ impl<'a, N: Numeric> Spin<'a, N> {
             name: "",
             mixed: false,
             width: None,
+            length: false,
+        }
+    }
+    /// A length: `value` and the range are in points, shown, typed and stepped in the units
+    /// set ([`crate::units`], #242), their name after the number; a number typed with
+    /// another unit's name ("1 in", "25 mm", "72 pt") is in that unit. The suffix and step
+    /// are the units'.
+    pub fn length(self) -> Self {
+        Spin {
+            length: true,
+            ..self
         }
     }
     /// What follows the number, such as " pt" or "%".
@@ -88,6 +101,15 @@ fn written<N: Numeric>(v: f64) -> String {
     }
 }
 
+/// The length in `text`, in `unit`: a number alone is in `unit`, one with a unit's name
+/// after it in that unit (#242).
+fn typed_length(text: &str, unit: Unit) -> Option<f64> {
+    let (number, per) = crate::units::unit_typed(text);
+    let n = typed(number, "")?;
+    let per = f64::from(per.unwrap_or(unit.points(1.0)));
+    Some(n * per / f64::from(unit.points(1.0)))
+}
+
 /// The number in `text`, with or without the box's `suffix`. Commas between groups of three
 /// digits are thousands' ("1,000"); a comma otherwise, with no point, is the decimal point.
 fn typed(text: &str, suffix: &str) -> Option<f64> {
@@ -122,6 +144,18 @@ pub(crate) struct Reading<'a> {
     pub range: (f64, f64),
     pub whole: bool,
     pub number: &'a dyn Fn(f64) -> String,
+    /// For a length, the units it is in: another unit's name typed is taken too (#242).
+    pub unit: Option<Unit>,
+}
+
+impl Reading<'_> {
+    /// The number in `text`, as this box reads it.
+    fn read(&self, text: &str) -> Option<f64> {
+        match self.unit {
+            Some(u) => typed_length(text, u),
+            None => typed(text, self.suffix),
+        }
+    }
 }
 
 impl Reading<'_> {
@@ -137,9 +171,10 @@ impl Reading<'_> {
             range: (lo, hi),
             whole,
             number,
+            unit: _,
         } = *self;
         let range = format!("{} to {}{suffix}", number(lo), number(hi));
-        let Some(x) = typed(text, suffix) else {
+        let Some(x) = self.read(text) else {
             let stays = match was {
                 None => "nothing was changed".to_string(),
                 Some(v) => format!("it stays at {}{suffix}", number(v)),
@@ -170,8 +205,15 @@ impl<N: Numeric> Widget for Spin<'_, N> {
             name,
             mixed,
             width,
+            length,
         } = self;
-        let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+        // A length is worked in the units set, `per` points each, and kept in points.
+        let unit = length.then(|| crate::units::get(ui.ctx()));
+        let per = unit.map_or(1.0, |u| f64::from(u.points(1.0)));
+        let unit_suffix = unit.map(|u| format!(" {}", u.name()));
+        let suffix = unit_suffix.as_deref().unwrap_or(suffix);
+        let step = unit.map_or(step, crate::units::step);
+        let (lo, hi) = (range.start().to_f64() / per, range.end().to_f64() / per);
         let id = ui.next_auto_id();
         ui.skip_ahead_auto_ids(1);
         let (typing_id, note_id) = (id.with("typing"), id.with("note"));
@@ -183,12 +225,15 @@ impl<N: Numeric> Widget for Spin<'_, N> {
                 .layout_no_wrap(t, font.clone(), Color32::PLACEHOLDER);
             g.size()
         };
-        // As wide as the range's ends shown, so it doesn't change with the value.
+        // As wide as the range's ends shown, so it doesn't change with the value. A length's
+        // as its ends in points without their unit, whatever the units, so the panel it is
+        // in keeps its width (#242); a longer one scrolls in it.
         let widest = [lo, hi]
             .iter()
-            .map(|&v| match N::INTEGRAL {
-                true => shown(v),
-                false => format!("{v:.2}{suffix}"),
+            .map(|&v| match (N::INTEGRAL, length) {
+                (true, _) => shown(v),
+                (false, true) => format!("{:.2}", v * per),
+                (false, false) => format!("{v:.2}{suffix}"),
             })
             .map(|t| measure(t).x)
             .fold(0.0, f32::max);
@@ -214,7 +259,7 @@ impl<N: Numeric> Widget for Spin<'_, N> {
         let mut text = match ui.data(|d| d.get_temp::<String>(typing_id)) {
             Some(t) if had => t,
             _ if mixed => String::new(),
-            _ => shown(value.to_f64()),
+            _ => shown(value.to_f64() / per),
         };
         let margin = Margin {
             left: pad.x as i8,
@@ -247,21 +292,22 @@ impl<N: Numeric> Widget for Spin<'_, N> {
             out.state.clone().store(ui.ctx(), id);
         }
 
-        let old = value.to_f64();
+        let old = value.to_f64() / per;
         let fit = |x: f64| if N::INTEGRAL { x.round() } else { x }.clamp(lo, hi);
         let mut note = None;
         let mut new = None;
+        let reading = Reading {
+            name,
+            suffix,
+            range: (lo, hi),
+            whole: N::INTEGRAL,
+            number: &written::<N>,
+            unit,
+        };
         if r.lost_focus() {
             let esc = ui.input(|i| i.key_pressed(Key::Escape));
             let left_empty = mixed && text.trim().is_empty();
             if !esc && !left_empty {
-                let reading = Reading {
-                    name,
-                    suffix,
-                    range: (lo, hi),
-                    whole: N::INTEGRAL,
-                    number: &written::<N>,
-                };
                 (new, note) = reading.take(&text, (!mixed).then_some(old));
             }
             ui.data_mut(|d| d.remove::<String>(typing_id));
@@ -278,7 +324,7 @@ impl<N: Numeric> Widget for Spin<'_, N> {
         let (top, bottom) = strip.split_top_bottom_at_y(strip.center().y);
         // A number typed and not yet entered is what the keys and arrows step from (L-02).
         let typing = new.is_none() && r.has_focus() && (mixed || text != shown(old));
-        let pending = typing.then(|| typed(&text, suffix)).flatten().map(fit);
+        let pending = typing.then(|| reading.read(&text)).flatten().map(fit);
         let at = new.or(pending).unwrap_or(old);
         let can_up = enabled && (mixed || at < hi);
         let can_down = enabled && (mixed || at > lo);
@@ -339,7 +385,7 @@ impl<N: Numeric> Widget for Spin<'_, N> {
             }
         }
         if let Some(v) = new.filter(|&v| v != old || mixed) {
-            *value = N::from_f64(v);
+            *value = N::from_f64(v * per);
             r.mark_changed();
         }
 
@@ -401,6 +447,8 @@ mod tests {
         suffix: &'static str,
         step: f64,
         mixed: bool,
+        /// A length in points, shown in the units set (#242).
+        length: bool,
         /// Whether the last frame's response was marked changed.
         changed: bool,
         rect: Rect,
@@ -418,6 +466,7 @@ mod tests {
                 suffix: "",
                 step: 1.0,
                 mixed: false,
+                length: false,
                 changed: false,
                 rect: Rect::NOTHING,
             };
@@ -440,6 +489,7 @@ mod tests {
                 suffix,
                 step,
                 mixed,
+                length,
                 ..
             } = self;
             let mut out = ctx.run_ui(raw, |ui| {
@@ -448,6 +498,7 @@ mod tests {
                     .step(*step)
                     .mixed(*mixed)
                     .name("Copies");
+                let spin = if *length { spin.length() } else { spin };
                 let r = ui.add(spin);
                 (changed, rect) = (r.changed(), r.rect);
                 ui.label("below");
@@ -479,9 +530,19 @@ mod tests {
             self.frame(vec![ev(true), ev(false)]);
         }
 
-        /// Clicks in the box, types `text` over what it shows, and presses Enter.
+        /// Clicks in the box, types `text` over what it shows, and presses Enter. All of it
+        /// is selected first: a click soon after the last is a double-click, selecting a
+        /// word.
         fn type_in(&mut self, text: &str) {
             self.click_at(self.rect.left_center() + Vec2::new(8.0, 0.0));
+            let all = |pressed| Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            };
+            self.frame(vec![all(true), all(false)]);
             self.frame(vec![Event::Text(text.into())]);
             self.key(Key::Enter);
         }
@@ -658,6 +719,47 @@ mod tests {
         assert_eq!(b.text(), "");
         b.type_in("3");
         assert_eq!(b.value, 3.0);
+    }
+
+    /// #242: a length, kept in points, is shown in the units set and stepped in them; a
+    /// number typed is in those units, and one typed with another unit's name is in that.
+    #[test]
+    fn a_length_is_shown_and_typed_in_the_units_set() {
+        let mut b = Boxed::new(72.0f32, -5000.0..=20000.0);
+        b.length = true;
+        crate::units::set(&b.ctx, crate::units::Unit::Mm);
+        assert_eq!(b.text(), "25.4 mm");
+        let wide = b.rect.width();
+        b.type_in("1 in");
+        assert_eq!(b.value, 72.0);
+        b.type_in("10");
+        assert!((b.value - 28.346).abs() < 1e-3, "{}", b.value);
+        b.type_in("36 pt");
+        assert_eq!(b.value, 36.0);
+        assert!(b.note().is_none());
+        // Stepped a millimetre at a time.
+        let up = Pos2::new(b.rect.right() - ARROWS / 2.0, b.rect.top() + 4.0);
+        b.click_at(up);
+        assert!((b.value - (36.0 + 72.0 / 25.4)).abs() < 1e-3, "{}", b.value);
+        // The range said in the units.
+        b.type_in("300 in");
+        assert!((b.value - 20000.0).abs() < 0.01, "{}", b.value);
+        let note = b.note().unwrap_or_default();
+        assert_eq!(
+            note,
+            "Copies can be -1763.89 to 7055.56 mm, so 7055.56 mm was used."
+        );
+        // In inches, a tenth at a time; points as before.
+        crate::units::set(&b.ctx, crate::units::Unit::In);
+        b.type_in("1.5");
+        assert_eq!(b.value, 108.0);
+        assert_eq!(b.text(), "1.5 in");
+        // As wide in any units, so the panel it is in keeps its width.
+        assert_eq!(b.rect.width(), wide);
+        b.click_at(up);
+        assert!((b.value - 115.2).abs() < 1e-3, "{}", b.value);
+        crate::units::set(&b.ctx, crate::units::Unit::Pt);
+        assert_eq!(b.text(), "115.2 pt");
     }
 
     #[test]

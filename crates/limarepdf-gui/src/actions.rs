@@ -181,6 +181,23 @@ pub enum Act {
     /// Snap objects moved or resized to the page's and the other objects' edges and
     /// middles, or not.
     ToggleSnap,
+    /// Show lengths in these units: the rulers, and the boxes for places, sizes and margins
+    /// (#242).
+    Units(crate::units::Unit),
+    /// Show rulers along the top and left of the pages, or hide them (#242).
+    ToggleRulers,
+    /// Show the grid over the pages, or hide it (#242).
+    ToggleGrid,
+    /// Snap what is moved or resized to the grid's lines while it shows, or not (#242).
+    ToggleSnapGrid,
+    /// Show the guides dragged onto the pages from the rulers, which what is moved or
+    /// resized snaps to, or hide them (#242).
+    ToggleGuides,
+    /// Take away the guides on the page being read, or on the page of the guide whose menu
+    /// it was chosen from (#242).
+    ClearPageGuides,
+    /// Take away the guides on every page (#242).
+    ClearGuides,
     /// Move the moving end of the words selected (Shift with an arrow, Home or End).
     Extend(Toward),
     /// Cancel what is in progress: new text, a drawing tool, or the selection.
@@ -403,6 +420,8 @@ impl Act {
             | Act::Order(_)
             | Act::Turn(_)
             | Act::Flip(_)
+            | Act::ClearPageGuides
+            | Act::ClearGuides
             | Act::SignDigital
             | Act::Certify
             | Act::DigitalPlaced
@@ -496,6 +515,11 @@ impl Act {
             | Act::ToggleCompact
             | Act::ToggleMinimal
             | Act::ToggleSnap
+            | Act::Units(_)
+            | Act::ToggleRulers
+            | Act::ToggleGrid
+            | Act::ToggleSnapGrid
+            | Act::ToggleGuides
             | Act::Accent(_)
             | Act::NextField
             | Act::PrevField
@@ -620,6 +644,20 @@ pub struct Ctx {
     pub minimal: bool,
     /// See [`Act::ToggleSnap`].
     pub snap: bool,
+    /// See [`Act::Units`].
+    pub units: crate::units::Unit,
+    /// See [`Act::ToggleRulers`].
+    pub rulers: bool,
+    /// See [`Act::ToggleGrid`] and [`Act::ToggleSnapGrid`], and the grid set.
+    pub grid: bool,
+    pub snap_grid: bool,
+    pub grid_lines: crate::rulers::Grid,
+    /// See [`Act::ToggleGuides`].
+    pub guides: bool,
+    /// The page [`Act::ClearPageGuides`] clears has guides, and any page has
+    /// ([`Act::ClearGuides`]).
+    pub page_guides: bool,
+    pub any_guides: bool,
     pub accent: Accent,
     /// Text is being typed on the page: new text, a line of page text, a note or a text
     /// box, open whether or not it has the keyboard just now.
@@ -1636,8 +1674,92 @@ pub static ACTIONS: &[Action] = &[
         enabled: always,
         checked: Some(|c| c.snap),
         hint: "Pictures, shapes and text you move or resize line up with the edges and \
-               middles of the page and of other objects, a guide showing. Hold Alt to place \
-               them freely.",
+               middles of the page and of other objects, a pink line showing where. Hold \
+               Alt to place them freely.",
+        ..BASE
+    },
+    // The units, as a ruler's right-click menu and Word's Options have them (#242).
+    Action {
+        act: Act::Units(crate::units::Unit::In),
+        label: "Inches",
+        enabled: always,
+        checked: Some(|c| c.units == crate::units::Unit::In),
+        hint: "Show the rulers, places, sizes and margins in inches.",
+        ..BASE
+    },
+    Action {
+        act: Act::Units(crate::units::Unit::Mm),
+        label: "Millimetres",
+        enabled: always,
+        checked: Some(|c| c.units == crate::units::Unit::Mm),
+        hint: "Show the rulers, places, sizes and margins in millimetres.",
+        ..BASE
+    },
+    Action {
+        act: Act::Units(crate::units::Unit::Pt),
+        label: "Points",
+        enabled: always,
+        checked: Some(|c| c.units == crate::units::Unit::Pt),
+        hint: "Show the rulers, places, sizes and margins in points, 72 to the inch.",
+        ..BASE
+    },
+    // PowerPoint's View > Ruler; Ctrl+R is Align right, as Word's (#242).
+    Action {
+        act: Act::ToggleRulers,
+        label: "Rulers",
+        icon: icon::RULER,
+        enabled: always,
+        checked: Some(|c| c.rulers),
+        hint: "Show rulers along the top and left of the pages, measuring from the page \
+               under the pointer. Right-click one to change the units.",
+        ..BASE
+    },
+    // Acrobat's graph paper; Ctrl+U is Underline, as Word's.
+    Action {
+        act: Act::ToggleGrid,
+        label: "Grid",
+        icon: icon::GRID_NINE,
+        enabled: always,
+        checked: Some(|c| c.grid),
+        hint: "Show a grid over the pages, as graph paper, to line things up by. It isn't \
+               printed or saved. Its spacing is in Settings.",
+        ..BASE
+    },
+    Action {
+        act: Act::ToggleSnapGrid,
+        label: "Snap to grid",
+        icon: icon::MAGNET,
+        enabled: always,
+        checked: Some(|c| c.snap_grid),
+        hint: "While the grid shows, pictures, shapes and text you move or resize line up \
+               with its lines. Hold Alt to place them freely.",
+        ..BASE
+    },
+    // Acrobat's guides, dragged from the rulers; PowerPoint's View > Guides. Clear guides
+    // on this page and Clear all guides are Acrobat's, from a ruler's right-click.
+    Action {
+        act: Act::ToggleGuides,
+        label: "Guides",
+        icon: icon::CROSSHAIR_SIMPLE,
+        enabled: always,
+        checked: Some(|c| c.guides),
+        hint: "Show the guides you drag onto the pages from the rulers. Pictures, shapes and \
+               text you move or resize line up with them while they show. They are kept \
+               with the document and aren't printed.",
+        ..BASE
+    },
+    Action {
+        act: Act::ClearPageGuides,
+        label: "Clear guides on this page",
+        enabled: |c| editable(c) && c.page_guides,
+        hint: "Take away the guides on this page.",
+        ..BASE
+    },
+    Action {
+        act: Act::ClearGuides,
+        label: "Clear all guides",
+        enabled: |c| editable(c) && c.any_guides,
+        hint: "Take away the guides on every page.",
         ..BASE
     },
     // Word's and Google Docs' Order (#237), with PowerPoint's keys. Shift+] arrives as
@@ -3059,6 +3181,30 @@ pub fn typing_menu(ui: &mut egui::Ui, c: &Ctx, acts: &mut Vec<Act>) {
     menu_of(ui, TYPING, c, acts);
 }
 
+/// A ruler's right-click menu (#242): the units, as Acrobat's, then Hide rulers.
+const RULER_MENU: &[&[Act]] = &[
+    &[
+        Act::Units(crate::units::Unit::In),
+        Act::Units(crate::units::Unit::Mm),
+        Act::Units(crate::units::Unit::Pt),
+    ],
+    &[Act::ToggleRulers],
+    GUIDE_MENU[0],
+];
+
+/// A guide's right-click menu, after its Remove guide (Acrobat's).
+const GUIDE_MENU: &[&[Act]] = &[&[Act::ClearPageGuides, Act::ClearGuides]];
+
+/// Fill a ruler's right-click menu.
+pub fn ruler_menu(ui: &mut egui::Ui, c: &Ctx, acts: &mut Vec<Act>) {
+    menu_of(ui, RULER_MENU, c, acts);
+}
+
+/// Fill a guide's right-click menu after its Remove guide.
+pub fn guide_menu(ui: &mut egui::Ui, c: &Ctx, acts: &mut Vec<Act>) {
+    menu_of(ui, GUIDE_MENU, c, acts);
+}
+
 fn menu_of(ui: &mut egui::Ui, groups: &[&[Act]], c: &Ctx, acts: &mut Vec<Act>) {
     let mut first = true;
     for group in groups {
@@ -3158,7 +3304,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 45] = [
+    let fixes: [Fix; 47] = [
         (|d| d.busy = false, BUSY),
         (|d| d.held = false, BUSY),
         // A picture isn't cropped while the pages' crop is being set (#239).
@@ -3244,6 +3390,9 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         ),
         // After the fields: a document of one page never has other pages.
         (|d| d.many_pages = true, "This document has only one page."),
+        // Guides to clear (#242).
+        (|d| d.page_guides = true, "This page has no guides."),
+        (|d| d.any_guides = true, "This document has no guides."),
         // A link selected that goes where the command can't, before a link at all.
         (
             |d| d.link_opens = true,
@@ -3768,6 +3917,11 @@ mod tests {
                 | Act::ToggleCompact
                 | Act::ToggleMinimal
                 | Act::ToggleSnap
+                | Act::Units(_)
+                | Act::ToggleRulers
+                | Act::ToggleGrid
+                | Act::ToggleSnapGrid
+                | Act::ToggleGuides
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::PageColours(_)
@@ -3886,6 +4040,11 @@ mod tests {
                 paragraph: true,
                 hyphen: true,
                 aligns: Aligns::PageText,
+                ..open
+            },
+            Ctx {
+                page_guides: true,
+                any_guides: true,
                 ..open
             },
         ]);

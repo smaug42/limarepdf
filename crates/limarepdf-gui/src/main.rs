@@ -29,6 +29,7 @@ mod recent;
 mod recovery;
 mod reduce_size;
 mod regions;
+mod rulers;
 mod search;
 mod selection;
 mod settings;
@@ -41,6 +42,7 @@ mod tab;
 mod theme;
 mod timing;
 mod typing_fonts;
+mod units;
 mod worker;
 
 /// Run document work that a malformed file could make panic, turning a panic into an error so the app stays

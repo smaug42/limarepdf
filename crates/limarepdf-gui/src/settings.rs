@@ -247,6 +247,9 @@ pub const ORGANISE_MAX: f32 = 0.6;
 /// The panel widths kept, in points: from the narrowest a panel goes
 /// ([`crate::panels::NARROWEST`]) to half the widest window.
 const PANEL_WIDTHS: std::ops::RangeInclusive<f32> = crate::panels::NARROWEST..=WINDOW_MAX[0] / 2.0;
+/// The grid's spacings, in points, from a millimetre to ten inches, and its divisions (#242).
+pub const GRID_SPACINGS: std::ops::RangeInclusive<f32> = 2.8..=720.0;
+pub const GRID_DIVISIONS: std::ops::RangeInclusive<u32> = 1..=20;
 
 /// The number in a setting's `text`; `None` when it isn't a finite one (L-03), as "NaN",
 /// "inf" and a number too big to hold (which reads as infinity) aren't sizes.
@@ -327,6 +330,24 @@ pub struct Settings {
     /// Objects moved or resized snap to the page's and other objects' edges and middles
     /// (Edit > Arrange's Snap to objects, NEW-08; on unless turned off).
     pub snap: bool,
+    /// The units lengths are shown in (#242): the rulers, and the boxes for places, sizes
+    /// and margins; `None` until chosen, the region's then (`App::units`).
+    pub units: Option<crate::units::Unit>,
+    /// Rulers along the top and left of the pages (View's Rulers, #242; off unless shown).
+    pub rulers: bool,
+    /// The grid drawn over the pages (View's Grid, #242; off unless shown).
+    pub grid: bool,
+    /// How far apart the grid's main lines are, in points, and how many parts the fainter
+    /// lines divide each space into; `None` until set, the units' at first then
+    /// ([`crate::rulers::Grid::first`]).
+    pub grid_spacing: Option<f32>,
+    pub grid_divisions: Option<u32>,
+    /// What is moved or resized snaps to the grid's lines while it shows (Snap to grid; off
+    /// unless turned on).
+    pub snap_grid: bool,
+    /// The guides dragged onto the pages from the rulers show, and what is moved or resized
+    /// snaps to them (View's Guides, #242; shown unless hidden).
+    pub guides: bool,
     /// The zoom Organise shows the pages at, as cards (NEW-14).
     pub organise_zoom: f32,
     /// Spelling is checked as one types (Review > Proofing > Language's Check spelling as
@@ -552,6 +573,13 @@ impl Settings {
             minimal: false,
             paragraphs: false,
             snap: true,
+            units: None,
+            rulers: false,
+            grid: false,
+            grid_spacing: None,
+            grid_divisions: None,
+            snap_grid: false,
+            guides: true,
             organise_zoom: ORGANISE_ZOOM,
             spelling: true,
             spelling_language: None,
@@ -645,6 +673,18 @@ impl Settings {
                 "interface" => s.minimal = value == "minimal",
                 "text_editing" => s.paragraphs = value == "paragraphs",
                 "snap_to_objects" => s.snap = value != "false",
+                "units" => s.units = crate::units::from_key(value),
+                "rulers" => s.rulers = value == "shown",
+                "grid" => s.grid = value == "shown",
+                "grid_spacing" => {
+                    s.grid_spacing = finite(value).filter(|v| GRID_SPACINGS.contains(v));
+                }
+                "grid_divisions" => {
+                    let n = value.parse().ok();
+                    s.grid_divisions = n.filter(|n| GRID_DIVISIONS.contains(n));
+                }
+                "snap_to_grid" => s.snap_grid = value == "true",
+                "guides" => s.guides = value != "hidden",
                 "spelling_as_you_type" => s.spelling = value != "false",
                 "spelling_language" if !value.is_empty() => {
                     s.spelling_language = Some(value.into());
@@ -936,6 +976,20 @@ impl Settings {
         };
         text += &format!("text_editing = {editing}\n");
         text += &format!("snap_to_objects = {}\n", self.snap);
+        if let Some(u) = self.units {
+            text += &format!("units = {}\n", crate::units::key(u));
+        }
+        let shown = |on: bool| if on { "shown" } else { "hidden" };
+        text += &format!("rulers = {}\n", shown(self.rulers));
+        text += &format!("grid = {}\n", shown(self.grid));
+        if let Some(v) = self.grid_spacing {
+            text += &format!("grid_spacing = {v}\n");
+        }
+        if let Some(n) = self.grid_divisions {
+            text += &format!("grid_divisions = {n}\n");
+        }
+        text += &format!("snap_to_grid = {}\n", self.snap_grid);
+        text += &format!("guides = {}\n", shown(self.guides));
         text += &format!("spelling_as_you_type = {}\n", self.spelling);
         if let Some(lang) = &self.spelling_language {
             let lang = lang.lines().next().unwrap_or("").trim();
@@ -1248,6 +1302,54 @@ mod tests {
         assert!(!Settings::from_file(Some(f.clone())).snap);
         std::fs::write(&f, "snap_to_objects = walrus\n").unwrap();
         assert!(Settings::from_file(Some(f)).snap);
+    }
+
+    /// #242: the units are the region's until chosen, and the choice is kept.
+    #[test]
+    fn the_units_chosen_are_remembered() {
+        use crate::units::Unit;
+        let f = file("units");
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.units, None);
+        for u in Unit::ALL {
+            s.units = Some(u);
+            s.save();
+            assert_eq!(Settings::from_file(Some(f.clone())).units, Some(u));
+        }
+        std::fs::write(&f, "units = furlongs\n").unwrap();
+        assert_eq!(Settings::from_file(Some(f.clone())).units, None);
+        // The rulers hidden until shown.
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert!(!s.rulers);
+        s.rulers = true;
+        s.save();
+        assert!(Settings::from_file(Some(f.clone())).rulers);
+        std::fs::write(&f, "rulers = walrus\n").unwrap();
+        assert!(!Settings::from_file(Some(f.clone())).rulers);
+        // The grid hidden, at the units' spacing and not snapped to, until set.
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert!(!s.grid && !s.snap_grid);
+        assert_eq!((s.grid_spacing, s.grid_divisions), (None, None));
+        (s.grid, s.snap_grid) = (true, true);
+        (s.grid_spacing, s.grid_divisions) = (Some(36.0), Some(3));
+        s.save();
+        let kept = Settings::from_file(Some(f.clone()));
+        assert!(kept.grid && kept.snap_grid);
+        let lines = (kept.grid_spacing, kept.grid_divisions);
+        assert_eq!(lines, (Some(36.0), Some(3)));
+        let odd = "grid_spacing = 0\ngrid_divisions = 500\nsnap_to_grid = walrus\n";
+        std::fs::write(&f, odd).unwrap();
+        let s = Settings::from_file(Some(f.clone()));
+        let lines = (s.grid_spacing, s.grid_divisions, s.snap_grid);
+        assert_eq!(lines, (None, None, false));
+        // The guides shown until hidden.
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert!(s.guides);
+        s.guides = false;
+        s.save();
+        assert!(!Settings::from_file(Some(f.clone())).guides);
+        std::fs::write(&f, "guides = walrus\n").unwrap();
+        assert!(Settings::from_file(Some(f)).guides);
     }
 
     /// The band's commands full unless made compact, and the desktop's accent unless

@@ -5088,7 +5088,35 @@ impl App {
                     self.add_dictionaries(ctx, &files);
                 }
             }
+            // Settings for every document, so they work with none open too.
+            Act::ToggleSnap => {
+                self.settings.snap = !self.settings.snap;
+                self.settings.save();
+            }
+            Act::Units(u) => {
+                self.settings.units = Some(u);
+                self.settings.save();
+                crate::units::set(ctx, u);
+            }
+            Act::ToggleRulers => {
+                self.settings.rulers = !self.settings.rulers;
+                self.settings.save();
+            }
+            Act::ToggleGrid => {
+                self.settings.grid = !self.settings.grid;
+                self.settings.save();
+            }
+            Act::ToggleSnapGrid => {
+                self.settings.snap_grid = !self.settings.snap_grid;
+                self.settings.save();
+            }
+            Act::ToggleGuides => {
+                self.settings.guides = !self.settings.guides;
+                self.settings.save();
+            }
             _ if !has => {}
+            Act::ClearPageGuides => self.tabs[self.active].clear_page_guides(ctx),
+            Act::ClearGuides => self.tabs[self.active].clear_guides(ctx),
             Act::PageLabels => self.reveal_labels(),
             Act::PagesView => self.show_view(Side::Pages),
             Act::SearchView => self.show_view(Side::Search),
@@ -5243,10 +5271,6 @@ impl App {
             Act::Flip(how) => self.tabs[self.active].ed.flip(how),
             // On, or off again, as Word's Crop (#239).
             Act::CropImage => self.tabs[self.active].ed.crop_image(),
-            Act::ToggleSnap => {
-                self.settings.snap = !self.settings.snap;
-                self.settings.save();
-            }
             Act::Extend(toward) => {
                 let t = &mut self.tabs[self.active];
                 t.ed.extend_by(&t.pdf, toward);
@@ -5708,6 +5732,17 @@ impl App {
         }
     }
 
+    /// The units lengths are shown in: those chosen, else the region's (#242).
+    pub(crate) fn units(&self) -> crate::units::Unit {
+        self.settings.units.unwrap_or_else(region_units)
+    }
+
+    /// The grid as set, else the units' at first (#242).
+    pub(crate) fn grid(&self) -> crate::rulers::Grid {
+        let s = &self.settings;
+        crate::rulers::Grid::of(self.units(), s.grid_spacing, s.grid_divisions)
+    }
+
     /// What the Settings window shows: the settings as they are, the page layout the one new
     /// documents open in.
     fn prefs(&self, ctx: &egui::Context) -> dlg::Prefs {
@@ -5732,6 +5767,12 @@ impl App {
             fields: s.fields_shown,
             paragraphs: s.paragraphs,
             snap: s.snap,
+            units: self.units(),
+            rulers: s.rulers,
+            grid: s.grid,
+            grid_lines: self.grid(),
+            snap_grid: s.snap_grid,
+            guides: s.guides,
             spelling: s.spelling,
             stamp_name_date: s.stamp_name_date,
             languages,
@@ -5767,6 +5808,9 @@ impl App {
         if p.minimal != was.minimal {
             self.act(ctx, Act::ToggleMinimal);
         }
+        if p.units != was.units {
+            self.act(ctx, Act::Units(p.units));
+        }
         // Changed here, the default and the document in front change, as View's commands
         // change them; otherwise both stay (#450).
         if (p.layout, p.cover) != (was.layout, was.cover) {
@@ -5795,6 +5839,17 @@ impl App {
         s.page_labels = p.page_labels;
         s.fields_shown = p.fields;
         s.snap = p.snap;
+        s.rulers = p.rulers;
+        s.grid = p.grid;
+        s.snap_grid = p.snap_grid;
+        s.guides = p.guides;
+        // Set only when changed: the units' own until then.
+        if p.grid_lines.spacing != was.grid_lines.spacing {
+            s.grid_spacing = Some(p.grid_lines.spacing);
+        }
+        if p.grid_lines.divisions != was.grid_lines.divisions {
+            s.grid_divisions = Some(p.grid_lines.divisions);
+        }
         s.spelling = p.spelling;
         s.stamp_name_date = p.stamp_name_date;
         for t in &mut self.tabs {
@@ -8377,6 +8432,12 @@ impl App {
             compact: self.settings.compact_commands,
             minimal: self.settings.minimal,
             snap: self.settings.snap,
+            units: self.units(),
+            rulers: self.settings.rulers,
+            grid: self.settings.grid,
+            snap_grid: self.settings.snap_grid,
+            grid_lines: self.grid(),
+            guides: self.settings.guides,
             spelling: self.settings.spelling,
             ocr_language: self.settings.ocr_language,
             ocr_ready: self.ocr_readable.contains(&self.settings.ocr_language),
@@ -10201,6 +10262,28 @@ fn broken_state(ui: &mut egui::Ui, why: &str, acts: &mut Vec<Act>) {
 /// The locale whose region sets a new document's paper: on Linux and the BSDs the paper's
 /// own setting, in POSIX's order (`LC_ALL`, `LC_PAPER`, `LANG`); elsewhere, and when none
 /// is set, the system's language setting, which names the region on Windows and macOS.
+/// The units of the system's region, for lengths until others are chosen (#242): on Linux
+/// its measurement locale's. Asked once. Tests measure in points, as before, whatever the
+/// computer's region.
+#[cfg(not(test))]
+fn region_units() -> crate::units::Unit {
+    static UNITS: std::sync::OnceLock<crate::units::Unit> = std::sync::OnceLock::new();
+    *UNITS.get_or_init(|| {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        for name in ["LC_ALL", "LC_MEASUREMENT", "LANG"] {
+            if let Some(v) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
+                return limarepdf_core::units_for(Some(&v));
+            }
+        }
+        limarepdf_core::units_for(sys_locale::get_locale().as_deref())
+    })
+}
+
+#[cfg(test)]
+fn region_units() -> crate::units::Unit {
+    crate::units::Unit::Pt
+}
+
 fn paper_locale() -> Option<String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     for name in ["LC_ALL", "LC_PAPER", "LANG"] {
@@ -10544,9 +10627,14 @@ impl eframe::App for App {
         // them, in every tab (a tab opened since too); the fields numbered where the Form
         // fields view is shown.
         let side = self.side.shown();
+        // The units every length box and the rulers show, and the grid snapped to (#242).
+        crate::units::set(&ctx, self.units());
+        let s = &self.settings;
+        let grid = (s.grid && s.snap_grid).then(|| self.grid());
         for t in &mut self.tabs {
             t.ed.paragraphs = self.settings.paragraphs;
             t.ed.snap = self.settings.snap;
+            t.ed.grid = grid;
             t.ed.numbering = side && t.side == Side::FormFields;
             if t.ed.new_looks != self.settings.field_looks {
                 t.ed.new_looks.clone_from(&self.settings.field_looks);
@@ -11535,6 +11623,7 @@ mod tests {
     mod reduce;
     mod replace;
     mod review;
+    mod rulers;
     mod save_image;
     mod security;
     mod settings_window;
@@ -13136,14 +13225,14 @@ mod tests {
         // Planned features alone go first: View's Optional assistance (Your AI) before the
         // groups of built commands. Review's Proofing went first while Spelling was planned,
         // and Forms and sign's Authoring while Create fields was (#231); built, they fold as
-        // the others do.
+        // the others do. View has room for it at `WIDE` since its Rulers and grid (#242).
         app.band = Band::View;
         let ai = "Your AI — Planned";
-        let tree = settled_at(&mut app, &ctx, 1400.0);
-        assert!(node(&tree, ai).is_some());
-        let tree = settled_at(&mut app, &ctx, 600.0);
-        assert!(node(&tree, ai).is_none(), "shown at 600");
-        assert!(node(&tree, "Fit width").is_some(), "folded at 600");
+        let tree = settled_at(&mut app, &ctx, WIDE);
+        assert!(node(&tree, ai).is_some(), "no {ai} at {WIDE}");
+        let tree = settled_at(&mut app, &ctx, 700.0);
+        assert!(node(&tree, ai).is_none(), "shown at 700");
+        assert!(node(&tree, "Fit width").is_some(), "folded at 700");
         app.band = Band::Review;
         let tree = settled_at(&mut app, &ctx, 1400.0);
         assert!(node(&tree, "Spelling").is_some(), "no Spelling at 1400");

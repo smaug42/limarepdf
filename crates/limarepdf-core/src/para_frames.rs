@@ -7,15 +7,16 @@
 //! page-piece dictionary, which other apps leave alone), with the page's date of change the
 //! standard asks for beside it; and its frame is read from here again while its lines are
 //! where they were written ([`kept_for`]). Remove hidden data's private data takes it away.
+//! The page's data for LimarePDF is read and written in [`crate::page_data`].
 //!
 //! Positions are in points on the displayed page (y down), as [`crate::Block`]'s.
 
 use crate::paragraph::{Align, Block, Doubt, Frame, VisualLine};
 use crate::{Pdf, Result};
-use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, StringFormat};
+use lopdf::{Document, Object, ObjectId};
 
-/// The private data's key in the page's `/PieceInfo`.
-const KEY: &[u8] = b"LimarePDF";
+/// The frames' key in the page's private data for LimarePDF.
+const KEY: &[u8] = b"Frames";
 
 /// The most frames a page keeps, the oldest dropped first.
 const MOST: usize = 500;
@@ -81,11 +82,6 @@ impl KeptFrame {
 /// `v` to a hundredth of a point, as the frame is written.
 fn round(v: f32) -> f32 {
     (v * 100.0).round() / 100.0
-}
-
-/// The dictionary `o` is or refers to in `doc`.
-fn dict<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Dictionary> {
-    doc.dereference(o).ok()?.1.as_dict().ok()
 }
 
 /// The array `o` is or refers to in `doc`.
@@ -242,13 +238,7 @@ impl Pdf {
     /// record is missing or not as LimarePDF writes it.
     pub(crate) fn kept_frames(&self, page: ObjectId) -> Vec<KeptFrame> {
         let doc = &self.doc;
-        let frames = (|| {
-            let page = doc.get_dictionary(page).ok()?;
-            let pieces = dict(doc, page.get(b"PieceInfo").ok()?)?;
-            let ours = dict(doc, pieces.get(KEY).ok()?)?;
-            let private = dict(doc, ours.get(b"Private").ok()?)?;
-            array(doc, private.get(b"Frames").ok()?)
-        })();
+        let frames = self.page_data(page, KEY).and_then(|o| o.as_array().ok());
         (frames.into_iter().flatten())
             .filter_map(|o| KeptFrame::of(array(doc, o)?))
             .collect()
@@ -256,8 +246,8 @@ impl Pdf {
 
     /// Record `written` on page `page`, the frames of the paragraphs an edit wrote there (one
     /// for each that Enter started), in place of those of the lines they overlap, there now
-    /// or before (from `was`'s first baseline to its last), and date the page's change, as
-    /// the standard asks beside private data. Other apps' private data on the page stays.
+    /// or before (from `was`'s first baseline to its last), and date the page's change
+    /// ([`Pdf::set_page_data`]: the page's other data, LimarePDF's and other apps', stays).
     pub(crate) fn keep_frames(
         &mut self,
         page: ObjectId,
@@ -277,32 +267,8 @@ impl Pdf {
         frames.extend_from_slice(written);
         let extra = frames.len().saturating_sub(MOST);
         frames.drain(..extra);
-        let now = Object::String(
-            crate::annot_write::pdf_now().into_bytes(),
-            StringFormat::Literal,
-        );
-        let mut pieces = {
-            let page = self.doc.get_dictionary(page)?;
-            match page.get(b"PieceInfo") {
-                Ok(o) => (self.doc.dereference(o).ok())
-                    .and_then(|(_, o)| o.as_dict().ok().cloned())
-                    .unwrap_or_default(),
-                Err(_) => Dictionary::new(),
-            }
-        };
-        pieces.set(
-            KEY,
-            dictionary! {
-                "LastModified" => now.clone(),
-                "Private" => dictionary! {
-                    "Frames" => frames.iter().map(KeptFrame::object).collect::<Vec<_>>(),
-                },
-            },
-        );
-        let page = self.doc.get_dictionary_mut(page)?;
-        page.set("PieceInfo", pieces);
-        page.set("LastModified", now);
-        Ok(())
+        let kept = frames.iter().map(KeptFrame::object).collect::<Vec<_>>();
+        self.set_page_data(page, KEY, Some(Object::Array(kept)))
     }
 }
 

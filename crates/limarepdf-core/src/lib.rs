@@ -45,6 +45,7 @@ mod forms;
 pub mod frame;
 mod glyph_ink;
 mod graft;
+mod guides;
 mod history;
 mod ids;
 mod imgs;
@@ -71,6 +72,7 @@ mod overlay;
 mod own_encoding;
 mod own_font;
 pub mod page_colours;
+mod page_data;
 mod pagerange;
 mod pages_gone;
 mod paper;
@@ -179,6 +181,7 @@ pub use form_sheet::{
 };
 pub use form_write::{FillRefused, FillReport};
 pub use forms::{Field, FieldKind, FieldValue, Widget};
+pub use guides::Guide;
 pub use history::{Before, Restore};
 #[cfg(any(test, feature = "test-seams"))]
 pub use ids::password_seam;
@@ -207,6 +210,7 @@ pub use overlay::{
 };
 pub use own_font::{CharRefusal, FontRefusal, LineFont};
 pub use pagerange::{format_page_range, parse_page_range};
+pub use paper::{units_for, Unit};
 pub use paragraph::{Align, Block, Detect, Doubt, Frame, VisualLine};
 pub use pictures::{png_file, PictureFormat, SavedPictures};
 #[cfg(all(windows, any(test, feature = "test-seams")))]

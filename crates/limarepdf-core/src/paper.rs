@@ -29,31 +29,62 @@ pub struct PaperList {
     pub default: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Unit {
+/// A unit lengths are measured in: paper sizes, and the app's rulers and the lengths it
+/// shows (#242). Points, PDF's own, unless another is chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unit {
     In,
     Mm,
+    #[default]
+    Pt,
 }
 
 impl Unit {
-    fn points(self, v: f32) -> f32 {
+    /// Every unit, in the order they are offered.
+    pub const ALL: [Unit; 3] = [Unit::In, Unit::Mm, Unit::Pt];
+
+    /// `v` of this unit, in points.
+    pub fn points(self, v: f32) -> f32 {
+        v * self.per()
+    }
+    /// `points` in this unit.
+    pub fn of_points(self, points: f32) -> f32 {
+        points / self.per()
+    }
+    /// Points in one of this unit.
+    fn per(self) -> f32 {
         match self {
-            Unit::In => v * 72.0,
-            Unit::Mm => v * 72.0 / 25.4,
+            Unit::In => 72.0,
+            Unit::Mm => 72.0 / 25.4,
+            Unit::Pt => 1.0,
         }
     }
     /// `v` in hundredths of a millimetre, as IPP gives sizes.
     fn hundredths(self, v: f32) -> i32 {
-        match self {
-            Unit::In => (v * 2540.0).round() as i32,
-            Unit::Mm => (v * 100.0).round() as i32,
-        }
+        (self.points(v) / 72.0 * 2540.0).round() as i32
     }
-    fn name(self) -> &'static str {
+    /// Its short name, as written after a number: "in", "mm", "pt".
+    pub fn name(self) -> &'static str {
         match self {
             Unit::In => "in",
             Unit::Mm => "mm",
+            Unit::Pt => "pt",
         }
+    }
+}
+
+/// The regions that measure in inches (CLDR's measurement systems: the United States,
+/// Liberia and Myanmar); everywhere else measures in millimetres.
+const INCH_REGIONS: [&str; 3] = ["US", "LR", "MM"];
+
+/// The units lengths are shown in for the system's locale (`en-US`, `fr_CA.UTF-8`), as
+/// Word takes the region's: inches in the regions that measure in them, else millimetres,
+/// also when no locale or region is known (#242). Canada measures in millimetres, though
+/// its everyday paper is Letter.
+pub fn units_for(locale: Option<&str>) -> Unit {
+    match locale.and_then(region) {
+        Some(r) if INCH_REGIONS.contains(&r.as_str()) => Unit::In,
+        _ => Unit::Mm,
     }
 }
 
@@ -774,5 +805,45 @@ mod tests {
             assert_eq!(new_document_size(Some(locale)), want, "{locale}");
         }
         assert_eq!(new_document_size(None), a4);
+    }
+
+    /// #242: lengths are shown in inches in the regions that measure in them, in
+    /// millimetres elsewhere (Canada too, though its paper is Letter) and when the system
+    /// names no region.
+    #[test]
+    fn lengths_take_the_regions_units() {
+        let cases = [
+            ("en-US", Unit::In),
+            ("en_US.UTF-8", Unit::In),
+            ("es-US", Unit::In),
+            ("en-LR", Unit::In),
+            ("my_MM", Unit::In),
+            ("en_CA.UTF-8", Unit::Mm),
+            ("fr-CA", Unit::Mm),
+            ("fr_FR.UTF-8", Unit::Mm),
+            ("en-GB", Unit::Mm),
+            ("es_MX", Unit::Mm),
+            ("en", Unit::Mm),
+            ("C", Unit::Mm),
+            ("", Unit::Mm),
+        ];
+        for (locale, want) in cases {
+            assert_eq!(units_for(Some(locale)), want, "{locale}");
+        }
+        assert_eq!(units_for(None), Unit::Mm);
+    }
+
+    #[test]
+    fn units_convert_to_points_and_back() {
+        assert_eq!(Unit::In.points(1.5), 108.0);
+        assert!((Unit::Mm.points(25.4) - 72.0).abs() < 1e-4);
+        assert_eq!(Unit::Pt.points(12.0), 12.0);
+        assert!((Unit::Mm.of_points(72.0) - 25.4).abs() < 1e-4);
+        assert_eq!(Unit::In.of_points(36.0), 0.5);
+        assert_eq!(Unit::In.hundredths(8.5), 21590);
+        assert_eq!(Unit::Mm.hundredths(210.0), 21000);
+        assert_eq!(Unit::Pt.hundredths(72.0), 2540);
+        let names: Vec<&str> = Unit::ALL.iter().map(|u| u.name()).collect();
+        assert_eq!(names, ["in", "mm", "pt"]);
     }
 }

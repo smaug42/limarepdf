@@ -385,7 +385,7 @@ so that clicking a scan doesn't pick it up. A drag that starts anywhere else sti
 resize objects) selects any object, page text and full-page pictures included: click to select, drag to move,
 drag a handle to resize (Shift keeps the proportions), and arrow keys to nudge.
 
-Pictures, shapes and lines of text snap into line with the page and other objects as you drag them, a guide
+Pictures, shapes and lines of text snap into line with the page and other objects as you drag them, a pink line
 showing where; hold **Alt** (Option on a Mac) to place them freely (see [Line up objects](#line-up-objects)). The
 round handle above a selected object turns it ([Rotate objects](#rotate-objects)).
 
@@ -457,16 +457,57 @@ Distribute is one undo step; objects already lined up are left as they are, with
 Objects also snap into line as you drag them. While you drag a picture, a shape or a line of text to move it, or
 one of its handles to resize it, its edges and middle snap to the page's edges and middle, and to the edges and
 middles of the other objects on that page, when they come within a few pixels of them on screen. A dashed pink
-guide line shows along the line it snapped to and the objects that line up there. A resize snaps only the edges
-you are dragging; with Shift on a corner, keeping the proportions, the nearer edge snaps and the other follows.
+line shows along the line it snapped to and the objects that line up there. A resize snaps only the edges you are
+dragging; with Shift on a corner, keeping the proportions, the nearer edge snaps and the other follows. They also
+snap to the grid with **Snap to grid** on, and to the page's guides while they show ([Rulers, grid and
+guides](#rulers-grid-and-guides)); the nearest line of any of them wins.
 
 Hold **Alt** (Option on a Mac) while you drag to move or resize freely, without snapping, as in Word. **Edit >
-Align objects > Snap to objects** turns snapping off, or back on: it is on at first, ticked while it is on, and remembered
-the next time you start LimarePDF. The arrow keys still move selected objects by 1 point (10 with Shift), and
-never snap.
+Align objects > Snap to objects** turns snapping to the page and objects off, or back on: it is on at first,
+ticked while it is on, and remembered the next time you start LimarePDF. **Snap to grid**, under it, is off at
+first. The arrow keys still move selected objects by 1 point (10 with Shift), and never snap.
 
 Comments and markup don't snap and can't be aligned, as they are selected one at a time. Objects are lined up on
-one page at a time, and there is no grid or ruler.
+one page at a time.
+
+## Rulers, grid and guides
+
+**View > Rulers** shows rulers along the top and left of the pages, as Word's and Acrobat's do. They measure from
+the top-left corner of the page under the pointer (else the page you are reading), its length light and beyond it
+grey, and mark where the pointer is. Right-click a ruler to change the units, **Inches**, **Millimetres** or
+**Points**, or to hide the rulers; **View > Rulers ▾** has the same. The units are your region's at first (inches
+in the United States, Liberia and Myanmar, millimetres elsewhere), and every place, size and margin LimarePDF
+shows is in them: the inspector's X, Y, Width and Height, a paper without a name, a blank page's size, crop
+margins, the header and footer margin and the grid's spacing. Font sizes and line widths stay in points, as in Word. A box takes a length
+typed in other units too, such as `1 in`, `25 mm`, `2.5 cm` or `72 pt` ([Number boxes](gui.md#number-boxes)).
+
+<img src="images/rulers-grid-guides.png" width="480" alt="A report page with rulers in millimetres along its top and left and a grid over it, a line every 10 mm and fainter ones every 5 mm. An upright guide runs down the left margin, where the heading, the text and a pictured gauge log start, and a level guide runs along the gauge log's top.">
+
+**View > Grid** draws a grid over each page, as graph paper, from its top-left corner: a line every inch with
+fainter lines every quarter inch between (every 10 mm with 5 mm between in millimetres, every 72 points with 18
+between in points). Zoomed out, the fainter lines that would crowd each other are left out. **Grid spacing** and
+**Divisions** in [Settings](gui.md#settings) change them. With **Snap to grid** on (in **View > Grid ▾** and
+**Edit > Align objects ▾**), what you move or resize snaps to the grid's lines that show, while the grid shows.
+The grid isn't saved with the document or printed.
+
+**Guides** are lines of your own to line things up against, as in Acrobat and PowerPoint. Drag from the top ruler
+onto a page for a level guide, or from the left ruler for an upright one: it goes on the page under the pointer
+where you let go, its place shown in the units as you drag. With the read tool or the arrow:
+
+- **Drag** a guide to move it along its page. A selected object's handles come before a guide, and a guide before
+  the objects under it.
+- **Drag it off its page or onto a ruler**, or right-click it and choose **Remove guide**, to remove it.
+- **Clear guides on this page** and **Clear all guides** are in its right-click menu, a ruler's and **View >
+  Rulers ▾**.
+
+Each guide added, moved or removed is one undo step. While guides show, what you move or resize snaps to them too.
+**View > Rulers ▾ > Guides** hides them, and they don't snap then; a guide dragged from a ruler shows them again.
+
+Guides are kept in the document with each page (in its private data, which other apps don't show), so they are
+there when you open it again, and go with a page extracted or inserted into another document. They stay on the
+same spot of the paper when the page is turned or cropped. They aren't printed, and [Remove hidden
+data](redaction.md#removing-hidden-information) takes them away with **Thumbnails and private application data**.
+A signed document keeps exactly what was signed, so its guides last only while it is open.
 
 ## Put objects in front or behind
 
@@ -783,8 +824,10 @@ detail is in [How it is built](developer/architecture.md#content-editing).
   drawn inside such a clip; inline images; and anything it couldn't draw again looking as it did. A tagged
   object keeps its place in what screen readers read; in a PDF without tags, apps that read text in the order the
   page draws it read a line you move in its new place.
-- Comments and markup don't snap and can't be aligned (they are selected one at a time). Objects are lined up on one
-  page at a time, and there is no grid or ruler.
+- Comments and markup don't snap, to objects, the grid or guides, and can't be aligned (they are selected one at a
+  time). Objects are lined up on one page at a time.
+- Guides are placed, moved and removed with the pointer only: the keyboard doesn't reach them, though a screen
+  reader names each. The grid is drawn on every page from its own corner, not across facing pages.
 - Moving an object does not move links or annotations over it.
 - Text inside a form XObject (a reusable block of page content) is searched and selected like other text, but it is
   not a separate object: the form moves, resizes and deletes as a whole, and its text cannot be edited.

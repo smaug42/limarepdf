@@ -27,6 +27,7 @@ use crate::signatures::Check;
 use crate::spin::Spin;
 use crate::tab::{Side, Stamp, StampForm, Tab};
 use crate::theme;
+use crate::units::Unit;
 use eframe::egui::{self, Ui};
 use limarepdf_core::render::{ImageFormat, MAX_DPI, MIN_DPI};
 use limarepdf_core::{
@@ -771,8 +772,8 @@ pub fn show(ui: &mut Ui, t: &mut Tab, c: &Ctx) -> Option<Apply> {
     let said = match (&t.forms.task, &pages) {
         (Some(_), _) => Vec::new(),
         _ if field.is_some() => field.clone().unwrap_or_default(),
-        (None, Some(pages)) => page_facts(t, pages),
-        (None, None) => document_facts(t),
+        (None, Some(pages)) => page_facts(t, pages, c.units),
+        (None, None) => document_facts(t, c.units),
     };
     let count = t.page_count();
     // A page whose objects can't be read has nothing on it to select, so the editor's
@@ -1006,8 +1007,8 @@ fn split_ui(ui: &mut Ui, f: &mut Forms, busy: bool) -> bool {
 /// What the document is: its pages and their paper, how it is protected (as it will be
 /// saved), and its form fields and digital signatures when it has them; a hybrid form's
 /// XFA part, kept for Adobe Reader or removed and why; a form made for Adobe Reader alone,
-/// its answers (#236).
-pub fn document_facts(t: &Tab) -> Vec<(&'static str, String)> {
+/// its answers (#236). A paper without a name is given in `unit`.
+pub fn document_facts(t: &Tab, unit: Unit) -> Vec<(&'static str, String)> {
     let security = match &t.encryption {
         Some(e) if !e.user_password.is_empty() => "Open password",
         Some(_) => "Permissions password",
@@ -1017,7 +1018,7 @@ pub fn document_facts(t: &Tab) -> Vec<(&'static str, String)> {
     };
     let mut rows = vec![
         ("Pages", t.page_count().to_string()),
-        ("Paper", paper_of(t.sizes.iter().copied())),
+        ("Paper", paper_of(t.sizes.iter().copied(), unit)),
         ("Security", security.into()),
     ];
     let fields = t.ed.form.fields().len();
@@ -1053,8 +1054,9 @@ pub fn document_facts(t: &Tab) -> Vec<(&'static str, String)> {
     rows
 }
 
-/// The selected pages' paper and orientation, as they are shown (after rotation).
-fn page_facts(t: &Tab, pages: &BTreeSet<usize>) -> Vec<(&'static str, String)> {
+/// The selected pages' paper and orientation, as they are shown (after rotation); a size
+/// without a name in `unit`.
+fn page_facts(t: &Tab, pages: &BTreeSet<usize>, unit: Unit) -> Vec<(&'static str, String)> {
     let sizes = || pages.iter().filter_map(|&p| t.sizes.get(p).copied());
     let mut ways = sizes().map(orientation);
     let first = ways.next().unwrap_or_default();
@@ -1063,7 +1065,8 @@ fn page_facts(t: &Tab, pages: &BTreeSet<usize>) -> Vec<(&'static str, String)> {
     } else {
         "Mixed"
     };
-    vec![("Paper", paper_of(sizes())), ("Orientation", way.into())]
+    let paper = paper_of(sizes(), unit);
+    vec![("Paper", paper), ("Orientation", way.into())]
 }
 
 /// Pages `pages` of `count`, as people write them: "Page 2 of 3", "Pages 1–2, 5 of 9".
@@ -1075,13 +1078,14 @@ fn pages_of(pages: &BTreeSet<usize>, count: usize) -> String {
     }
 }
 
-/// The paper of pages `sizes` points (as shown), "Mixed" when they differ.
-fn paper_of(mut sizes: impl Iterator<Item = (f32, f32)>) -> String {
+/// The paper of pages `sizes` points (as shown), "Mixed" when they differ; a size without
+/// a name in `unit`.
+fn paper_of(mut sizes: impl Iterator<Item = (f32, f32)>, unit: Unit) -> String {
     let Some(first) = sizes.next() else {
         return String::new();
     };
-    let name = paper(first);
-    if sizes.all(|s| s == first || paper(s) == name) {
+    let name = paper(first, unit);
+    if sizes.all(|s| s == first || paper(s, unit) == name) {
         name
     } else {
         "Mixed".into()
@@ -1089,8 +1093,8 @@ fn paper_of(mut sizes: impl Iterator<Item = (f32, f32)>) -> String {
 }
 
 /// The paper a page `size` points (as shown) is, either way round, by the name word
-/// processors give it, to within two points; else its size.
-fn paper(size: (f32, f32)) -> String {
+/// processors give it, to within two points; else its size in `unit` (#242).
+fn paper(size: (f32, f32), unit: Unit) -> String {
     const PAPERS: [(&str, f32, f32); 8] = [
         ("Letter", 612.0, 792.0),
         ("Legal", 612.0, 1008.0),
@@ -1108,7 +1112,7 @@ fn paper(size: (f32, f32)) -> String {
         .find(|(_, w, h)| near(short, *w) && near(long, *h));
     match named {
         Some((name, ..)) => (*name).into(),
-        None => format!("{:.0} × {:.0} pt", size.0, size.1),
+        None => crate::rulers::size(unit, size),
     }
 }
 
@@ -1404,9 +1408,9 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> egui::Response) ->
     r
 }
 
-/// A page dimension in points, called `name`.
+/// A page dimension in points, called `name`, shown in the units set (#242).
 fn points<'a>(v: &'a mut f32, name: &'a str) -> Spin<'a, f32> {
-    Spin::new(v, 36.0..=14400.0).suffix(" pt").name(name)
+    Spin::new(v, 36.0..=14400.0).length().name(name)
 }
 
 fn blank_ui(ui: &mut Ui, size: &mut (f32, f32), after: usize) -> bool {
@@ -1498,7 +1502,7 @@ fn crop_ui(ui: &mut Ui, s: &mut Crop) -> Option<Option<&'static str>> {
             ("Right", 1, "crop-right"),
         ] {
             let v = &mut s.margins[i];
-            let field = Spin::new(v, 0.0..=14400.0).suffix(" pt").name(name);
+            let field = Spin::new(v, 0.0..=14400.0).length().name(name);
             if row(ui, name, |ui| ui.add(field)).changed() {
                 apply = Some(Some(key));
             }
@@ -1803,7 +1807,7 @@ fn header_footer_ui(ui: &mut Ui, scope: egui::Id, s: &mut Hf, linked: bool) -> P
             ui.add(Spin::new(&mut s.size, 5.0..=48.0).name("Font size"))
         });
         row(ui, "Margin", |ui| {
-            let margin = Spin::new(&mut s.margin, 10.0..=144.0).suffix(" pt");
+            let margin = Spin::new(&mut s.margin, 10.0..=144.0).length();
             ui.add(margin.name("Margin"))
         });
     });
@@ -1952,6 +1956,19 @@ mod tests {
         let set: BTreeSet<usize> = [0, 1, 2, 4, 6, 7].into();
         assert_eq!(range_text(&set), "1-3,5,7-8");
         assert_eq!(range_text(&[3].into()), "4");
+    }
+
+    /// A paper with a name is called by it in any units, either way round; one without is
+    /// given in the units chosen (#242).
+    #[test]
+    fn a_paper_without_a_name_is_given_in_the_units() {
+        assert_eq!(paper((842.0, 595.0), Unit::Mm), "A4");
+        assert_eq!(paper((612.0, 936.0), Unit::In), "8.5 × 13 in");
+        assert_eq!(paper((612.0, 936.0), Unit::Mm), "215.9 × 330.2 mm");
+        assert_eq!(paper((612.0, 936.0), Unit::Pt), "612 × 936 pt");
+        let sizes = [(612.0, 792.0), (612.0, 936.0)];
+        assert_eq!(paper_of(sizes.into_iter(), Unit::In), "Mixed");
+        assert_eq!(paper_of(std::iter::once(sizes[1]), Unit::In), "8.5 × 13 in");
     }
 
     #[test]

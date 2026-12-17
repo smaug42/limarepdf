@@ -1149,6 +1149,8 @@ fn size_box(
             range: (f64::from(*range.start()), f64::from(*range.end())),
             whole: false,
             number: &number,
+            // In points, as Word's font sizes, whatever the units (#242).
+            unit: None,
         };
         let (v, note) = reading.take(&text, size.map(f64::from));
         chosen = v.map(|v| v as f32).filter(|v| Some(*v) != size);
@@ -2078,6 +2080,15 @@ pub struct Editor {
     /// Objects moved or resized snap to the page's and other objects' edges and middles
     /// (Edit > Arrange's Snap to objects, the app's setting, lent to each tab).
     pub snap: bool,
+    /// The grid they snap to, while it shows and Snap to grid is on (#242).
+    pub grid: Option<crate::rulers::Grid>,
+    /// The guides they snap to on the page [`Editor::page_ui`] draws next, while guides
+    /// show: the tab's, set before each page (#242).
+    pub page_guides: Vec<limarepdf_core::Guide>,
+    /// The pointer is on a handle of the selection on the page [`Editor::page_ui`] last
+    /// drew (its edges' and corners', its turn knob, a line's ends, a form field's): a guide
+    /// there gives way to it (#242). From where the pointer is, whatever is in front.
+    pub on_handle: bool,
     /// The editor a switch between Paragraph and One line opens once what was typed is in
     /// the document.
     then: Option<Then>,
@@ -2297,6 +2308,9 @@ impl Default for Editor {
             blocks: HashMap::new(),
             paragraphs: false,
             snap: true,
+            grid: None,
+            page_guides: Vec::new(),
+            on_handle: false,
             then: None,
             switch: None,
             hyphens_wanted: None,
@@ -5307,6 +5321,7 @@ impl Editor {
         let to_pt = |p: Pos2| Pos2::new((p.x - r.min.x) / k, (p.y - r.min.y) / k);
         let click_pt = |resp: &egui::Response| resp.interact_pointer_pos().map(to_pt);
         self.zoom = k;
+        self.on_handle = false;
         // Another object or nothing selected: the last one's changes are kept, even with
         // the inspector folded away.
         if self
@@ -5503,6 +5518,15 @@ impl Editor {
             let on_object = ed.arrangeable() && on_held(p);
             on_handle || on_annot || on_object || rotate_hit(p) || end_hit(p).is_some()
         };
+        // On a handle where the pointer is, a guide in front of the page or not (#242).
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let handle_here = pointer.filter(|p| r.contains(*p)).map(to_pt);
+        let handle_here = handle_here.is_some_and(|p| {
+            let sized = sized_box.is_some_and(|b| self.handle_hit(b, p, htol).is_some());
+            let field = self.field_handle(page, p, htol).is_some();
+            sized || field || rotate_hit(p) || end_hit(p).is_some()
+        });
+        self.on_handle = handle_here;
         let annot_drag = |a: &Annot, mode: Mode, start: Pos2| Drag {
             page,
             id: 0,
@@ -6851,8 +6875,9 @@ impl Editor {
     /// Follow the pointer, at `p` (page points) on `page`, with the move, resize or turn
     /// being dragged. Shift keeps proportions, lines at 45° and turns to steps of 15°. With
     /// Snap to objects on, a move or resize of objects snaps to the edges and middles of the
-    /// page (`size`, its width and height) and of its other objects, unless `free` (Alt
-    /// held, as word processors place freely).
+    /// page (`size`, its width and height) and of its other objects, with Snap to grid to
+    /// the grid's lines that show, and to the page's guides while they show (#242), unless
+    /// `free` (Alt held, as word processors place freely).
     fn drag_to(
         &mut self,
         ctx: &egui::Context,
@@ -6863,6 +6888,8 @@ impl Editor {
     ) {
         let objs = self.objs.get(&page).map_or(&[][..], |v| v);
         let (snap, shown) = (self.snap && !free, self.show_hidden);
+        let grid = (self.grid.filter(|_| !free)).map(|g| g.step(self.zoom));
+        let placed = if free { &[][..] } else { &self.page_guides[..] };
         let reach = arrange::SNAP_PX / self.zoom.max(0.01);
         // Form fields snap to the page's other fields too (#231), not those moving with them.
         let moved: Vec<(u32, u16)> = (self.drag.iter())
@@ -6890,7 +6917,7 @@ impl Editor {
                 _ => false,
             };
         let (id, group) = (d.id, &d.group);
-        let snaps = match snap && objects {
+        let snaps = match (snap || grid.is_some() || !placed.is_empty()) && objects {
             true => Some(&*d.snapping.lines.get_or_insert_with(|| {
                 let moving =
                     |i: usize| moved.is_empty() && (i == id || group.iter().any(|g| g.0 == i));
@@ -6899,7 +6926,15 @@ impl Editor {
                     .filter(|(_, o)| o.decorates.is_none())
                     .map(|(_, o)| o.bbox)
                     .chain(fields);
-                arrange::Snaps::new(size, others)
+                let lines = match snap {
+                    true => arrange::Snaps::new(size, others),
+                    false => arrange::Snaps::default(),
+                };
+                let lines = lines.with_guides(placed);
+                match grid {
+                    Some(step) => lines.with_grid(step, size),
+                    None => lines,
+                }
             })),
             false => None,
         };
@@ -7700,7 +7735,7 @@ impl Editor {
                 egui::Grid::new("geom").num_columns(2).show(ui, |ui| {
                     for (label, v) in [("X", &mut x), ("Y", &mut y)] {
                         ui.label(label);
-                        let field = Spin::new(v, -5000.0..=20000.0).name(label);
+                        let field = Spin::new(v, -5000.0..=20000.0).length().name(label);
                         // Typed (Enter, or leaving it) or stepped.
                         done |= ui.add(field).changed();
                         ui.end_row();
@@ -8835,7 +8870,7 @@ impl Editor {
                         ui.label(label);
                         // A rule's height under 1 pt is shown as it is: raised, it would
                         // be made with the next change.
-                        let field = Spin::new(v, lo..=20000.0).name(label);
+                        let field = Spin::new(v, lo..=20000.0).length().name(label);
                         // Typed (Enter, or leaving it) or stepped.
                         done |= ui.add(field).changed();
                         ui.end_row();
@@ -9437,6 +9472,7 @@ mod tests {
             range: (1.0, 400.0),
             whole: false,
             number: &number,
+            unit: None,
         };
         let read = |text: &str| reading.take(text, Some(12.0)).0;
         assert_eq!(read(" 13.5 "), Some(13.5));

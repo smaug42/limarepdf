@@ -34,6 +34,7 @@ mod form_merge;
 mod form_settings;
 mod form_sheet;
 mod forms;
+mod guides;
 mod harness;
 mod history;
 mod import;
