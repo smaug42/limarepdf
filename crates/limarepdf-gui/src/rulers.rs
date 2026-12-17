@@ -95,7 +95,7 @@ pub fn ticks(unit: Unit, k: f32, from: f32, to: f32) -> Vec<Tick> {
     (first..=last)
         .map(|i| {
             let labelled = i.rem_euclid(i64::from(n)) == 0;
-            let half = n % 2 == 0 && i.rem_euclid(i64::from(n)) == i64::from(n / 2);
+            let half = n.is_multiple_of(2) && i.rem_euclid(i64::from(n)) == i64::from(n / 2);
             Tick {
                 at: i as f32 * part,
                 long: if labelled { 2 } else { u8::from(half) },
