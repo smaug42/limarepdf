@@ -209,8 +209,9 @@ With the arrow or a field tool on:
 - **Click** a field to select it, rather than what is under it on the page. With the arrow, a comment over a field
   is selected first.
 - **Drag** a field to move it, or one of its handles to resize it. It snaps to the page's and other objects' and
-  fields' edges and middles, as objects do ([Line up objects](content-editing.md#line-up-objects)); hold **Alt**
-  (Option on a Mac) to place it freely.
+  fields' edges and middles, as objects do ([Line up objects](content-editing.md#line-up-objects)), and to the grid
+  and guides ([Rulers, grid and guides](content-editing.md#rulers-grid-and-guides)); hold **Alt** (Option on a
+  Mac) to place it freely.
 - **The arrow keys** move it by 1 point, 10 with Shift.
 - **Delete** removes it.
 - **Esc** lets go of it, keeping what you typed in the inspector.

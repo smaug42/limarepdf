@@ -13,7 +13,8 @@
 # Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
 # removed after): the light theme, LimarePDF's teal, "Pat Example" as the name for comments, and Sam Lee's
 # typed signatures and initials saved. The app's output goes to OUT/app-NAME.log. Only the Digital signatures
-# picture has digital IDs (made-up ones, in OUT/signed-cfg). The window is 1000 x 660 points at scale 2
+# picture has digital IDs (made-up ones, in OUT/signed-cfg), and only the Rulers, grid and guides one shows
+# the rulers and the grid, in millimetres (OUT/rulers-cfg). The window is 1000 x 660 points at scale 2
 # (2000 x 1320 pixels); the guide shows each picture at half its width, so it displays at scale 1's size.
 #
 # Look at each picture before copying it into docs/images: when a control moves, so does its click point
@@ -405,8 +406,8 @@ take() {
     # date's misread "1", which opens its line with the "1" selected.
     recognised-text)
       scanned
-      shot "$OUT/raw/recognised-text.png" "$OUT/fix/field-notes.pdf" p:2 c:1392,118 p:0.6 c:1448,216 p:0.6 \
-        c:1470,282 p:0.6 c:1100,278 p:0.8 2:645,642 p:0.8 h:1000,40 p:0.6
+      shot "$OUT/raw/recognised-text.png" "$OUT/fix/field-notes.pdf" p:2 c:1392,118 p:0.6 c:1790,216 p:0.6 \
+        c:1750,282 p:0.6 c:1370,278 p:0.8 2:645,642 p:0.8 h:1000,40 p:0.6
       crop recognised-text 920x550+330+430 ;;
     # Protect; "twelve monitoring stations" selected and Mark redaction > Mark for redaction; then Mark
     # redaction and a box dragged over the header's "Northern Water Survey" (left selected); the toast
@@ -415,6 +416,18 @@ take() {
       shot "$OUT/raw/redaction.png" "$OUT/fix/plain.pdf" p:1.5 c:1258,126 p:0.5 d:504,665,749,665 p:0.5 \
         c:332,224 p:0.6 c:444,341 p:0.8 c:172,224 p:0.6 d:1212,488,1418,524 p:0.8 h:1000,40 p:4
       crop redaction 1670x720+330+282 ;;
+    # The report page with the gauge log pictured in it, the rulers and the grid shown in millimetres
+    # (settings of their own, OUT/rulers-cfg); an upright guide dragged from the left ruler to the left
+    # margin and a level one from the top ruler to the gauge log's top, the pointer then past the rulers'
+    # ends: the rulers' corner and the page's top left.
+    rulers-grid-guides)
+      pictured
+      rm -rf "$OUT/rulers-cfg"
+      cp -r "$OUT/cfg" "$OUT/rulers-cfg"
+      printf 'rulers = shown\ngrid = shown\nunits = millimetres\n' >> "$OUT/rulers-cfg/limarepdf/settings.txt"
+      SETTINGS=$OUT/rulers-cfg shot "$OUT/raw/rulers-grid-guides.png" "$OUT/fix/gauge-log.pdf" p:2 \
+        d:340,700,544,700 p:0.8 d:1000,300,1000,929 p:0.8 h:1700,40 p:0.5
+      crop rulers-grid-guides 960x960+320+282 ;;
     # The signed copy; Signatures in the banner, for the Digital signatures view.
     signatures-panel)
       signed
@@ -437,7 +450,8 @@ take() {
 
 ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
   making-forms-copy-pages making-forms-detect making-forms-order making-forms-properties making-forms-several minimal organise
-  picture-crop picture-text recognised-text redaction reduce-file-size signatures-panel window-tour xfa-answers"
+  picture-crop picture-text recognised-text redaction reduce-file-size rulers-grid-guides signatures-panel window-tour
+  xfa-answers"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"
