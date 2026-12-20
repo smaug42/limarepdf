@@ -12,7 +12,7 @@ use crate::settings::{Accent, Layout, PageLook};
 use crate::units::Unit;
 use eframe::egui::{self, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
-use limarepdf_core::{Flip, Order, SignRole};
+use limarepdf_core::{Flip, Order, ReviewState, SignRole};
 use std::path::{Path, PathBuf};
 
 /// A place in the menu.
@@ -205,6 +205,19 @@ static REVIEW: &[Entry] = &[
     Cmd(Act::PrevComment),
     Cmd(Act::NextComment),
     Cmd(Act::CommentName),
+    Sep,
+    // The selected comment's, as Acrobat's Set Status and check mark (#244).
+    Sub(
+        "Set status",
+        &[
+            Cmd(Act::SetStatus(ReviewState::None)),
+            Cmd(Act::SetStatus(ReviewState::Accepted)),
+            Cmd(Act::SetStatus(ReviewState::Cancelled)),
+            Cmd(Act::SetStatus(ReviewState::Completed)),
+            Cmd(Act::SetStatus(ReviewState::Rejected)),
+        ],
+    ),
+    Cmd(Act::Tick),
     Sep,
     Cmd(Act::Mark(Mark::Highlight)),
     Cmd(Act::Mark(Mark::Underline)),

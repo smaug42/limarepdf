@@ -5239,6 +5239,21 @@ impl App {
                     self.tabs[self.active].ed.delete_selected();
                 }
             }
+            // The selected comment's (#244).
+            Act::SetStatus(state) => {
+                let t = &mut self.tabs[self.active];
+                if let Some((page, id)) = t.ed.selection.annot() {
+                    t.ed.actions.push(EdAction::SetStatus(page, id, state));
+                }
+            }
+            Act::Tick => {
+                let t = &mut self.tabs[self.active];
+                let a = t.ed.selected_annot();
+                let on = a.is_some_and(|a| !a.is_ticked_by(&t.ed.author));
+                if let Some((page, id)) = t.ed.selection.annot() {
+                    t.ed.actions.push(EdAction::SetTicked(page, id, on));
+                }
+            }
             Act::LockField | Act::UnlockField => {
                 let t = &mut self.tabs[self.active];
                 if let Some((p, ids)) = t.ed.selection.fields() {
@@ -11623,6 +11638,7 @@ mod tests {
     mod reduce;
     mod replace;
     mod review;
+    mod review_status;
     mod rulers;
     mod save_image;
     mod security;

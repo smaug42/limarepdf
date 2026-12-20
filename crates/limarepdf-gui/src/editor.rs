@@ -19,8 +19,9 @@ use limarepdf_core::page_colours::PageColours;
 use limarepdf_core::{
     words_text, Annot, AnnotKind, Block, BoxSetting, DecoKind, Decorated, DocWords, FieldValue,
     FontChoice, FontRefusal, LineFont, Link, LinkId, LinkTarget, NewField, ObjectKind, PageObject,
-    PageWord, ParagraphSetting, PartFont, PathStyle, Shape, ShapeLook, SignPlace, StampColor,
-    StampKind, StampPlace, TextEdit, TextPart, TextStyle, Unfollowed, MIN_SIGNATURE_BOX,
+    PageWord, ParagraphSetting, PartFont, PathStyle, ReviewState, Shape, ShapeLook, SignPlace,
+    StampColor, StampKind, StampPlace, TextEdit, TextPart, TextStyle, Unfollowed,
+    MIN_SIGNATURE_BOX,
 };
 use paragraph::{para_id, ParaEdit, Then};
 use std::collections::{BTreeMap, HashMap};
@@ -676,6 +677,10 @@ pub enum Action {
     SignatureDetails(String),
     /// Answer an annotation.
     Reply(usize, (u32, u16), String),
+    /// Set a comment's review status, or tick it or take the tick off, under the comment
+    /// name (#244): nothing when it already is so.
+    SetStatus(usize, (u32, u16), ReviewState),
+    SetTicked(usize, (u32, u16), bool),
 }
 
 /// An annotation's properties as the inspector edits them.
@@ -2440,6 +2445,12 @@ fn fit_aspect(a: Pos2, b: Pos2, aspect: f32) -> Pos2 {
 /// What an annotation listed past the budget for reading them shows for its text
 /// ([`Annot::unread`]).
 pub const TOO_LARGE: &str = "Too large to show";
+
+/// What a comment's tick box says on hover (#244, Q1).
+pub const TICK_TIP: &str = "A tick of your own, to keep track: others see only their own ticks.";
+
+/// The statuses a comment's inspector lists, newest first (#244); the rest are counted.
+const STATUS_LINES: usize = 20;
 
 /// Hover text for an annotation: its kind, author and date, then its comment.
 pub fn annot_tip(a: &Annot) -> String {
@@ -8146,9 +8157,6 @@ impl Editor {
             .filter(|r| r.reply_to == Some(a.id))
             .cloned()
             .collect();
-        let Some((_, e)) = self.annot_insp.as_mut() else {
-            return;
-        };
         // What it is heads the panel (`Editor::heading`).
         let page = (self.annot_page.clone()).unwrap_or_else(|| (a.page + 1).to_string());
         let mut about = vec![format!("Page {page}")];
@@ -8165,7 +8173,12 @@ impl Editor {
         if a.unread {
             note(ui, format!("{TOO_LARGE}: can't be changed."));
         }
+        // They don't change it: a locked one takes them too, as it is answered.
+        self.status_ui(ui, &a);
         ui.separator();
+        let Some((_, e)) = self.annot_insp.as_mut() else {
+            return;
+        };
         let mut done = false;
         ui.add_enabled_ui(!a.locked(), |ui| {
             // Its text and looks weren't read: it can only be deleted.
@@ -8354,6 +8367,50 @@ impl Editor {
         }
         if self.drafts.get(&a.id).is_some_and(|d| d.text.is_empty()) {
             self.drafts.remove(&a.id);
+        }
+    }
+
+    /// Comment `a`'s review status, as Acrobat's Set Status, and the comment name's tick
+    /// (#244), each change one undo step; then who set the status and when, the newest first,
+    /// the earlier ones faint (at most [`STATUS_LINES`]).
+    fn status_ui(&mut self, ui: &mut egui::Ui, a: &Annot) {
+        ui.horizontal(|ui| {
+            ui.label("Status");
+            let now = a.review_state();
+            let mut chosen = now;
+            let r = egui::ComboBox::from_id_salt(("annot-status", a.id))
+                .selected_text(now.name())
+                .show_ui(ui, |ui| {
+                    for s in ReviewState::ALL {
+                        ui.selectable_value(&mut chosen, s, s.name());
+                    }
+                });
+            dialogs::set_name(&r.response, "Status");
+            if chosen != now {
+                self.actions.push(Action::SetStatus(a.page, a.id, chosen));
+            }
+            let mut on = a.is_ticked_by(&self.author);
+            let tick = ui.checkbox(&mut on, "Tick").on_hover_text(TICK_TIP);
+            if tick.changed() {
+                self.actions.push(Action::SetTicked(a.page, a.id, on));
+            }
+        });
+        for (i, s) in a.status.iter().take(STATUS_LINES).enumerate() {
+            let mut line = s.state.name().to_string();
+            let by = limarepdf_core::display_line(&s.by, 80);
+            if !by.is_empty() {
+                line += &format!(" by {by}");
+            }
+            if !s.date.is_empty() {
+                line += &format!(" · {}", s.date);
+            }
+            match i {
+                0 => ui.label(egui::RichText::new(line).size(12.0)),
+                _ => note(ui, line),
+            };
+        }
+        if let Some(more) = a.status.len().checked_sub(STATUS_LINES).filter(|&n| n > 0) {
+            note(ui, format!("and {more} earlier"));
         }
     }
 

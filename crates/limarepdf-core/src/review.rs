@@ -117,6 +117,28 @@ pub(crate) fn is_state_reply(d: &Dictionary) -> bool {
 /// set it and when, as shown.
 type Said = ((Option<i64>, usize), Mark, String, String);
 
+impl Annot {
+    /// Its status as shown: the newest set, [`ReviewState::None`] when none was.
+    pub fn review_state(&self) -> ReviewState {
+        self.status.first().map_or(ReviewState::None, |s| s.state)
+    }
+
+    /// Whether its status is already `state` as `author` would set it, so that
+    /// [`Pdf::set_status`] writes nothing: the newest set is `state`, by `author`, or `state`
+    /// is [`ReviewState::None`] and none was ever set.
+    pub fn has_status(&self, state: ReviewState, author: &str) -> bool {
+        match self.status.first() {
+            Some(s) => s.state == state && s.by == author,
+            None => state == ReviewState::None,
+        }
+    }
+
+    /// Whether `name` has ticked it.
+    pub fn is_ticked_by(&self, name: &str) -> bool {
+        self.ticked_by.iter().any(|t| t == name)
+    }
+}
+
 impl Pdf {
     /// Whether annotation `id` is a state reply ([`is_state_reply`]).
     pub(crate) fn is_state(&self, id: ObjectId) -> bool {
@@ -202,12 +224,7 @@ impl Pdf {
         state: ReviewState,
         author: &str,
     ) -> Result<Option<(u32, u16)>> {
-        let a = self.annotation(id)?;
-        let unchanged = match a.status.first() {
-            Some(s) => s.state == state && s.by == author,
-            None => state == ReviewState::None,
-        };
-        if unchanged {
+        if self.annotation(id)?.has_status(state, author) {
             return Ok(None);
         }
         self.add_state(id, Mark::Review(state), author).map(Some)
@@ -223,8 +240,7 @@ impl Pdf {
         on: bool,
         author: &str,
     ) -> Result<Option<(u32, u16)>> {
-        let a = self.annotation(id)?;
-        if a.ticked_by.iter().any(|t| t == author) == on {
+        if self.annotation(id)?.is_ticked_by(author) == on {
             return Ok(None);
         }
         self.add_state(id, Mark::Ticked(on), author).map(Some)

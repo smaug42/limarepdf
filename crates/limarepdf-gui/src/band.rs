@@ -1707,7 +1707,8 @@ mod tests {
         // The rest: File's commands in the File menu, Undo and Redo beside it; the Font
         // group's styles; the marks and Create signature in Highlight's and Fill
         // and sign's own menus; what acts on a selection, a paragraph's marked hyphen or
-        // a word marked uncertain, in its right-click menu and floating bar; Search results' Replace beside
+        // a word marked uncertain, in its right-click menu and floating bar (a comment's status
+        // and tick in its inspector and card too, #244); Search results' Replace beside
         // its field and its arrows (Find next and previous); the status bar's page box (Go
         // to page…, #453); the scan notice's Make text editable (#466); and keys. Each but
         // the notice's is in the File menu's groups too. Turning by 15° is keys alone (Alt and
@@ -1731,6 +1732,8 @@ mod tests {
                         | Act::CopyObjectText
                         | Act::DeleteSelection
                         | Act::DeleteObject
+                        | Act::SetStatus(_)
+                        | Act::Tick
                         | Act::EditLink
                         | Act::OpenLink
                         | Act::CopyLinkAddress

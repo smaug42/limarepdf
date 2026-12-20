@@ -1,20 +1,21 @@
 //! The Comments view (ENH-40): the document's comments and markup as cards under their
 //! pages' names, replies under what they answer, as Word's and Acrobat's comment lists show
 //! them. Only the cards in view are drawn, so a long list costs no more than a short one. A
-//! count, a filter by type, author and page, and a search of the comments' words narrow the
-//! list, per tab and never in the file. A card clicked selects its comment and shows its
-//! mark on the page; a mark selected on the page selects its card and brings it into view.
-//! The list is one stop for Tab and takes the keys as the thumbnails do; Previous and Next
-//! comment go through the same cards.
+//! count, a filter by type, author, status and page, and a search of the comments' words
+//! narrow the list, per tab and never in the file. A card clicked selects its comment and
+//! shows its mark on the page; a mark selected on the page selects its card and brings it
+//! into view. Each card shows its comment's status and has a tick box for the comment
+//! name's tick (#244). The list is one stop for Tab and takes the keys as the thumbnails do;
+//! Previous and Next comment go through the same cards.
 
 use super::organise::take_keyboard;
 use super::{thread_order, Tab};
-use crate::editor::{annot_tip, TOO_LARGE};
+use crate::editor::{annot_tip, Action, TICK_TIP, TOO_LARGE};
 use crate::icon;
 use crate::selection::Selection;
 use crate::theme;
 use eframe::egui::{self, Key, Rect, Sense, Vec2};
-use limarepdf_core::{display_line, words_text, Annot, AnnotKind, PageWord, Pdf};
+use limarepdf_core::{display_line, words_text, Annot, AnnotKind, PageWord, Pdf, ReviewState};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The room inside a card, between cards, before a reply for each step it is deeper, and
@@ -28,6 +29,8 @@ const SUB: f32 = 3.0;
 const BAR: f32 = 10.0;
 /// A comment's first lines shown on its card, at most.
 const LINES: usize = 2;
+/// The side of a card's tick box, at the right of its first line (#244).
+const TICK: f32 = 16.0;
 
 /// A tab's Comments view: what its filter and search let through, and where the list is.
 /// Never written into the file.
@@ -36,6 +39,9 @@ pub struct Review {
     /// The kinds (by their labels) and authors whose comments the filter hides.
     pub hide_kinds: BTreeSet<String>,
     pub hide_authors: BTreeSet<String>,
+    /// The statuses (by their names) it hides, and [`TICKED`] or [`NOT_TICKED`] for those
+    /// with the comment name's tick or without (#244).
+    pub hide_status: BTreeSet<String>,
     /// Only the comments on the page being read.
     pub this_page: bool,
     /// Words to find in the comments, their replies and the words they mark.
@@ -64,15 +70,22 @@ pub struct Review {
 }
 
 /// What the cards shown were worked out from: the document's revision and the filter and
-/// search, with the page being read when only its comments are shown.
+/// search, with the page being read when only its comments are shown, and the comment name
+/// whose ticks count.
 #[derive(Clone, PartialEq)]
 struct Shown {
     revision: u64,
     kinds: BTreeSet<String>,
     authors: BTreeSet<String>,
+    status: BTreeSet<String>,
     page: Option<usize>,
     query: String,
+    me: String,
 }
+
+/// The Filter's names for comments with the comment name's tick and without (#244).
+const TICKED: &str = "Ticked";
+const NOT_TICKED: &str = "Not ticked";
 
 /// A row of the list: a page's name, or a comment's card (its place in the list of
 /// annotations and how deep a reply it is).
@@ -114,8 +127,10 @@ impl Tab {
             revision: self.revision,
             kinds: r.hide_kinds.clone(),
             authors: r.hide_authors.clone(),
+            status: r.hide_status.clone(),
             page: r.this_page.then_some(self.current),
             query: r.query.trim().to_lowercase(),
+            me: self.ed.author.clone(),
         };
         if let Some((was, order)) = &r.order {
             if *was == now {
@@ -140,8 +155,14 @@ impl Tab {
                 .find(|&j| all[j].1 == 0)
                 .unwrap_or(all.len());
             let a = &list[all[k].0];
+            let ticked = match a.is_ticked_by(&now.me) {
+                true => TICKED,
+                false => NOT_TICKED,
+            };
             let passes = !now.kinds.contains(&a.label())
                 && !now.authors.contains(&author_name(a))
+                && !now.status.contains(a.review_state().name())
+                && !now.status.contains(ticked)
                 && on.as_ref().is_none_or(|on| on.contains(&a.id));
             let found = now.query.is_empty()
                 || all[k..end].iter().any(|&(i, _)| {
@@ -199,15 +220,18 @@ impl Tab {
         self.cards(ui, &order);
     }
 
-    /// The Filter menu: the kinds and authors to show, all pages or the one being read.
-    /// Returns its button's width.
+    /// The Filter menu: the kinds, authors and statuses to show, ticked or not, all pages or
+    /// the one being read. Returns its button's width.
     fn filter_menu(&mut self, ui: &mut egui::Ui) -> f32 {
         let list = self.comments.as_ref().map_or(&[][..], |(_, l)| l);
         let roots = list.iter().filter(|a| a.reply_to.is_none());
         let kinds: BTreeSet<String> = roots.clone().map(Annot::label).collect();
         let authors: BTreeSet<String> = roots.map(author_name).collect();
         let r = &mut self.review;
-        let on = !r.hide_kinds.is_empty() || !r.hide_authors.is_empty() || r.this_page;
+        let on = !r.hide_kinds.is_empty()
+            || !r.hide_authors.is_empty()
+            || !r.hide_status.is_empty()
+            || r.this_page;
         let caret = egui::Atom::from(theme::icon(icon::CARET_DOWN).size(10.0));
         let button = egui::Button::new((theme::icon(icon::FUNNEL_SIMPLE), "Filter", caret))
             .frame_when_inactive(on)
@@ -233,13 +257,23 @@ impl Tab {
                 }
             }
             ui.separator();
+            // Every status, as Acrobat's filter lists them, then the comment name's tick.
+            heading(ui, "Status");
+            let states = ReviewState::ALL.map(ReviewState::name);
+            for s in states.into_iter().chain([TICKED, NOT_TICKED]) {
+                let mut shown = !r.hide_status.contains(s);
+                if ui.checkbox(&mut shown, s).changed() {
+                    toggle(&mut r.hide_status, s, shown);
+                }
+            }
+            ui.separator();
             heading(ui, "Page");
             ui.radio_value(&mut r.this_page, false, "All pages");
             ui.radio_value(&mut r.this_page, true, "This page");
             ui.separator();
             let clear = ui.add_enabled(on, egui::Button::new("Clear filters"));
             if clear.clicked() {
-                (r.hide_kinds, r.hide_authors) = Default::default();
+                (r.hide_kinds, r.hide_authors, r.hide_status) = Default::default();
                 r.this_page = false;
                 ui.close();
             }
@@ -396,6 +430,9 @@ impl Tab {
         let mut chosen = None;
         let mut delete = None;
         let mut reply = false;
+        // Statuses and ticks set on the cards (#244), made once they are drawn.
+        let mut marks = Vec::new();
+        let me = self.ed.author.clone();
         let dark = ui.visuals().dark_mode;
         area.show_viewport(ui, |ui, view| {
             ui.set_min_height(total);
@@ -486,7 +523,24 @@ impl Tab {
                         job.append(kind_icon(a), 0.0, format(&glyph, muted));
                         job.append(if named { &who } else { &kind }, 6.0, format(&bold, text));
                         one_row(&mut job);
+                        // Room for the tick box at its right.
+                        job.wrap.max_width = (inner.width() - TICK - 4.0).max(1.0);
                         p.galley(inner.min, p.layout_job(job), text);
+                        // The comment name's tick (#244), a click away, as the card is: the
+                        // list is the Tab stop.
+                        let ticked = a.is_ticked_by(&me);
+                        let at = Rect::from_min_size(
+                            egui::pos2(inner.right() - TICK, inner.min.y + (line - TICK) / 2.0),
+                            Vec2::splat(TICK),
+                        );
+                        let t = ui.interact(at, id.with("tick"), Sense::CLICK);
+                        paint_tick(&p, &visuals, at, ticked, t.hovered());
+                        t.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::CheckBox, true, ticked, "Tick")
+                        });
+                        if t.on_hover_text(TICK_TIP).clicked() {
+                            marks.push(Action::SetTicked(a.page, a.id, !ticked));
+                        }
                         let mut y = inner.min.y + line;
                         let sub = sub_line(a);
                         if !sub.is_empty() {
@@ -545,6 +599,7 @@ impl Tab {
                         let mut parts = vec![kind.clone()];
                         parts.extend(named.then(|| who.clone()));
                         parts.extend((!date.is_empty()).then(|| date.clone()));
+                        parts.extend(status_name(a).map(str::to_string));
                         let mut name = parts.join(" · ");
                         if !summary.is_empty() {
                             name += &format!(": {summary}");
@@ -569,6 +624,20 @@ impl Tab {
                                 chosen = Some(i);
                                 reply = true;
                             }
+                            // Its status beside it, as Acrobat's comment list has Set Status.
+                            let next = Rect::from_min_size(
+                                egui::pos2(at.right() + 6.0, at.top()),
+                                Vec2::new(REPLY * 4.0, REPLY),
+                            );
+                            let next = next.intersect(inner);
+                            let caret = egui::Atom::from(theme::icon(icon::CARET_DOWN).size(10.0));
+                            let s = ui.put(next, egui::Button::new(("Status", caret)));
+                            crate::dialogs::set_name(&s, "Set status");
+                            egui::Popup::menu(&s).show(|ui| {
+                                if let Some(state) = status_items(ui, a.review_state()) {
+                                    marks.push(Action::SetStatus(a.page, a.id, state));
+                                }
+                            });
                         }
                         if resp.clicked() {
                             chosen = Some(i);
@@ -579,6 +648,23 @@ impl Tab {
                                 chosen = Some(i);
                                 reply = true;
                             }
+                            // As the page's menu has them for the selected comment (#244).
+                            ui.separator();
+                            ui.menu_button("Set status", |ui| {
+                                if let Some(state) = status_items(ui, a.review_state()) {
+                                    marks.push(Action::SetStatus(a.page, a.id, state));
+                                }
+                            });
+                            let mut on = ticked;
+                            if ui
+                                .checkbox(&mut on, "Tick")
+                                .on_hover_text(TICK_TIP)
+                                .changed()
+                            {
+                                marks.push(Action::SetTicked(a.page, a.id, on));
+                                ui.close();
+                            }
+                            ui.separator();
                             let label = if list.iter().any(|b| b.reply_to == Some(a.id)) {
                                 "Delete, with its replies"
                             } else {
@@ -607,6 +693,7 @@ impl Tab {
             }
             self.show_mark(page, bbox);
         }
+        self.ed.actions.extend(marks);
         // Only its page drawn again, as Delete does (#443).
         if let Some((page, id)) = delete {
             let gone = |p: &mut Pdf| p.remove_annotation(id).map(|_| ());
@@ -752,15 +839,62 @@ fn author_name(a: &Annot) -> String {
     }
 }
 
-/// A card's second line: what the comment is, when its author heads the card, and when it
-/// was last changed.
+/// A card's second line: what the comment is, when its author heads the card, when it was
+/// last changed, and its status.
 fn sub_line(a: &Annot) -> String {
     let mut parts = Vec::new();
     if !a.author.trim().is_empty() {
         parts.push(kind_label(a));
     }
     parts.extend(Some(display_line(&a.modified, 40)).filter(|d| !d.is_empty()));
+    parts.extend(status_name(a).map(str::to_string));
     parts.join(" · ")
+}
+
+/// A comment's status as its card shows it; none for [`ReviewState::None`] (#244).
+fn status_name(a: &Annot) -> Option<&'static str> {
+    Some(a.review_state())
+        .filter(|&s| s != ReviewState::None)
+        .map(ReviewState::name)
+}
+
+/// The statuses as a menu's items, the one `now` chosen, in Acrobat's order: the one
+/// clicked, when another (#244).
+fn status_items(ui: &mut egui::Ui, now: ReviewState) -> Option<ReviewState> {
+    let mut chosen = None;
+    for s in ReviewState::ALL {
+        if ui.radio(s == now, s.name()).clicked() && s != now {
+            chosen = Some(s);
+            ui.close();
+        }
+    }
+    chosen
+}
+
+/// A card's tick box at `r`, ticked when `on`, drawn as egui draws its own.
+fn paint_tick(p: &egui::Painter, v: &egui::Visuals, r: Rect, on: bool, hovered: bool) {
+    let w = if hovered {
+        &v.widgets.hovered
+    } else {
+        &v.widgets.inactive
+    };
+    let r = r.shrink(1.5);
+    p.rect(
+        r,
+        w.corner_radius,
+        w.bg_fill,
+        w.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    if on {
+        let s = r.shrink(3.0);
+        let points = vec![
+            egui::pos2(s.left(), s.center().y),
+            egui::pos2(s.center().x, s.bottom()),
+            egui::pos2(s.right(), s.top()),
+        ];
+        p.add(egui::Shape::line(points, w.fg_stroke));
+    }
 }
 
 /// The kind a card names: a reply is a reply, whatever it is made as.

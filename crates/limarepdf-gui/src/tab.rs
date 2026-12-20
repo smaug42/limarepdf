@@ -2100,6 +2100,23 @@ impl Tab {
                         self.ed.selection = Selection::Annot { page: p, id };
                     }
                 }
+                // Only a change makes a step to undo.
+                Action::SetStatus(p, id, state) => {
+                    let me = self.ed.author.clone();
+                    let so = (self.pdf.annotation(id)).is_ok_and(|a| a.has_status(state, &me));
+                    if !so {
+                        let set = |pdf: &mut Pdf| pdf.set_status(id, state, &me).map(drop);
+                        self.edit_pages(ctx, &[p], set);
+                    }
+                }
+                Action::SetTicked(p, id, on) => {
+                    let me = self.ed.author.clone();
+                    let so = (self.pdf.annotation(id)).is_ok_and(|a| a.is_ticked_by(&me) == on);
+                    if !so {
+                        let set = |pdf: &mut Pdf| pdf.set_ticked(id, on, &me).map(drop);
+                        self.edit_pages(ctx, &[p], set);
+                    }
+                }
                 Action::DeleteAnnot(p, id) => {
                     let gone = |pdf: &mut Pdf| pdf.remove_annotation(id).map(|_| ());
                     if self.edit_pages(ctx, &[p], gone) {
@@ -3655,6 +3672,8 @@ impl Tab {
         let annot = self.ed.selected_annot();
         c.annot = annot.is_some();
         c.annot_locked = annot.is_some_and(|a| a.locked());
+        c.annot_status = annot.map(Annot::review_state);
+        c.annot_ticked = annot.is_some_and(|a| a.is_ticked_by(&self.ed.author));
         c.annot_moves = self.ed.annot_moves();
         c.field_sel = self.ed.selection.fields().is_some();
         c.fields = self.ed.selection.fields().map_or(0, |(_, ids)| ids.len());
