@@ -20,7 +20,7 @@ pub const MAX_ANNOTS: usize = 10_000;
 
 /// Most bytes of a date (`/M`, `/CreationDate`) read: one written in full as UTF-16 takes
 /// 48.
-const MAX_DATE: usize = 64;
+pub(crate) const MAX_DATE: usize = 64;
 
 /// What [`Pdf::flatten_annotations`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -195,6 +195,14 @@ pub struct Annot {
     pub layer_off: bool,
     /// The comment this one replies to (`/IRT`).
     pub reply_to: Option<(u32, u16)>,
+    /// Its review status as set, newest first: the first is the one shown (its
+    /// [`Status::state`] [`ReviewState::None`] when taken off); empty when none was set.
+    ///
+    /// [`Status::state`]: crate::Status::state
+    /// [`ReviewState::None`]: crate::ReviewState::None
+    pub status: Vec<crate::Status>,
+    /// Who has ticked it, each tick its maker's own (Acrobat's check marks).
+    pub ticked_by: Vec<String>,
     /// Whether the file has a drawing for it. LimarePDF draws the common kinds itself when
     /// not, on screen and when printing.
     pub has_appearance: bool,
@@ -292,9 +300,10 @@ impl Pdf {
     /// first [`MAX_ANNOTS`] of each page's list. Those placed where they are drawn (PB-114)
     /// are drawn within one budget ([`crate::TooComplex`]); past it, each is placed at its
     /// own `/Rect`. The lists' entries are looked at, and their points and text read, within
-    /// another; past it, each is listed [`Annot::unread`].
+    /// another; past it, each is listed [`Annot::unread`]. State replies aren't listed: what
+    /// they say is the [`Annot::status`] and [`Annot::ticked_by`] of the comment they answer.
     pub fn annotations(&self) -> Vec<Annot> {
-        self.listed(&mut Place::drawn())
+        self.fold_states(self.listed(&mut Place::drawn()))
     }
 
     /// [`Pdf::annotations`], placed and read by `place`.
@@ -313,7 +322,9 @@ impl Pdf {
     }
 
     /// Annotation `id` as [`Pdf::annotations`] lists it (on the first page that does), but
-    /// read alone: placed and read within budgets of its own, reading no other annotation.
+    /// read alone: placed and read within budgets of its own, reading no other annotation
+    /// but the state replies to it that page lists, for its status. A state reply isn't
+    /// listed, so asking for one is refused.
     pub fn annotation(&self, id: (u32, u16)) -> Result<Annot> {
         self.listed_one(id, &mut Place::drawn())
     }
@@ -324,18 +335,28 @@ impl Pdf {
         let lists = |(_, _, list): &(usize, _, &[Object])| {
             (list.iter().take(MAX_ANNOTS)).any(|o| o.as_reference().ok() == Some(id))
         };
-        let (i, _, _) = (self.each_annots(&pages))
+        let (i, _, list) = (self.each_annots(&pages))
             .find(lists)
             .ok_or_else(|| anyhow!("no such annotation"))?;
+        let states = (list.iter().take(MAX_ANNOTS))
+            .filter_map(|o| o.as_reference().ok())
+            .filter(|&s| {
+                self.doc.get_dictionary(s).is_ok_and(|d| {
+                    crate::review::is_state_reply(d)
+                        && d.get(b"IRT").and_then(Object::as_reference).ok() == Some(id)
+                })
+            });
+        let refs = std::iter::once(id).chain(states).collect();
         let mut layers = self.layers_off();
-        let one = self.annotations_in(i, pages[i], vec![id], &mut layers, place)?;
-        one.into_iter()
-            .next()
+        let one = self.annotations_in(i, pages[i], refs, &mut layers, place)?;
+        (self.fold_states(one).into_iter())
+            .find(|a| a.id == id)
             .ok_or_else(|| anyhow!("no such annotation"))
     }
 
     /// The annotations on one page (zero-based), in the file's order (the order they are
-    /// drawn in), placed and read as [`Pdf::annotations`] places and reads them.
+    /// drawn in), placed and read as [`Pdf::annotations`] places and reads them, the state
+    /// replies the page lists folded into the comments they answer there.
     pub fn page_annotations(&self, page_index: usize) -> Result<Vec<Annot>> {
         let page = self.page_id_at(page_index)?;
         let list = self.annots_array(page).unwrap_or_default();
@@ -344,7 +365,8 @@ impl Pdf {
         place.look(list.len());
         let refs = list.iter().filter_map(|o| o.as_reference().ok()).collect();
         let mut layers = self.layers_off();
-        self.annotations_in(page_index, page, refs, &mut layers, &mut place)
+        let all = self.annotations_in(page_index, page, refs, &mut layers, &mut place)?;
+        Ok(self.fold_states(all))
     }
 
     /// Every annotation, each once, on the first page that lists it, without
@@ -510,8 +532,8 @@ impl Pdf {
     /// `pick` once, as [`Pdf::every_annotation`] lists it, not only those shown, each at
     /// its own `/Rect`: none is drawn to place it. Each is read, for `pick` to choose by
     /// what it says: refused, with nothing changed, past the budget for reading them
-    /// ([`crate::TooComplex`]), none read past it. Returns how many were removed, replies
-    /// included.
+    /// ([`crate::TooComplex`]), none read past it. State replies aren't offered: they go
+    /// with the comment they answer. Returns how many were removed, replies included.
     pub fn remove_annotations(
         &mut self,
         pages: Option<&[usize]>,
@@ -524,7 +546,8 @@ impl Pdf {
             let all = p.every_annotation(&mut place);
             place.whole()?;
             let gone = (all.iter())
-                .filter(|a| on.as_ref().is_none_or(|on| on.contains(&a.id)) && pick(a))
+                .filter(|a| on.as_ref().is_none_or(|on| on.contains(&a.id)))
+                .filter(|a| !(a.reply_to.is_some() && p.is_state(a.id)) && pick(a))
                 .map(|a| a.id)
                 .collect();
             p.drop_annotations(gone)
@@ -920,6 +943,8 @@ impl Pdf {
             flags: self.flags(d),
             layer_off: (layers.as_mut()).is_some_and(|l| self.annot_layer_off(d, l)),
             reply_to: d.get(b"IRT").and_then(|o| o.as_reference()).ok(),
+            status: Vec::new(),
+            ticked_by: Vec::new(),
             has_appearance: d
                 .get(b"AP")
                 .ok()

@@ -4902,6 +4902,8 @@ mod tests {
             flags: 0,
             layer_off: false,
             reply_to: reply_to.map(|r| (r, 0)),
+            status: Vec::new(),
+            ticked_by: Vec::new(),
             has_appearance: true,
             text_style: None,
             shape: None,

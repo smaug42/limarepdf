@@ -742,7 +742,7 @@ impl Pdf {
 }
 
 /// Set a text entry, or remove it when `text` is empty.
-fn set_text(d: &mut Dictionary, key: &str, text: &str) {
+pub(crate) fn set_text(d: &mut Dictionary, key: &str, text: &str) {
     if text.is_empty() {
         d.remove(key.as_bytes());
     } else {

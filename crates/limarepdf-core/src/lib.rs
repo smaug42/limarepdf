@@ -98,6 +98,7 @@ mod reduce;
 pub mod render;
 mod repair;
 mod retained;
+mod review;
 mod rewrap;
 mod sanitise;
 mod scan;
@@ -219,6 +220,7 @@ pub use redact::{Leftovers, PageRedaction, RedactReport};
 pub use reduce::{
     KeptWhy, Most, PictureQuality, ReduceOptions, ReducePreview, Reduced, PREVIEW_SIDE,
 };
+pub use review::{ReviewState, Status};
 pub use rewrap::{
     DocWords, Hyphen, LineEndHyphen, Paragraph, ParagraphPiece, ParagraphSetting, SetLine,
     SetParagraph,

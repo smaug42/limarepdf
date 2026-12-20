@@ -13,8 +13,8 @@ use limarepdf_core::{
     format_page_range, parse_page_range, part_file_name, print, render, Annot, AnnotKind, Bates,
     BookmarkPlace, Cipher, Encryption, Field, FieldKind, FieldValue, HeaderFooter, ImageImport,
     ImageWatermark, Info, LabelRange, LabelStyle, Leftovers, Ocr, OcrResult, OpenLayout, OpenPanel,
-    Pdf, PictureQuality, ReduceOptions, Restrictions, ScanMode, ScanOptions, ScanResult, SplitBy,
-    Stamp, StampColor, StampKind, StampPlace, Tilt, ViewPrefs, Watermark,
+    Pdf, PictureQuality, ReduceOptions, Restrictions, ReviewState, ScanMode, ScanOptions,
+    ScanResult, SplitBy, Stamp, StampColor, StampKind, StampPlace, Tilt, ViewPrefs, Watermark,
 };
 use limarepdf_core::{
     read_data_file, write_form_data, DataFile, DataFormat, FillRefused, FillReport, FormData,
@@ -1445,6 +1445,11 @@ fn annot_list(input: &Path, pages: &Option<String>, json: bool, pw: &Option<Stri
                     "opacity": round(&[a.opacity])[0],
                     "rect": round(&a.bbox),
                     "reply_to": a.reply_to.and_then(index).map(|i| i + 1),
+                    // The newest status set ("None" once taken off), null when none was.
+                    "status": a.status.first().map(|s| s.state.name()),
+                    "status_by": a.status.first().map(|s| &s.by),
+                    "status_date": a.status.first().map(|s| &s.date),
+                    "ticked_by": a.ticked_by,
                     "hidden": a.hidden(),
                     "locked": a.locked(),
                     "unread": a.unread,
@@ -1461,6 +1466,17 @@ fn annot_list(input: &Path, pages: &Option<String>, json: bool, pw: &Option<Stri
         let mut notes = Vec::new();
         if let Some(r) = a.reply_to.and_then(index) {
             notes.push(format!("reply to #{}", r + 1));
+        }
+        if let Some(s) = a.status.first().filter(|s| s.state != ReviewState::None) {
+            let state = s.state.name().to_lowercase();
+            notes.push(match s.by.is_empty() {
+                true => state,
+                false => format!("{state} by {}", shown(&s.by)),
+            });
+        }
+        if !a.ticked_by.is_empty() {
+            let who: Vec<String> = a.ticked_by.iter().map(|t| shown(t)).collect();
+            notes.push(format!("ticked by {}", who.join(", ")));
         }
         if a.hidden() {
             notes.push("hidden".into());
