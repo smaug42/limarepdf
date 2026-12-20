@@ -4904,6 +4904,7 @@ mod tests {
             reply_to: reply_to.map(|r| (r, 0)),
             status: Vec::new(),
             ticked_by: Vec::new(),
+            file: None,
             has_appearance: true,
             text_style: None,
             shape: None,

@@ -10,6 +10,7 @@ mod sigkit;
 mod actual_text;
 mod annots;
 mod atomicity;
+mod attachments;
 mod blank;
 mod compact;
 mod cropping;

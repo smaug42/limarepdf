@@ -790,6 +790,7 @@ fn kind_icon(a: &Annot) -> &'static str {
         AnnotKind::Stamp if a.label() != a.kind.label() => icon::SIGNATURE,
         AnnotKind::Stamp => icon::STAMP,
         AnnotKind::Redact => icon::EYE_SLASH,
+        AnnotKind::Attachment => icon::PAPERCLIP,
         AnnotKind::Other(_) => icon::CHAT_TEXT,
     }
 }

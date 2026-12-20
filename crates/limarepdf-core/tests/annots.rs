@@ -508,7 +508,7 @@ fn flattening_keeps_the_look_and_removes_the_annotations() {
     assert_eq!(p.flatten_annotations(None).unwrap().drawn, 2);
     let left = p.annotations();
     assert_eq!(left.len(), 1);
-    assert_eq!(left[0].kind, AnnotKind::Other("FileAttachment".into()));
+    assert_eq!(left[0].kind, AnnotKind::Attachment);
     // The link stays, going nowhere as it did.
     let links = p.page_links(0).unwrap();
     let targets: Vec<&LinkTarget> = links.iter().map(|l| &l.target).collect();

@@ -653,7 +653,8 @@ impl Pdf {
     }
 
     /// Change an annotation's colour (`None` for none), opacity (0 to 1) and comment.
-    /// Kinds LimarePDF draws are drawn again when their look changes. Locked annotations are
+    /// Kinds LimarePDF draws, and file attachments' icons, are drawn again when their look
+    /// changes. Locked annotations are
     /// changed too; the app checks [`crate::Annot::locked`] first. A text box's new text is
     /// refused, with nothing changed, as [`Pdf::add_text_box`] refuses it, and so is a new
     /// look for one another app wrote with characters its font can't write
@@ -712,6 +713,9 @@ impl Pdf {
         }
         if drawn && looks_new {
             self.draw_annotations(&[id])?;
+        }
+        if old.kind == AnnotKind::Attachment && looks_new {
+            self.redraw_attachment(id)?;
         }
         if old.kind == AnnotKind::Stamp && (old.opacity - opacity).abs() > 1e-3 {
             self.restamp(id)?;

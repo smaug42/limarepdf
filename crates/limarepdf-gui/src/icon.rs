@@ -107,6 +107,7 @@ pub const MINUS: &str = "\u{E32A}";
 pub const NOTE: &str = "\u{E348}";
 pub const NOT_EQUALS: &str = "\u{EDA6}";
 pub const PALETTE: &str = "\u{E6C8}";
+pub const PAPERCLIP: &str = "\u{E39A}";
 pub const PARAGRAPH: &str = "\u{E960}";
 pub const PENCIL_SIMPLE: &str = "\u{E3B4}";
 pub const PENCIL_SIMPLE_LINE: &str = "\u{EBC6}";

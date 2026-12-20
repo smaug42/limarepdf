@@ -1391,7 +1391,7 @@ enum AnnotCmd {
         pages: Option<String>,
         /// Only these kinds, separated by commas: highlight, underline, strikeout,
         /// squiggly, note, textbox, square, circle, line, polygon, polyline, ink, stamp,
-        /// or another subtype as the file names it
+        /// redact, attachment, or another subtype as the file names it
         #[arg(long = "type", value_name = "KINDS")]
         kinds: Option<String>,
         /// Only those by this author (exact match)
@@ -1450,6 +1450,13 @@ fn annot_list(input: &Path, pages: &Option<String>, json: bool, pw: &Option<Stri
                     "status_by": a.status.first().map(|s| &s.by),
                     "status_date": a.status.first().map(|s| &s.date),
                     "ticked_by": a.ticked_by,
+                    // A file attachment's file: its name (made safe to save), its size in
+                    // bytes (null when unknown), and whether the document holds it.
+                    "file": a.file.as_ref().map(|f| serde_json::json!({
+                        "name": f.name,
+                        "size": f.size,
+                        "embedded": f.embedded,
+                    })),
                     "hidden": a.hidden(),
                     "locked": a.locked(),
                     "unread": a.unread,
@@ -1477,6 +1484,13 @@ fn annot_list(input: &Path, pages: &Option<String>, json: bool, pw: &Option<Stri
         if !a.ticked_by.is_empty() {
             let who: Vec<String> = a.ticked_by.iter().map(|t| shown(t)).collect();
             notes.push(format!("ticked by {}", who.join(", ")));
+        }
+        if let Some(f) = &a.file {
+            let elsewhere = match f.embedded {
+                true => "",
+                false => ", not in the document",
+            };
+            notes.push(format!("file {}{elsewhere}", shown(&f.name)));
         }
         if a.hidden() {
             notes.push("hidden".into());

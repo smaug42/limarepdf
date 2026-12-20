@@ -163,4 +163,35 @@ fn a_comments_status_and_ticks_are_listed_with_it() {
     let none = row["status"].is_null() && row["status_by"].is_null();
     assert!(none, "{row}");
     assert_eq!(row["ticked_by"], serde_json::json!([]));
+    assert!(row["file"].is_null(), "{row}");
+}
+
+/// `annot list` names an attachment's file, and `annot remove --type attachment` removes
+/// attachments alone (#245).
+#[test]
+fn attachments_are_listed_with_their_file_and_removed_by_kind() {
+    let dir = folder("annotations-attached");
+    let mut pdf = Pdf::new();
+    pdf.insert_blank(0, 400.0, 400.0).unwrap();
+    let yellow = [1.0, 1.0, 0.0];
+    pdf.add_note(0, (100.0, 100.0), yellow, "Walrus", "Sam")
+        .unwrap();
+    (pdf.add_attachment(0, (200.0, 100.0), yellow, "plan.txt", b"walrus", "Sam")).unwrap();
+    std::fs::write(dir.join("in.pdf"), pdf.to_bytes().unwrap()).unwrap();
+    let out = run(&dir, u64::MAX, &["annot", "list", "in.pdf"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let listed = text.contains("attachment") && text.contains("(file plan.txt)");
+    assert!(listed, "{text}");
+    let out = run(&dir, u64::MAX, &["annot", "list", "in.pdf", "--json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let file = &rows.as_array().unwrap()[1]["file"];
+    let want = serde_json::json!({ "name": "plan.txt", "size": 6, "embedded": true });
+    assert_eq!(*file, want);
+    let kind = ["--type", "attachment"];
+    let args = [&["annot", "remove", "in.pdf", "-o", "out.pdf"][..], &kind].concat();
+    let out = run(&dir, u64::MAX, &args);
+    assert!(out.status.success(), "{out:?}");
+    let left = Pdf::open(dir.join("out.pdf"), None).unwrap().annotations();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].contents, "Walrus");
 }

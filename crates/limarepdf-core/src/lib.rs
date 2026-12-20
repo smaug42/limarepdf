@@ -8,6 +8,7 @@ mod annot_write;
 mod annots;
 mod asn1;
 mod atomic;
+mod attach;
 mod attached;
 mod base_encodings;
 mod bidi;
@@ -132,6 +133,7 @@ pub use annots::{Annot, AnnotKind, Flattened, ShapeLook, TextStyle, MAX_ANNOTS};
 #[cfg(any(test, feature = "test-seams"))]
 pub use atomic::{commit_seam, sync_seam};
 pub use atomic::{ChangedOnDisk, NotConfirmed};
+pub use attach::{safe_file_name, AttachIcon, AttachedFile, MAX_ATTACHED};
 pub use blank::BLANK_TOLERANCE;
 #[cfg(any(test, feature = "test-seams"))]
 pub use budget::budget_seam;
