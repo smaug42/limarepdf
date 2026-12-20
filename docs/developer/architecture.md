@@ -4109,7 +4109,7 @@ from the RustCrypto project unless noted, all final releases:
 | --- | --- | --- |
 | `rsa` | 0.10.0 | RSA keys and signatures |
 | `pkcs1` | 0.8.0 | RSA key encoding |
-| `der`, `spki`, `x509-cert` | 0.8.3, 0.8.1, 0.3.1 | certificates; making self-signed ones |
+| `der`, `spki`, `x509-cert` | 0.8.3, 0.8.1, 0.3.2 | certificates; making self-signed ones |
 | `p256`, `p384` | 0.14.0 | ECDSA keys and signatures |
 | `sha1`, `sha2` | 0.11.0, 0.11.3 | digests |
 | `hmac`, `pbkdf2` | 0.13.0 | ID file integrity checks and password stretching |
