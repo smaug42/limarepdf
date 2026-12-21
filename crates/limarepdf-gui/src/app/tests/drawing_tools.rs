@@ -74,9 +74,8 @@ fn a_line_keeps_its_colour_and_a_shape_an_outline_or_a_fill() {
     let mut pdf = blank(1);
     let black = Some([0.0; 3]);
     let look = |width| ShapeLook {
-        fill: None,
         width,
-        arrow: false,
+        ..ShapeLook::default()
     };
     let mut shape =
         |s, b, w| (pdf.add_shape_annotation(0, s, b, black, &look(w), "Tester")).unwrap();

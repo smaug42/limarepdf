@@ -78,7 +78,7 @@ const ICON_INK: f32 = 0.25;
 pub(crate) const REDACT_COLOR: [f32; 3] = [0.85, 0.0, 0.0];
 const REDACT_LINE: f32 = 1.5;
 /// A cloudy border's bump radius at intensity 1, in points.
-const CLOUD: f32 = 4.75;
+pub(crate) const CLOUD: f32 = 4.75;
 /// Text size for a text box whose `/DA` gives none.
 const TEXT_SIZE: f32 = 12.0;
 /// Most points read from one geometry entry, and drawn in an Ink drawing or a Squiggly
@@ -671,6 +671,9 @@ impl Pdf {
                     return Ok(None);
                 };
                 let closed = sub == b"Polygon";
+                // Round corners, as a drawing's: a sharp one's mitre would reach past the
+                // room `/Rect` leaves for the line's width.
+                ops.push(op("j", vec![1.into()]));
                 match self.cloud_radius(d) {
                     Some(c) if closed && p.len() >= 3 => cloud_path(&mut ops, &p, c),
                     _ => {
@@ -681,6 +684,19 @@ impl Pdf {
                     }
                 }
                 line.paint(&mut ops, closed);
+                // A polyline's endings (`/LE`), the first at its first point, the second at
+                // its last, as a line's.
+                let n = p.len();
+                if !closed && n >= 2 {
+                    for (i, end) in self.line_ends(d).iter().enumerate() {
+                        let (at, from) = if i == 0 {
+                            (p[0], p[1])
+                        } else {
+                            (p[n - 1], p[n - 2])
+                        };
+                        line_end(&mut ops, end, at, from, &line);
+                    }
+                }
             }
             b"Ink" => {
                 let Some(list) = d
@@ -751,7 +767,7 @@ impl Pdf {
     }
 
     /// The bump radius of a cloudy border (`/BE` with style `/C`), when it has one.
-    fn cloud_radius(&self, d: &Dictionary) -> Option<f32> {
+    pub(crate) fn cloud_radius(&self, d: &Dictionary) -> Option<f32> {
         let be = d.get(b"BE").ok().and_then(|o| self.dict_of(o))?;
         if be.get(b"S").and_then(|o| o.as_name()).ok() != Some(b"C") {
             return None;

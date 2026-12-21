@@ -1768,7 +1768,7 @@ impl Tab {
                     self.edit_pages(ctx, &[p], |pdf| pdf.set_line_ends(p, id, ends));
                 }
                 Action::RotateInk(p, id, degrees) => {
-                    self.edit_pages(ctx, &[p], |pdf| pdf.rotate_ink(p, id, degrees));
+                    self.edit_pages(ctx, &[p], |pdf| pdf.rotate_points(p, id, degrees));
                 }
                 Action::AddNote(p, at, text) => {
                     let (color, author) = (self.ed.note_color, self.ed.author.clone());
@@ -2070,6 +2070,7 @@ impl Tab {
                         fill: (shape != Shape::Line && ed.fill_on).then_some(ed.fill),
                         width: ed.width,
                         arrow: shape == Shape::Line && ed.arrow,
+                        cloudy: false,
                     };
                     let author = ed.author.clone();
                     let mut new = None;
