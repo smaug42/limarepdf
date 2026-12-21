@@ -2,6 +2,7 @@
 //! and gone wherever a comment goes.
 
 use crate::common::saved::{tools, Saved};
+use crate::common::seeds;
 
 use limarepdf_core::MAX_ATTACHED;
 use limarepdf_core::{AnnotKind, AttachIcon, AttachedFile, Hidden, Pdf, ReviewState};
@@ -141,6 +142,7 @@ fn files_other_apps_attach_are_read() {
             "FS" => text("C:\\Users\\sam\\secret.doc"),
         },
     );
+    seeds::pdf(&p);
     let a = p.annotations();
     assert_eq!(a.len(), 3);
     assert_eq!(a[0].name, "Tag");

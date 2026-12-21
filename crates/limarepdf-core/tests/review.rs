@@ -2,6 +2,7 @@
 //! comments they answer, and written as Acrobat writes them.
 
 use crate::common::saved::Saved;
+use crate::common::seeds;
 
 use limarepdf_core::{AnnotKind, Pdf, ReviewState};
 use lopdf::{dictionary, Dictionary, Object, ObjectId, StringFormat};
@@ -92,6 +93,7 @@ fn an_acrobat_state_reply_is_read_as_the_comments_status() {
     // One answering a comment the file doesn't have says nothing, and isn't listed either.
     let gone = (999, 0);
     state(&mut p, gone, "Review", "Rejected", "Eve", "D:20240306");
+    seeds::pdf(&p);
     let listed = |a: &[limarepdf_core::Annot]| a.iter().map(|a| a.id).collect::<Vec<_>>();
     let all = p.annotations();
     assert_eq!(listed(&all), [n, real]);

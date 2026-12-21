@@ -4,24 +4,37 @@
 //! (#401's stage 2), the fields worked out from others and a change to the first one read
 //! (#232's stage 2), the first text field given a format, a sum of another field and a range,
 //! written back (#232's stage 3), bookmarks, the first pages' text, and a form made for
-//! Adobe Reader alone, its answers (#236's stage 3).
+//! Adobe Reader alone, its answers (#236's stage 3). The first file attachments' files are
+//! read (#245), and the first comment given a status and a tick on a copy, read back (#244).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use limarepdf_core::{
     ButtonAction, ButtonStep, CalcKind, CalcSetting, Field, FieldKind, FieldValue, Format,
-    KindProperties, NumberFormat, Pdf, Setting, Validate,
+    KindProperties, NumberFormat, Pdf, ReviewState, Setting, Validate,
 };
 
 /// The push buttons pressed in each input: their changes are made on a copy each, as are
 /// their properties' changes.
 const PRESSED: usize = 4;
 
+/// The file attachments whose files are read in each input.
+const ATTACHED: usize = 4;
+
 fuzz_target!(|data: &[u8]| {
     let Ok(pdf) = Pdf::from_bytes(data, None) else {
         return;
     };
-    let _ = pdf.annotations();
+    let annots = pdf.annotations();
+    for a in annots.iter().filter(|a| a.file.is_some()).take(ATTACHED) {
+        let _ = pdf.attached_file(a.id);
+    }
+    if let Some(a) = annots.first() {
+        let mut copy = pdf.clone();
+        let _ = copy.set_status(a.id, ReviewState::Accepted, "Fuzz");
+        let _ = copy.set_ticked(a.id, true, "Fuzz");
+        let _ = copy.annotations();
+    }
     let fields = pdf.form_fields();
     let _ = pdf.calculations();
     let read = (fields.iter())
