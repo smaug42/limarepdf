@@ -1228,7 +1228,7 @@ whole number of quarter turns) decides whether an object's outline, handles and 
 (`sides`, `on_object`, `object_area`, `handle_at`; `handle_cursor` turned to the nearest arrows) or on its box as
 before, so a click in the empty corners round a tilted one goes through (`hit_where`, `cover_at`,
 `cover_over_text`). `Editor::held` gives each selected object as it is shown (`Shown`: its box, own box and
-turn, moved, resized or turned along while dragged; `held_boxes` its boxes). The turn handle is drawings'
+turn, moved, resized or turned along while dragged; `held_boxes` its boxes). The turn handle is drawings' (and polygons' and polylines', #243)
 (`ROTATE_GAP` above, `rotate_cursor`, `Mode::Rotate`) above the own box's top, turned with it (`Shown::knob`);
 `Drag::turn` holds the turn it had, so Shift's 15° steps go to whole steps of the turn (a drawing's from 0, as
 before), `turn_by_pointer` shows the angle, and `selection_box` takes the knob in so the floating bar stays clear
@@ -1242,8 +1242,8 @@ Alt+→ and Alt+← (`k(A, …)`) turn 15°, Shift taken exactly in the key matc
 moves don't turn too. The inspector's `Insp::geom` is the own box and `Insp::turn` its Rotation (Word's and
 PowerPoint's X, Y, Width and Height as if not turned).
 
-Gestures (PB-14): `Editor::escape` first lets go of a move, resize or turn (`drag`), a shape (`draw`), a selection
-rectangle (`marquee`), a pen stroke or a word selection being dragged (`text_drag`), changing nothing and keeping the
+Gestures (PB-14): `Editor::escape` first lets go of a move, resize or turn (`drag`), a shape (`draw`), a polygon's corners
+placed (`corners`), a selection rectangle (`marquee`), a pen stroke or a word selection being dragged (`text_drag`), changing nothing and keeping the
 tool; only then does Esc do what it did. egui forgets a drag whose widget isn't drawn, so the page a gesture is on (`Editor::gesture_page`) keeps
 its `page_ui` drawn by `Tab`'s page loop while it is out of view, and letting go ends the gesture there. The
 inspector's Text and Comment boxes keep a change when they lose the keyboard (PB-20), as Tab moves on to a button
@@ -1733,6 +1733,35 @@ Save file… writes the file where chosen, in the background (`save_attached`). 
 for files and folders (`show_in_folder`, for recovery and Email too, and `open_with_app`); tests record what would
 be started (`LAUNCHED`) and start nothing.
 
+Polygons, clouds and polylines in the app (#243): `Tool::Polygon`, `Tool::Cloud` and `Tool::Polyline`
+(`Tool::BY_CORNERS`) gather corners in `Editor::corners` (`Corners`, one page a shape: the others take no corners
+meanwhile). A press let go places one where it is let go, so one held still is a click; a double-click, Enter or a
+click on a polygon's first corner (within the handle's reach) finishes, Backspace takes back the last corner, Esc
+drops them (`Editor::escape`), Shift keeps a side at 45° (`constrain`), and fewer than `fewest_points` make
+nothing. While corners are placed, `App::shortcuts` leaves a plain Backspace to the page (`placing_corners`), or
+Delete selection would take the comment selected. Before any corner, a drag with the Cloud tool is a `Draw` box,
+its four corners a rectangular cloud (the plan's Q1). Each queues `Action::AddPolygon`, which `Tab` hands to
+`add_polygon` with the tool's options (a polygon's and a cloud's the rectangle's, a polyline's the line's; none
+drawn into the page). Selected, a polygon, cloud or polyline with points gets a round handle on each (`sel_poly`,
+`point_hit`, winning over the box's eight, the plan's Q2), dragged as `Mode::Point(i)` (`orig` holds the point and
+the one before it, which Shift keeps a side at 45° from) and let go as `Action::SetVertices`; the box's handles
+stretch the whole through `move_annotation`, the points' handles drawn carried along. The turn handle is a
+drawing's (`turns_by_handle`: `Mode::Rotate`, `Action::RotatePoints`), its preview turning about the middle of the
+points' box (`points_box`) as core turns them, and `selection_box` takes the knob in for them all. A right-click
+notes the corner or the side under it (`point_menu_at`: `PointMenu`, `PointAt`), which gives `Ctx::point_side` and
+`point_corner` for `Act::AddPoint` (a point there, after the side's first, `add_point`) and `Act::DeletePoint`
+(above three corners, a polyline's two, `delete_point`), in the right-click menu alone (`menu::LEFT_OUT`). `annot_at`
+picks a polygon inside it (`in_polygon`, even-odd) or near its sides (`poly_sides`), a cloud's reach taking in its
+bumps (core's `CLOUD_RADIUS`), and a polyline near its line. The inspector gives Square, Circle and Polygon Fill and
+Cloudy border (`ShapeLook::cloudy`), Line and PolyLine Arrowhead; `AnnotEdit::same_as` compares the cloudy border
+too, so a change to it alone is kept. The cards and the filter call a cloudy polygon a Cloud (`Annot::label`).
+
+#436's two drawing lines: the placing tools take a press held still and let go as a click there
+(`Editor::still`'s `still_click`), so the Rectangle tool puts down its usual size and the Line tool its 120-point
+line, not a shape of no size. A line's, polyline's or drawing's colour has no tick (`stroke_for` keeps a new
+line's), and a rectangle's, ellipse's or polygon's Outline and Fill can't both be off: `look_tick` greys the last
+one on (`NEEDS_A_LOOK`), in the inspector and the tools' options alike.
+
 Character and drawing-part coverage is the share of the box under the marks' union (`share_under`, Q14): each
 mark clipped to the box (`part_1d`; a flat box is all in or all out by its middle), the union's area summed in
 vertical slabs between the marks' edges. It was the sum of each mark's share, capped at 1, which counted a part
@@ -2029,6 +2058,21 @@ refuses a larger file, then stores it compressed when that makes it smaller (`st
 under a file specification with an ASCII `/F` and a `/UF`, its push pin centred where clicked.
 `set_attachment_icon` sets `/Name` (`AttachIcon`) and draws the icon again (`redraw_attachment`, which a change
 of colour or opacity uses too, as LimarePDF draws an icon only while it has none).
+
+Polygons, clouds and polylines (#243) are written as Acrobat writes them, in `annot_write.rs`: `Pdf::add_polygon`
+makes a `/Polygon` or `/PolyLine` with `/Vertices` (`poly_vertices`: three corners for a polygon, two points for a
+polyline, a point within a point of the one before it counted once, as a double-click's second press, and a
+polygon's last where its first is; all in one place, or past `MAX_POINTS`, refused), its `/Rect` round them with
+room for the line's width, a cloud's bumps (`annot_ap::CLOUD`, exported as `CLOUD_RADIUS`) and an arrowhead
+(`poly_rect`), and its drawing at once. `shape_entries` writes the look: `/BS`, a polygon's `/IC`, a polyline's
+`/LE` (`/None /OpenArrow`), and a cloud's `/BE` (style `C`, intensity 1) with `/IT /PolygonCloud`; a rectangle or
+ellipse takes the cloudy border too. `set_vertices` gives one new points, its look kept (`poly_room`), and
+`set_shape_look` takes both, rewriting `/LE` only when the arrowhead is switched and `/BE` only when the cloudy
+border is, so another app's endings and intensity stay. `rotate_points` (once `rotate_ink`) turns a drawing's
+`/InkList` or a polygon's or polyline's `/Vertices` about the middle of its points' box. The listings give a
+polygon its corners in `paths` and both a `shape` (`ShapeLook`, whose `cloudy` is a `/BE` of style `C`);
+`Annot::cloud` is a cloudy polygon, labelled "Cloud". `annot_ap` draws a polyline's endings (`line_end`, as a
+line's) and joins their corners round, since a sharp corner's mitre would reach past the room `/Rect` leaves.
 
 Links (ENH-17) are `links.rs`, kept apart from comments: `AnnotKind::of` leaves them out, so they are never in
 the Comments view or `Pdf::annotations`. `Pdf::page_links` reads every link of a page with an area: its id

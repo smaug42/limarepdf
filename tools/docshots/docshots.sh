@@ -392,6 +392,19 @@ take() {
       shot "$OUT/raw/picture-crop.png" "$OUT/fix/gauge-log.pdf" p:2 c:1060,1170 p:1 c:709,803 p:1 \
         d:817,1191,817,1104 p:0.8 d:1128,1010,1045,1010 p:0.8 h:1000,40 p:0.6
       crop picture-crop 860x450+390+760 ;;
+    # The plain report; from the command search (Ctrl+Shift+P), Add a polygon with Fill ticked and three
+    # corners clicked, the last double-clicked; Add a cloud with Fill unticked, a box dragged round the
+    # second paragraph; Add a polyline with Arrowhead ticked, four points, the last double-clicked; then a
+    # click inside the triangle: its round corner handles, box handles and turn handle, and the inspector's
+    # Outline, Fill and Cloudy border. The page's zoom follows the inspector's width, so the corners are
+    # clicked at 68 % and the rest at 61 %.
+    polygons-and-clouds)
+      shot "$OUT/raw/polygons-and-clouds.png" "$OUT/fix/plain.pdf" p:1.5 k:ctrl+shift+p p:0.8 \
+        t:"add a polygon" p:0.8 k:Return p:1 c:1565,390 p:0.6 c:1080,640 p:0.5 c:1340,640 p:0.5 \
+        2:1210,830 p:1 k:ctrl+shift+p p:0.8 t:"add a cloud" p:0.8 k:Return p:1 c:1459,390 p:0.6 \
+        d:470,688,905,762 p:1 k:ctrl+shift+p p:0.8 t:"add a polyline" p:0.8 k:Return p:1 c:1459,448 \
+        p:0.6 c:540,900 p:0.5 c:740,850 p:0.5 c:900,920 p:0.5 2:1040,800 p:1 c:1127,650 p:1 h:1000,40 p:0.6
+      crop polygons-and-clouds 1630x680+370+282 ;;
     # Two photos; Select > Select, move and resize objects, the first photo clicked, the inspector's Crop
     # image, its right handle dragged in to under half, Esc, then Reduce file size from the command search
     # (Ctrl+Shift+P): its window, at Print, worked out. The window is 840 points high, so the dialog shows
@@ -450,7 +463,7 @@ take() {
 
 ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
   making-forms-copy-pages making-forms-detect making-forms-order making-forms-properties making-forms-several minimal organise
-  picture-crop picture-text recognised-text redaction reduce-file-size rulers-grid-guides signatures-panel window-tour
+  picture-crop picture-text polygons-and-clouds recognised-text redaction reduce-file-size rulers-grid-guides signatures-panel window-tour
   xfa-answers"
 for name in ${@:-$ALL}; do
   take "$name"
