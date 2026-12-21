@@ -5,7 +5,7 @@
 //! and redacted.
 
 use crate::common::saved::Saved;
-use crate::common::tool;
+use crate::common::{seeds, tool};
 use limarepdf_core::render::{self, Renderer};
 use limarepdf_core::{AnnotKind, Pdf, Shape, ShapeLook};
 use lopdf::{Dictionary, Object};
@@ -111,6 +111,7 @@ fn has_subtype(saved: &Saved, sub: &[u8]) -> bool {
 #[test]
 fn polygons_clouds_and_polylines_are_made_saved_and_read_back() {
     let (mut p, [triangle, cloud, line]) = three();
+    seeds::pdf(&p);
     let saved = Saved::of(&mut p);
     let mut back = Pdf::from_bytes(&saved.bytes, None).unwrap();
     let d = dict(&back, triangle);
@@ -286,6 +287,7 @@ fn polygons_are_restyled_and_borders_made_cloudy() {
     // Another app's intensity 2.
     let be = lopdf::dictionary! { "S" => "C", "I" => 2 };
     p.doc.get_dictionary_mut(cloud).unwrap().set("BE", be);
+    seeds::pdf(&p);
     let wider = look(3.0, None, false, true);
     p.set_shape_look(cloud, &wider).unwrap();
     let be = dict(&p, cloud).get(b"BE").unwrap().as_dict().unwrap();
