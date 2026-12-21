@@ -1571,7 +1571,7 @@ impl Tab {
                 }
                 Action::AddShape(p, shape, rect) => {
                     let st = PathStyle {
-                        stroke: self.ed.stroke_for(shape),
+                        stroke: self.ed.stroke_for(shape == Shape::Line),
                         ..self.ed.style_for_new()
                     };
                     let from = self.ed.objects(&self.pdf, p).len();
@@ -2065,7 +2065,7 @@ impl Tab {
                 }
                 Action::AddShapeAnnot(p, shape, rect) => {
                     let ed = &self.ed;
-                    let color = ed.stroke_for(shape);
+                    let color = ed.stroke_for(shape == Shape::Line);
                     let look = ShapeLook {
                         fill: (shape != Shape::Line && ed.fill_on).then_some(ed.fill),
                         width: ed.width,
@@ -2077,6 +2077,27 @@ impl Tab {
                     let add = |pdf: &mut Pdf| {
                         new =
                             Some(pdf.add_shape_annotation(p, shape, rect, color, &look, &author)?);
+                        Ok(())
+                    };
+                    if self.edit_pages(ctx, &[p], add) {
+                        self.after_annot(p, new);
+                    }
+                }
+                // Styled as a rectangle is, a polyline as a line (#243).
+                Action::AddPolygon(p, points, tool) => {
+                    let ed = &self.ed;
+                    let closed = tool != Tool::Polyline;
+                    let color = ed.stroke_for(!closed);
+                    let look = ShapeLook {
+                        fill: (closed && ed.fill_on).then_some(ed.fill),
+                        width: ed.width,
+                        arrow: !closed && ed.arrow,
+                        cloudy: tool == Tool::Cloud,
+                    };
+                    let author = ed.author.clone();
+                    let mut new = None;
+                    let add = |pdf: &mut Pdf| {
+                        new = Some(pdf.add_polygon(p, &points, closed, color, &look, &author)?);
                         Ok(())
                     };
                     if self.edit_pages(ctx, &[p], add) {

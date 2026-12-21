@@ -2589,10 +2589,34 @@ pub static ACTIONS: &[Action] = &[
         ..BASE
     },
     Action {
+        act: Act::Tool(Tool::Polygon),
+        label: "Add a polygon",
+        icon: icon::POLYGON,
+        hint: "Click each corner, then double-click, press Enter or click the first corner. \
+               Backspace takes back a corner. Shift keeps 45° steps.",
+        ..BASE
+    },
+    Action {
+        act: Act::Tool(Tool::Cloud),
+        label: "Add a cloud",
+        icon: icon::CLOUD,
+        hint: "Drag a box round what changed, or click each corner, then double-click, press \
+               Enter or click the first corner.",
+        ..BASE
+    },
+    Action {
         act: Act::Tool(Tool::Line),
         label: "Add a line or arrow",
         icon: icon::LINE_SEGMENT,
         hint: "Drag on the page, or click for a default length. Shift keeps 45° steps.",
+        ..BASE
+    },
+    Action {
+        act: Act::Tool(Tool::Polyline),
+        label: "Add a polyline",
+        icon: icon::LINE_SEGMENTS,
+        hint: "Click each point, then double-click or press Enter. Backspace takes back a \
+               point. Shift keeps 45° steps.",
         ..BASE
     },
     Action {

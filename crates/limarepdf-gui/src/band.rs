@@ -329,7 +329,10 @@ const DRAW: Item = split(
         Act::Tool(Tool::Pen),
         Act::Tool(Tool::Rect),
         Act::Tool(Tool::Ellipse),
+        Act::Tool(Tool::Polygon),
+        Act::Tool(Tool::Cloud),
         Act::Tool(Tool::Line),
+        Act::Tool(Tool::Polyline),
     ],
 );
 const STAMP: Item = b(Act::Tool(Tool::Stamp), "Stamp", icon::STAMP);

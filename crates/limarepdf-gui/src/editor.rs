@@ -53,7 +53,16 @@ pub enum Tool {
     Image,
     Rect,
     Ellipse,
+    /// Click each corner of a polygon, as Acrobat's Polygon tool (#243); a double-click,
+    /// Enter or a click on the first corner finishes it.
+    Polygon,
+    /// A cloud: drag a box for a rectangular one, or click each corner as with the Polygon
+    /// tool, as Acrobat's Cloud tool (#243).
+    Cloud,
     Line,
+    /// Click each point of a line of several sides, as Acrobat's Polyline tool (#243); a
+    /// double-click or Enter finishes it.
+    Polyline,
     /// Click to put a sticky note on the page, then type its comment.
     Note,
     /// Click on the page to attach a file there (#245), as Acrobat's Attach File: the file
@@ -89,40 +98,53 @@ pub enum Tool {
 
 impl Tool {
     /// The tools behind the toolbar's Comment button.
-    pub const COMMENTING: [Tool; 8] = [
+    pub const COMMENTING: [Tool; 11] = [
         Tool::Note,
         Tool::TextBox,
         Tool::Rect,
         Tool::Ellipse,
+        Tool::Polygon,
+        Tool::Cloud,
         Tool::Line,
+        Tool::Polyline,
         Tool::Pen,
         Tool::Stamp,
         Tool::Attach,
     ];
 
     /// The tools that add annotations: the commenting tools and redaction marks.
-    pub const ANNOTATE: [Tool; 9] = [
+    pub const ANNOTATE: [Tool; 12] = [
         Tool::Note,
         Tool::TextBox,
         Tool::Rect,
         Tool::Ellipse,
+        Tool::Polygon,
+        Tool::Cloud,
         Tool::Line,
+        Tool::Polyline,
         Tool::Pen,
         Tool::Stamp,
         Tool::Attach,
         Tool::Redact,
     ];
 
+    /// The tools that draw a shape through its corners, a click each: what they make is
+    /// closed (a polygon or a cloud) or not (a polyline).
+    pub const BY_CORNERS: [Tool; 3] = [Tool::Polygon, Tool::Cloud, Tool::Polyline];
+
     /// The tools that put one thing down and go back to the read tool, unless kept active
     /// (see [`Editor::keep`]). The pen stays in hand until Esc or another tool, as a
     /// drawing takes several strokes. The Note tool always goes back: kept active, every
     /// click put down a note, so none could be opened or deleted.
-    pub const PLACING: [Tool; 9] = [
+    pub const PLACING: [Tool; 12] = [
         Tool::Text,
         Tool::Image,
         Tool::Rect,
         Tool::Ellipse,
+        Tool::Polygon,
+        Tool::Cloud,
         Tool::Line,
+        Tool::Polyline,
         Tool::TextBox,
         Tool::Stamp,
         Tool::Redact,
@@ -136,7 +158,10 @@ impl Tool {
             Tool::Image => "image",
             Tool::Rect => "rectangle",
             Tool::Ellipse => "ellipse",
+            Tool::Polygon => "polygon",
+            Tool::Cloud => "cloud",
             Tool::Line => "line",
+            Tool::Polyline => "polyline",
             Tool::TextBox => "text_box",
             Tool::Stamp => "stamp",
             Tool::Redact => "redact",
@@ -166,7 +191,10 @@ impl Tool {
                 | Tool::Image
                 | Tool::Rect
                 | Tool::Ellipse
+                | Tool::Polygon
+                | Tool::Cloud
                 | Tool::Line
+                | Tool::Polyline
                 | Tool::Note
                 | Tool::Attach
                 | Tool::TextBox
@@ -197,6 +225,13 @@ struct PenStroke {
     page: usize,
     points: Vec<Pos2>,
     join: Option<(u32, u16)>,
+}
+
+/// A polygon, cloud or polyline being drawn with its tool, a click for each corner, as in
+/// Acrobat (#243): the corners so far, in page points, on one page.
+struct Corners {
+    page: usize,
+    points: Vec<Pos2>,
 }
 
 /// A kind of typing that isn't in the document yet (see [`Editor::pending`]), in the
@@ -616,6 +651,9 @@ pub enum Action {
     AddTextBox(usize, [f32; 4], String),
     /// A rectangle, ellipse or line as an annotation, styled as the tool is.
     AddShapeAnnot(usize, Shape, [f32; 4]),
+    /// A polygon, cloud or polyline (as the tool, one of [`Tool::BY_CORNERS`]) through its
+    /// corners (page points), styled as the tool is.
+    AddPolygon(usize, Vec<(f32, f32)>, Tool),
     /// A new drawing with one pen stroke (page points).
     AddInk(usize, Vec<(f32, f32)>),
     /// Another stroke for a drawing.
@@ -2248,6 +2286,8 @@ pub struct Editor {
     pub pen_color: [f32; 3],
     pub pen_width: f32,
     pen_stroke: Option<PenStroke>,
+    /// The polygon, cloud or polyline being drawn corner by corner (#243).
+    corners: Option<Corners>,
     /// The drawing the pen last added to, and its page.
     pub ink: Option<(usize, (u32, u16))>,
     /// When (`egui` time) the pen's last stroke ended.
@@ -2407,6 +2447,7 @@ impl Default for Editor {
             pen_color: [0.1, 0.25, 0.8],
             pen_width: 2.0,
             pen_stroke: None,
+            corners: None,
             ink: None,
             ink_at: f64::NEG_INFINITY,
             drafts: BTreeMap::new(),
@@ -2444,11 +2485,11 @@ fn seg_dist(p: Pos2, a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 /// Where a shape drag ends with Shift held: squares and circles, and lines at a multiple
-/// of 45°.
+/// of 45°; so too a polygon's, cloud's or polyline's side from its last corner `a`.
 fn constrain(tool: Tool, a: Pos2, b: Pos2) -> Pos2 {
     let d = b - a;
     match tool {
-        Tool::Line => {
+        Tool::Line | Tool::Polygon | Tool::Cloud | Tool::Polyline => {
             let step = std::f32::consts::FRAC_PI_4;
             let angle = (d.y.atan2(d.x) / step).round() * step;
             a + Vec2::angled(angle) * d.length()
@@ -4176,6 +4217,7 @@ impl Editor {
         self.draw = None;
         self.marquee = None;
         self.pen_stroke = None;
+        self.corners = None;
         self.scan_ask = None;
         self.scan_line = None;
         self.picture_drag = None;
@@ -5112,11 +5154,11 @@ impl Editor {
         self.default_style()
     }
 
-    /// The outline colour of a new `shape` drawn with the tools: a line always has its
-    /// colour, with nothing else to draw (#436); a rectangle or an ellipse has its outline
-    /// if ticked.
-    pub fn stroke_for(&self, shape: Shape) -> Option<[f32; 3]> {
-        (shape == Shape::Line || self.stroke_on).then_some(self.stroke)
+    /// The outline colour of a new shape drawn with the tools, `open` (a line or a polyline)
+    /// or not: an open one always has its colour, with nothing else to draw (#436); a
+    /// rectangle, ellipse, polygon or cloud has its outline if ticked.
+    pub fn stroke_for(&self, open: bool) -> Option<[f32; 3]> {
+        (open || self.stroke_on).then_some(self.stroke)
     }
 
     /// Overlays drawn whatever the tool: search matches (`current` is outlined) and, when
@@ -6300,6 +6342,128 @@ impl Editor {
                     }
                 }
             }
+            // A click for each corner, as Acrobat's Polygon, Cloud and Polyline tools (#243):
+            // the shape so far shows, with the side to the pointer; a double-click, Enter or a
+            // click on the first corner (a polygon's or a cloud's) finishes it, Backspace takes
+            // back the last corner, Esc drops it ([`Editor::escape`]), Shift keeps a side at
+            // steps of 45°. A press let go places a corner where it is let go, so one held
+            // still is a click. Before any corner, a drag with the Cloud tool makes a
+            // rectangular cloud (the plan's Q1). One page a shape: the others take no corners
+            // meanwhile.
+            Tool::Polygon | Tool::Cloud | Tool::Polyline => {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                let tool = self.tool;
+                let closed = tool != Tool::Polyline;
+                let elsewhere = self.corners.as_ref().is_some_and(|c| c.page != page);
+                // Where the next corner goes: at `p`, a side kept at 45° steps with Shift.
+                let next = |p: Pos2, corners: &Option<Corners>| {
+                    let last = corners.as_ref().and_then(|c| c.points.last());
+                    match last {
+                        Some(&last) if shift => constrain(tool, last, p),
+                        _ => p,
+                    }
+                };
+                if let Some(start) = begins.filter(|_| tool == Tool::Cloud) {
+                    if self.corners.is_none() {
+                        self.draw = Some(Draw {
+                            page,
+                            start,
+                            cur: start,
+                        });
+                    }
+                }
+                let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+                if resp.dragged() {
+                    let d = self.draw.as_mut().filter(|d| d.page == page);
+                    if let (Some(d), Some(pos)) = (d, pointer) {
+                        d.cur = to_pt(pos);
+                        if shift {
+                            d.cur = constrain(Tool::Rect, d.start, d.cur);
+                        }
+                    }
+                }
+                let boxed = (resp.drag_stopped())
+                    .then(|| self.draw.take())
+                    .flatten()
+                    .filter(|d| d.page == page);
+                let mut finish = false;
+                if let Some(d) = boxed {
+                    let n = norm([d.start.x, d.start.y, d.cur.x, d.cur.y]);
+                    if n[2] - n[0] > 2.0 && n[3] - n[1] > 2.0 {
+                        let sides = vec![(n[0], n[1]), (n[2], n[1]), (n[2], n[3]), (n[0], n[3])];
+                        self.actions.push(Action::AddPolygon(page, sides, tool));
+                    }
+                } else if !elsewhere && (resp.clicked() || resp.drag_stopped()) {
+                    if let Some(p) = pointer.map(to_pt) {
+                        let p = next(p, &self.corners);
+                        let c = self.corners.get_or_insert_with(|| Corners {
+                            page,
+                            points: Vec::new(),
+                        });
+                        let first = c.points.first().copied();
+                        let closing = closed && c.points.len() >= 3;
+                        let on_first = closing && first.is_some_and(|f| f.distance(p) <= htol);
+                        if resp.double_clicked() || on_first {
+                            finish = true;
+                        } else if c.points.last().is_none_or(|q| q.distance(p) > tol) {
+                            c.points.push(p);
+                        }
+                    }
+                }
+                // Enter finishes and Backspace takes back the last corner, unless a box has the
+                // keyboard.
+                let here = self.corners.as_ref().is_some_and(|c| c.page == page);
+                if here && !ui.ctx().egui_wants_keyboard_input() {
+                    let (none, enter) = (egui::Modifiers::NONE, egui::Key::Enter);
+                    finish |= ui.input_mut(|i| i.consume_key(none, enter));
+                    if ui.input_mut(|i| i.consume_key(none, egui::Key::Backspace)) {
+                        if let Some(c) = self.corners.as_mut() {
+                            c.points.pop();
+                        }
+                        self.corners.take_if(|c| c.points.is_empty());
+                    }
+                }
+                // Too few corners make nothing.
+                if let Some(c) = finish.then(|| self.corners.take()).flatten() {
+                    if c.points.len() >= if closed { 3 } else { 2 } {
+                        let points = c.points.iter().map(|p| (p.x, p.y)).collect();
+                        self.actions.push(Action::AddPolygon(page, points, tool));
+                    }
+                }
+                // The shape so far and the side to the pointer, the corners marked; a polygon's
+                // closing side fainter, and its first corner ringed when a click there closes it.
+                if let Some(c) = self.corners.as_ref().filter(|c| c.page == page) {
+                    let st = Stroke::new(1.5, accent_strong);
+                    let shown: Vec<Pos2> = (c.points.iter()).map(|p| to_screen(p.x, p.y)).collect();
+                    if shown.len() >= 2 {
+                        painter.add(egui::Shape::line(shown.clone(), st));
+                    }
+                    if let (Some(&last), Some(h)) = (c.points.last(), hover_pt) {
+                        let to = next(h, &self.corners);
+                        let (a, b) = (to_screen(last.x, last.y), to_screen(to.x, to.y));
+                        painter.line_segment([a, b], st);
+                        if closed && c.points.len() >= 2 {
+                            let f = to_screen(c.points[0].x, c.points[0].y);
+                            let faint = Stroke::new(1.0, accent_strong.gamma_multiply(0.4));
+                            painter.line_segment([b, f], faint);
+                        }
+                    }
+                    for &p in &shown {
+                        painter.circle_filled(p, 2.5, accent_strong);
+                    }
+                    let near_first = |h: Pos2| h.distance(c.points[0]) <= htol;
+                    if closed && c.points.len() >= 3 && hover_pt.is_some_and(near_first) {
+                        painter.circle_stroke(shown[0], 6.0, st);
+                    }
+                }
+                if let Some(d) = self.draw.as_ref().filter(|d| d.page == page) {
+                    let (a, b) = (to_screen(d.start.x, d.start.y), to_screen(d.cur.x, d.cur.y));
+                    let rr = Rect::from_two_pos(a, b);
+                    let st = Stroke::new(1.5, accent_strong);
+                    painter.rect_filled(rr, 0.0, accent.gamma_multiply(0.3));
+                    painter.rect_stroke(rr, 0.0, st, StrokeKind::Inside);
+                }
+            }
             Tool::Pen => {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                 let now = ui.input(|i| i.time);
@@ -7209,7 +7373,10 @@ impl Editor {
             Tool::Image => "Insert image",
             Tool::Rect => "New rectangle",
             Tool::Ellipse => "New ellipse",
+            Tool::Polygon => "New polygon",
+            Tool::Cloud => "New cloud",
             Tool::Line => "New line",
+            Tool::Polyline => "New polyline",
             Tool::Pen => "Pen",
             Tool::Note => "New note",
             Tool::Attach => "Attach a file",
@@ -7616,6 +7783,12 @@ impl Editor {
             .collect()
     }
 
+    /// Whether a polygon's, cloud's or polyline's corners are being placed: Backspace then
+    /// takes back the last of them, not the selection (#243).
+    pub fn placing_corners(&self) -> bool {
+        self.corners.is_some()
+    }
+
     /// Esc: let go of a move, resize, turn, shape, pen stroke, selection rectangle or word
     /// selection being dragged, changing nothing (the tool stays); else keep the new text,
     /// note, text box or line being typed on the page, or clear a selected annotation, or the
@@ -7627,6 +7800,11 @@ impl Editor {
             if c.drag.take().is_none() {
                 self.picture_crop = None;
             }
+            return;
+        }
+        // A polygon, cloud or polyline under way is dropped, the tool kept (#243).
+        if self.corners.take().is_some() {
+            self.draw = None;
             return;
         }
         if self.dragging() || self.pen_stroke.is_some() {
@@ -8776,8 +8954,17 @@ impl Editor {
                 }
                 ui.separator();
             }
-            Tool::Rect | Tool::Ellipse | Tool::Line => {
-                if self.tool != Tool::Line {
+            // A polygon and a cloud take a rectangle's options, a polyline a line's; they are
+            // comments only, never drawn into the page (#243).
+            Tool::Rect
+            | Tool::Ellipse
+            | Tool::Polygon
+            | Tool::Cloud
+            | Tool::Line
+            | Tool::Polyline => {
+                let open = matches!(self.tool, Tool::Line | Tool::Polyline);
+                let by_corners = Tool::BY_CORNERS.contains(&self.tool);
+                if !open {
                     ui.horizontal(|ui| {
                         look_tick(ui, &mut self.fill_on, self.stroke_on, "Fill");
                         color_button(ui, &mut self.fill, "Fill colour");
@@ -8785,7 +8972,7 @@ impl Editor {
                 }
                 ui.horizontal(|ui| {
                     // A line's colour has no tick: it is all a line draws.
-                    let name = if self.tool == Tool::Line {
+                    let name = if open {
                         "Line colour"
                     } else {
                         look_tick(ui, &mut self.stroke_on, self.fill_on, "Outline");
@@ -8794,15 +8981,17 @@ impl Editor {
                     color_button(ui, &mut self.stroke, name);
                     ui.add(line_width(&mut self.width, 0.25..=40.0, "Line width"));
                 });
-                if self.tool == Tool::Line && !self.draw_permanent {
+                if open && (by_corners || !self.draw_permanent) {
                     ui.checkbox(&mut self.arrow, "Arrowhead");
                 }
-                ui.checkbox(&mut self.draw_permanent, "Draw on page (permanent)")
-                    .on_hover_text(
-                        "Draw into the page itself instead of adding an annotation. It can \
-                         still be moved with the arrow, but it is no longer a comment that \
-                         other apps can list, hide or remove.",
-                    );
+                if !by_corners {
+                    ui.checkbox(&mut self.draw_permanent, "Draw on page (permanent)")
+                        .on_hover_text(
+                            "Draw into the page itself instead of adding an annotation. It can \
+                             still be moved with the arrow, but it is no longer a comment that \
+                             other apps can list, hide or remove.",
+                        );
+                }
                 ui.separator();
             }
             Tool::Pen => {
