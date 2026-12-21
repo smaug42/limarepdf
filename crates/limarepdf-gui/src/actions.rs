@@ -127,6 +127,10 @@ pub enum Act {
     /// Tick the selected comment, or take the tick off: the comment name's own, as Acrobat's
     /// check marks (#244).
     Tick,
+    /// A point on the side of the selected polygon or polyline right-clicked, there; and the
+    /// point right-clicked deleted (#243). In its right-click menu only.
+    AddPoint,
+    DeletePoint,
     /// Open the selected file attachment's file (#245): a PDF in a tab of its own, any other
     /// file with the system's app for it after a warning; programs and scripts never.
     OpenAttached,
@@ -414,6 +418,8 @@ impl Act {
             | Act::RemoveHidden
             | Act::SetStatus(_)
             | Act::Tick
+            | Act::AddPoint
+            | Act::DeletePoint
             | Act::OpenAttached
             | Act::SaveAttached
             | Act::DeleteSelection
@@ -719,6 +725,10 @@ pub struct Ctx {
     pub xfa_only: bool,
     /// The selected annotation can be moved with the current tool.
     pub annot_moves: bool,
+    /// The selected polygon or polyline was right-clicked on a side, and on a point it can
+    /// do without (#243).
+    pub point_side: bool,
+    pub point_corner: bool,
     /// Fill and sign items are on the pages, not yet finished.
     pub signing: bool,
     /// Areas are marked for redaction, not yet applied.
@@ -1458,6 +1468,25 @@ pub static ACTIONS: &[Action] = &[
         checked: Some(|c| c.annot_ticked),
         hint: "A tick of your own on the selected comment, to keep track of it: others see \
                only their own ticks.",
+        ..BASE
+    },
+    // A polygon's or polyline's right-click menu, as Acrobat's (#243).
+    Action {
+        act: Act::AddPoint,
+        label: "Add point",
+        icon: icon::PLUS,
+        enabled: |c| c.point_side && !c.held,
+        hint: "A point where the side was right-clicked, to move on its own.",
+        palette: false,
+        ..BASE
+    },
+    Action {
+        act: Act::DeletePoint,
+        label: "Delete point",
+        icon: icon::MINUS,
+        enabled: |c| c.point_corner && !c.held,
+        hint: "Take the point right-clicked out: a polygon keeps three, a polyline two.",
+        palette: false,
         ..BASE
     },
     // Acrobat's Open File and Save Embedded File to Disk (#245).
@@ -3175,6 +3204,8 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         // file attachment's), then its Set Status and check mark (#244).
         Selection::Annot { .. } => &[
             &[Act::OpenAttached, Act::SaveAttached],
+            // Only a polygon's or polyline's, where it was right-clicked (#243).
+            &[Act::AddPoint, Act::DeletePoint],
             &STATUS,
             &[Act::Tick],
             &[Act::DeleteSelection],
@@ -3467,7 +3498,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 50] = [
+    let fixes: [Fix; 52] = [
         (|d| d.busy = false, BUSY),
         (|d| d.held = false, BUSY),
         // A picture isn't cropped while the pages' crop is being set (#239).
@@ -3526,6 +3557,16 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         (|d| d.object = true, "Select something on the page first."),
         // A comment's status and tick (#244).
         (|d| d.annot = true, "Select a comment first."),
+        // A polygon's points, from where it was right-clicked (#243).
+        (
+            |d| d.point_side = true,
+            "Right-click a side of a polygon or polyline first.",
+        ),
+        (
+            |d| d.point_corner = true,
+            "Right-click a point of a polygon or polyline first: a polygon keeps three points, \
+             a polyline two.",
+        ),
         // An attached file (#245): one of a type that opens, then one at all.
         (|d| d.annot_opens = true, OPENS_NOT),
         (
@@ -3755,8 +3796,9 @@ pub fn toolbar_items(sel: &Selection, c: &Ctx) -> Vec<Vec<&'static Action>> {
     (groups.into_iter())
         .map(|g| {
             // Link stays in the selected words' menu: the bar keeps to styling and markup.
-            // Tick is the inspector's and the cards' tick box (#244).
-            let menu_only = [Act::Link, Act::Tick];
+            // Tick is the inspector's and the cards' tick box (#244). Add point and Delete
+            // point are where a polygon was right-clicked (#243).
+            let menu_only = [Act::Link, Act::Tick, Act::AddPoint, Act::DeletePoint];
             let usable =
                 |a: &&Action| (a.enabled)(c) && !a.icon.is_empty() && !menu_only.contains(&a.act);
             g.iter().map(|&a| get(a)).filter(usable).collect::<Vec<_>>()
@@ -4211,6 +4253,8 @@ mod tests {
                 annot_moves: true,
                 annot_file: true,
                 annot_opens: true,
+                point_side: true,
+                point_corner: true,
                 tool: Some(Tool::Select),
                 ..open
             },

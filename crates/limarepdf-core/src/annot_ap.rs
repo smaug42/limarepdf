@@ -77,8 +77,9 @@ const ICON_INK: f32 = 0.25;
 /// A redaction mark's outline: its colour when the mark has none, and its width.
 pub(crate) const REDACT_COLOR: [f32; 3] = [0.85, 0.0, 0.0];
 const REDACT_LINE: f32 = 1.5;
-/// A cloudy border's bump radius at intensity 1, in points.
-pub(crate) const CLOUD: f32 = 4.75;
+/// A cloudy border's bump radius at intensity 1, in points: how far the bumps of a cloud
+/// LimarePDF draws reach past its sides.
+pub const CLOUD: f32 = 4.75;
 /// Text size for a text box whose `/DA` gives none.
 const TEXT_SIZE: f32 = 12.0;
 /// Most points read from one geometry entry, and drawn in an Ink drawing or a Squiggly

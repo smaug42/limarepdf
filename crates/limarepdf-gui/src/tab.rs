@@ -1767,8 +1767,11 @@ impl Tab {
                 Action::LineEnds(p, id, ends) => {
                     self.edit_pages(ctx, &[p], |pdf| pdf.set_line_ends(p, id, ends));
                 }
-                Action::RotateInk(p, id, degrees) => {
+                Action::RotatePoints(p, id, degrees) => {
                     self.edit_pages(ctx, &[p], |pdf| pdf.rotate_points(p, id, degrees));
+                }
+                Action::SetVertices(p, id, points) => {
+                    self.edit_pages(ctx, &[p], |pdf| pdf.set_vertices(p, id, &points));
                 }
                 Action::AddNote(p, at, text) => {
                     let (color, author) = (self.ed.note_color, self.ed.author.clone());
@@ -3763,6 +3766,8 @@ impl Tab {
         c.annot_file = file.is_some();
         c.annot_opens = file.is_some_and(|f| crate::opened::can_open(&f.name));
         c.annot_moves = self.ed.annot_moves();
+        c.point_side = self.ed.point_side() && !c.annot_locked;
+        c.point_corner = self.ed.point_corner() && !c.annot_locked;
         c.field_sel = self.ed.selection.fields().is_some();
         c.fields = self.ed.selection.fields().map_or(0, |(_, ids)| ids.len());
         c.many_pages = self.page_count() > 1;

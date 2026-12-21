@@ -5335,6 +5335,8 @@ impl App {
                     t.ed.actions.push(EdAction::SetTicked(page, id, on));
                 }
             }
+            Act::AddPoint => self.tabs[self.active].ed.add_point(),
+            Act::DeletePoint => self.tabs[self.active].ed.delete_point(),
             Act::LockField | Act::UnlockField => {
                 let t = &mut self.tabs[self.active];
                 if let Some((p, ids)) = t.ed.selection.fields() {

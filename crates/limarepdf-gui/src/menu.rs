@@ -453,8 +453,9 @@ static HELP: &[Entry] = &[
 /// The commands left out of the menu, with the kind the command search files each under:
 /// what keys alone do (moving and extending the selection, turning objects by 15°, Esc, F6),
 /// as word processors leave it out of their menus; the hyphens' commands, Accept word as read, Delete the
-/// object, Lock and Unlock field and Use this look for new fields, which the right-click
-/// menus offer where they act; and Keep recovery copies, which is in Settings.
+/// object, Lock and Unlock field, Use this look for new fields and a polygon's Add point and
+/// Delete point (#243), which the right-click menus offer where they act; and Keep recovery
+/// copies, which is in Settings.
 pub const LEFT_OUT: &[(Act, &str)] = &[
     (Act::Escape, "Edit"),
     (Act::Nudge(-1, 0), "Edit"),
@@ -473,6 +474,8 @@ pub const LEFT_OUT: &[(Act, &str)] = &[
     (Act::KeepHyphen, "Edit"),
     (Act::AcceptUncertain, "Edit"),
     (Act::DeleteObject, "Edit"),
+    (Act::AddPoint, "Review"),
+    (Act::DeletePoint, "Review"),
     (Act::LockField, "Forms and sign"),
     (Act::UnlockField, "Forms and sign"),
     (Act::UseFieldLook, "Forms and sign"),
