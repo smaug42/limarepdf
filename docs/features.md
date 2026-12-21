@@ -30,7 +30,8 @@ source.
   pages and documents, looking as they did; line things up or space them out evenly, and they snap into line with
   the page and each other as you drag, and to a grid and guides of your own, with rulers in inches, millimetres or
   points; put things in front of others or behind them.
-- **Comment and mark up:** highlights, notes, text boxes, shapes, arrows, freehand drawing and replies.
+- **Comment and mark up:** highlights, notes, text boxes, shapes, arrows, freehand drawing, attached files and
+  replies; set a comment's status (Accepted, Rejected and the like) or tick it, as Acrobat does.
 - **Organise pages:** see every page at once, as in a slide sorter, and drag or cut and paste pages into a new
   order, or copy and paste them into another document; rotate, insert, delete and extract them; merge files into one,
   keeping their bookmarks and their form fields fillable, or split one into several.

@@ -1712,6 +1712,27 @@ else `go_to` with `goto_y`. `Act::PrevComment`/`NextComment` call `Tab::step_com
 selected comment's place in the whole `thread_order` to the next card shown (so a comment the filter hides still
 has a place), from nothing selected by the page being read, and returns what to say at the ends (`Tab::info`).
 The inspector's heading names the comment's page by label through `Editor::annot_page`, lent by the app.
+
+Status and ticks in the app (#244): the inspector's Status menu and Tick box, each card's tick box, and the page's
+and the cards' right-click menus (`actions::STATUS`, `Act::Tick`) queue `Action::SetStatus` and `SetTicked`, one
+undo step each, under the comment name; the filter hides by status and by the comment name's tick
+(`Review::hide_status`). File attachments (#245): the Attach file tool (`Tool::Attach`) queues `Action::AttachFile`
+at the click, and `Tab::attach_file` asks for the file, refuses one past `MAX_ATTACHED` by its size before reading
+it (reading at most a byte more), and attaches it as one step. The inspector shows the file and its size, sets the
+icon (`AnnotEdit::icon`, one step with the rest) and has Open file and Save file…, as the page's and the cards'
+right-click menus do; a double-click on the icon opens it. `App::open_attached` goes by `opened::opens`: a PDF opens
+in a tab of its own with no file on disk (`open_attached_pdf`); programs, scripts, disk images, shortcuts and
+files with no type (`opened::RUNS`) are never opened, Open file greyed with `actions::OPENS_NOT`; any other file
+asks first, every time (`Dialog::OpenAttached`, `opened::WARNING`, the plan's Q2). `open_outside` then checks
+again by the name it writes, writes the file read-only into the run's own folder (`opened::Opened`:
+`limarepdf-opened-…` in the temporary folder, 0700 on Unix, each file created new in a numbered folder of its own,
+on Windows marked as come from the internet, `Zone.Identifier` with ZoneId 3, before it is made read-only) and
+opens it with the system's app (`launch::open_with_app`). The folder holds a locked `.lock` while the run lasts and
+goes at close (`on_exit`); at start, `opened::clear_left` removes this user's folders whose lock nobody holds.
+Save file… writes the file where chosen, in the background (`save_attached`). `launch.rs` holds the system's apps
+for files and folders (`show_in_folder`, for recovery and Email too, and `open_with_app`); tests record what would
+be started (`LAUNCHED`) and start nothing.
+
 Character and drawing-part coverage is the share of the box under the marks' union (`share_under`, Q14): each
 mark clipped to the box (`part_1d`; a flat box is all in or all out by its middle), the union's area summed in
 vertical slabs between the marks' edges. It was the sum of each mark's share, capped at 1, which counted a part
@@ -1986,6 +2007,28 @@ the budget lifted). Timed in an optimised build (the `ci-test` profile) on made-
 strokes sharing their points are the dearest: listed in 0.7 s and removed in 0.9 s (0.04 µs a step). 258,111
 annotations with nothing to read are removed in 0.8 s and 246,723 short notes in 0.7 s (the listings list at most
 10,000 a page); every other case takes at most 0.6 s, and twice the limit is refused within 1.1 s.
+
+A comment's review status and ticks (#244) are `review.rs`, kept as Acrobat keeps them: each change is one more
+state reply, a hidden `/Text` answering the comment (`/IRT`) with a `/State` in a `/StateModel` (Review: None,
+Accepted, Rejected, Cancelled, Completed; Marked: Marked, Unmarked), its comment "Accepted set by Name", so the
+earlier ones stay as its history. `is_state_reply` tells them from replies people wrote. The listings leave them
+out and give what they say to the comment they answer (`Pdf::fold_states`): `Annot::status`, the review states
+newest first (by `/M`, else `/CreationDate`, then the list's order), the newest being the status shown
+(`review_state`); and `Annot::ticked_by`, the names whose newest Marked-model state says Marked, so a tick is its
+maker's own (the plan's Q1). A `/State` or `/StateModel`, a string or a name, is read to `MAX_WORD` bytes.
+`Pdf::set_status` and `set_ticked` write one only when it changes something (`has_status`, `is_ticked_by`). State
+replies go with their comment as any reply does: removing, redacting and flattening it.
+
+File attachments (#245) are `attach.rs`. Listing one (`Pdf::file_spec`, within the listing's budget) reads its
+file's name, size and description, never the file: `AttachedFile`, its name made safe to save (`safe_file_name`:
+the last part of a path, no control characters, the characters Windows refuses as `_`, no leading spaces or
+trailing dots and spaces, at most `MAX_NAME` bytes keeping a short extension, `_` before a device name such as
+`CON`). `Pdf::attached_file` decodes the file only when asked (`/EF`'s `/UF`, else `/F`), refused past
+`MAX_ATTACHED` (256 MB) however small it is stored, so a decompression bomb opens nothing. `Pdf::add_attachment`
+refuses a larger file, then stores it compressed when that makes it smaller (`stored`), with its size and date,
+under a file specification with an ASCII `/F` and a `/UF`, its push pin centred where clicked.
+`set_attachment_icon` sets `/Name` (`AttachIcon`) and draws the icon again (`redraw_attachment`, which a change
+of colour or opacity uses too, as LimarePDF draws an icon only while it has none).
 
 Links (ENH-17) are `links.rs`, kept apart from comments: `AnnotKind::of` leaves them out, so they are never in
 the Comments view or `Pdf::annotations`. `Pdf::page_links` reads every link of a page with an area: its id

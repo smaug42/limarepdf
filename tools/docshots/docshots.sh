@@ -311,7 +311,7 @@ take() {
     # The report's "Peak after the August storms" text box selected, its options in the inspector.
     inspector)
       shot "$OUT/raw/inspector.png" "$OUT/fix/field-report.pdf" p:1.5 c:1232,976 p:0.5
-      crop inspector 1000x820+1000+282 ;;
+      crop inspector 1000x880+1000+282 ;;
     # The report as it opens, the whole window.
     limarepdf)
       shot "$OUT/raw/limarepdf.png" "$OUT/fix/field-report.pdf" p:1.5 h:1000,40 p:0.5
@@ -415,7 +415,7 @@ take() {
     redaction)
       shot "$OUT/raw/redaction.png" "$OUT/fix/plain.pdf" p:1.5 c:1258,126 p:0.5 d:504,665,749,665 p:0.5 \
         c:332,224 p:0.6 c:444,341 p:0.8 c:172,224 p:0.6 d:1212,488,1418,524 p:0.8 h:1000,40 p:4
-      crop redaction 1670x720+330+282 ;;
+      crop redaction 1670x780+330+282 ;;
     # The report page with the gauge log pictured in it, the rulers and the grid shown in millimetres
     # (settings of their own, OUT/rulers-cfg); an upright guide dragged from the left ruler to the left
     # margin and a level one from the top ruler to the gauge log's top, the pointer then past the rulers'

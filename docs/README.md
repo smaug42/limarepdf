@@ -17,7 +17,8 @@ every part of it.
 - [Reading and finding](reading-and-finding.md): move around, zoom, search, bookmarks, links and copying text.
 - [Organising pages](organising-pages.md): see every page at once; reorder, rotate, insert, delete, extract,
   merge, split and crop pages.
-- [Comments and markup](comments-and-markup.md): highlights, notes, text boxes, shapes, drawings and replies.
+- [Comments and markup](comments-and-markup.md): highlights, notes, text boxes, shapes, drawings, attached
+  files, replies, and a status or tick on each.
 - [Editing text and pictures](content-editing.md): change what is on the page, and add text and pictures.
 - [Checking spelling](spelling.md): words spelt wrongly marked as you type, Review > Spelling, languages and
   dictionaries.
