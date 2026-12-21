@@ -91,7 +91,7 @@ const YELLOW: [f32; 3] = [1.0, 1.0, 0.0];
 /// What a card's name ends with when its comment has a draft reply.
 const DRAFT: &str = " · Draft reply";
 /// The kinds of comment these tests make, as their cards name them.
-const KINDS: [&str; 4] = ["Note", "Highlight", "Underline", "Reply"];
+const KINDS: [&str; 5] = ["Note", "Highlight", "Underline", "Reply", "File attachment"];
 
 /// A document of `n` blank US Letter pages.
 pub(super) fn blank(n: usize) -> Pdf {

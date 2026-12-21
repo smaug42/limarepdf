@@ -23,8 +23,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, TextureHandle, TextureOptio
 use limarepdf_core::disk;
 use limarepdf_core::render::{Missing, MAX_REGION_SCALE};
 use limarepdf_core::{
-    Annot, DocWords, Encryption, ImageWatermark, LinkId, LinkTarget, Pdf, Query, Restore,
-    SearchHit, SearchOptions, Shape, ShapeLook, StampPlace,
+    Annot, AttachIcon, DocWords, Encryption, ImageWatermark, LinkId, LinkTarget, Pdf, Query,
+    Restore, SearchHit, SearchOptions, Shape, ShapeLook, StampPlace, MAX_ATTACHED,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -1734,6 +1734,11 @@ impl Tab {
                 Action::PressButton(id) => self.press_button(ctx, id),
                 Action::SetAnnot(p, id, e) => {
                     self.edit_pages(ctx, &[p], |pdf| {
+                        // The icon first, so that a colour changed with it is drawn on it.
+                        let was = pdf.annotation(id).map(|a| AttachIcon::of(&a.name)).ok();
+                        if let Some(icon) = e.icon.filter(|&i| Some(i) != was) {
+                            pdf.set_attachment_icon(id, icon)?;
+                        }
                         pdf.set_annotation(id, e.color, e.opacity, &e.contents)?;
                         if let Some(s) = &e.shape {
                             pdf.set_shape_look(id, s)?;
@@ -2109,6 +2114,16 @@ impl Tab {
                         self.edit_pages(ctx, &[p], set);
                     }
                 }
+                Action::AttachFile(p, at) => self.attach_file(ctx, p, at),
+                // The app opens or saves it, as the commands do, the comment selected.
+                Action::OpenAttached(p, id) => {
+                    self.ed.selection = Selection::Annot { page: p, id };
+                    self.requested.push(Act::OpenAttached);
+                }
+                Action::SaveAttached(p, id) => {
+                    self.ed.selection = Selection::Annot { page: p, id };
+                    self.requested.push(Act::SaveAttached);
+                }
                 Action::SetTicked(p, id, on) => {
                     let me = self.ed.author.clone();
                     let so = (self.pdf.annotation(id)).is_ok_and(|a| a.is_ticked_by(&me) == on);
@@ -2370,6 +2385,51 @@ impl Tab {
     fn after_annot(&mut self, page: usize, id: Option<(u32, u16)>) {
         let new = id.map_or(Selection::None, |id| Selection::Annot { page, id });
         self.ed.placed(new);
+    }
+
+    /// Choose a file and attach it to page `page`, its icon centred on `at` (displayed-page
+    /// points) in the Attach file tool's colour (#245): one step to undo, the attachment
+    /// selected, the read tool back, as after a note. A file larger than LimarePDF attaches
+    /// is refused before it is read; the chooser cancelled changes nothing.
+    fn attach_file(&mut self, ctx: &egui::Context, page: usize, at: (f32, f32)) {
+        use std::io::Read;
+        let Some(path) = crate::app::App::pick_file(crate::app::chooser(ctx)) else {
+            return;
+        };
+        let name = (path.file_name()).map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let shown = limarepdf_core::display_line(&name, 120);
+        // At most one byte past the limit, should the file grow meanwhile.
+        let read = std::fs::File::open(&path).and_then(|f| {
+            if f.metadata()?.len() > MAX_ATTACHED {
+                return Ok(None);
+            }
+            let mut bytes = Vec::new();
+            f.take(MAX_ATTACHED + 1).read_to_end(&mut bytes)?;
+            Ok((bytes.len() as u64 <= MAX_ATTACHED).then_some(bytes))
+        });
+        let bytes = match read {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                self.error = Some(format!(
+                    "\"{shown}\" is larger than 256 MB, more than LimarePDF attaches. Nothing \
+                     was attached."
+                ));
+                return;
+            }
+            Err(e) => {
+                self.error = Some(format!("LimarePDF can't read \"{shown}\": {e}"));
+                return;
+            }
+        };
+        let (color, author) = (self.ed.attach_color, self.ed.author.clone());
+        let mut new = None;
+        let add = |pdf: &mut Pdf| {
+            new = Some(pdf.add_attachment(page, at, color, &name, &bytes, &author)?);
+            Ok(())
+        };
+        if self.edit_pages(ctx, &[page], add) {
+            self.after_annot(page, new);
+        }
     }
 
     /// New page content was put down, the objects on its page from `from` on (the lines of
@@ -3674,6 +3734,9 @@ impl Tab {
         c.annot_locked = annot.is_some_and(|a| a.locked());
         c.annot_status = annot.map(Annot::review_state);
         c.annot_ticked = annot.is_some_and(|a| a.is_ticked_by(&self.ed.author));
+        let file = (annot.and_then(|a| a.file.as_ref())).filter(|f| f.embedded);
+        c.annot_file = file.is_some();
+        c.annot_opens = file.is_some_and(|f| crate::opened::can_open(&f.name));
         c.annot_moves = self.ed.annot_moves();
         c.field_sel = self.ed.selection.fields().is_some();
         c.fields = self.ed.selection.fields().map_or(0, |(_, ids)| ids.len());

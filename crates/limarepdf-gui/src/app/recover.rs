@@ -152,44 +152,6 @@ fn offer(d: &Found, broken: Option<&String>, keep_until: SystemTime) -> Offer {
     }
 }
 
-/// Shows `path` in the system's file manager: a folder itself; for a file, its folder on
-/// Linux and the file selected on macOS and Windows.
-fn show_file(path: &Path) -> std::io::Result<()> {
-    use std::process::Command;
-    let folder = path.is_dir();
-    let mut cmd;
-    if cfg!(target_os = "macos") {
-        cmd = Command::new("open");
-        if !folder {
-            cmd.arg("-R");
-        }
-        cmd.arg(path);
-    } else if cfg!(windows) {
-        cmd = Command::new("explorer");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            if folder {
-                cmd.arg(path);
-            } else {
-                // Explorer reads its own quoting, which `arg` doesn't give.
-                cmd.raw_arg(format!("/select,\"{}\"", path.display()));
-            }
-        }
-    } else {
-        cmd = Command::new("xdg-open");
-        cmd.arg(if folder {
-            path
-        } else {
-            path.parent().unwrap_or(path)
-        });
-    }
-    let mut child = cmd.spawn()?;
-    // Collected when it ends, so it isn't left behind as a zombie.
-    std::thread::spawn(move || child.wait());
-    Ok(())
-}
-
 impl App {
     /// At start: finds copies left by a LimarePDF that stopped without closing normally and
     /// offers them before opening `files` from the command line, and starts this run's
@@ -442,8 +404,9 @@ impl App {
         }
     }
 
+    /// Shows `path` in the system's file manager ([`crate::launch::show_in_folder`]).
     pub(super) fn show_file(&mut self, path: &Path) {
-        if let Err(e) = show_file(path) {
+        if let Err(e) = crate::launch::show_in_folder(path) {
             self.status = format!("Couldn't show {}: {e}", path.display());
         }
     }

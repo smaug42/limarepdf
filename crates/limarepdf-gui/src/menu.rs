@@ -200,6 +200,7 @@ static INSERT: &[Entry] = &[
 
 static REVIEW: &[Entry] = &[
     Cmd(Act::Tool(Tool::Note)),
+    Cmd(Act::Tool(Tool::Attach)),
     Cmd(Act::Comments),
     // Right after Comments (batch 42's Q2).
     Cmd(Act::PrevComment),
@@ -218,6 +219,9 @@ static REVIEW: &[Entry] = &[
         ],
     ),
     Cmd(Act::Tick),
+    // The selected file attachment's (#245).
+    Cmd(Act::OpenAttached),
+    Cmd(Act::SaveAttached),
     Sep,
     Cmd(Act::Mark(Mark::Highlight)),
     Cmd(Act::Mark(Mark::Underline)),

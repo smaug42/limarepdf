@@ -22,7 +22,7 @@ fn name_me(app: &mut App, name: &str) {
 }
 
 /// Comment `id` of the tab in front, as the document has it now.
-fn annot(app: &App, id: (u32, u16)) -> Annot {
+pub(super) fn annot(app: &App, id: (u32, u16)) -> Annot {
     app.tabs[app.active]
         .pdf
         .annotation(id)
@@ -77,14 +77,14 @@ fn inspector_tick(tree: &TreeUpdate) -> Option<bool> {
 }
 
 /// The middle of comment `id` on page 1 of the tab in front, on screen.
-fn on_page(app: &mut App, ctx: &egui::Context, id: (u32, u16)) -> egui::Pos2 {
+pub(super) fn on_page(app: &mut App, ctx: &egui::Context, id: (u32, u16)) -> egui::Pos2 {
     let b = annot(app, id).bbox;
     let (min, k) = page_on_screen(app, ctx);
     min + egui::vec2((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0) * k
 }
 
 /// A right-click at `p`, the window drawn 1400 points wide, then settled.
-fn right_click_at(app: &mut App, ctx: &egui::Context, p: egui::Pos2) -> TreeUpdate {
+pub(super) fn right_click_at(app: &mut App, ctx: &egui::Context, p: egui::Pos2) -> TreeUpdate {
     let button = |pressed| egui::Event::PointerButton {
         pos: p,
         button: egui::PointerButton::Secondary,

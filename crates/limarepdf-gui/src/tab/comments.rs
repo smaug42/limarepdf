@@ -12,6 +12,7 @@ use super::organise::take_keyboard;
 use super::{thread_order, Tab};
 use crate::editor::{annot_tip, Action, TICK_TIP, TOO_LARGE};
 use crate::icon;
+use crate::opened::can_open;
 use crate::selection::Selection;
 use crate::theme;
 use eframe::egui::{self, Key, Rect, Sense, Vec2};
@@ -600,6 +601,7 @@ impl Tab {
                         parts.extend(named.then(|| who.clone()));
                         parts.extend((!date.is_empty()).then(|| date.clone()));
                         parts.extend(status_name(a).map(str::to_string));
+                        parts.extend(file_name(a));
                         let mut name = parts.join(" · ");
                         if !summary.is_empty() {
                             name += &format!(": {summary}");
@@ -643,6 +645,18 @@ impl Tab {
                             chosen = Some(i);
                         }
                         resp.context_menu(|ui| {
+                            // A file attachment's file first, as Acrobat's (#245).
+                            if let Some(f) = a.file.as_ref().filter(|f| f.embedded) {
+                                if can_open(&f.name) && ui.button("Open file").clicked() {
+                                    marks.push(Action::OpenAttached(a.page, a.id));
+                                    ui.close();
+                                }
+                                if ui.button("Save file…").clicked() {
+                                    marks.push(Action::SaveAttached(a.page, a.id));
+                                    ui.close();
+                                }
+                                ui.separator();
+                            }
                             let answer = icon::ARROW_BEND_UP_LEFT;
                             if theme::glyph_button(ui, answer, "Reply…").clicked() {
                                 chosen = Some(i);
@@ -848,9 +862,14 @@ fn sub_line(a: &Annot) -> String {
     }
     parts.extend(Some(display_line(&a.modified, 40)).filter(|d| !d.is_empty()));
     parts.extend(status_name(a).map(str::to_string));
+    parts.extend(file_name(a));
     parts.join(" · ")
 }
 
+/// A file attachment's file's name, as its card shows it (#245).
+fn file_name(a: &Annot) -> Option<String> {
+    a.file.as_ref().map(|f| display_line(&f.name, 60))
+}
 /// A comment's status as its card shows it; none for [`ReviewState::None`] (#244).
 fn status_name(a: &Annot) -> Option<&'static str> {
     Some(a.review_state())

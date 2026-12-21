@@ -127,6 +127,11 @@ pub enum Act {
     /// Tick the selected comment, or take the tick off: the comment name's own, as Acrobat's
     /// check marks (#244).
     Tick,
+    /// Open the selected file attachment's file (#245): a PDF in a tab of its own, any other
+    /// file with the system's app for it after a warning; programs and scripts never.
+    OpenAttached,
+    /// Save the selected file attachment's file where the user chooses (#245).
+    SaveAttached,
     /// Delete the selected objects, or the selected pages.
     DeleteSelection,
     /// Lock the selected form field, so it can't be moved, changed or deleted until it is
@@ -409,6 +414,8 @@ impl Act {
             | Act::RemoveHidden
             | Act::SetStatus(_)
             | Act::Tick
+            | Act::OpenAttached
+            | Act::SaveAttached
             | Act::DeleteSelection
             | Act::LockField
             | Act::UnlockField
@@ -696,6 +703,11 @@ pub struct Ctx {
     /// it has the comment name's tick (#244).
     pub annot_status: Option<ReviewState>,
     pub annot_ticked: bool,
+    /// The selected comment is a file attachment whose file the document holds, and whether
+    /// that file is of a type LimarePDF opens: not a program, a script, or a file with no
+    /// type (#245).
+    pub annot_file: bool,
+    pub annot_opens: bool,
     /// Form fields are selected (#231, #402); whether any is locked, and whether every one
     /// can be moved, changed or deleted now (not locked, nor a signed signature field).
     pub field_sel: bool,
@@ -937,6 +949,16 @@ fn deletable(c: &Ctx) -> bool {
 fn comment_selected(c: &Ctx) -> bool {
     c.annot && !c.held
 }
+/// The selected comment's attached file can be saved, and opened ([`opens_attached`]).
+fn file_selected(c: &Ctx) -> bool {
+    c.annot_file && !c.held
+}
+fn opens_attached(c: &Ctx) -> bool {
+    file_selected(c) && c.annot_opens
+}
+/// Why a program, a script or a file with no type isn't opened (#245, the plan's Q2).
+pub const OPENS_NOT: &str = "LimarePDF doesn't open programs, scripts or files with no type: \
+                             they could harm your computer. Save it instead.";
 /// What a status's command says.
 const STATUS_HINT: &str = "Set the selected comment's status, under your comment name. Its \
                            earlier statuses are kept, with who set them.";
@@ -1436,6 +1458,22 @@ pub static ACTIONS: &[Action] = &[
         checked: Some(|c| c.annot_ticked),
         hint: "A tick of your own on the selected comment, to keep track of it: others see \
                only their own ticks.",
+        ..BASE
+    },
+    // Acrobat's Open File and Save Embedded File to Disk (#245).
+    Action {
+        act: Act::OpenAttached,
+        label: "Open file",
+        enabled: opens_attached,
+        hint: "Open the file attached here: a PDF in a tab of its own, any other file with \
+               the app your system has for it, after a warning.",
+        ..BASE
+    },
+    Action {
+        act: Act::SaveAttached,
+        label: "Save file…",
+        enabled: file_selected,
+        hint: "Save the file attached here where you choose.",
         ..BASE
     },
     Action {
@@ -2522,6 +2560,14 @@ pub static ACTIONS: &[Action] = &[
         ..BASE
     },
     Action {
+        act: Act::Tool(Tool::Attach),
+        label: "Attach file",
+        icon: icon::PAPERCLIP,
+        hint: "Click on the page where the file goes, then choose the file: the document \
+               keeps it, shown as an icon there.",
+        ..BASE
+    },
+    Action {
         act: Act::Tool(Tool::TextBox),
         label: "Add a text box",
         icon: icon::TEXTBOX,
@@ -3101,8 +3147,14 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
             &[Act::MarkRedact],
             &[Act::PrintSelection, Act::SaveSelection],
         ],
-        // Acrobat's Set Status and check mark (#244).
-        Selection::Annot { .. } => &[&STATUS, &[Act::Tick], &[Act::DeleteSelection]],
+        // A file attachment's Open file and Save file… first, as Acrobat's (#245; only a
+        // file attachment's), then its Set Status and check mark (#244).
+        Selection::Annot { .. } => &[
+            &[Act::OpenAttached, Act::SaveAttached],
+            &STATUS,
+            &[Act::Tick],
+            &[Act::DeleteSelection],
+        ],
         // As Acrobat's field menu has them; only the one of Lock and Unlock that applies.
         Selection::Fields { .. } => &[
             &[
@@ -3391,7 +3443,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 48] = [
+    let fixes: [Fix; 50] = [
         (|d| d.busy = false, BUSY),
         (|d| d.held = false, BUSY),
         // A picture isn't cropped while the pages' crop is being set (#239).
@@ -3450,6 +3502,12 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         (|d| d.object = true, "Select something on the page first."),
         // A comment's status and tick (#244).
         (|d| d.annot = true, "Select a comment first."),
+        // An attached file (#245): one of a type that opens, then one at all.
+        (|d| d.annot_opens = true, OPENS_NOT),
+        (
+            |d| (d.annot_file, d.annot_opens) = (true, true),
+            "Select a file attachment first.",
+        ),
         (
             |d| (d.object_moves, d.annot_moves) = (true, true),
             "Select something the tool in use can move first.",
@@ -4127,6 +4185,8 @@ mod tests {
             Ctx {
                 annot: true,
                 annot_moves: true,
+                annot_file: true,
+                annot_opens: true,
                 tool: Some(Tool::Select),
                 ..open
             },
