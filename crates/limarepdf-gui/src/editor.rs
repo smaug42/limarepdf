@@ -1229,6 +1229,18 @@ pub fn color_button(ui: &mut egui::Ui, c: &mut [f32; 3], name: &str) -> egui::Re
     r
 }
 
+/// What a shape's greyed Fill or Outline tick says (#436).
+const NEEDS_A_LOOK: &str = "A shape needs an outline or a fill.";
+
+/// A shape's Fill or Outline tick, `on`, beside the other's, `other`: the last of the two
+/// left on is greyed, as a shape with neither would draw nothing (#436). Both off (another
+/// app's shape), either can be ticked.
+fn look_tick(ui: &mut egui::Ui, on: &mut bool, other: bool, label: &str) -> egui::Response {
+    let last = *on && !other;
+    ui.add_enabled(!last, egui::Checkbox::new(on, label))
+        .on_disabled_hover_text(NEEDS_A_LOOK)
+}
+
 /// PDF colour `c` as egui's colour pickers take it. A PDF's RGB values are what the page
 /// shows (gamma-encoded, as sRGB), while egui's pickers work in linear light; given the
 /// values as they are, a mid grey looked lighter in the picker than on the page (BUG-38).
@@ -5100,6 +5112,13 @@ impl Editor {
         self.default_style()
     }
 
+    /// The outline colour of a new `shape` drawn with the tools: a line always has its
+    /// colour, with nothing else to draw (#436); a rectangle or an ellipse has its outline
+    /// if ticked.
+    pub fn stroke_for(&self, shape: Shape) -> Option<[f32; 3]> {
+        (shape == Shape::Line || self.stroke_on).then_some(self.stroke)
+    }
+
     /// Overlays drawn whatever the tool: search matches (`current` is outlined) and, when
     /// switched on, recognised (invisible) text, each line in blue over the print it was
     /// read from, which is faded under it, in the font it is written in, stretched along
@@ -6154,15 +6173,21 @@ impl Editor {
                     }
                 }
                 let mut finish: Option<(Pos2, Pos2)> = None;
+                // A press held still and let go is a click there, however long it was held,
+                // as with the arrow and the read tool (#436): not a box of no size.
+                let click = (resp.clicked())
+                    .then(|| resp.interact_pointer_pos().map(to_pt))
+                    .flatten()
+                    .or(still_click);
                 if resp.drag_stopped() {
-                    if let Some(d) = self.draw.take() {
-                        if d.page == page {
-                            finish = Some((d.start, d.cur));
-                        }
+                    let drawn = self.draw.take().filter(|d| d.page == page);
+                    if still_click.is_none() {
+                        finish = drawn.map(|d| (d.start, d.cur));
                     }
-                } else if resp.clicked() && self.tool == Tool::Sign {
+                }
+                if click.is_some() && self.tool == Tool::Sign {
                     // In an empty signature field, the item fills the field.
-                    if let Some(p) = resp.interact_pointer_pos().map(to_pt) {
+                    if let Some(p) = click {
                         let field = crate::signing::box_at(&pdf.empty_signature_boxes(page), p);
                         let place = match field {
                             Some(b) => StampPlace::Fill(b),
@@ -6170,9 +6195,9 @@ impl Editor {
                         };
                         self.place_sign(page, place);
                     }
-                } else if resp.clicked() && self.tool == Tool::DigitalSign {
+                } else if click.is_some() && self.tool == Tool::DigitalSign {
                     // A click picks an empty signature field; anywhere else needs a box.
-                    if let Some(p) = resp.interact_pointer_pos().map(to_pt) {
+                    if let Some(p) = click {
                         let inside = |b: &[f32; 4]| {
                             let n = norm(*b);
                             p.x >= n[0] && p.x <= n[2] && p.y >= n[1] && p.y <= n[3]
@@ -6196,15 +6221,15 @@ impl Editor {
                             }
                         }
                     }
-                } else if resp.clicked() && self.tool == Tool::Stamp {
-                    if let Some(p) = resp.interact_pointer_pos().map(to_pt) {
+                } else if click.is_some() && self.tool == Tool::Stamp {
+                    if let Some(p) = click {
                         let at = StampPlace::Centre(p.x, p.y);
                         self.actions.push(Action::AddStamp(page, at));
                     }
-                } else if resp.clicked() && !matches!(self.tool, Tool::Redact | Tool::OcrArea) {
+                } else if click.is_some() && !matches!(self.tool, Tool::Redact | Tool::OcrArea) {
                     // A click makes a default size; a redaction mark and an area to read
                     // have none.
-                    if let Some(p) = resp.interact_pointer_pos().map(to_pt) {
+                    if let Some(p) = click {
                         let (w, h) = match (self.tool, &self.pending_image) {
                             (Tool::Image, Some((_, aspect))) => (200.0, 200.0 / aspect.max(0.01)),
                             (Tool::Line, _) => (120.0, 0.0),
@@ -8241,18 +8266,36 @@ impl Editor {
                 // A stamp's colours are part of its drawing.
                 None if a.kind == AnnotKind::Stamp => {}
                 None => {
+                    let filled = e.shape.as_ref().is_some_and(|s| s.fill.is_some());
                     ui.horizontal(|ui| {
-                        let mut on = e.color.is_some();
-                        let (label, name) = match a.kind {
-                            AnnotKind::Square | AnnotKind::Circle => ("Outline", "Outline colour"),
-                            AnnotKind::Line | AnnotKind::Ink => ("Line", "Line colour"),
-                            _ => ("Colour", "Colour"),
-                        };
-                        if ui.checkbox(&mut on, label).changed() {
-                            e.color = on.then_some(a.color.unwrap_or([0.0; 3]));
-                        }
-                        if let Some(c) = e.color.as_mut() {
-                            color_button(ui, c, name);
+                        match &a.kind {
+                            // A line's or a drawing's colour is all it draws: no tick (#436).
+                            // One with none (another app's) shows black until one is chosen.
+                            AnnotKind::Line | AnnotKind::Ink => {
+                                ui.label("Line");
+                                let mut c = e.color.unwrap_or([0.0; 3]);
+                                if color_button(ui, &mut c, "Line colour").changed() {
+                                    e.color = Some(c);
+                                }
+                            }
+                            kind => {
+                                let shape = matches!(kind, AnnotKind::Square | AnnotKind::Circle);
+                                let (label, name) = match shape {
+                                    true => ("Outline", "Outline colour"),
+                                    false => ("Colour", "Colour"),
+                                };
+                                let mut on = e.color.is_some();
+                                let r = match shape {
+                                    true => look_tick(ui, &mut on, filled, label),
+                                    false => ui.checkbox(&mut on, label),
+                                };
+                                if r.changed() {
+                                    e.color = on.then_some(a.color.unwrap_or([0.0; 3]));
+                                }
+                                if let Some(c) = e.color.as_mut() {
+                                    color_button(ui, c, name);
+                                }
+                            }
                         }
                         if let Some(s) = e.shape.as_mut() {
                             ui.add(line_width(&mut s.width, 0.0..=40.0, "Line width"));
@@ -8260,12 +8303,13 @@ impl Editor {
                     });
                 }
             }
+            let outlined = e.color.is_some();
             if let Some(s) = e.shape.as_mut() {
                 match a.kind {
                     AnnotKind::Square | AnnotKind::Circle => {
                         ui.horizontal(|ui| {
                             let mut on = s.fill.is_some();
-                            if ui.checkbox(&mut on, "Fill").changed() {
+                            if look_tick(ui, &mut on, outlined, "Fill").changed() {
                                 s.fill = on.then_some([1.0, 1.0, 0.6]);
                             }
                             if let Some(c) = s.fill.as_mut() {
@@ -8735,16 +8779,16 @@ impl Editor {
             Tool::Rect | Tool::Ellipse | Tool::Line => {
                 if self.tool != Tool::Line {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.fill_on, "Fill");
+                        look_tick(ui, &mut self.fill_on, self.stroke_on, "Fill");
                         color_button(ui, &mut self.fill, "Fill colour");
                     });
                 }
                 ui.horizontal(|ui| {
+                    // A line's colour has no tick: it is all a line draws.
                     let name = if self.tool == Tool::Line {
-                        self.stroke_on = true;
                         "Line colour"
                     } else {
-                        ui.checkbox(&mut self.stroke_on, "Outline");
+                        look_tick(ui, &mut self.stroke_on, self.fill_on, "Outline");
                         "Outline colour"
                     };
                     color_button(ui, &mut self.stroke, name);
@@ -8958,11 +9002,11 @@ impl Editor {
             ObjectKind::Path => {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut insp.fill_on, "Fill");
+                    look_tick(ui, &mut insp.fill_on, insp.stroke_on, "Fill");
                     color_button(ui, &mut insp.fill, "Fill colour");
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut insp.stroke_on, "Outline");
+                    look_tick(ui, &mut insp.stroke_on, insp.fill_on, "Outline");
                     color_button(ui, &mut insp.stroke, "Outline colour");
                     // A width outside the range (a hairline) is shown as it is: raised to
                     // the range, it would be a change never made.

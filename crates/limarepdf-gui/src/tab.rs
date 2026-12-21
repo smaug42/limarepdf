@@ -23,8 +23,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, TextureHandle, TextureOptio
 use limarepdf_core::disk;
 use limarepdf_core::render::{Missing, MAX_REGION_SCALE};
 use limarepdf_core::{
-    Annot, AttachIcon, DocWords, Encryption, ImageWatermark, LinkId, LinkTarget, Pdf, Query,
-    Restore, SearchHit, SearchOptions, Shape, ShapeLook, StampPlace, MAX_ATTACHED,
+    Annot, AttachIcon, DocWords, Encryption, ImageWatermark, LinkId, LinkTarget, PathStyle, Pdf,
+    Query, Restore, SearchHit, SearchOptions, Shape, ShapeLook, StampPlace, MAX_ATTACHED,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -1570,7 +1570,10 @@ impl Tab {
                     }
                 }
                 Action::AddShape(p, shape, rect) => {
-                    let st = self.ed.style_for_new();
+                    let st = PathStyle {
+                        stroke: self.ed.stroke_for(shape),
+                        ..self.ed.style_for_new()
+                    };
                     let from = self.ed.objects(&self.pdf, p).len();
                     if self.edit_pages(ctx, &[p], |pdf| pdf.add_shape(p, shape, rect, &st)) {
                         self.after_insert(p, from);
@@ -2062,7 +2065,7 @@ impl Tab {
                 }
                 Action::AddShapeAnnot(p, shape, rect) => {
                     let ed = &self.ed;
-                    let color = ed.stroke_on.then_some(ed.stroke);
+                    let color = ed.stroke_for(shape);
                     let look = ShapeLook {
                         fill: (shape != Shape::Line && ed.fill_on).then_some(ed.fill),
                         width: ed.width,

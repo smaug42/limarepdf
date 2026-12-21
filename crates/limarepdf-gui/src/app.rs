@@ -11703,6 +11703,7 @@ mod tests {
     mod copy_objects;
     mod destinations;
     mod digital_sign;
+    mod drawing_tools;
     mod finding;
     mod flipping;
     mod form_buttons;
