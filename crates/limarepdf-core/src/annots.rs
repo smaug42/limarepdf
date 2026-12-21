@@ -222,11 +222,11 @@ pub struct Annot {
     pub has_appearance: bool,
     /// For text boxes, how the text is set; `None` for other kinds.
     pub text_style: Option<TextStyle>,
-    /// For rectangles, ellipses, lines and drawings, how they are painted; `None` for
-    /// other kinds.
+    /// For rectangles, ellipses, polygons (clouds too), lines, polylines and drawings, how
+    /// they are painted; `None` for other kinds.
     pub shape: Option<ShapeLook>,
-    /// For lines, polylines and drawings, their points in displayed-page points, one list
-    /// per stroke; empty for other kinds.
+    /// For lines, polygons, polylines and drawings, their points in displayed-page points,
+    /// one list per stroke (a polygon's corners in one); empty for other kinds.
     pub paths: Vec<Vec<(f32, f32)>>,
     /// Listed past the budget for reading the annotations ([`crate::TooComplex`]): its
     /// text, points and text style weren't read, and are empty (`None` for the style). It
@@ -234,16 +234,21 @@ pub struct Annot {
     pub unread: bool,
 }
 
-/// How a rectangle, ellipse, line or drawing is painted. Its line's colour is the
-/// annotation's colour.
+/// How a rectangle, ellipse, polygon, line, polyline or drawing is painted. Its line's
+/// colour is the annotation's colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeLook {
-    /// The inside of a rectangle or ellipse (none when transparent).
+    /// The inside of a rectangle, ellipse or polygon (none when transparent).
     pub fill: Option<[f32; 3]>,
     /// The line's width in points.
     pub width: f32,
-    /// A line has an arrowhead at its end.
+    /// A line or a polyline has an arrowhead at its end.
     pub arrow: bool,
+    /// A rectangle, ellipse or polygon has a cloudy border (`/BE`, style `C`), as Acrobat's
+    /// Cloudy border style: a polygon's bumps bulge outside its points, a rectangle's or an
+    /// ellipse's inside its box (unless its `/RD` leaves room for them). A cloudy polygon is
+    /// a cloud, as Acrobat's Cloud tool makes them.
+    pub cloudy: bool,
 }
 
 impl Default for ShapeLook {
@@ -252,6 +257,7 @@ impl Default for ShapeLook {
             fill: None,
             width: 1.0,
             arrow: false,
+            cloudy: false,
         }
     }
 }
@@ -287,8 +293,15 @@ impl Annot {
     pub fn label(&self) -> String {
         match crate::sign_label(&self.name) {
             Some(l) if self.kind == AnnotKind::Stamp => l.into(),
+            // A polygon with a cloudy border, as Acrobat names its Cloud tool's.
+            _ if self.cloud() => "Cloud".into(),
             _ => self.kind.label(),
         }
+    }
+
+    /// Whether it is a cloud: a polygon with a cloudy border.
+    pub fn cloud(&self) -> bool {
+        self.kind == AnnotKind::Polygon && self.shape.is_some_and(|s| s.cloudy)
     }
 
     /// Flagged Hidden, or in a layer that's off.
@@ -925,16 +938,18 @@ impl Pdf {
                 align: Align::of_q(q.unwrap_or(0)),
             }
         });
-        let shape = matches!(
+        let closed = matches!(
             kind,
-            AnnotKind::Square | AnnotKind::Circle | AnnotKind::Line | AnnotKind::Ink
-        )
-        .then(|| ShapeLook {
-            fill: matches!(kind, AnnotKind::Square | AnnotKind::Circle)
+            AnnotKind::Square | AnnotKind::Circle | AnnotKind::Polygon
+        );
+        let open = matches!(kind, AnnotKind::Line | AnnotKind::PolyLine);
+        let shape = (closed || open || kind == AnnotKind::Ink).then(|| ShapeLook {
+            fill: closed
                 .then(|| self.colour(d, b"IC").map(|c| rgb(&c)))
                 .flatten(),
             width: self.border(d).0,
-            arrow: self.line_ends(d).iter().any(|e| e.as_slice() != b"None"),
+            arrow: open && self.line_ends(d).iter().any(|e| e.as_slice() != b"None"),
+            cloudy: closed && self.cloud_radius(d).is_some(),
         });
         Some(Annot {
             id,
@@ -1029,7 +1044,7 @@ impl Pdf {
         };
         let paths: Vec<Vec<(f32, f32)>> = match kind {
             AnnotKind::Line => points(b"L", 2, work)?,
-            AnnotKind::PolyLine => points(b"Vertices", MAX_POINTS, work)?,
+            AnnotKind::Polygon | AnnotKind::PolyLine => points(b"Vertices", MAX_POINTS, work)?,
             AnnotKind::Ink => match ink() {
                 Some(list) => self.ink_strokes(list, work)?,
                 None => Vec::new(),

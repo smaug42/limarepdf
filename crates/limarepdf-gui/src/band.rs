@@ -329,7 +329,10 @@ const DRAW: Item = split(
         Act::Tool(Tool::Pen),
         Act::Tool(Tool::Rect),
         Act::Tool(Tool::Ellipse),
+        Act::Tool(Tool::Polygon),
+        Act::Tool(Tool::Cloud),
         Act::Tool(Tool::Line),
+        Act::Tool(Tool::Polyline),
     ],
 );
 const STAMP: Item = b(Act::Tool(Tool::Stamp), "Stamp", icon::STAMP);
@@ -1711,7 +1714,8 @@ mod tests {
         // and sign's own menus; what acts on a selection, a paragraph's marked hyphen or
         // a word marked uncertain, in its right-click menu and floating bar (a comment's status
         // and tick, and an attached file's Open and Save, in its inspector and card too, #244,
-        // #245); Search results' Replace beside
+        // #245; a polygon's or polyline's Add point and Delete point in its right-click menu
+        // alone, #243); Search results' Replace beside
         // its field and its arrows (Find next and previous); the status bar's page box (Go
         // to page…, #453); the scan notice's Make text editable (#466); and keys. Each but
         // the notice's is in the File menu's groups too. Turning by 15° is keys alone (Alt and
@@ -1737,6 +1741,8 @@ mod tests {
                         | Act::DeleteObject
                         | Act::SetStatus(_)
                         | Act::Tick
+                        | Act::AddPoint
+                        | Act::DeletePoint
                         | Act::OpenAttached
                         | Act::SaveAttached
                         | Act::EditLink

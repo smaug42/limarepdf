@@ -1384,7 +1384,7 @@ fn shapes_and_lines_are_annotations_that_can_be_restyled() {
     let look = ShapeLook {
         fill: Some([1.0, 1.0, 0.0]),
         width: 2.0,
-        arrow: false,
+        ..ShapeLook::default()
     };
     let sq = p
         .add_shape_annotation(
@@ -1397,9 +1397,9 @@ fn shapes_and_lines_are_annotations_that_can_be_restyled() {
         )
         .unwrap();
     let arrow = ShapeLook {
-        fill: None,
         width: 3.0,
         arrow: true,
+        ..ShapeLook::default()
     };
     let line = p
         .add_shape_annotation(
@@ -1453,9 +1453,9 @@ fn shapes_and_lines_are_annotations_that_can_be_restyled() {
 fn a_line_can_be_pointed_elsewhere() {
     let mut p = page();
     let arrow = ShapeLook {
-        fill: None,
         width: 3.0,
         arrow: true,
+        ..ShapeLook::default()
     };
     let line = p
         .add_shape_annotation(
@@ -1676,13 +1676,13 @@ fn a_drawing_turns_about_its_middle() {
     let id = p
         .add_ink(0, &[vec![(50.0, 100.0), (150.0, 100.0)]], [0.0; 3], 2.0, "")
         .unwrap();
-    p.rotate_ink(0, id, 90.0).unwrap();
+    p.rotate_points(0, id, 90.0).unwrap();
     let a = &p.annotations()[0];
     let s = &a.paths[0];
     let near = |q: (f32, f32), x: f32, y: f32| (q.0 - x).abs() < 0.01 && (q.1 - y).abs() < 0.01;
     assert!(near(s[0], 100.0, 50.0) && near(s[1], 100.0, 150.0), "{s:?}");
     assert!(a.bbox[0] > 95.0 && a.bbox[2] < 105.0, "{:?}", a.bbox);
-    assert!(p.rotate_ink(0, (999, 0), 10.0).is_err());
+    assert!(p.rotate_points(0, (999, 0), 10.0).is_err());
 }
 
 #[test]

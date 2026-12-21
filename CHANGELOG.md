@@ -73,6 +73,15 @@
   ([Attach a file](docs/comments-and-markup.md#attach-a-file)) (#245).
 - `limarepdf-cli annot list` names a file attachment's file (`--json`: `file`, with its `name`, `size` and
   `embedded`), and `annot remove --type attachment` removes file attachments (#245).
+- Draw polygons, clouds and polylines, as in Acrobat: **Review > Draw ▾** has **Polygon**, **Cloud** and
+  **Polyline**. Click for each corner, then double-click, press Enter or click the first corner; Backspace takes
+  back a corner, Esc drops the shape, and Shift keeps a side at 45°. For a cloud round something that changed, drag
+  a box, or click its corners. A polyline is open and can end in an arrowhead. Select one to drag its corners by
+  their round handles, stretch it by its box's handles or turn it by the handle above it; right-click a side for
+  **Add point**, or a corner for **Delete point**. A polygon is picked by a click inside it, a polyline near its
+  line. The inspector's **Cloudy border** gives a rectangle, ellipse or polygon a cloud's bumps. Each change is one
+  undo step, and other readers show them
+  ([Draw shapes, lines and freehand](docs/comments-and-markup.md#draw-shapes-lines-and-freehand)) (#243).
 
 ### Changed
 
@@ -111,6 +120,14 @@
   asks for a line end, now shows its content, as other PDF apps show it, and saving keeps it. Before, the page
   showed blank, with a note that other apps may show the file differently, and saving dropped its content, so
   every app then showed it blank (#210).
+- A press held still for a moment with a tool that puts something down (rectangle, ellipse, line, text box,
+  picture, stamp, Fill and sign) is a click, putting down the usual size; before, it put down nothing, and the
+  Line tool said the line was too short (#436).
+- A line's or drawing's colour can't be unticked in the inspector, nor a rectangle's or ellipse's outline and fill
+  both: the last one left is greyed, saying a shape needs an outline or a fill. Before, the shape was left with
+  nothing to draw and disappeared (#436).
+- A polyline's arrowhead, or another ending another app gave it, is drawn where the file has no drawing of its
+  own; before, its line was drawn without it (#243).
 
 ## [0.16.0] - 2026-12-14
 

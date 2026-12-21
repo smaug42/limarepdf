@@ -3,7 +3,7 @@
 //! comment, and its place on the page. Each gets a drawing of its own straight away, so
 //! other viewers show it as LimarePDF does.
 
-use crate::annot_ap::{self, arrow_size, Place, DRAWN, MAX_POINTS, NOTE_SIZE};
+use crate::annot_ap::{self, arrow_size, Place, CLOUD, DRAWN, MAX_POINTS, NOTE_SIZE};
 use crate::annots::NO_VIEW;
 use crate::budget::TooComplex;
 use crate::doc::encode_text;
@@ -241,8 +241,85 @@ impl Pdf {
             Some(c) => d.set("C", nums(&c)),
             None => d.set("C", Vec::<Object>::new()),
         }
-        shape_entries(&mut d, look, true);
+        shape_entries(&mut d, look, true, true);
         self.insert_annot(page, d, author)
+    }
+
+    /// Draw a polygon through `points` (displayed-page points on page `page_index`,
+    /// zero-based, y down), closed when `closed`, else a polyline, as an annotation. With
+    /// `look.cloudy` a polygon is a cloud: a cloudy border, as Acrobat's Cloud tool writes
+    /// one. `color` is the line's colour, `None` for none; `look`'s fill is a polygon's, its
+    /// arrowhead a polyline's, at its last point. Refused with fewer than three corners for
+    /// a polygon or two points for a polyline (a point where the one before it is counts
+    /// once), all of them within a point of each other, or more than [`MAX_POINTS`]. Returns
+    /// its id.
+    pub fn add_polygon(
+        &mut self,
+        page_index: usize,
+        points: &[(f32, f32)],
+        closed: bool,
+        color: Option<[f32; 3]>,
+        look: &ShapeLook,
+        author: &str,
+    ) -> Result<(u32, u16)> {
+        let page = self.page_id_at(page_index)?;
+        let (to_user, _, _) = self.vis_down(page);
+        let v = poly_vertices(to_user, points, closed)?;
+        let look = ShapeLook {
+            fill: look.fill.filter(|_| closed),
+            arrow: look.arrow && !closed,
+            cloudy: look.cloudy && closed,
+            ..*look
+        };
+        let cloud = look.cloudy.then_some(CLOUD);
+        let mut d = dictionary! {
+            "Subtype" => if closed { "Polygon" } else { "PolyLine" },
+            "Vertices" => nums(&v),
+            "Rect" => nums(&poly_rect(&v, look.width, cloud, look.arrow)),
+            "F" => PRINT,
+        };
+        match color {
+            Some(c) => d.set("C", nums(&c)),
+            None => d.set("C", Vec::<Object>::new()),
+        }
+        shape_entries(&mut d, &look, true, true);
+        self.insert_annot(page, d, author)
+    }
+
+    /// Give the polygon or polyline `id` on page `page_index` (zero-based) the points
+    /// `points` (displayed-page points, y down): its corners moved, added or taken away,
+    /// its look kept. It is drawn again. Refused as [`Pdf::add_polygon`] refuses points.
+    pub fn set_vertices(
+        &mut self,
+        page_index: usize,
+        id: (u32, u16),
+        points: &[(f32, f32)],
+    ) -> Result<()> {
+        let page = self.page_id_at(page_index)?;
+        let (to_user, _, _) = self.vis_down(page);
+        let d = self.doc.get_dictionary(id)?;
+        let Some(closed) = by_vertices(d) else {
+            bail!("not a polygon or polyline");
+        };
+        let v = poly_vertices(to_user, points, closed)?;
+        let (width, cloud, arrow) = self.poly_room(d, closed);
+        let rect = poly_rect(&v, width, cloud, arrow);
+        self.atomically(|p| {
+            let d = p.doc.get_dictionary_mut(id)?;
+            d.set("Vertices", nums(&v));
+            d.set("Rect", nums(&rect));
+            d.set("M", Object::string_literal(pdf_now()));
+            p.draw_annotations(&[id])?;
+            Ok(())
+        })
+    }
+
+    /// What a polygon's or polyline's `/Rect` leaves room for around its points: its line's
+    /// width, a polygon's cloud's bump radius and a polyline's line endings.
+    fn poly_room(&self, d: &Dictionary, closed: bool) -> (f32, Option<f32>, bool) {
+        let ends = !closed && self.line_ends(d).iter().any(|e| e.as_slice() != b"None");
+        let cloud = closed.then(|| self.cloud_radius(d)).flatten();
+        (self.border(d).0, cloud, ends)
     }
 
     /// Draw freehand on page `page_index` (zero-based): `strokes` in displayed-page points
@@ -277,7 +354,7 @@ impl Pdf {
             "C" => nums(&color),
             "F" => PRINT,
         };
-        shape_entries(&mut d, &look, false);
+        shape_entries(&mut d, &look, false, false);
         self.insert_annot(page, d, author)
     }
 
@@ -319,12 +396,15 @@ impl Pdf {
         })
     }
 
-    /// Set a rectangle's, ellipse's, line's or drawing's line width, fill and arrowhead,
-    /// and draw it again. A line's ends are rewritten only when the arrowhead is switched
-    /// on or off, so other endings a file has are kept.
+    /// Set a rectangle's, ellipse's, polygon's, line's, polyline's or drawing's line width,
+    /// a closed shape's fill and cloudy border and an open one's arrowhead, and draw it
+    /// again. A line's or polyline's ends are rewritten only when the arrowhead is switched
+    /// on or off, and a cloudy border only when it is, so other endings and a cloud's own
+    /// intensity a file has are kept.
     pub fn set_shape_look(&mut self, id: (u32, u16), look: &ShapeLook) -> Result<()> {
         let d = self.doc.get_dictionary(id)?;
         let had_arrow = self.line_ends(d).iter().any(|e| e.as_slice() != b"None");
+        let had_cloud = self.cloud_radius(d).is_some();
         let rect = match d.get(b"Subtype").and_then(|o| o.as_name())? {
             b"Square" | b"Circle" => None,
             b"Line" => self
@@ -335,11 +415,24 @@ impl Pdf {
                 &self.strokes(d)?.unwrap_or_default(),
                 ink_pad(look.width),
             )),
+            s @ (b"Polygon" | b"PolyLine") => {
+                let closed = s == b"Polygon";
+                let mut left = MAX_POINTS;
+                let v = self.numbers_within(d.get(b"Vertices").ok(), &mut left)?;
+                let cloud = match (look.cloudy, had_cloud) {
+                    (true, true) => self.cloud_radius(d),
+                    (true, false) => Some(CLOUD),
+                    (false, _) => None,
+                };
+                let cloud = cloud.filter(|_| closed);
+                v.map(|v| poly_rect(&v, look.width, cloud, look.arrow && !closed))
+            }
             _ => bail!("not a shape, line or drawing"),
         };
         self.atomically(|p| {
             let d = p.doc.get_dictionary_mut(id)?;
-            shape_entries(d, look, look.arrow != had_arrow);
+            let (ends, cloud) = (look.arrow != had_arrow, look.cloudy != had_cloud);
+            shape_entries(d, look, ends, cloud);
             if let Some(r) = rect.filter(|r| r[2] > r[0] && r[3] > r[1]) {
                 d.set("Rect", nums(&r));
             }
@@ -403,19 +496,30 @@ impl Pdf {
         })
     }
 
-    /// Turn the drawing `id` on page `page_index` (zero-based) by `degrees` about the
-    /// middle of its box, clockwise as the page is shown, and draw it again.
-    pub fn rotate_ink(&mut self, page_index: usize, id: (u32, u16), degrees: f32) -> Result<()> {
+    /// Turn the drawing, polygon (a cloud too) or polyline `id` on page `page_index`
+    /// (zero-based) by `degrees` about the middle of its points, clockwise as the page is
+    /// shown, and draw it again.
+    pub fn rotate_points(&mut self, page_index: usize, id: (u32, u16), degrees: f32) -> Result<()> {
         let page = self.page_id_at(page_index)?;
         let (to_user, _, _) = self.vis_down(page);
         let to_vis = mx::inv(to_user).ok_or_else(|| anyhow!("degenerate page transform"))?;
         let d = self.doc.get_dictionary(id)?;
-        if d.get(b"Subtype").and_then(|o| o.as_name()).ok() != Some(b"Ink") {
-            bail!("not a drawing");
+        let poly = by_vertices(d);
+        let strokes = match poly {
+            Some(_) => {
+                let mut left = MAX_POINTS;
+                let v = self.numbers_within(d.get(b"Vertices").ok(), &mut left)?;
+                v.into_iter().collect()
+            }
+            None if d.get(b"Subtype").and_then(|o| o.as_name()).ok() == Some(b"Ink") => {
+                self.strokes(d)?.unwrap_or_default()
+            }
+            None => bail!("not a drawing, polygon or polyline"),
+        };
+        if strokes.iter().all(|s| s.len() < 2) {
+            bail!("it has no points to turn");
         }
-        let pad = ink_pad(self.border(d).0);
-        let strokes = self.strokes(d)?.unwrap_or_default();
-        // The middle of the strokes as shown; y runs down, so a positive angle turns
+        // The middle of the points as shown; y runs down, so a positive angle turns
         // clockwise.
         let r = points_rect(&strokes, 0.0);
         let (cx, cy) = mx::apply(to_vis, (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
@@ -423,10 +527,20 @@ impl Pdf {
         let turn = [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy];
         let m = mx::mul(mx::mul(to_vis, turn), to_user);
         let list: Vec<Vec<f32>> = strokes.iter().map(|v| map_points(m, v)).collect();
+        let rect = match poly {
+            Some(closed) => {
+                let (width, cloud, arrow) = self.poly_room(d, closed);
+                poly_rect(&list[0], width, cloud, arrow)
+            }
+            None => points_rect(&list, ink_pad(self.border(d).0)),
+        };
         self.atomically(|p| {
             let d = p.doc.get_dictionary_mut(id)?;
-            d.set("InkList", ink_list(&list));
-            d.set("Rect", nums(&points_rect(&list, pad)));
+            match poly {
+                Some(_) => d.set("Vertices", nums(&list[0])),
+                None => d.set("InkList", ink_list(&list)),
+            }
+            d.set("Rect", nums(&rect));
             d.set("M", Object::string_literal(pdf_now()));
             p.draw_annotations(&[id])?;
             Ok(())
@@ -549,6 +663,12 @@ impl Pdf {
                 // however far it is stretched (PF-37).
                 if mark && key == b"QuadPoints" && v.len() == 8 && resized {
                     inset_quad(&mut v, new);
+                }
+                // A polygon's or polyline's box, stretched, keeps the room it had for its
+                // width, a cloud's bumps and its endings: from its points again.
+                if let (b"Vertices", Some(closed), true) = (key, by_vertices(d), resized) {
+                    let (width, cloud, arrow) = self.poly_room(d, closed);
+                    changed[0].1 = nums(&poly_rect(&v, width, cloud, arrow)).into();
                 }
                 changed.push((key, nums(&v).into()));
             }
@@ -779,21 +899,39 @@ fn text_style(d: &mut Dictionary, s: &TextStyle) {
     }
 }
 
-/// A shape's look: the `/BS` width; the `/IC` fill of a rectangle or ellipse; and, when
-/// `ends` is set, a line's arrowhead (`/LE`).
-fn shape_entries(d: &mut Dictionary, look: &ShapeLook, ends: bool) {
+/// A shape's look: the `/BS` width; the `/IC` fill of a rectangle, ellipse or polygon; when
+/// `ends` is set, a line's or polyline's arrowhead (`/LE`); and when `cloud` is set, a
+/// rectangle's, ellipse's or polygon's cloudy border or none: `/BE` at intensity 1, and a
+/// polygon's `/IT /PolygonCloud`, as Acrobat writes a cloud.
+fn shape_entries(d: &mut Dictionary, look: &ShapeLook, ends: bool, cloud: bool) {
     d.set(
         "BS",
         dictionary! { "W" => look.width.clamp(0.0, 100.0), "S" => "S" },
     );
-    match d.get(b"Subtype").and_then(|o| o.as_name()).ok() {
-        Some(b"Square" | b"Circle") => match look.fill {
-            Some(c) => d.set("IC", nums(&c)),
-            None => {
-                d.remove(b"IC");
+    let sub = (d.get(b"Subtype").and_then(|o| o.as_name()).ok()).map(<[u8]>::to_vec);
+    match sub.as_deref() {
+        Some(s @ (b"Square" | b"Circle" | b"Polygon")) => {
+            match look.fill {
+                Some(c) => d.set("IC", nums(&c)),
+                None => {
+                    d.remove(b"IC");
+                }
             }
-        },
-        Some(b"Line") if ends => {
+            let polygon = s == b"Polygon";
+            if cloud && look.cloudy {
+                d.set("BE", dictionary! { "S" => "C", "I" => 1 });
+                if polygon {
+                    d.set("IT", "PolygonCloud");
+                }
+            } else if cloud {
+                d.remove(b"BE");
+                let intent = d.get(b"IT").and_then(|o| o.as_name()).ok();
+                if polygon && intent == Some(b"PolygonCloud") {
+                    d.remove(b"IT");
+                }
+            }
+        }
+        Some(b"Line" | b"PolyLine") if ends => {
             if look.arrow {
                 d.set("LE", vec![Object::from("None"), Object::from("OpenArrow")]);
             } else {
@@ -809,6 +947,63 @@ fn shape_entries(d: &mut Dictionary, look: &ShapeLook, ends: bool) {
 fn line_rect(l: &[f32], width: f32, arrow: bool) -> [f32; 4] {
     let pad = width / 2.0 + PAD + if arrow { arrow_size(width) } else { 0.0 };
     points_rect(&[l[..4].to_vec()], pad)
+}
+
+/// Whether annotation `d` is a polygon (`Some(true)`) or a polyline (`Some(false)`), drawn
+/// through its `/Vertices`; `None` for other kinds.
+fn by_vertices(d: &Dictionary) -> Option<bool> {
+    match d.get(b"Subtype").and_then(|o| o.as_name()).ok()? {
+        b"Polygon" => Some(true),
+        b"PolyLine" => Some(false),
+        _ => None,
+    }
+}
+
+/// A polygon's or polyline's `/Rect`: around its points (`v`, as `/Vertices` holds them),
+/// with room for its width, a cloud's bumps (`cloud`, their radius) and an arrowhead.
+fn poly_rect(v: &[f32], width: f32, cloud: Option<f32>, arrow: bool) -> [f32; 4] {
+    let width = width.clamp(0.0, 100.0);
+    let arrow = if arrow { arrow_size(width) } else { 0.0 };
+    let pad = width / 2.0 + PAD + cloud.unwrap_or(0.0) + arrow;
+    points_rect(&[v.to_vec()], pad)
+}
+
+/// Points in displayed-page points (`points`) as `/Vertices` holds them, in user space
+/// (`to_user`): a point where the one before it is dropped (a double-click's second press),
+/// and a polygon's (`closed`) last where its first is. Refused with fewer than three corners
+/// for a polygon or two points for a polyline, all of them within a point of each other,
+/// one not a number, or more than [`MAX_POINTS`] ([`past_its_points`]).
+fn poly_vertices(to_user: mx::M, points: &[(f32, f32)], closed: bool) -> Result<Vec<f32>> {
+    if points.len() > MAX_POINTS {
+        return Err(past_its_points().into());
+    }
+    let apart = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1) >= 0.01;
+    let mut v: Vec<(f32, f32)> = Vec::with_capacity(points.len());
+    for &(x, y) in points {
+        let p = mx::apply(to_user, x, y);
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            bail!("a point isn't a number");
+        }
+        if v.last().is_none_or(|&q| apart(q, p)) {
+            v.push(p);
+        }
+    }
+    if let [first, .., last] = v[..] {
+        if closed && !apart(first, last) {
+            v.pop();
+        }
+    }
+    match (closed, v.len()) {
+        (true, 0..3) => bail!("a polygon needs at least three corners"),
+        (false, 0..2) => bail!("a polyline needs at least two points"),
+        _ => {}
+    }
+    let flat: Vec<f32> = v.into_iter().flat_map(|(x, y)| [x, y]).collect();
+    let r = points_rect(std::slice::from_ref(&flat), 0.0);
+    if (r[2] - r[0]).max(r[3] - r[1]) < 1.0 {
+        bail!("the shape is too small");
+    }
+    Ok(flat)
 }
 
 /// Room around a drawing's points for its strokes.

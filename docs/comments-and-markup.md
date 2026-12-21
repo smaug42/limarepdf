@@ -87,11 +87,27 @@ More about notes and text boxes:
 
 ## Draw shapes, lines and freehand
 
-**Review > Draw** turns on the pen, and **Review > Draw ▾** has the rectangle, ellipse and line tools too.
+**Review > Draw** turns on the pen, and **Review > Draw ▾** has the rectangle, ellipse, polygon, cloud, line and
+polyline tools too.
 
-- **Rectangle, ellipse, line:** drag on the page, or click for a default size. Shift keeps to squares, circles,
-  and lines at multiples of 45°. Before you start, the inspector sets the outline (or line) colour and width, the fill
-  of rectangles and ellipses (off until you turn it on), and an arrowhead at the end of a line.
+<img src="images/polygons-and-clouds.png" width="815" alt="A report page with a cloud of bumps drawn round its second paragraph, a yellow triangle outlined in black beside the paragraphs, and a polyline of three sides below them ending in an arrowhead that points at the triangle; the triangle is selected, with a round handle on each corner, the eight square handles of its box, the turn handle above it and its floating toolbar, and the inspector at the right shows its Outline, Fill and Cloudy border">
+
+- **Rectangle, ellipse, line:** drag on the page, or click for a default size. A press held still and let go is a
+  click, however long you hold it. Shift keeps to squares, circles, and lines at multiples of 45°. Before you start,
+  the inspector sets the outline (or line) colour and width, the fill of rectangles and ellipses (off until you turn
+  it on), and an arrowhead at the end of a line.
+- **Polygon, polyline:** click for each corner, as in Acrobat; the shape so far shows, with the side to the pointer.
+  Double-click to put down the last corner and finish, or press Enter; a click on a polygon's first corner closes
+  it too. Backspace takes back the last corner, Esc drops the shape, and Shift keeps a side at a multiple of 45°.
+  A polygon needs three corners and a polyline two: with fewer, nothing is made. A polyline is open, its last point
+  not joined to its first, and can have an arrowhead at its end. A shape is drawn on one page: while it is under
+  way, clicks on other pages put down nothing.
+- **Cloud:** a polygon with a cloudy border, as reviewers draw round something that changed. Drag a box round it
+  for a rectangular cloud (Shift keeps a square), or click its corners as for a polygon; once the first corner is
+  down, a drag puts a corner where you let go.
+- The polygon and cloud tools take the rectangle's options (outline colour and width, fill), the polyline tool the
+  line's (colour, width, arrowhead). A shape keeps an outline or a fill: with the fill off, Outline can't be
+  unticked, and with Outline off, Fill can't; a line's colour can't be taken away.
 - **Pen:** drag to draw; a click makes a dot. Strokes started within 1.5 seconds of the last one, on the same page,
   join the same drawing, so a word, or a circle with a tick, is one annotation. Each stroke is still its own undo
   step. The inspector sets the pen's colour and width. The pen stays on until you press Esc or pick another tool,
@@ -99,7 +115,8 @@ More about notes and text boxes:
   are dropped, which keeps files small.
 - **Draw on page (permanent):** with this switched on in the inspector, the rectangle, ellipse and line tools draw
   into the page content instead, as part of the page rather than as comments. Those shapes are selected with the
-  arrow as page objects (see [Editing text and pictures](content-editing.md)).
+  arrow as page objects (see [Editing text and pictures](content-editing.md)). Polygons, clouds and polylines are
+  always comments.
 
 Stamps (Approved, Draft, your own wording or a picture) are **Review > Stamp**: see
 [Stamps](headers-footers-watermarks.md#stamps).
@@ -134,7 +151,7 @@ attachment that only names a file elsewhere, without holding it, shows the name 
 Click a highlight, note, shape or any other annotation with the read tool to select it. (With another tool on,
 Ctrl+click it.) It is outlined, and the inspector shows who made it and when, its
 [status and your tick](#set-a-comments-status-or-tick-it), with its colour, opacity and comment, and for a shape
-its width, fill and arrowhead, for a text box its text, size, colours, background and border.
+its width, fill, cloudy border and arrowhead, for a text box its text, size, colours, background and border.
 
 - **Change it** in the inspector. Changes are kept as you make them, each one a step to undo; a comment being typed
   is kept when you leave its box.
@@ -155,13 +172,22 @@ Some things to know:
   another stroke past that: LimarePDF says it is too complex and leaves it as it was, rather than keep only part of
   it.
 - A drag that starts on a highlight still selects the text under it. Hovering over a mark shows its comment.
-- Lines and drawings are picked by clicking near their strokes, not anywhere in their box.
+- Lines, polylines and drawings are picked by clicking near their strokes, not anywhere in their box. A polygon or
+  cloud is picked by a click inside it or near its border.
 - A selected line has a round handle on each end instead of a box: drag either end to turn the line, or to point
   an arrow somewhere else (Shift keeps it at a multiple of 45° from the other end). Drag the line itself to move
   it.
-- A selected freehand drawing has a round rotate handle above its box; the pointer becomes a circular arrow over
-  it. Drag it around to turn the drawing about the middle of its box. The angle shows while you drag, and Shift
-  keeps to steps of 15°. Rectangles, ellipses and text boxes can't be turned: PDF stores them as upright boxes.
+- A selected polygon, cloud or polyline has a round handle on each corner: drag one to move that corner alone
+  (Shift keeps the side from the corner before it at a multiple of 45°). The eight square handles of its box
+  stretch the whole shape; where a corner's handle sits on one of them, the corner's handle is the one dragged.
+  Right-click a side and choose **Add point** to put a corner there, or right-click a corner and choose **Delete
+  point** to take it out. A polygon or cloud keeps at least three corners, and a polyline two.
+- **Cloudy border** in the inspector gives a rectangle, ellipse or polygon a cloud's bumps, or takes them away; a
+  polygon with them is a cloud. A polygon's or cloud's inspector has Fill, a polyline's Arrowhead.
+- A selected freehand drawing, polygon, cloud or polyline has a round rotate handle above its box; the pointer
+  becomes a circular arrow over it. Drag it around to turn it about its middle. The angle shows while you drag, and
+  Shift keeps to steps of 15°. Rectangles, ellipses and text boxes can't be turned: PDF stores them as upright
+  boxes.
 
 ## See every comment, and reply
 
@@ -238,8 +264,9 @@ left and on which pages. Undo brings them back until you close the document.
 
 Some files store annotations without a drawing of their own, leaving each reader to draw them. LimarePDF draws
 highlights, underlines, strike-outs, squiggly underlines, notes, text boxes, rectangles, ellipses, lines, polygons,
-freehand drawings, stamps, carets and file attachment icons itself, on screen and when printing, including cloudy
-borders, text box callout lines and line leader lines. The file isn't changed by this; flattening saves LimarePDF's
+polylines, freehand drawings, stamps, carets and file attachment icons itself, on screen and when printing,
+including cloudy borders, text box callout lines, line leader lines and the arrowheads and other endings of lines
+and polylines. The file isn't changed by this; flattening saves LimarePDF's
 drawing into it (file attachments stay as they are). Text boxes are drawn in Helvetica, ignoring any rich-text
 styling, with words Helvetica lacks in other fonts as LimarePDF writes them; a stamp shows its name in a coloured
 frame. A text box with characters LimarePDF can't write (Hebrew, Arabic and so on, or ones no installed font has)

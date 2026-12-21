@@ -23,8 +23,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, TextureHandle, TextureOptio
 use limarepdf_core::disk;
 use limarepdf_core::render::{Missing, MAX_REGION_SCALE};
 use limarepdf_core::{
-    Annot, AttachIcon, DocWords, Encryption, ImageWatermark, LinkId, LinkTarget, Pdf, Query,
-    Restore, SearchHit, SearchOptions, Shape, ShapeLook, StampPlace, MAX_ATTACHED,
+    Annot, AttachIcon, DocWords, Encryption, ImageWatermark, LinkId, LinkTarget, PathStyle, Pdf,
+    Query, Restore, SearchHit, SearchOptions, Shape, ShapeLook, StampPlace, MAX_ATTACHED,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -1570,7 +1570,10 @@ impl Tab {
                     }
                 }
                 Action::AddShape(p, shape, rect) => {
-                    let st = self.ed.style_for_new();
+                    let st = PathStyle {
+                        stroke: self.ed.stroke_for(shape == Shape::Line),
+                        ..self.ed.style_for_new()
+                    };
                     let from = self.ed.objects(&self.pdf, p).len();
                     if self.edit_pages(ctx, &[p], |pdf| pdf.add_shape(p, shape, rect, &st)) {
                         self.after_insert(p, from);
@@ -1764,8 +1767,11 @@ impl Tab {
                 Action::LineEnds(p, id, ends) => {
                     self.edit_pages(ctx, &[p], |pdf| pdf.set_line_ends(p, id, ends));
                 }
-                Action::RotateInk(p, id, degrees) => {
-                    self.edit_pages(ctx, &[p], |pdf| pdf.rotate_ink(p, id, degrees));
+                Action::RotatePoints(p, id, degrees) => {
+                    self.edit_pages(ctx, &[p], |pdf| pdf.rotate_points(p, id, degrees));
+                }
+                Action::SetVertices(p, id, points) => {
+                    self.edit_pages(ctx, &[p], |pdf| pdf.set_vertices(p, id, &points));
                 }
                 Action::AddNote(p, at, text) => {
                     let (color, author) = (self.ed.note_color, self.ed.author.clone());
@@ -2062,17 +2068,39 @@ impl Tab {
                 }
                 Action::AddShapeAnnot(p, shape, rect) => {
                     let ed = &self.ed;
-                    let color = ed.stroke_on.then_some(ed.stroke);
+                    let color = ed.stroke_for(shape == Shape::Line);
                     let look = ShapeLook {
                         fill: (shape != Shape::Line && ed.fill_on).then_some(ed.fill),
                         width: ed.width,
                         arrow: shape == Shape::Line && ed.arrow,
+                        cloudy: false,
                     };
                     let author = ed.author.clone();
                     let mut new = None;
                     let add = |pdf: &mut Pdf| {
                         new =
                             Some(pdf.add_shape_annotation(p, shape, rect, color, &look, &author)?);
+                        Ok(())
+                    };
+                    if self.edit_pages(ctx, &[p], add) {
+                        self.after_annot(p, new);
+                    }
+                }
+                // Styled as a rectangle is, a polyline as a line (#243).
+                Action::AddPolygon(p, points, tool) => {
+                    let ed = &self.ed;
+                    let closed = tool != Tool::Polyline;
+                    let color = ed.stroke_for(!closed);
+                    let look = ShapeLook {
+                        fill: (closed && ed.fill_on).then_some(ed.fill),
+                        width: ed.width,
+                        arrow: !closed && ed.arrow,
+                        cloudy: tool == Tool::Cloud,
+                    };
+                    let author = ed.author.clone();
+                    let mut new = None;
+                    let add = |pdf: &mut Pdf| {
+                        new = Some(pdf.add_polygon(p, &points, closed, color, &look, &author)?);
                         Ok(())
                     };
                     if self.edit_pages(ctx, &[p], add) {
@@ -3738,6 +3766,8 @@ impl Tab {
         c.annot_file = file.is_some();
         c.annot_opens = file.is_some_and(|f| crate::opened::can_open(&f.name));
         c.annot_moves = self.ed.annot_moves();
+        c.point_side = self.ed.point_side() && !c.annot_locked;
+        c.point_corner = self.ed.point_corner() && !c.annot_locked;
         c.field_sel = self.ed.selection.fields().is_some();
         c.fields = self.ed.selection.fields().map_or(0, |(_, ids)| ids.len());
         c.many_pages = self.page_count() > 1;

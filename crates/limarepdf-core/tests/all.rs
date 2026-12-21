@@ -62,6 +62,7 @@ mod paragraph;
 mod paragraph_check;
 mod patterns;
 mod pictures;
+mod polygons;
 mod print;
 mod redact;
 mod reduce;

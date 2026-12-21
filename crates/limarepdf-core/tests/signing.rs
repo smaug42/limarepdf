@@ -14,9 +14,9 @@ use limarepdf_core::{
     append_edits, sign_document, sign_locks, signing_refused, verify_signatures, AnnotKind,
     AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges, Encryption, FieldLock,
     FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField, NewId, Pdf, Permissions,
-    Restrictions, ReviewState, SigKind, SigStatus, SignArt, SignLocks, SignPlace, SignRequest,
-    SignRole, SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust, TrustList,
-    TrustRole, UnlockedId,
+    Restrictions, ReviewState, ShapeLook, SigKind, SigStatus, SignArt, SignLocks, SignPlace,
+    SignRequest, SignRole, SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust,
+    TrustList, TrustRole, UnlockedId,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
 use sigkit::*;
@@ -1717,6 +1717,44 @@ fn a_status_set_after_signing_is_a_comment_change() {
         k.iter().all(|k| *k == ChangeKind::CommentAdded) && !k.is_empty(),
         "{k:?}"
     );
+}
+
+/// A polygon, a cloud and a polyline drawn after signing, then a polygon's corner moved,
+/// are comment changes, which an approval signature allows (#243).
+#[test]
+fn polygons_drawn_after_signing_are_comment_changes() {
+    let s = sign(&base_pdf(), &req(rsa(), new_box(0))).bytes;
+    let corners = [(40.0, 40.0), (90.0, 40.0), (60.0, 80.0)];
+    let drawn = save(&s, |p| {
+        let cloud = ShapeLook {
+            cloudy: true,
+            ..ShapeLook::default()
+        };
+        let red = Some([1.0, 0.0, 0.0]);
+        for (closed, look) in [
+            (true, ShapeLook::default()),
+            (true, cloud),
+            (false, ShapeLook::default()),
+        ] {
+            p.add_polygon(0, &corners, closed, red, &look, "Jane")
+                .unwrap();
+        }
+    });
+    let moved = save(&drawn.bytes, |p| {
+        let id = p.annotations()[0].id;
+        p.set_vertices(0, id, &[(40.0, 40.0), (95.0, 45.0), (60.0, 80.0)])
+            .unwrap();
+    });
+    for a in [&drawn, &moved] {
+        assert!(a.disallowed.is_none());
+        let rep = report(&a.bytes);
+        assert_eq!(rep.signatures[0].status, SigStatus::Valid);
+        let k = kinds(&rep, 0);
+        assert!(
+            k.iter().all(|k| *k == ChangeKind::CommentAdded) && !k.is_empty(),
+            "{k:?}"
+        );
+    }
 }
 
 // ------------------------------------------------------------------ unusual files

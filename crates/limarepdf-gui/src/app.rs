@@ -5335,6 +5335,8 @@ impl App {
                     t.ed.actions.push(EdAction::SetTicked(page, id, on));
                 }
             }
+            Act::AddPoint => self.tabs[self.active].ed.add_point(),
+            Act::DeletePoint => self.tabs[self.active].ed.delete_point(),
             Act::LockField | Act::UnlockField => {
                 let t = &mut self.tabs[self.active];
                 if let Some((p, ids)) = t.ed.selection.fields() {
@@ -8729,6 +8731,8 @@ impl App {
         // But in Replace with just after a replacement, where they are the document's (#447).
         let replaced = (self.tabs.get(self.active)).is_some_and(|t| t.replaced_in_box(ctx));
         let in_text = (ctx.text_edit_focused() || on_edge) && !replaced;
+        // Backspace with a polygon's corners being placed takes back the last (#243).
+        let corners = (self.tabs.get(self.active)).is_some_and(|t| t.ed.placing_corners());
         let mut acts = Vec::new();
         // Plain keys a command took with Shift (Shift+Home extending the words selected):
         // with Shift, they aren't the command without it too (First page).
@@ -8772,8 +8776,9 @@ impl App {
                 } else {
                     typing && !global
                 };
+                let corner = corners && k.logical_key == Key::Backspace && !k.modifiers.any();
                 // Ctrl+V arrives as a paste, which App::type_over takes.
-                if skip || in_box || closes || a.act == Act::Paste || !(a.enabled)(&c) {
+                if skip || in_box || closes || corner || a.act == Act::Paste || !(a.enabled)(&c) {
                     continue;
                 }
                 let hit = if a.act == Act::Copy {
@@ -11703,6 +11708,7 @@ mod tests {
     mod copy_objects;
     mod destinations;
     mod digital_sign;
+    mod drawing_tools;
     mod finding;
     mod flipping;
     mod form_buttons;
@@ -11735,6 +11741,7 @@ mod tests {
     mod paragraphs;
     mod picture_crop;
     mod polish;
+    mod polygons;
     mod redact_marks;
     mod reduce;
     mod replace;
@@ -11942,6 +11949,16 @@ mod tests {
                 let red = Some([1.0, 0.0, 0.0]);
                 comments.push(p.add_shape_annotation(0, shape, rect, red, &look, "Tester")?);
             }
+            // A cloud and a polyline (#243).
+            let cloud = ShapeLook {
+                cloudy: true,
+                ..ShapeLook::default()
+            };
+            let (red, corners) = (Some([1.0, 0.0, 0.0]), [(250.0, 400.0), (350.0, 420.0)]);
+            let three = [&corners[..], &[(300.0, 480.0)]].concat();
+            comments.push(p.add_polygon(0, &three, true, red, &cloud, "Tester")?);
+            let open = ShapeLook::default();
+            comments.push(p.add_polygon(0, &corners, false, red, &open, "Tester")?);
             // A file attachment (#245): its Icon, file, Open file and Save file….
             let (blue, at) = ([0.0, 0.35, 0.9], (450.0, 600.0));
             comments.push(p.add_attachment(0, at, blue, "a.txt", b"Walrus", "Tester")?);
@@ -11960,7 +11977,10 @@ mod tests {
             Tool::Image,
             Tool::Rect,
             Tool::Ellipse,
+            Tool::Polygon,
+            Tool::Cloud,
             Tool::Line,
+            Tool::Polyline,
             Tool::Note,
             Tool::Attach,
             Tool::TextBox,
@@ -15039,7 +15059,10 @@ mod tests {
             (Tool::TextBox, "New text box"),
             (Tool::Rect, "New rectangle"),
             (Tool::Ellipse, "New ellipse"),
+            (Tool::Polygon, "New polygon"),
+            (Tool::Cloud, "New cloud"),
             (Tool::Line, "New line"),
+            (Tool::Polyline, "New polyline"),
             (Tool::Image, "Insert image"),
             (Tool::Pen, "Pen"),
             (Tool::Note, "New note"),

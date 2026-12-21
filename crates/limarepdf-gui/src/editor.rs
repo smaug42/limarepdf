@@ -21,7 +21,7 @@ use limarepdf_core::{
     FieldValue, FontChoice, FontRefusal, LineFont, Link, LinkId, LinkTarget, NewField, ObjectKind,
     PageObject, PageWord, ParagraphSetting, PartFont, PathStyle, ReviewState, Shape, ShapeLook,
     SignPlace, StampColor, StampKind, StampPlace, TextEdit, TextPart, TextStyle, Unfollowed,
-    MIN_SIGNATURE_BOX,
+    CLOUD_RADIUS, MIN_SIGNATURE_BOX,
 };
 use paragraph::{para_id, ParaEdit, Then};
 use std::collections::{BTreeMap, HashMap};
@@ -53,7 +53,16 @@ pub enum Tool {
     Image,
     Rect,
     Ellipse,
+    /// Click each corner of a polygon, as Acrobat's Polygon tool (#243); a double-click,
+    /// Enter or a click on the first corner finishes it.
+    Polygon,
+    /// A cloud: drag a box for a rectangular one, or click each corner as with the Polygon
+    /// tool, as Acrobat's Cloud tool (#243).
+    Cloud,
     Line,
+    /// Click each point of a line of several sides, as Acrobat's Polyline tool (#243); a
+    /// double-click or Enter finishes it.
+    Polyline,
     /// Click to put a sticky note on the page, then type its comment.
     Note,
     /// Click on the page to attach a file there (#245), as Acrobat's Attach File: the file
@@ -89,40 +98,53 @@ pub enum Tool {
 
 impl Tool {
     /// The tools behind the toolbar's Comment button.
-    pub const COMMENTING: [Tool; 8] = [
+    pub const COMMENTING: [Tool; 11] = [
         Tool::Note,
         Tool::TextBox,
         Tool::Rect,
         Tool::Ellipse,
+        Tool::Polygon,
+        Tool::Cloud,
         Tool::Line,
+        Tool::Polyline,
         Tool::Pen,
         Tool::Stamp,
         Tool::Attach,
     ];
 
     /// The tools that add annotations: the commenting tools and redaction marks.
-    pub const ANNOTATE: [Tool; 9] = [
+    pub const ANNOTATE: [Tool; 12] = [
         Tool::Note,
         Tool::TextBox,
         Tool::Rect,
         Tool::Ellipse,
+        Tool::Polygon,
+        Tool::Cloud,
         Tool::Line,
+        Tool::Polyline,
         Tool::Pen,
         Tool::Stamp,
         Tool::Attach,
         Tool::Redact,
     ];
 
+    /// The tools that draw a shape through its corners, a click each: what they make is
+    /// closed (a polygon or a cloud) or not (a polyline).
+    pub const BY_CORNERS: [Tool; 3] = [Tool::Polygon, Tool::Cloud, Tool::Polyline];
+
     /// The tools that put one thing down and go back to the read tool, unless kept active
     /// (see [`Editor::keep`]). The pen stays in hand until Esc or another tool, as a
     /// drawing takes several strokes. The Note tool always goes back: kept active, every
     /// click put down a note, so none could be opened or deleted.
-    pub const PLACING: [Tool; 9] = [
+    pub const PLACING: [Tool; 12] = [
         Tool::Text,
         Tool::Image,
         Tool::Rect,
         Tool::Ellipse,
+        Tool::Polygon,
+        Tool::Cloud,
         Tool::Line,
+        Tool::Polyline,
         Tool::TextBox,
         Tool::Stamp,
         Tool::Redact,
@@ -136,7 +158,10 @@ impl Tool {
             Tool::Image => "image",
             Tool::Rect => "rectangle",
             Tool::Ellipse => "ellipse",
+            Tool::Polygon => "polygon",
+            Tool::Cloud => "cloud",
             Tool::Line => "line",
+            Tool::Polyline => "polyline",
             Tool::TextBox => "text_box",
             Tool::Stamp => "stamp",
             Tool::Redact => "redact",
@@ -166,7 +191,10 @@ impl Tool {
                 | Tool::Image
                 | Tool::Rect
                 | Tool::Ellipse
+                | Tool::Polygon
+                | Tool::Cloud
                 | Tool::Line
+                | Tool::Polyline
                 | Tool::Note
                 | Tool::Attach
                 | Tool::TextBox
@@ -197,6 +225,72 @@ struct PenStroke {
     page: usize,
     points: Vec<Pos2>,
     join: Option<(u32, u16)>,
+}
+
+/// A polygon, cloud or polyline being drawn with its tool, a click for each corner, as in
+/// Acrobat (#243): the corners so far, in page points, on one page.
+struct Corners {
+    page: usize,
+    points: Vec<Pos2>,
+}
+
+/// Where the selected polygon or polyline was right-clicked (#243), for its menu's Add
+/// point and Delete point.
+#[derive(Clone, Copy)]
+struct PointMenu {
+    page: usize,
+    id: (u32, u16),
+    at: PointAt,
+}
+
+/// That right-click, with the points of what was right-clicked as they now are, and whether
+/// it is closed (a polygon's).
+struct MenuPoint {
+    menu: PointMenu,
+    points: Vec<(f32, f32)>,
+    closed: bool,
+}
+
+#[derive(Clone, Copy)]
+enum PointAt {
+    /// Its point `i`.
+    Corner(usize),
+    /// Its side from point `i` to the next, at this point on it (page points).
+    Side(usize, Pos2),
+}
+
+/// The fewest points a polygon (a cloud too) keeps, else a polyline: Delete point stops
+/// there, and its tool makes nothing with fewer.
+fn fewest_points(closed: bool) -> usize {
+    if closed {
+        3
+    } else {
+        2
+    }
+}
+
+/// Whether `p` is inside the polygon of points `pts` (even-odd).
+fn in_polygon(p: Pos2, pts: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut j = pts.len().wrapping_sub(1);
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        let (xj, yj) = pts[j];
+        if (y > p.y) != (yj > p.y) && p.x < (xj - x) * (p.y - y) / (yj - y) + x {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// The sides of the points `pts`, the closing one too when `closed`: each from its first
+/// point's index.
+fn poly_sides(pts: &[(f32, f32)], closed: bool) -> impl Iterator<Item = (usize, Pos2, Pos2)> + '_ {
+    let n = pts.len();
+    let open = !(closed && n >= 3);
+    let count = n.saturating_sub(usize::from(open));
+    let at = move |i: usize| Pos2::new(pts[i % n].0, pts[i % n].1);
+    (0..count).map(move |i| (i, at(i), at(i + 1)))
 }
 
 /// A kind of typing that isn't in the document yet (see [`Editor::pending`]), in the
@@ -607,8 +701,11 @@ pub enum Action {
     MoveAnnot(usize, (u32, u16), [f32; 4]),
     /// Move a line's ends (x1, y1, x2, y2 in displayed-page points).
     LineEnds(usize, (u32, u16), [f32; 4]),
-    /// Turn a drawing by this many degrees, clockwise.
-    RotateInk(usize, (u32, u16), f32),
+    /// Turn a drawing, polygon or polyline by this many degrees, clockwise.
+    RotatePoints(usize, (u32, u16), f32),
+    /// Give a polygon or polyline these points (displayed-page points): one moved, added or
+    /// deleted (#243).
+    SetVertices(usize, (u32, u16), Vec<(f32, f32)>),
     DeleteAnnot(usize, (u32, u16)),
     /// A new note centred on a point, with its comment.
     AddNote(usize, (f32, f32), String),
@@ -616,6 +713,9 @@ pub enum Action {
     AddTextBox(usize, [f32; 4], String),
     /// A rectangle, ellipse or line as an annotation, styled as the tool is.
     AddShapeAnnot(usize, Shape, [f32; 4]),
+    /// A polygon, cloud or polyline (as the tool, one of [`Tool::BY_CORNERS`]) through its
+    /// corners (page points), styled as the tool is.
+    AddPolygon(usize, Vec<(f32, f32)>, Tool),
     /// A new drawing with one pen stroke (page points).
     AddInk(usize, Vec<(f32, f32)>),
     /// Another stroke for a drawing.
@@ -738,7 +838,10 @@ impl AnnotEdit {
             (a, b) => a.is_none() && b.is_none(),
         };
         let shape = match (self.shape, was.shape) {
-            (Some(a), Some(b)) => col(a.fill, b.fill) && (a.width, a.arrow) == (b.width, b.arrow),
+            (Some(a), Some(b)) => {
+                let look = |s: ShapeLook| (s.width, s.arrow, s.cloudy);
+                col(a.fill, b.fill) && look(a) == look(b)
+            }
             (a, b) => a.is_none() && b.is_none(),
         };
         col(self.color, was.color)
@@ -769,6 +872,16 @@ pub fn resizable(a: &Annot) -> bool {
     movable(a) && !matches!(a.kind, AnnotKind::Note | AnnotKind::Line) && !mark
 }
 
+/// Whether it has a turn handle above its box when selected: a drawing, or a polygon or
+/// polyline with points (#243).
+fn turns_by_handle(a: &Annot) -> bool {
+    match a.kind {
+        AnnotKind::Ink => true,
+        AnnotKind::Polygon | AnnotKind::PolyLine => !a.paths.is_empty(),
+        _ => false,
+    }
+}
+
 /// Whether `p` (page points) is in a redaction mark's box, which its outline shows when it
 /// is selected: a press there moves it, between the lines it marks too.
 fn in_mark_box(a: &Annot, p: Pos2) -> bool {
@@ -782,6 +895,9 @@ enum Mode {
     Handle(usize),
     /// One end of a line (0 is its start); `Drag::orig` and `cur` hold both ends.
     End(usize),
+    /// Point `i` of a polygon or polyline (#243): `Drag::orig` holds where it was and the
+    /// point Shift keeps its side at 45° from, `cur` where it goes and that point.
+    Point(usize),
     /// Turning a drawing about the middle of its box (`orig`), or an object about the
     /// middle of its own box (`orig`, its turn `Drag::turn`); `cur[0]` holds the angle
     /// swept, in degrees, clockwise.
@@ -1227,6 +1343,18 @@ pub fn color_button(ui: &mut egui::Ui, c: &mut [f32; 3], name: &str) -> egui::Re
     }
     dialogs::set_name(&r, name);
     r
+}
+
+/// What a shape's greyed Fill or Outline tick says (#436).
+const NEEDS_A_LOOK: &str = "A shape needs an outline or a fill.";
+
+/// A shape's Fill or Outline tick, `on`, beside the other's, `other`: the last of the two
+/// left on is greyed, as a shape with neither would draw nothing (#436). Both off (another
+/// app's shape), either can be ticked.
+fn look_tick(ui: &mut egui::Ui, on: &mut bool, other: bool, label: &str) -> egui::Response {
+    let last = *on && !other;
+    ui.add_enabled(!last, egui::Checkbox::new(on, label))
+        .on_disabled_hover_text(NEEDS_A_LOOK)
 }
 
 /// PDF colour `c` as egui's colour pickers take it. A PDF's RGB values are what the page
@@ -2236,6 +2364,10 @@ pub struct Editor {
     pub pen_color: [f32; 3],
     pub pen_width: f32,
     pen_stroke: Option<PenStroke>,
+    /// The polygon, cloud or polyline being drawn corner by corner (#243).
+    corners: Option<Corners>,
+    /// Where the selected polygon or polyline was last right-clicked: a point or a side.
+    point_menu: Option<PointMenu>,
     /// The drawing the pen last added to, and its page.
     pub ink: Option<(usize, (u32, u16))>,
     /// When (`egui` time) the pen's last stroke ended.
@@ -2395,6 +2527,8 @@ impl Default for Editor {
             pen_color: [0.1, 0.25, 0.8],
             pen_width: 2.0,
             pen_stroke: None,
+            corners: None,
+            point_menu: None,
             ink: None,
             ink_at: f64::NEG_INFINITY,
             drafts: BTreeMap::new(),
@@ -2426,17 +2560,43 @@ impl Default for Editor {
 /// Distance from `p` to the segment from `a` to `b`.
 fn seg_dist(p: Pos2, a: (f32, f32), b: (f32, f32)) -> f32 {
     let (a, b) = (Pos2::new(a.0, a.1), Pos2::new(b.0, b.1));
+    p.distance(nearest_on(p, a, b))
+}
+
+/// The box round the points of `paths`: its middle is what a drawing, polygon or polyline
+/// turns about, as core turns them ([`limarepdf_core::Pdf::rotate_points`]).
+fn points_box(paths: &[Vec<(f32, f32)>]) -> [f32; 4] {
+    let all = paths.iter().flatten();
+    all.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, &(x, y)| {
+        [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+    })
+}
+
+/// Where point (`x`, `y`) in box `from` goes as the box becomes `to`: a polygon's point as
+/// its box is moved or resized, as core carries it ([`limarepdf_core::Pdf::move_annotation`]).
+fn carried(from: [f32; 4], to: [f32; 4], x: f32, y: f32) -> Pos2 {
+    let scale = |a0: f32, a1: f32, b0: f32, b1: f32| match (a1 - a0).abs() > 1e-3 {
+        true => (b1 - b0) / (a1 - a0),
+        false => 1.0,
+    };
+    let sx = scale(from[0], from[2], to[0], to[2]);
+    let sy = scale(from[1], from[3], to[1], to[3]);
+    Pos2::new(to[0] + (x - from[0]) * sx, to[1] + (y - from[1]) * sy)
+}
+
+/// The point of the segment from `a` to `b` nearest `p`.
+fn nearest_on(p: Pos2, a: Pos2, b: Pos2) -> Pos2 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
+    a + ab * t
 }
 
 /// Where a shape drag ends with Shift held: squares and circles, and lines at a multiple
-/// of 45°.
+/// of 45°; so too a polygon's, cloud's or polyline's side from its last corner `a`.
 fn constrain(tool: Tool, a: Pos2, b: Pos2) -> Pos2 {
     let d = b - a;
     match tool {
-        Tool::Line => {
+        Tool::Line | Tool::Polygon | Tool::Cloud | Tool::Polyline => {
             let step = std::f32::consts::FRAC_PI_4;
             let angle = (d.y.atan2(d.x) / step).round() * step;
             a + Vec2::angled(angle) * d.length()
@@ -2882,18 +3042,24 @@ impl Editor {
     }
 
     /// The topmost shown annotation under `p` (page points): over one of its lines for
-    /// markup, near its strokes for lines and drawings, else inside its box.
+    /// markup, near its strokes for lines, drawings and polylines, inside a polygon's shape or
+    /// near its sides (a cloud's bumps too, #243), else inside its box.
     fn annot_at(&mut self, pdf: &limarepdf_core::Pdf, page: usize, p: Pos2) -> Option<&Annot> {
         let inside = |b: &[f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
         let zoom = self.zoom;
         self.annots(pdf, page).iter().rev().find(|a| {
-            let reach = 4.0 / zoom + a.shape.map_or(0.0, |s| s.width / 2.0);
+            let bumps = if a.cloud() { CLOUD_RADIUS } else { 0.0 };
+            let reach = 4.0 / zoom + a.shape.map_or(0.0, |s| s.width / 2.0) + bumps;
             let near = |s: &Vec<(f32, f32)>| match s[..] {
                 [q] => p.distance(Pos2::new(q.0, q.1)) <= reach,
                 _ => s.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= reach),
             };
+            let ring = (a.paths.first()).filter(|s| a.kind == AnnotKind::Polygon && s.len() >= 3);
+            let on_side = |(_, q, r): (usize, Pos2, Pos2)| p.distance(nearest_on(p, q, r)) <= reach;
             a.on_page()
-                && if !a.paths.is_empty() {
+                && if let Some(s) = ring {
+                    in_polygon(p, s) || poly_sides(s, true).any(on_side)
+                } else if !a.paths.is_empty() {
                     a.paths.iter().filter(|s| !s.is_empty()).any(near)
                 } else if a.quads.is_empty() {
                     inside(&shown_box(a.kind == AnnotKind::Note, a.bbox, zoom))
@@ -4164,6 +4330,7 @@ impl Editor {
         self.draw = None;
         self.marquee = None;
         self.pen_stroke = None;
+        self.corners = None;
         self.scan_ask = None;
         self.scan_line = None;
         self.picture_drag = None;
@@ -5100,6 +5267,13 @@ impl Editor {
         self.default_style()
     }
 
+    /// The outline colour of a new shape drawn with the tools, `open` (a line or a polyline)
+    /// or not: an open one always has its colour, with nothing else to draw (#436); a
+    /// rectangle, ellipse, polygon or cloud has its outline if ticked.
+    pub fn stroke_for(&self, open: bool) -> Option<[f32; 3]> {
+        (open || self.stroke_on).then_some(self.stroke)
+    }
+
     /// Overlays drawn whatever the tool: search matches (`current` is outlined) and, when
     /// switched on, recognised (invisible) text, each line in blue over the print it was
     /// read from, which is faded under it, in the font it is written in, stretched along
@@ -5380,6 +5554,7 @@ impl Editor {
             let p = resp.interact_pointer_pos().map(to_pt);
             let area = (r.width() / k) * (r.height() / k);
             self.select_for_menu(pdf, page, p, 3.0 / k, area);
+            self.point_menu = p.and_then(|p| self.point_menu_at(page, p, k));
         }
         // A picture being cropped (#239): its page takes only the crop's drags, unless a
         // press away ends it; a press on another page ends it too.
@@ -5508,12 +5683,26 @@ impl Editor {
             let (_, e) = sel_line?;
             (0..2).find(|&i| p.distance(Pos2::new(e[2 * i], e[2 * i + 1])) <= htol)
         };
-        // A selected drawing's box and strokes; it has a rotate handle above its box.
+        // A selected drawing's, polygon's or polyline's box and strokes, a polygon's closed;
+        // it has a rotate handle above its box.
+        let by_points = |a: &&Annot| matches!(a.kind, AnnotKind::Polygon | AnnotKind::PolyLine);
         let sel_ink = self
             .selected_annot()
-            .filter(|a| a.page == page && self.arranging() && movable(a))
-            .filter(|a| a.kind == AnnotKind::Ink)
-            .map(|a| (a.id, a.bbox, a.paths.clone()));
+            .filter(|a| a.page == page && self.arranging() && movable(a) && turns_by_handle(a))
+            .map(|a| (a.id, a.bbox, a.paths.clone(), a.kind == AnnotKind::Polygon));
+        // A selected polygon's or polyline's points, each with a round handle that moves it
+        // (#243), and whether it is closed: the handle nearest the pointer takes a press
+        // there.
+        let sel_poly = (self.selected_annot())
+            .filter(|a| a.page == page && self.arranging() && movable(a) && by_points(a))
+            .and_then(|a| Some((a.id, a.paths.first()?.clone(), a.kind == AnnotKind::Polygon)));
+        let point_hit = |p: Pos2| {
+            let (_, pts, _) = sel_poly.as_ref()?;
+            let dist = |(i, q): (usize, &(f32, f32))| (i, p.distance(Pos2::new(q.0, q.1)));
+            let all = pts.iter().enumerate().map(dist);
+            let near = all.min_by(|a, b| a.1.total_cmp(&b.1));
+            near.filter(|n| n.1 <= htol).map(|n| n.0)
+        };
         let rotate_at = |b: [f32; 4]| Pos2::new((b[0] + b[2]) / 2.0, b[1] - ROTATE_GAP / k);
         let sel_note = self
             .selected_annot()
@@ -5523,7 +5712,7 @@ impl Editor {
         let sel_box = sel_held.map(Shown::sides).or_else(|| {
             let (id, b, _) = sel_annot?;
             let d = self.drag.as_ref().filter(|d| d.annot == Some(id));
-            let d = d.filter(|d| !matches!(d.mode, Mode::Rotate));
+            let d = d.filter(|d| !matches!(d.mode, Mode::Rotate | Mode::Point(_)));
             Some((shown_box(sel_note, d.map_or(b, |d| d.cur), k), 0.0))
         });
         // The box that has handles: not a note's, nor page text's with the read tool, nor
@@ -5537,9 +5726,11 @@ impl Editor {
         let knob = (sel_held.filter(|_| sel_annot.is_none() && sized_box.is_some()))
             .map(|h| (*h, h.knob(ROTATE_GAP / k)));
         let rotate_hit = |p: Pos2| {
-            let ink = (sel_ink.as_ref()).is_some_and(|(_, b, _)| p.distance(rotate_at(*b)) <= htol);
+            let at = |(_, b, _, _): &(_, [f32; 4], _, _)| p.distance(rotate_at(*b)) <= htol;
+            let ink = sel_ink.as_ref().is_some_and(at);
             ink || knob.is_some_and(|(_, (_, at))| p.distance(at) <= htol)
         };
+        let on_point = |p: Pos2| end_hit(p).is_some() || point_hit(p).is_some();
         // With the read tool, a press on the selected item (or its handles) moves it.
         let grabs = |ed: &mut Self, p: Pos2| {
             let on_handle = sized_box.is_some_and(|b| ed.handle_hit(b, p, htol).is_some());
@@ -5548,7 +5739,7 @@ impl Editor {
                     || ed.selected_annot().is_some_and(|a| in_mark_box(a, p))
             });
             let on_object = ed.arrangeable() && on_held(p);
-            on_handle || on_annot || on_object || rotate_hit(p) || end_hit(p).is_some()
+            on_handle || on_annot || on_object || rotate_hit(p) || on_point(p)
         };
         // On a handle where the pointer is, a guide in front of the page or not (#242).
         let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -5556,7 +5747,7 @@ impl Editor {
         let handle_here = handle_here.is_some_and(|p| {
             let sized = sized_box.is_some_and(|b| self.handle_hit(b, p, htol).is_some());
             let field = self.field_handle(page, p, htol).is_some();
-            sized || field || rotate_hit(p) || end_hit(p).is_some()
+            sized || field || rotate_hit(p) || on_point(p)
         });
         self.on_handle = handle_here;
         let annot_drag = |a: &Annot, mode: Mode, start: Pos2| Drag {
@@ -5581,7 +5772,7 @@ impl Editor {
             let h = sized_box.and_then(|b| ed.handle_hit(b, p, htol));
             let selected = ed.selected_annot().filter(|_| sel_annot.is_some()).cloned();
             let under = ed.hit(page, p, tol);
-            if let Some((id, b, _)) = sel_ink.as_ref().filter(|_| rotate_hit(p)) {
+            if let Some((id, _, paths, _)) = sel_ink.as_ref().filter(|_| rotate_hit(p)) {
                 ed.drag = Some(Drag {
                     page,
                     id: 0,
@@ -5589,7 +5780,7 @@ impl Editor {
                     fields: Vec::new(),
                     mode: Mode::Rotate,
                     start: p,
-                    orig: *b,
+                    orig: points_box(paths),
                     cur: [0.0; 4],
                     group: Vec::new(),
                     snapping: Snapping::default(),
@@ -5620,6 +5811,29 @@ impl Editor {
                     start: p,
                     orig: ends,
                     cur: ends,
+                    group: Vec::new(),
+                    snapping: Snapping::default(),
+                    turn: 0.0,
+                });
+            } else if let (Some(i), Some((id, pts, closed))) = (point_hit(p), &sel_poly) {
+                // A point's handle before the box's, where one sits on the other (Q2): with
+                // Shift, its side from the point before it (a polyline's first, after it).
+                let n = pts.len();
+                let from = match i {
+                    0 if !closed => 1.min(n - 1),
+                    0 => n - 1,
+                    _ => i - 1,
+                };
+                let (q, o) = (pts[i], pts[from]);
+                ed.drag = Some(Drag {
+                    page,
+                    id: 0,
+                    annot: Some(*id),
+                    fields: Vec::new(),
+                    mode: Mode::Point(i),
+                    start: p,
+                    orig: [q.0, q.1, o.0, o.1],
+                    cur: [q.0, q.1, o.0, o.1],
                     group: Vec::new(),
                     snapping: Snapping::default(),
                     turn: 0.0,
@@ -5753,7 +5967,7 @@ impl Editor {
                     let over_annot = self.annot_at(pdf, page, p).cloned();
                     if rotate_hit(p) && !self.dragging() {
                         rotate_cursor(ui.ctx());
-                    } else if end_hit(p).is_some() {
+                    } else if on_point(p) {
                         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                     } else if let Some((h, turn)) = over_handle {
                         ui.ctx().set_cursor_icon(handle_cursor(h, turn));
@@ -5855,7 +6069,7 @@ impl Editor {
                         sized_box.and_then(|b| self.handle_hit(b, p, htol).map(|h| (h, b.1)));
                     if rotate_hit(p) && !self.dragging() {
                         rotate_cursor(ui.ctx());
-                    } else if end_hit(p).is_some() {
+                    } else if on_point(p) {
                         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                     } else if let Some((h, turn)) = handle {
                         ui.ctx().set_cursor_icon(handle_cursor(h, turn));
@@ -6154,15 +6368,21 @@ impl Editor {
                     }
                 }
                 let mut finish: Option<(Pos2, Pos2)> = None;
+                // A press held still and let go is a click there, however long it was held,
+                // as with the arrow and the read tool (#436): not a box of no size.
+                let click = (resp.clicked())
+                    .then(|| resp.interact_pointer_pos().map(to_pt))
+                    .flatten()
+                    .or(still_click);
                 if resp.drag_stopped() {
-                    if let Some(d) = self.draw.take() {
-                        if d.page == page {
-                            finish = Some((d.start, d.cur));
-                        }
+                    let drawn = self.draw.take().filter(|d| d.page == page);
+                    if still_click.is_none() {
+                        finish = drawn.map(|d| (d.start, d.cur));
                     }
-                } else if resp.clicked() && self.tool == Tool::Sign {
+                }
+                if click.is_some() && self.tool == Tool::Sign {
                     // In an empty signature field, the item fills the field.
-                    if let Some(p) = resp.interact_pointer_pos().map(to_pt) {
+                    if let Some(p) = click {
                         let field = crate::signing::box_at(&pdf.empty_signature_boxes(page), p);
                         let place = match field {
                             Some(b) => StampPlace::Fill(b),
@@ -6170,9 +6390,9 @@ impl Editor {
                         };
                         self.place_sign(page, place);
                     }
-                } else if resp.clicked() && self.tool == Tool::DigitalSign {
+                } else if click.is_some() && self.tool == Tool::DigitalSign {
                     // A click picks an empty signature field; anywhere else needs a box.
-                    if let Some(p) = resp.interact_pointer_pos().map(to_pt) {
+                    if let Some(p) = click {
                         let inside = |b: &[f32; 4]| {
                             let n = norm(*b);
                             p.x >= n[0] && p.x <= n[2] && p.y >= n[1] && p.y <= n[3]
@@ -6196,15 +6416,15 @@ impl Editor {
                             }
                         }
                     }
-                } else if resp.clicked() && self.tool == Tool::Stamp {
-                    if let Some(p) = resp.interact_pointer_pos().map(to_pt) {
+                } else if click.is_some() && self.tool == Tool::Stamp {
+                    if let Some(p) = click {
                         let at = StampPlace::Centre(p.x, p.y);
                         self.actions.push(Action::AddStamp(page, at));
                     }
-                } else if resp.clicked() && !matches!(self.tool, Tool::Redact | Tool::OcrArea) {
+                } else if click.is_some() && !matches!(self.tool, Tool::Redact | Tool::OcrArea) {
                     // A click makes a default size; a redaction mark and an area to read
                     // have none.
-                    if let Some(p) = resp.interact_pointer_pos().map(to_pt) {
+                    if let Some(p) = click {
                         let (w, h) = match (self.tool, &self.pending_image) {
                             (Tool::Image, Some((_, aspect))) => (200.0, 200.0 / aspect.max(0.01)),
                             (Tool::Line, _) => (120.0, 0.0),
@@ -6273,6 +6493,128 @@ impl Editor {
                             painter.rect_stroke(rr, 0.0, st, StrokeKind::Inside);
                         }
                     }
+                }
+            }
+            // A click for each corner, as Acrobat's Polygon, Cloud and Polyline tools (#243):
+            // the shape so far shows, with the side to the pointer; a double-click, Enter or a
+            // click on the first corner (a polygon's or a cloud's) finishes it, Backspace takes
+            // back the last corner, Esc drops it ([`Editor::escape`]), Shift keeps a side at
+            // steps of 45°. A press let go places a corner where it is let go, so one held
+            // still is a click. Before any corner, a drag with the Cloud tool makes a
+            // rectangular cloud (the plan's Q1). One page a shape: the others take no corners
+            // meanwhile.
+            Tool::Polygon | Tool::Cloud | Tool::Polyline => {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                let tool = self.tool;
+                let closed = tool != Tool::Polyline;
+                let elsewhere = self.corners.as_ref().is_some_and(|c| c.page != page);
+                // Where the next corner goes: at `p`, a side kept at 45° steps with Shift.
+                let next = |p: Pos2, corners: &Option<Corners>| {
+                    let last = corners.as_ref().and_then(|c| c.points.last());
+                    match last {
+                        Some(&last) if shift => constrain(tool, last, p),
+                        _ => p,
+                    }
+                };
+                if let Some(start) = begins.filter(|_| tool == Tool::Cloud) {
+                    if self.corners.is_none() {
+                        self.draw = Some(Draw {
+                            page,
+                            start,
+                            cur: start,
+                        });
+                    }
+                }
+                let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+                if resp.dragged() {
+                    let d = self.draw.as_mut().filter(|d| d.page == page);
+                    if let (Some(d), Some(pos)) = (d, pointer) {
+                        d.cur = to_pt(pos);
+                        if shift {
+                            d.cur = constrain(Tool::Rect, d.start, d.cur);
+                        }
+                    }
+                }
+                let boxed = (resp.drag_stopped())
+                    .then(|| self.draw.take())
+                    .flatten()
+                    .filter(|d| d.page == page);
+                let mut finish = false;
+                if let Some(d) = boxed {
+                    let n = norm([d.start.x, d.start.y, d.cur.x, d.cur.y]);
+                    if n[2] - n[0] > 2.0 && n[3] - n[1] > 2.0 {
+                        let sides = vec![(n[0], n[1]), (n[2], n[1]), (n[2], n[3]), (n[0], n[3])];
+                        self.actions.push(Action::AddPolygon(page, sides, tool));
+                    }
+                } else if !elsewhere && (resp.clicked() || resp.drag_stopped()) {
+                    if let Some(p) = pointer.map(to_pt) {
+                        let p = next(p, &self.corners);
+                        let c = self.corners.get_or_insert_with(|| Corners {
+                            page,
+                            points: Vec::new(),
+                        });
+                        let first = c.points.first().copied();
+                        let closing = closed && c.points.len() >= 3;
+                        let on_first = closing && first.is_some_and(|f| f.distance(p) <= htol);
+                        if resp.double_clicked() || on_first {
+                            finish = true;
+                        } else if c.points.last().is_none_or(|q| q.distance(p) > tol) {
+                            c.points.push(p);
+                        }
+                    }
+                }
+                // Enter finishes and Backspace takes back the last corner, unless a box has the
+                // keyboard.
+                let here = self.corners.as_ref().is_some_and(|c| c.page == page);
+                if here && !ui.ctx().egui_wants_keyboard_input() {
+                    let (none, enter) = (egui::Modifiers::NONE, egui::Key::Enter);
+                    finish |= ui.input_mut(|i| i.consume_key(none, enter));
+                    if ui.input_mut(|i| i.consume_key(none, egui::Key::Backspace)) {
+                        if let Some(c) = self.corners.as_mut() {
+                            c.points.pop();
+                        }
+                        self.corners.take_if(|c| c.points.is_empty());
+                    }
+                }
+                // Too few corners make nothing.
+                if let Some(c) = finish.then(|| self.corners.take()).flatten() {
+                    if c.points.len() >= fewest_points(closed) {
+                        let points = c.points.iter().map(|p| (p.x, p.y)).collect();
+                        self.actions.push(Action::AddPolygon(page, points, tool));
+                    }
+                }
+                // The shape so far and the side to the pointer, the corners marked; a polygon's
+                // closing side fainter, and its first corner ringed when a click there closes it.
+                if let Some(c) = self.corners.as_ref().filter(|c| c.page == page) {
+                    let st = Stroke::new(1.5, accent_strong);
+                    let shown: Vec<Pos2> = (c.points.iter()).map(|p| to_screen(p.x, p.y)).collect();
+                    if shown.len() >= 2 {
+                        painter.add(egui::Shape::line(shown.clone(), st));
+                    }
+                    if let (Some(&last), Some(h)) = (c.points.last(), hover_pt) {
+                        let to = next(h, &self.corners);
+                        let (a, b) = (to_screen(last.x, last.y), to_screen(to.x, to.y));
+                        painter.line_segment([a, b], st);
+                        if closed && c.points.len() >= 2 {
+                            let f = to_screen(c.points[0].x, c.points[0].y);
+                            let faint = Stroke::new(1.0, accent_strong.gamma_multiply(0.4));
+                            painter.line_segment([b, f], faint);
+                        }
+                    }
+                    for &p in &shown {
+                        painter.circle_filled(p, 2.5, accent_strong);
+                    }
+                    let near_first = |h: Pos2| h.distance(c.points[0]) <= htol;
+                    if closed && c.points.len() >= 3 && hover_pt.is_some_and(near_first) {
+                        painter.circle_stroke(shown[0], 6.0, st);
+                    }
+                }
+                if let Some(d) = self.draw.as_ref().filter(|d| d.page == page) {
+                    let (a, b) = (to_screen(d.start.x, d.start.y), to_screen(d.cur.x, d.cur.y));
+                    let rr = Rect::from_two_pos(a, b);
+                    let st = Stroke::new(1.5, accent_strong);
+                    painter.rect_filled(rr, 0.0, accent.gamma_multiply(0.3));
+                    painter.rect_stroke(rr, 0.0, st, StrokeKind::Inside);
                 }
             }
             Tool::Pen => {
@@ -6360,24 +6702,29 @@ impl Editor {
                 painter.circle_filled(c, 4.5, Color32::WHITE);
                 painter.circle_stroke(c, 4.5, Stroke::new(1.5, accent_strong));
             }
-        } else if let Some((_, b, paths)) = sel_ink.as_ref().filter(|_| {
+        } else if let Some((_, _, paths, closed)) = sel_ink.as_ref().filter(|_| {
             self.drag
                 .as_ref()
                 .is_some_and(|d| d.page == page && matches!(d.mode, Mode::Rotate))
         }) {
-            // Turning a drawing: its strokes as they will be, in place of its box.
+            // Turning a drawing, polygon or polyline: its strokes as they will be, in place of
+            // its box, a polygon's closed.
             let deg = self.drag.as_ref().map_or(0.0, |d| d.cur[0]);
+            let b = points_box(paths);
             let c = Pos2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
             let rot = egui::emath::Rot2::from_angle(deg.to_radians());
             let st = Stroke::new(1.5, accent_strong);
             for s in paths {
-                let pts: Vec<Pos2> = s
+                let mut pts: Vec<Pos2> = s
                     .iter()
                     .map(|&(x, y)| {
                         let q = c + rot * (Pos2::new(x, y) - c);
                         to_screen(q.x, q.y)
                     })
                     .collect();
+                if let Some(&first) = pts.first().filter(|_| *closed) {
+                    pts.push(first);
+                }
                 painter.add(egui::Shape::line(pts, st));
             }
             painter.text(
@@ -6388,7 +6735,7 @@ impl Editor {
                 accent_strong,
             );
         } else if self.arranging() {
-            if let Some((_, b, _)) = &sel_ink {
+            if let Some((_, b, _, _)) = &sel_ink {
                 let (top, knob) = (
                     to_screen((b[0] + b[2]) / 2.0, b[1]),
                     to_screen(rotate_at(*b).x, rotate_at(*b).y),
@@ -6431,6 +6778,29 @@ impl Editor {
                         Stroke::new(1.0, accent_strong),
                         StrokeKind::Inside,
                     );
+                }
+            }
+            // A polygon's or polyline's points, round handles over the box's (#243): carried
+            // along as its box is moved or resized, and its shape shown through a point being
+            // dragged.
+            if let Some((id, pts, closed)) = &sel_poly {
+                let d = self.drag.as_ref().filter(|d| d.annot == Some(*id));
+                let at = |(j, &(x, y)): (usize, &(f32, f32))| match d.map(|d| (d, d.mode)) {
+                    Some((d, Mode::Point(i))) if i == j => Pos2::new(d.cur[0], d.cur[1]),
+                    Some((d, Mode::Move | Mode::Handle(_))) => carried(d.orig, d.cur, x, y),
+                    _ => Pos2::new(x, y),
+                };
+                let shown: Vec<Pos2> = (pts.iter().enumerate().map(at))
+                    .map(|p| to_screen(p.x, p.y))
+                    .collect();
+                if d.is_some_and(|d| matches!(d.mode, Mode::Point(_))) {
+                    let ring = [&shown[..], &shown[..usize::from(*closed).min(shown.len())]];
+                    let st = Stroke::new(1.5, accent_strong);
+                    painter.add(egui::Shape::line(ring.concat(), st));
+                }
+                for &c in &shown {
+                    painter.circle_filled(c, 4.5, Color32::WHITE);
+                    painter.circle_stroke(c, 4.5, Stroke::new(1.5, accent_strong));
                 }
             }
         }
@@ -7036,6 +7406,16 @@ impl Editor {
                 (e[2 * i], e[2 * i + 1]) = (q.x, q.y);
                 e
             }
+            // So a polygon's or polyline's point from the point before it (#243).
+            Mode::Point(_) => {
+                let other = Pos2::new(d.orig[2], d.orig[3]);
+                let q = if shift {
+                    constrain(Tool::Line, other, p)
+                } else {
+                    p
+                };
+                [q.x, q.y, other.x, other.y]
+            }
             // The angle swept about the box's middle since the press; with Shift, to a turn
             // of a whole number of 15° steps (an object's from the turn it had).
             Mode::Rotate => {
@@ -7054,7 +7434,7 @@ impl Editor {
         match d.mode {
             Mode::Move => ctx.set_cursor_icon(CursorIcon::Grabbing),
             Mode::Handle(h) => ctx.set_cursor_icon(handle_cursor(h, d.turn)),
-            Mode::End(_) => ctx.set_cursor_icon(CursorIcon::Crosshair),
+            Mode::End(_) | Mode::Point(_) => ctx.set_cursor_icon(CursorIcon::Crosshair),
             Mode::Rotate => {
                 rotate_cursor(ctx);
                 if d.annot.is_none() {
@@ -7082,11 +7462,22 @@ impl Editor {
                     .collect(),
             };
             self.actions.push(Action::MoveFields(d.page, to));
+        } else if let (Some(id), Mode::Point(i), true) = (d.annot, d.mode, d.page == page && moved)
+        {
+            // The point moved among the others, as listed (#243).
+            let listed = self.annots.get(&page);
+            let a = listed.and_then(|v| v.iter().find(|a| a.id == id));
+            if let Some(mut pts) = a.and_then(|a| a.paths.first().cloned()) {
+                if let Some(q) = pts.get_mut(i) {
+                    *q = (d.cur[0], d.cur[1]);
+                    self.actions.push(Action::SetVertices(page, id, pts));
+                }
+            }
         } else if d.page == page && moved {
             let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
             self.actions.push(match (d.annot, d.mode) {
                 (Some(id), Mode::End(_)) => Action::LineEnds(d.page, id, d.cur),
-                (Some(id), Mode::Rotate) => Action::RotateInk(d.page, id, d.cur[0]),
+                (Some(id), Mode::Rotate) => Action::RotatePoints(d.page, id, d.cur[0]),
                 (Some(id), _) => Action::MoveAnnot(d.page, id, d.cur),
                 // Turned about its own box's middle, or resized along its sides (#238).
                 (None, Mode::Rotate) => {
@@ -7184,7 +7575,10 @@ impl Editor {
             Tool::Image => "Insert image",
             Tool::Rect => "New rectangle",
             Tool::Ellipse => "New ellipse",
+            Tool::Polygon => "New polygon",
+            Tool::Cloud => "New cloud",
             Tool::Line => "New line",
+            Tool::Polyline => "New polyline",
             Tool::Pen => "Pen",
             Tool::Note => "New note",
             Tool::Attach => "Attach a file",
@@ -7239,7 +7633,8 @@ impl Editor {
         }
         if let Some(a) = self.selected_annot() {
             let mut b = a.bbox;
-            if a.kind == AnnotKind::Ink && self.arranging() && movable(a) {
+            // Room for a turn handle, the floating bar above it (#243).
+            if turns_by_handle(a) && self.arranging() && movable(a) {
                 b[1] -= (ROTATE_GAP + 8.0) / self.zoom.max(0.01);
             }
             return Some((a.page, b));
@@ -7591,6 +7986,96 @@ impl Editor {
             .collect()
     }
 
+    /// Whether a polygon's, cloud's or polyline's corners are being placed: Backspace then
+    /// takes back the last of them, not the selection (#243).
+    pub fn placing_corners(&self) -> bool {
+        self.corners.is_some()
+    }
+
+    /// Where on the selected polygon or polyline on `page` a right-click at `p` (page
+    /// points, the page shown at `k` pixels a point) is: on a point's handle, else on a side
+    /// (#243). `None` elsewhere, or for anything else.
+    fn point_menu_at(&self, page: usize, p: Pos2, k: f32) -> Option<PointMenu> {
+        let a = self.selected_annot();
+        let a = a.filter(|a| a.page == page && movable(a))?;
+        let closed = match a.kind {
+            AnnotKind::Polygon => true,
+            AnnotKind::PolyLine => false,
+            _ => return None,
+        };
+        let pts = a.paths.first()?;
+        let far = |q: &Pos2| p.distance(*q);
+        let corner = (pts.iter().map(|&(x, y)| Pos2::new(x, y)).enumerate())
+            .min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)))
+            .filter(|(_, q)| far(q) <= 6.0 / k);
+        let bumps = if a.cloud() { CLOUD_RADIUS } else { 0.0 };
+        let reach = 4.0 / k + a.shape.map_or(0.0, |s| s.width / 2.0) + bumps;
+        let at = match corner {
+            Some((i, _)) => PointAt::Corner(i),
+            None => {
+                let on = (poly_sides(pts, closed).map(|(i, q, r)| (i, nearest_on(p, q, r))))
+                    .min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)))
+                    .filter(|(_, q)| far(q) <= reach)?;
+                PointAt::Side(on.0, on.1)
+            }
+        };
+        Some(PointMenu { page, id: a.id, at })
+    }
+
+    /// The right-click on the selected polygon or polyline, and its points: none once
+    /// something else is selected.
+    fn menu_point(&self) -> Option<MenuPoint> {
+        let menu = self.point_menu?;
+        let a = self.selected_annot();
+        let a = a.filter(|a| a.page == menu.page && a.id == menu.id)?;
+        Some(MenuPoint {
+            menu,
+            points: a.paths.first()?.clone(),
+            closed: a.kind == AnnotKind::Polygon,
+        })
+    }
+
+    /// Whether the selected polygon or polyline was right-clicked on a side: Add point there.
+    pub fn point_side(&self) -> bool {
+        self.menu_point()
+            .is_some_and(|m| matches!(m.menu.at, PointAt::Side(..)))
+    }
+
+    /// Whether it was right-clicked on a point it can do without: Delete point. A polygon
+    /// keeps 3, a polyline 2.
+    pub fn point_corner(&self) -> bool {
+        self.menu_point().is_some_and(|m| {
+            matches!(m.menu.at, PointAt::Corner(_)) && m.points.len() > fewest_points(m.closed)
+        })
+    }
+
+    /// Add point: a point on the side right-clicked, where it was (#243).
+    pub fn add_point(&mut self) {
+        if let Some(mut m) = self.menu_point() {
+            if let PointAt::Side(i, at) = m.menu.at {
+                m.points.insert(i + 1, (at.x, at.y));
+                let (page, id) = (m.menu.page, m.menu.id);
+                self.actions.push(Action::SetVertices(page, id, m.points));
+            }
+        }
+        self.point_menu = None;
+    }
+
+    /// Delete point: the point right-clicked, unless that leaves too few.
+    pub fn delete_point(&mut self) {
+        if let Some(mut m) = self.menu_point() {
+            let spare = m.points.len() > fewest_points(m.closed);
+            if let (PointAt::Corner(i), true) = (m.menu.at, spare) {
+                if i < m.points.len() {
+                    m.points.remove(i);
+                    let (page, id) = (m.menu.page, m.menu.id);
+                    self.actions.push(Action::SetVertices(page, id, m.points));
+                }
+            }
+        }
+        self.point_menu = None;
+    }
+
     /// Esc: let go of a move, resize, turn, shape, pen stroke, selection rectangle or word
     /// selection being dragged, changing nothing (the tool stays); else keep the new text,
     /// note, text box or line being typed on the page, or clear a selected annotation, or the
@@ -7602,6 +8087,11 @@ impl Editor {
             if c.drag.take().is_none() {
                 self.picture_crop = None;
             }
+            return;
+        }
+        // A polygon, cloud or polyline under way is dropped, the tool kept (#243).
+        if self.corners.take().is_some() {
+            self.draw = None;
             return;
         }
         if self.dragging() || self.pen_stroke.is_some() {
@@ -8241,18 +8731,40 @@ impl Editor {
                 // A stamp's colours are part of its drawing.
                 None if a.kind == AnnotKind::Stamp => {}
                 None => {
+                    let filled = e.shape.as_ref().is_some_and(|s| s.fill.is_some());
                     ui.horizontal(|ui| {
-                        let mut on = e.color.is_some();
-                        let (label, name) = match a.kind {
-                            AnnotKind::Square | AnnotKind::Circle => ("Outline", "Outline colour"),
-                            AnnotKind::Line | AnnotKind::Ink => ("Line", "Line colour"),
-                            _ => ("Colour", "Colour"),
-                        };
-                        if ui.checkbox(&mut on, label).changed() {
-                            e.color = on.then_some(a.color.unwrap_or([0.0; 3]));
-                        }
-                        if let Some(c) = e.color.as_mut() {
-                            color_button(ui, c, name);
+                        match &a.kind {
+                            // A line's, polyline's or drawing's colour is all it draws: no tick
+                            // (#436). One with none (another app's) shows black until one is
+                            // chosen.
+                            AnnotKind::Line | AnnotKind::PolyLine | AnnotKind::Ink => {
+                                ui.label("Line");
+                                let mut c = e.color.unwrap_or([0.0; 3]);
+                                if color_button(ui, &mut c, "Line colour").changed() {
+                                    e.color = Some(c);
+                                }
+                            }
+                            kind => {
+                                let shape = matches!(
+                                    kind,
+                                    AnnotKind::Square | AnnotKind::Circle | AnnotKind::Polygon
+                                );
+                                let (label, name) = match shape {
+                                    true => ("Outline", "Outline colour"),
+                                    false => ("Colour", "Colour"),
+                                };
+                                let mut on = e.color.is_some();
+                                let r = match shape {
+                                    true => look_tick(ui, &mut on, filled, label),
+                                    false => ui.checkbox(&mut on, label),
+                                };
+                                if r.changed() {
+                                    e.color = on.then_some(a.color.unwrap_or([0.0; 3]));
+                                }
+                                if let Some(c) = e.color.as_mut() {
+                                    color_button(ui, c, name);
+                                }
+                            }
                         }
                         if let Some(s) = e.shape.as_mut() {
                             ui.add(line_width(&mut s.width, 0.0..=40.0, "Line width"));
@@ -8260,20 +8772,23 @@ impl Editor {
                     });
                 }
             }
+            let outlined = e.color.is_some();
             if let Some(s) = e.shape.as_mut() {
                 match a.kind {
-                    AnnotKind::Square | AnnotKind::Circle => {
+                    // A cloudy border too, as Acrobat's border styles (#243).
+                    AnnotKind::Square | AnnotKind::Circle | AnnotKind::Polygon => {
                         ui.horizontal(|ui| {
                             let mut on = s.fill.is_some();
-                            if ui.checkbox(&mut on, "Fill").changed() {
+                            if look_tick(ui, &mut on, outlined, "Fill").changed() {
                                 s.fill = on.then_some([1.0, 1.0, 0.6]);
                             }
                             if let Some(c) = s.fill.as_mut() {
                                 color_button(ui, c, "Fill colour");
                             }
                         });
+                        ui.checkbox(&mut s.cloudy, "Cloudy border");
                     }
-                    AnnotKind::Line => {
+                    AnnotKind::Line | AnnotKind::PolyLine => {
                         ui.checkbox(&mut s.arrow, "Arrowhead");
                     }
                     _ => {}
@@ -8732,33 +9247,44 @@ impl Editor {
                 }
                 ui.separator();
             }
-            Tool::Rect | Tool::Ellipse | Tool::Line => {
-                if self.tool != Tool::Line {
+            // A polygon and a cloud take a rectangle's options, a polyline a line's; they are
+            // comments only, never drawn into the page (#243).
+            Tool::Rect
+            | Tool::Ellipse
+            | Tool::Polygon
+            | Tool::Cloud
+            | Tool::Line
+            | Tool::Polyline => {
+                let open = matches!(self.tool, Tool::Line | Tool::Polyline);
+                let by_corners = Tool::BY_CORNERS.contains(&self.tool);
+                if !open {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.fill_on, "Fill");
+                        look_tick(ui, &mut self.fill_on, self.stroke_on, "Fill");
                         color_button(ui, &mut self.fill, "Fill colour");
                     });
                 }
                 ui.horizontal(|ui| {
-                    let name = if self.tool == Tool::Line {
-                        self.stroke_on = true;
+                    // A line's colour has no tick: it is all a line draws.
+                    let name = if open {
                         "Line colour"
                     } else {
-                        ui.checkbox(&mut self.stroke_on, "Outline");
+                        look_tick(ui, &mut self.stroke_on, self.fill_on, "Outline");
                         "Outline colour"
                     };
                     color_button(ui, &mut self.stroke, name);
                     ui.add(line_width(&mut self.width, 0.25..=40.0, "Line width"));
                 });
-                if self.tool == Tool::Line && !self.draw_permanent {
+                if open && (by_corners || !self.draw_permanent) {
                     ui.checkbox(&mut self.arrow, "Arrowhead");
                 }
-                ui.checkbox(&mut self.draw_permanent, "Draw on page (permanent)")
-                    .on_hover_text(
-                        "Draw into the page itself instead of adding an annotation. It can \
-                         still be moved with the arrow, but it is no longer a comment that \
-                         other apps can list, hide or remove.",
-                    );
+                if !by_corners {
+                    ui.checkbox(&mut self.draw_permanent, "Draw on page (permanent)")
+                        .on_hover_text(
+                            "Draw into the page itself instead of adding an annotation. It can \
+                             still be moved with the arrow, but it is no longer a comment that \
+                             other apps can list, hide or remove.",
+                        );
+                }
                 ui.separator();
             }
             Tool::Pen => {
@@ -8958,11 +9484,11 @@ impl Editor {
             ObjectKind::Path => {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut insp.fill_on, "Fill");
+                    look_tick(ui, &mut insp.fill_on, insp.stroke_on, "Fill");
                     color_button(ui, &mut insp.fill, "Fill colour");
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut insp.stroke_on, "Outline");
+                    look_tick(ui, &mut insp.stroke_on, insp.fill_on, "Outline");
                     color_button(ui, &mut insp.stroke, "Outline colour");
                     // A width outside the range (a hairline) is shown as it is: raised to
                     // the range, it would be a change never made.

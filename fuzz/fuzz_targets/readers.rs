@@ -6,12 +6,15 @@
 //! written back (#232's stage 3), bookmarks, the first pages' text, and a form made for
 //! Adobe Reader alone, its answers (#236's stage 3). The first file attachments' files are
 //! read (#245), and the first comment given a status and a tick on a copy, read back (#244).
+//! The first polygon or polyline, on a copy, is given a point more, a new look and a turn,
+//! and drawn on the first page as a new one too, read back (#243).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use limarepdf_core::{
-    ButtonAction, ButtonStep, CalcKind, CalcSetting, Field, FieldKind, FieldValue, Format,
-    KindProperties, NumberFormat, Pdf, ReviewState, Setting, Validate,
+    Annot, AnnotKind, ButtonAction, ButtonStep, CalcKind, CalcSetting, Field, FieldKind,
+    FieldValue, Format, KindProperties, NumberFormat, Pdf, ReviewState, Setting, ShapeLook,
+    Validate,
 };
 
 /// The push buttons pressed in each input: their changes are made on a copy each, as are
@@ -35,6 +38,7 @@ fuzz_target!(|data: &[u8]| {
         let _ = copy.set_ticked(a.id, true, "Fuzz");
         let _ = copy.annotations();
     }
+    poly_edits(&pdf, &annots);
     let fields = pdf.form_fields();
     let _ = pdf.calculations();
     let read = (fields.iter())
@@ -69,6 +73,34 @@ fuzz_target!(|data: &[u8]| {
         let _ = pdf.xfa_answers();
     }
 });
+
+/// The first polygon or polyline, on a copy, given a point more past its first, a fill, a
+/// wider cloudy border and an arrowhead, then turned, as the app's handles, menu and
+/// inspector change them; its points as read drawn as a new cloud on the first page; all
+/// read back.
+fn poly_edits(pdf: &Pdf, annots: &[Annot]) {
+    let by_points = |a: &&Annot| matches!(a.kind, AnnotKind::Polygon | AnnotKind::PolyLine);
+    let Some(a) = annots.iter().find(by_points) else {
+        return;
+    };
+    let mut points = a.paths.first().cloned().unwrap_or_default();
+    if let Some(&(x, y)) = points.first() {
+        points.insert(1, (x + 10.0, y + 10.0));
+    }
+    let look = ShapeLook {
+        fill: Some([1.0, 1.0, 0.6]),
+        width: 2.0,
+        arrow: true,
+        cloudy: true,
+    };
+    let mut copy = pdf.clone();
+    let _ = copy.set_vertices(a.page, a.id, &points);
+    let _ = copy.set_shape_look(a.id, &look);
+    let _ = copy.rotate_points(a.page, a.id, 30.0);
+    let red = Some([1.0, 0.0, 0.0]);
+    let _ = copy.add_polygon(0, &points, true, red, &look, "Fuzz");
+    let _ = copy.annotations();
+}
 
 /// The first text field given, on a copy, a number format, the sum of the first other field
 /// holding a value and a range, written back as the inspector writes them.
