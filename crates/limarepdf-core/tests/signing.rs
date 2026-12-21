@@ -14,9 +14,9 @@ use limarepdf_core::{
     append_edits, sign_document, sign_locks, signing_refused, verify_signatures, AnnotKind,
     AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges, Encryption, FieldLock,
     FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField, NewId, Pdf, Permissions,
-    Restrictions, SigKind, SigStatus, SignArt, SignLocks, SignPlace, SignRequest, SignRole,
-    SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust, TrustList, TrustRole,
-    UnlockedId,
+    Restrictions, ReviewState, SigKind, SigStatus, SignArt, SignLocks, SignPlace, SignRequest,
+    SignRole, SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust, TrustList,
+    TrustRole, UnlockedId,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
 use sigkit::*;
@@ -1696,6 +1696,27 @@ fn numbers_written_again_without_their_decimals_are_no_change() {
     let a = save(&s, note);
     assert!(a.disallowed.is_none());
     assert_eq!(kinds(&report(&a.bytes), 0), [ChangeKind::CommentAdded]);
+}
+
+/// A status or a tick set on a comment after signing is a comment change, which an approval
+/// signature allows (#244).
+#[test]
+fn a_status_set_after_signing_is_a_comment_change() {
+    let s = sign(&base_pdf(), &req(rsa(), new_box(0))).bytes;
+    let commented = save(&s, note).bytes;
+    let a = save(&commented, |p| {
+        let id = p.annotations()[0].id;
+        p.set_status(id, ReviewState::Accepted, "Bob").unwrap();
+        p.set_ticked(id, true, "Bob").unwrap();
+    });
+    assert!(a.disallowed.is_none());
+    let rep = report(&a.bytes);
+    assert_eq!(rep.signatures[0].status, SigStatus::Valid);
+    let k = kinds(&rep, 0);
+    assert!(
+        k.iter().all(|k| *k == ChangeKind::CommentAdded) && !k.is_empty(),
+        "{k:?}"
+    );
 }
 
 // ------------------------------------------------------------------ unusual files

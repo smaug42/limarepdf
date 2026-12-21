@@ -941,6 +941,15 @@ pub mod tools {
             .collect()
     }
 
+    /// The files poppler's `pdfdetach` finds attached to `bytes`: what `-list` says, and each
+    /// as `-saveall` saves it, (name, contents) by name.
+    #[allow(clippy::type_complexity)]
+    pub fn pdfdetach(bytes: &[u8]) -> (String, Vec<(String, Vec<u8>)>) {
+        let list = run("pdfdetach", &["-list", "{}"], bytes);
+        let args = ["-saveall", "-o", "{dir}", "{}"];
+        (list, run_with_files("pdfdetach", &args, bytes).1)
+    }
+
     /// The first page as poppler draws it, at 72 dpi.
     pub fn pdftoppm(bytes: &[u8]) -> super::super::compare::Image {
         pdftoppm_page(bytes, 1)

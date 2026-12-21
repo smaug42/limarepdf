@@ -20,7 +20,7 @@ pub const MAX_ANNOTS: usize = 10_000;
 
 /// Most bytes of a date (`/M`, `/CreationDate`) read: one written in full as UTF-16 takes
 /// 48.
-const MAX_DATE: usize = 64;
+pub(crate) const MAX_DATE: usize = 64;
 
 /// What [`Pdf::flatten_annotations`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,6 +71,8 @@ pub enum AnnotKind {
     Stamp,
     /// An area marked for redaction (`/Redact`), not yet applied.
     Redact,
+    /// A file attached to the page (`/FileAttachment`), shown as an icon.
+    Attachment,
     /// Any other subtype, as the file names it.
     Other(String),
 }
@@ -94,6 +96,7 @@ impl AnnotKind {
             b"Ink" => Self::Ink,
             b"Stamp" => Self::Stamp,
             b"Redact" => Self::Redact,
+            b"FileAttachment" => Self::Attachment,
             other => Self::Other(String::from_utf8_lossy(other).into_owned()),
         })
     }
@@ -115,13 +118,18 @@ impl AnnotKind {
             Self::Ink => "ink",
             Self::Stamp => "stamp",
             Self::Redact => "redact",
+            Self::Attachment => "attachment",
             Self::Other(s) => s,
         }
     }
 
-    /// The kind for a name from [`AnnotKind::name`] (any case). A subtype LimarePDF doesn't
-    /// list, such as `FileAttachment`, is taken as it is.
+    /// The kind for a name from [`AnnotKind::name`] (any case), or for its subtype as the
+    /// file names it (`FileAttachment`). A subtype LimarePDF doesn't list, such as `Caret`,
+    /// is taken as it is.
     pub fn parse(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("FileAttachment") {
+            return Self::Attachment;
+        }
         let known = [
             Self::Highlight,
             Self::Underline,
@@ -137,6 +145,7 @@ impl AnnotKind {
             Self::Ink,
             Self::Stamp,
             Self::Redact,
+            Self::Attachment,
         ];
         let lower = s.to_ascii_lowercase();
         known
@@ -153,6 +162,7 @@ impl AnnotKind {
             Self::PolyLine => "Polyline".into(),
             Self::Ink => "Drawing".into(),
             Self::Redact => "Redaction mark".into(),
+            Self::Attachment => "File attachment".into(),
             Self::Other(s) => s.clone(),
             k => {
                 let n = k.name();
@@ -195,6 +205,18 @@ pub struct Annot {
     pub layer_off: bool,
     /// The comment this one replies to (`/IRT`).
     pub reply_to: Option<(u32, u16)>,
+    /// Its review status as set, newest first: the first is the one shown (its
+    /// [`Status::state`] [`ReviewState::None`] when taken off); empty when none was set.
+    ///
+    /// [`Status::state`]: crate::Status::state
+    /// [`ReviewState::None`]: crate::ReviewState::None
+    pub status: Vec<crate::Status>,
+    /// Who has ticked it, each tick its maker's own (Acrobat's check marks).
+    pub ticked_by: Vec<String>,
+    /// For a file attachment, its file, as its file specification says (read without
+    /// decoding the file: [`Pdf::attached_file`]); `None` for other kinds, and for one
+    /// whose file specification can't be read.
+    pub file: Option<crate::AttachedFile>,
     /// Whether the file has a drawing for it. LimarePDF draws the common kinds itself when
     /// not, on screen and when printing.
     pub has_appearance: bool,
@@ -292,9 +314,10 @@ impl Pdf {
     /// first [`MAX_ANNOTS`] of each page's list. Those placed where they are drawn (PB-114)
     /// are drawn within one budget ([`crate::TooComplex`]); past it, each is placed at its
     /// own `/Rect`. The lists' entries are looked at, and their points and text read, within
-    /// another; past it, each is listed [`Annot::unread`].
+    /// another; past it, each is listed [`Annot::unread`]. State replies aren't listed: what
+    /// they say is the [`Annot::status`] and [`Annot::ticked_by`] of the comment they answer.
     pub fn annotations(&self) -> Vec<Annot> {
-        self.listed(&mut Place::drawn())
+        self.fold_states(self.listed(&mut Place::drawn()))
     }
 
     /// [`Pdf::annotations`], placed and read by `place`.
@@ -313,7 +336,9 @@ impl Pdf {
     }
 
     /// Annotation `id` as [`Pdf::annotations`] lists it (on the first page that does), but
-    /// read alone: placed and read within budgets of its own, reading no other annotation.
+    /// read alone: placed and read within budgets of its own, reading no other annotation
+    /// but the state replies to it that page lists, for its status. A state reply isn't
+    /// listed, so asking for one is refused.
     pub fn annotation(&self, id: (u32, u16)) -> Result<Annot> {
         self.listed_one(id, &mut Place::drawn())
     }
@@ -324,18 +349,28 @@ impl Pdf {
         let lists = |(_, _, list): &(usize, _, &[Object])| {
             (list.iter().take(MAX_ANNOTS)).any(|o| o.as_reference().ok() == Some(id))
         };
-        let (i, _, _) = (self.each_annots(&pages))
+        let (i, _, list) = (self.each_annots(&pages))
             .find(lists)
             .ok_or_else(|| anyhow!("no such annotation"))?;
+        let states = (list.iter().take(MAX_ANNOTS))
+            .filter_map(|o| o.as_reference().ok())
+            .filter(|&s| {
+                self.doc.get_dictionary(s).is_ok_and(|d| {
+                    crate::review::is_state_reply(d)
+                        && d.get(b"IRT").and_then(Object::as_reference).ok() == Some(id)
+                })
+            });
+        let refs = std::iter::once(id).chain(states).collect();
         let mut layers = self.layers_off();
-        let one = self.annotations_in(i, pages[i], vec![id], &mut layers, place)?;
-        one.into_iter()
-            .next()
+        let one = self.annotations_in(i, pages[i], refs, &mut layers, place)?;
+        (self.fold_states(one).into_iter())
+            .find(|a| a.id == id)
             .ok_or_else(|| anyhow!("no such annotation"))
     }
 
     /// The annotations on one page (zero-based), in the file's order (the order they are
-    /// drawn in), placed and read as [`Pdf::annotations`] places and reads them.
+    /// drawn in), placed and read as [`Pdf::annotations`] places and reads them, the state
+    /// replies the page lists folded into the comments they answer there.
     pub fn page_annotations(&self, page_index: usize) -> Result<Vec<Annot>> {
         let page = self.page_id_at(page_index)?;
         let list = self.annots_array(page).unwrap_or_default();
@@ -344,7 +379,8 @@ impl Pdf {
         place.look(list.len());
         let refs = list.iter().filter_map(|o| o.as_reference().ok()).collect();
         let mut layers = self.layers_off();
-        self.annotations_in(page_index, page, refs, &mut layers, &mut place)
+        let all = self.annotations_in(page_index, page, refs, &mut layers, &mut place)?;
+        Ok(self.fold_states(all))
     }
 
     /// Every annotation, each once, on the first page that lists it, without
@@ -510,8 +546,8 @@ impl Pdf {
     /// `pick` once, as [`Pdf::every_annotation`] lists it, not only those shown, each at
     /// its own `/Rect`: none is drawn to place it. Each is read, for `pick` to choose by
     /// what it says: refused, with nothing changed, past the budget for reading them
-    /// ([`crate::TooComplex`]), none read past it. Returns how many were removed, replies
-    /// included.
+    /// ([`crate::TooComplex`]), none read past it. State replies aren't offered: they go
+    /// with the comment they answer. Returns how many were removed, replies included.
     pub fn remove_annotations(
         &mut self,
         pages: Option<&[usize]>,
@@ -524,7 +560,8 @@ impl Pdf {
             let all = p.every_annotation(&mut place);
             place.whole()?;
             let gone = (all.iter())
-                .filter(|a| on.as_ref().is_none_or(|on| on.contains(&a.id)) && pick(a))
+                .filter(|a| on.as_ref().is_none_or(|on| on.contains(&a.id)))
+                .filter(|a| !(a.reply_to.is_some() && p.is_state(a.id)) && pick(a))
                 .map(|a| a.id)
                 .collect();
             p.drop_annotations(gone)
@@ -625,8 +662,9 @@ impl Pdf {
     /// Draw the annotations into the pages' content as they look now and remove them, so
     /// they are no longer annotations (each becomes a form XObject in the page's content,
     /// which content editing can still move or delete). `pages` (zero-based) limits this
-    /// to some pages. Links, form fields, file attachments, media and redaction marks are kept;
-    /// replies and popups go without being drawn, as do hidden annotations. Annotations
+    /// to some pages. Links, form fields, file attachments, media and redaction marks are kept,
+    /// with their replies; the other replies and popups go without being drawn, as do hidden
+    /// annotations. Annotations
     /// without a drawing get LimarePDF's first. Every annotation is flattened, past the
     /// 10,000 a page shows too. One LimarePDF can't draw (no `/Rect`, or no drawing it can
     /// place or make) is left as it was, with its popup and replies, and counted in
@@ -920,6 +958,9 @@ impl Pdf {
             flags: self.flags(d),
             layer_off: (layers.as_mut()).is_some_and(|l| self.annot_layer_off(d, l)),
             reply_to: d.get(b"IRT").and_then(|o| o.as_reference()).ok(),
+            status: Vec::new(),
+            ticked_by: Vec::new(),
+            file: read.file,
             has_appearance: d
                 .get(b"AP")
                 .ok()
@@ -1002,7 +1043,12 @@ impl Pdf {
             }
             Err(_) => String::new(),
         };
+        let file = match (kind, d.get(b"FS")) {
+            (AnnotKind::Attachment, Ok(fs)) => self.file_spec(fs, work)?,
+            _ => None,
+        };
         Ok(Read {
+            file,
             quads,
             paths: (paths.into_iter())
                 .map(|p| {
@@ -1032,10 +1078,14 @@ struct Read {
     name: String,
     /// A text box's text size and colour, as it is drawn: from `/DA`, else `/DS`.
     text: Option<(f32, [f32; 3])>,
+    /// A file attachment's file, as its file specification says.
+    file: Option<crate::AttachedFile>,
 }
 
-/// What flattening does with each annotation: draw the marks, drop replies and the
-/// popups of drawn annotations, keep the rest.
+/// What flattening does with each annotation: draw the marks, drop the replies (their states
+/// too) to those drawn in and the popups of those dropped or drawn, keep the rest. A reply
+/// goes with the comment its chain of replies answers: kept with one kept, a file
+/// attachment's; dropped when that is drawn in, or isn't there, or the chain loops.
 fn flat_annot(pdf: &Pdf, d: &Dictionary) -> Flat {
     fn sub(d: &Dictionary) -> Option<&[u8]> {
         d.get(b"Subtype").and_then(|o| o.as_name()).ok()
@@ -1046,6 +1096,19 @@ fn flat_annot(pdf: &Pdf, d: &Dictionary) -> Flat {
             (DRAWN.contains(&s) || matches!(s, b"Stamp" | b"Caret")) && s != b"Redact"
         })
     };
+    // The comment `d`'s chain of replies answers (`d` when it is no reply): `None` when one
+    // in it isn't there, or the chain loops.
+    fn top<'a>(pdf: &'a Pdf, mut d: &'a Dictionary) -> Option<&'a Dictionary> {
+        for _ in 0..MAX_DEPTH {
+            let Ok(to) = d.get(b"IRT").and_then(Object::as_reference) else {
+                return Some(d);
+            };
+            d = pdf.doc.get_dictionary(to).ok()?;
+        }
+        None
+    }
+    // Whether `d`, a mark, goes: drawn in, or a reply whose chain answers one that is.
+    let goes = |d: &Dictionary| top(pdf, d).is_none_or(|t| marks(sub(t)));
     match sub(d) {
         Some(b"Popup") => {
             let parent = d
@@ -1053,17 +1116,23 @@ fn flat_annot(pdf: &Pdf, d: &Dictionary) -> Flat {
                 .and_then(|o| o.as_reference())
                 .ok()
                 .and_then(|p| pdf.doc.get_dictionary(p).ok());
-            if parent.is_some_and(|p| marks(sub(p))) {
+            if parent.is_some_and(|p| marks(sub(p)) && goes(p)) {
                 Flat::Drop
             } else {
                 Flat::Keep
             }
         }
-        s if marks(s) && d.has(b"IRT") => Flat::Drop,
+        s if marks(s) && d.has(b"IRT") => match goes(d) {
+            true => Flat::Drop,
+            false => Flat::Keep,
+        },
         s if marks(s) => Flat::Draw,
         _ => Flat::Keep,
     }
 }
+
+/// Most replies followed up a chain to the comment it answers ([`flat_annot`]).
+const MAX_DEPTH: usize = 64;
 
 /// A colour as RGB: grey and CMYK are converted simply.
 fn rgb(c: &[f32]) -> [f32; 3] {
@@ -1540,10 +1609,8 @@ mod tests {
             assert_eq!(AnnotKind::parse(k.name()), k);
         }
         assert_eq!(AnnotKind::parse("HIGHLIGHT"), AnnotKind::Highlight);
-        assert_eq!(
-            AnnotKind::parse("FileAttachment"),
-            AnnotKind::Other("FileAttachment".into())
-        );
+        assert_eq!(AnnotKind::parse("FileAttachment"), AnnotKind::Attachment);
+        assert_eq!(AnnotKind::parse("Caret"), AnnotKind::Other("Caret".into()));
         assert_eq!(AnnotKind::TextBox.label(), "Text box");
         assert_eq!(AnnotKind::Highlight.label(), "Highlight");
     }

@@ -28,7 +28,8 @@ A selection across pages gets one highlight on each page, all in one undo step.
 ## Add a note or a text box
 
 **Review** in the command band holds the commenting tools: **Note**, **Text box**, **Draw** (the pen; its ▾ has
-rectangles, ellipses and lines) and **Stamp** (also in ☰ > Review).
+rectangles, ellipses and lines), **Stamp** and **Attach file** ([Attach a file](#attach-a-file); also in ☰ >
+Review).
 
 **A note** (a sticky note with a comment):
 
@@ -103,15 +104,42 @@ More about notes and text boxes:
 Stamps (Approved, Draft, your own wording or a picture) are **Review > Stamp**: see
 [Stamps](headers-footers-watermarks.md#stamps).
 
+## Attach a file
+
+**Review > Attach file** (or ☰ > Review > Attach file) attaches a file to a page, as Acrobat's Attach File does:
+click where it goes, then choose the file. The document keeps the file, shown on the page as a push pin in the
+colour the inspector sets for the tool, with the file's name as its description, and the read tool comes back with
+it selected. One step undoes it. A file up to 256 MB can be attached; a larger one is refused before it is read.
+
+With an attachment selected, the inspector shows its file's name and size, and sets its **Icon** (Push pin,
+Paperclip, Graph or Tag), colour, opacity and **Description**, each change one step to undo.
+
+**Open file** opens the attached file: in the inspector, on the attachment's right-click menu (on the page or on its
+card), in ☰ > Review, or with a double-click on its icon.
+
+- A PDF opens in a tab of its own, as a new document with no file yet: Save asks where to save it.
+- Programs and scripts (.exe, .bat, .sh, .js and the like) and files with no type are never opened, as they could
+  harm your computer: Open file is greyed, saying why. Save them instead.
+- Any other file opens with the app your system has for its type, after a warning, every time: "Files attached to
+  a document can harm your computer. Open it only if you trust who sent it." It is written, read-only, into a folder
+  of LimarePDF's own in your system's temporary folder, which goes when LimarePDF closes (or at its next start, if
+  it stopped without closing). On Windows it is marked as come from the internet, as a download is, so the app
+  that opens it takes the same care.
+
+**Save file…** (in the same places) saves the attached file where you choose. Neither changes the document. An
+attachment that only names a file elsewhere, without holding it, shows the name and is never opened.
+
 ## Change, move or delete a comment
 
 Click a highlight, note, shape or any other annotation with the read tool to select it. (With another tool on,
-Ctrl+click it.) It is outlined, and the inspector shows who made it and when, with its colour, opacity and comment,
-and for a shape its width, fill and arrowhead, for a text box its text, size, colours, background and border.
+Ctrl+click it.) It is outlined, and the inspector shows who made it and when, its
+[status and your tick](#set-a-comments-status-or-tick-it), with its colour, opacity and comment, and for a shape
+its width, fill and arrowhead, for a text box its text, size, colours, background and border.
 
 - **Change it** in the inspector. Changes are kept as you make them, each one a step to undo; a comment being typed
   is kept when you leave its box.
-- **Change its text:** double-click a note or text box, and type on the page as when you added it.
+- **Change its text:** double-click a note or text box, and type on the page as when you added it. (A double-click
+  on a file attachment opens its file.)
 - **Move it** by dragging it, or with the arrow keys (1 point at a time, or 10 with Shift). **Resize it** by
   dragging a handle.
 - **Delete it** with Delete or Backspace. Esc lets it go.
@@ -139,11 +167,12 @@ Some things to know:
 
 The **Comments** view shows the document's annotations as cards under the name of their page, with replies
 indented under the comment they answer: click its icon on the left or **Review > Comments**, or choose ☰ > Review >
-Comments. Each card shows who made it, what it is and when, and the first lines of its comment; a highlight or
-other text markup with no comment shows the words it marks. Hover over a card for the whole comment. A PDF can put
+Comments. Each card shows who made it, what it is and when, its status, a file attachment's file name, and the
+first lines of its comment, with your tick box at the right; a highlight or other text markup with no comment shows
+the words it marks. Hover over a card for the whole comment. A PDF can put
 one annotation on several pages: each of them shows it, and it has one card, under the first of them.
 
-<img src="images/comments.png" width="1000" alt="The Comments view at the left, with cards under the name of their page: Alex Kim's highlight is selected, with its Reply button and Sam Lee's reply indented under it, and a card further down says Draft reply; the highlighted words are selected on the page, and the inspector at the right shows the highlight's colour, opacity and comment box, Sam Lee's reply, and the Reply box with Add reply">
+<img src="images/comments.png" width="1000" alt="The Comments view at the left, with cards under the name of their page: Alex Kim's highlight is selected, with its Reply and Status buttons and Sam Lee's reply indented under it, each card with a tick box at its top right, and a card further down says Draft reply; the highlighted words are selected on the page, and the inspector at the right shows the highlight's status (None) and Tick box, its colour, opacity and comment box, Sam Lee's reply, and the Reply box with Add reply">
 
 - **Click a card** to select its annotation and show it on the page, scrolling only as far as needed when its page
   is on screen. Selecting an annotation on the page selects its card too, and brings it into view.
@@ -151,14 +180,16 @@ one annotation on several pages: each of them shows it, and it has one card, und
   select the comment before or after the one selected, in the order the Comments view shows them, and show it on
   the page. With nothing selected, Next starts from the page you are reading.
 - **Search** with the box at the top: the cards whose comment, replies or marked words hold what you type stay.
-- **Filter ▾** shows only some types (Note, Highlight and so on), some authors, or the page you are reading (with
-  any annotation on it that an earlier page has too). **Clear filters** shows them all again. The count above the
+- **Filter ▾** shows only some types (Note, Highlight and so on), some authors, some statuses (None, Accepted,
+  Rejected, Cancelled, Completed), those you ticked or not, or the page you are reading (with any annotation on it
+  that an earlier page has too). **Clear filters** shows them all again. The count above the
   cards says how many show, such as "4 of 12 comments". The filter and the search belong to the document's tab, and
   nothing about them is saved in the file.
 - **With the keyboard:** click a card, or Tab to the list, then Up and Down go to the card before or after, Home
   and End to the first and last, each selected and shown on the page. Enter puts you in the reply box, Delete deletes
   the comment, and Esc goes back to the page, leaving the comment selected.
-- Right-click a card to delete it, along with any replies. Undo brings it back.
+- Right-click a card to reply, set its status, tick it, open or save a file attachment's file, or delete it,
+  along with any replies. Undo brings it back.
 
 **Reply:** the selected card's **Reply** button (or Reply… on its right-click menu, or Enter in the list) puts you in
 the Reply box at the bottom of the inspector, which lists the replies the comment already has. **Add reply** or
@@ -168,6 +199,23 @@ select that comment again. Saving, printing, copying or cutting pages and the ot
 document add every draft first, leaving what you selected as it was, and closing asks about them, as for any text
 still being typed; Undo and Redo leave drafts as they are.
 Replies are saved as standard reply comments, which aren't shown on the page or printed, and carry your name.
+
+## Set a comment's status, or tick it
+
+As in Acrobat, a comment can have a review status, and your own tick:
+
+- **Status:** None, Accepted, Cancelled, Completed or Rejected. Set it with the inspector's **Status** list, the
+  selected card's **Status ▾** beside Reply, **Set status** on the comment's right-click menu (on the page or on its
+  card), or ☰ > Review > Set status. It is saved under [your name](#your-name-on-comments), and each status set is
+  kept: the inspector lists who set which and when, the newest first. The card shows the status in use. Other
+  readers, Acrobat among them, show it too.
+- **Tick:** the **Tick** box in the inspector and on each card, the right-click menus' Tick, or ☰ > Review > Tick,
+  marks a comment for your own use, such as done or read. A tick is saved under your name, and each person sees
+  only their own ticks, as in Acrobat: someone else's tick on a comment doesn't show for you.
+
+Each change is one step to undo; choosing the status a comment already has changes nothing.
+Statuses and ticks are saved as Acrobat saves them, as hidden replies to the comment, so they go with it when it is
+deleted, and they aren't listed as replies.
 
 ## Your name on comments
 

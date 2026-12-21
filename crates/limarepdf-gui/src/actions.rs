@@ -12,7 +12,7 @@ use crate::signing::SignPick;
 use crate::theme;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
-use limarepdf_core::{Flip, NewField, Order, SignRole};
+use limarepdf_core::{Flip, NewField, Order, ReviewState, SignRole};
 
 /// A command. Running one goes through `App::act`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -121,6 +121,17 @@ pub enum Act {
     RemoveHidden,
     /// Set the name written into comments and markup.
     CommentName,
+    /// Set the selected comment's review status, as Acrobat's Set Status (#244): one more
+    /// state under the comment name, the earlier ones kept as its history.
+    SetStatus(ReviewState),
+    /// Tick the selected comment, or take the tick off: the comment name's own, as Acrobat's
+    /// check marks (#244).
+    Tick,
+    /// Open the selected file attachment's file (#245): a PDF in a tab of its own, any other
+    /// file with the system's app for it after a warning; programs and scripts never.
+    OpenAttached,
+    /// Save the selected file attachment's file where the user chooses (#245).
+    SaveAttached,
     /// Delete the selected objects, or the selected pages.
     DeleteSelection,
     /// Lock the selected form field, so it can't be moved, changed or deleted until it is
@@ -401,6 +412,10 @@ impl Act {
             | Act::ApplyRedactions
             | Act::FinishSigning
             | Act::RemoveHidden
+            | Act::SetStatus(_)
+            | Act::Tick
+            | Act::OpenAttached
+            | Act::SaveAttached
             | Act::DeleteSelection
             | Act::LockField
             | Act::UnlockField
@@ -684,6 +699,15 @@ pub struct Ctx {
     /// An annotation is selected, and whether it may be changed.
     pub annot: bool,
     pub annot_locked: bool,
+    /// The selected comment's status ([`ReviewState::None`] when none is set), and whether
+    /// it has the comment name's tick (#244).
+    pub annot_status: Option<ReviewState>,
+    pub annot_ticked: bool,
+    /// The selected comment is a file attachment whose file the document holds, and whether
+    /// that file is of a type LimarePDF opens: not a program, a script, or a file with no
+    /// type (#245).
+    pub annot_file: bool,
+    pub annot_opens: bool,
     /// Form fields are selected (#231, #402); whether any is locked, and whether every one
     /// can be moved, changed or deleted now (not locked, nor a signed signature field).
     pub field_sel: bool,
@@ -920,6 +944,24 @@ fn deletable(c: &Ctx) -> bool {
     let what = c.object || c.pages || (c.annot && !c.annot_locked) || c.words || c.link;
     (what && !c.held) || field_moves(c)
 }
+/// A comment is selected, to set its status or tick: a locked one too, as it can be answered
+/// (#244).
+fn comment_selected(c: &Ctx) -> bool {
+    c.annot && !c.held
+}
+/// The selected comment's attached file can be saved, and opened ([`opens_attached`]).
+fn file_selected(c: &Ctx) -> bool {
+    c.annot_file && !c.held
+}
+fn opens_attached(c: &Ctx) -> bool {
+    file_selected(c) && c.annot_opens
+}
+/// Why a program, a script or a file with no type isn't opened (#245, the plan's Q2).
+pub const OPENS_NOT: &str = "LimarePDF doesn't open programs, scripts or files with no type: \
+                             they could harm your computer. Save it instead.";
+/// What a status's command says.
+const STATUS_HINT: &str = "Set the selected comment's status, under your comment name. Its \
+                           earlier statuses are kept, with who set them.";
 fn image_object(c: &Ctx) -> bool {
     c.object && c.obj_kind == Some(ObjKind::Image)
 }
@@ -1364,6 +1406,74 @@ pub static ACTIONS: &[Action] = &[
         icon: icon::USER,
         enabled: always,
         hint: "The name saved in comments and markup you add, so others see who made them.",
+        ..BASE
+    },
+    // Acrobat's Set Status, in its order (#244): the status in use chosen.
+    Action {
+        act: Act::SetStatus(ReviewState::None),
+        label: "None",
+        enabled: comment_selected,
+        checked: Some(|c| c.annot_status == Some(ReviewState::None)),
+        hint: "Take the selected comment's status off. Its earlier statuses are kept, with \
+               who set them.",
+        ..BASE
+    },
+    Action {
+        act: Act::SetStatus(ReviewState::Accepted),
+        label: "Accepted",
+        enabled: comment_selected,
+        checked: Some(|c| c.annot_status == Some(ReviewState::Accepted)),
+        hint: STATUS_HINT,
+        ..BASE
+    },
+    Action {
+        act: Act::SetStatus(ReviewState::Cancelled),
+        label: "Cancelled",
+        enabled: comment_selected,
+        checked: Some(|c| c.annot_status == Some(ReviewState::Cancelled)),
+        hint: STATUS_HINT,
+        ..BASE
+    },
+    Action {
+        act: Act::SetStatus(ReviewState::Completed),
+        label: "Completed",
+        enabled: comment_selected,
+        checked: Some(|c| c.annot_status == Some(ReviewState::Completed)),
+        hint: STATUS_HINT,
+        ..BASE
+    },
+    Action {
+        act: Act::SetStatus(ReviewState::Rejected),
+        label: "Rejected",
+        enabled: comment_selected,
+        checked: Some(|c| c.annot_status == Some(ReviewState::Rejected)),
+        hint: STATUS_HINT,
+        ..BASE
+    },
+    Action {
+        act: Act::Tick,
+        label: "Tick",
+        icon: icon::CHECK,
+        enabled: comment_selected,
+        checked: Some(|c| c.annot_ticked),
+        hint: "A tick of your own on the selected comment, to keep track of it: others see \
+               only their own ticks.",
+        ..BASE
+    },
+    // Acrobat's Open File and Save Embedded File to Disk (#245).
+    Action {
+        act: Act::OpenAttached,
+        label: "Open file",
+        enabled: opens_attached,
+        hint: "Open the file attached here: a PDF in a tab of its own, any other file with \
+               the app your system has for it, after a warning.",
+        ..BASE
+    },
+    Action {
+        act: Act::SaveAttached,
+        label: "Save file…",
+        enabled: file_selected,
+        hint: "Save the file attached here where you choose.",
         ..BASE
     },
     Action {
@@ -2450,6 +2560,14 @@ pub static ACTIONS: &[Action] = &[
         ..BASE
     },
     Action {
+        act: Act::Tool(Tool::Attach),
+        label: "Attach file",
+        icon: icon::PAPERCLIP,
+        hint: "Click on the page where the file goes, then choose the file: the document \
+               keeps it, shown as an icon there.",
+        ..BASE
+    },
+    Action {
         act: Act::Tool(Tool::TextBox),
         label: "Add a text box",
         icon: icon::TEXTBOX,
@@ -3029,7 +3147,14 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
             &[Act::MarkRedact],
             &[Act::PrintSelection, Act::SaveSelection],
         ],
-        Selection::Annot { .. } => &[&[Act::DeleteSelection]],
+        // A file attachment's Open file and Save file… first, as Acrobat's (#245; only a
+        // file attachment's), then its Set Status and check mark (#244).
+        Selection::Annot { .. } => &[
+            &[Act::OpenAttached, Act::SaveAttached],
+            &STATUS,
+            &[Act::Tick],
+            &[Act::DeleteSelection],
+        ],
         // As Acrobat's field menu has them; only the one of Lock and Unlock that applies.
         Selection::Fields { .. } => &[
             &[
@@ -3153,6 +3278,16 @@ pub const ROTATE: [Act; 4] = [
     Act::Flip(Flip::Vertical),
 ];
 
+/// A comment's statuses, in Acrobat's order: the comments' right-click menu's submenu Set
+/// status (#244).
+pub const STATUS: [Act; 5] = [
+    Act::SetStatus(ReviewState::None),
+    Act::SetStatus(ReviewState::Accepted),
+    Act::SetStatus(ReviewState::Cancelled),
+    Act::SetStatus(ReviewState::Completed),
+    Act::SetStatus(ReviewState::Rejected),
+];
+
 /// The text styles, as word processors' menus and bars list them.
 const STYLES: &[Act] = &[Act::Bold, Act::Italic, Act::Underline, Act::Strikethrough];
 
@@ -3237,6 +3372,10 @@ fn menu_of(ui: &mut egui::Ui, groups: &[&[Act]], c: &Ctx, acts: &mut Vec<Act>) {
             ui.menu_button("Rotate", |ui| menu_list(ui, items, c, acts));
             continue;
         }
+        if group == &STATUS {
+            ui.menu_button("Set status", |ui| menu_list(ui, items, c, acts));
+            continue;
+        }
         for a in &items {
             menu_item(ui, a, c, acts);
         }
@@ -3304,7 +3443,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 47] = [
+    let fixes: [Fix; 50] = [
         (|d| d.busy = false, BUSY),
         (|d| d.held = false, BUSY),
         // A picture isn't cropped while the pages' crop is being set (#239).
@@ -3361,6 +3500,14 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
             SELECT_PICTURE,
         ),
         (|d| d.object = true, "Select something on the page first."),
+        // A comment's status and tick (#244).
+        (|d| d.annot = true, "Select a comment first."),
+        // An attached file (#245): one of a type that opens, then one at all.
+        (|d| d.annot_opens = true, OPENS_NOT),
+        (
+            |d| (d.annot_file, d.annot_opens) = (true, true),
+            "Select a file attachment first.",
+        ),
         (
             |d| (d.object_moves, d.annot_moves) = (true, true),
             "Select something the tool in use can move first.",
@@ -3584,7 +3731,10 @@ pub fn toolbar_items(sel: &Selection, c: &Ctx) -> Vec<Vec<&'static Action>> {
     (groups.into_iter())
         .map(|g| {
             // Link stays in the selected words' menu: the bar keeps to styling and markup.
-            let usable = |a: &&Action| (a.enabled)(c) && !a.icon.is_empty() && a.act != Act::Link;
+            // Tick is the inspector's and the cards' tick box (#244).
+            let menu_only = [Act::Link, Act::Tick];
+            let usable =
+                |a: &&Action| (a.enabled)(c) && !a.icon.is_empty() && !menu_only.contains(&a.act);
             g.iter().map(|&a| get(a)).filter(usable).collect::<Vec<_>>()
         })
         .filter(|g| !g.is_empty())
@@ -3674,7 +3824,7 @@ pub fn menu_list<'a>(
 fn one_of_several(act: Act) -> bool {
     matches!(
         act,
-        Act::Theme(_) | Act::Accent(_) | Act::PageColours(_) | Act::Layout(_)
+        Act::Theme(_) | Act::Accent(_) | Act::PageColours(_) | Act::Layout(_) | Act::SetStatus(_)
     )
 }
 
@@ -3734,7 +3884,10 @@ pub fn menu_item(ui: &mut egui::Ui, a: &Action, c: &Ctx, acts: &mut Vec<Act>) {
     // its layout off (`App::act`).
     if r.clicked() && !chosen {
         acts.push(a.act);
-        if a.checked.is_none() || one_of {
+        // A comment's status and tick are changes to it, as commands are, not settings
+        // to try (#244).
+        let change = matches!(a.act, Act::SetStatus(_) | Act::Tick);
+        if a.checked.is_none() || one_of || change {
             ui.close();
         }
     }
@@ -4032,6 +4185,8 @@ mod tests {
             Ctx {
                 annot: true,
                 annot_moves: true,
+                annot_file: true,
+                annot_opens: true,
                 tool: Some(Tool::Select),
                 ..open
             },

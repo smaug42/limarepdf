@@ -998,7 +998,7 @@ impl Pdf {
     fn annots_of(&self, h: Hidden) -> HashSet<ObjectId> {
         self.annotations_of_kind(|k| match h {
             Hidden::Comments => *k != crate::AnnotKind::Redact,
-            _ => matches!(k, crate::AnnotKind::Other(s) if s == "FileAttachment"),
+            _ => *k == crate::AnnotKind::Attachment,
         })
     }
 

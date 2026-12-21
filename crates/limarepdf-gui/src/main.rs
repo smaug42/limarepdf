@@ -17,10 +17,12 @@ mod form_detect;
 mod icon;
 mod incoming;
 mod inspector;
+mod launch;
 #[cfg(target_os = "macos")]
 mod macos;
 mod markup;
 mod menu;
+mod opened;
 mod page_text;
 mod panels;
 mod present;

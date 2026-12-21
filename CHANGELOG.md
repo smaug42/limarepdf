@@ -56,6 +56,23 @@
   and the inspector's X, Y, Width and Height, a blank page's size, crop margins, the header and footer margin and
   the Paper of an odd size show in them. A box takes a length typed in other units too (`1 in`, `25 mm`, `2.5 cm`,
   `72 pt`). Font sizes and line widths stay in points ([Number boxes](docs/gui.md#number-boxes)) (#242).
+- Give a comment a review status, as Acrobat's Set Status: None, Accepted, Cancelled, Completed or Rejected, in the
+  inspector's **Status** list, the selected card's **Status ▾**, **Set status** on the right-click menus or ☰ >
+  Review > Set status. It is saved under your comment name, the inspector listing who set each status and when.
+  **Tick** a comment for your own use (the inspector, each card, the right-click menus): each person sees only
+  their own ticks, as in Acrobat. The Comments view's **Filter ▾** shows comments by status, ticked or not. Each is
+  one undo step, saved as Acrobat saves them, and Acrobat shows them
+  ([Set a comment's status, or tick it](docs/comments-and-markup.md#set-a-comments-status-or-tick-it)) (#244).
+- `limarepdf-cli annot list` shows a comment's status, who set it and who ticked it; `--json` has `status`,
+  `status_by`, `status_date` and `ticked_by` (#244).
+- Attach files to pages: **Review > Attach file**, then click where it goes and choose the file (up to 256 MB).
+  The inspector shows the file's name and size and sets its icon (Push pin, Paperclip, Graph, Tag) and
+  description. **Open file** (also a double-click on its icon) opens an attached PDF in a tab of its own and any
+  other file with your system's app for it, after a warning every time; programs, scripts and files with no type
+  are never opened, only saved with **Save file…**. Files attached in other apps open and save the same way
+  ([Attach a file](docs/comments-and-markup.md#attach-a-file)) (#245).
+- `limarepdf-cli annot list` names a file attachment's file (`--json`: `file`, with its `name`, `size` and
+  `embedded`), and `annot remove --type attachment` removes file attachments (#245).
 
 ### Changed
 
@@ -80,6 +97,9 @@
   outline and handles, and X, Y, Width and Height in the inspector, are the part that shows, and Copy and **Save
   image as…** take that part (a cropped JPEG as a PNG); **Save all images** still saves each picture whole. Before,
   the outline was the whole picture, most of it not showing, and the picture was copied and saved whole (#239).
+- The statuses and check marks Acrobat saves as hidden replies show as the comment's status and ticks: they are
+  no longer listed as replies, in the Comments view, the inspector, the spelling check and `limarepdf-cli annot
+  list`. File attachments are listed as File attachment (`attachment`), not `FileAttachment` (#244, #245).
 
 ### Fixed
 

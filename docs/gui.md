@@ -109,7 +109,7 @@ Click in a form field first.", then what it does.
 | --- | --- |
 | Edit | Paste, Cut and Copy; the **Font** group: the font, size, Bold, Italic, Underline, Strikethrough and text colour of the text selected or being typed ([Style words](content-editing.md#style-words-you-select-while-reading)); the **Alignment** group: Align left, Centre, Align right and Justify for the paragraph or line being edited, or the paragraphs of the words or lines selected, and the first three for new text and text boxes, its own pressed ([Align text](content-editing.md#align-text)); Edit text, Find, Replace ([a match at a time or all at once](reading-and-finding.md#replace-words)), and Select ▾ (Read and select text, the arrow, select all text, objects or pages); Text flow: **Paragraph**, pressed while text is edited a paragraph at a time ([Edit a paragraph](content-editing.md#edit-a-paragraph)), remembered between runs; Arrange: **Align objects ▾** (the six alignments, distribute horizontally or vertically, Same width, Same height and Same size for form fields, and Snap to objects and Snap to grid, remembered between runs; [Line up objects](content-editing.md#line-up-objects), [Line fields up and size them](making-forms.md#line-fields-up-and-size-them)), **Order ▾** (Bring to front, Bring forward, Send backward, Send to back; [Put objects in front or behind](content-editing.md#put-objects-in-front-or-behind)) and **Rotate ▾** (Rotate clockwise 90°, Rotate counter-clockwise 90°, Flip horizontally, Flip vertically; [Rotate objects](content-editing.md#rotate-objects)) |
 | Insert | Blank page and Pages from PDF…, added after the page you are on, as Pages > Insert pages ▾ adds them ([Add pages](organising-pages.md#add-pages-and-merge-documents)); Text and Image; Header and footer, Watermark; Link ([add or change a link](reading-and-finding.md#add-a-link)) |
-| Review | Note, Comments ▾ (your name for comments), Previous, Next (comment); Highlight ▾ (underline comment, strike-out comment, squiggly underline and the colours), Text box, Draw ▾ (the pen, rectangle, ellipse, line or arrow), Stamp; Spelling ▾ (the [spelling](spelling.md) language, Check spelling as you type, Add a dictionary…); Flatten… |
+| Review | Note, Comments ▾ (your name for comments), Previous, Next (comment); Highlight ▾ (underline comment, strike-out comment, squiggly underline and the colours), Text box, Draw ▾ (the pen, rectangle, ellipse, line or arrow), Stamp, Attach file; Spelling ▾ (the [spelling](spelling.md) language, Check spelling as you type, Add a dictionary…); Flatten… |
 | Pages | Rotate ▾, Extract, Delete ▾ (remove blank pages); Insert pages ▾ (a blank page, images, other PDFs' pages, or other PDFs at the end), Move ▾ (earlier, later, to the start or the end), Split, Organise ([every page at once](organising-pages.md#see-every-page-at-once)); Crop, Page labels; Recognise text ▾ (the [area tool](scanning-and-ocr.md#reading-an-area)), Optimise |
 | Forms and sign | Fill fields ▾ (next and previous field, highlight fields, clear, reset or flatten the form, import or export its values as form data: [Import and export form data](forms.md#import-and-export-form-data)), Fill and sign ▾ (saved signatures and initials, Create signature…, the date, your name, text, marks); Digital signature ▾ (sign, certify, the signatures in this document, digital IDs, trusted certificates); Create fields ▾ (the tools for a text field, checkbox, radio button, drop-down list, list box, button and signature field: [Making forms](making-forms.md)), Form fields (the side panel's view of the form's fields in the order Tab takes: [The order of the fields](making-forms.md#the-order-of-the-fields)) |
 | Protect | Mark redaction ▾ (the area tool, the selected words, all search results), Apply redactions…; Passwords, Remove hidden data |
@@ -174,6 +174,7 @@ other tools:
 | Text field, checkbox, radio button, drop-down list, list box, button, signature field (Forms and sign > Create fields ▾) | Drag a box for a new form field, or click for one of the usual size. Outlines every field, and selects, moves and resizes them as the arrow does. It stays on after each field, until Esc, the same tool again or another tool | [Making forms](making-forms.md) |
 | Note, text box, rectangle, ellipse, line, pen (Review) | Annotations other readers list as comments | [Comments and markup](comments-and-markup.md) |
 | Stamp (Review > Stamp) | Approved, Draft, your own wording or a picture | [Stamps](headers-footers-watermarks.md#stamps) |
+| Attach file (Review > Attach file) | Click where the file goes, then choose it: the document keeps the file, shown as an icon | [Attach a file](comments-and-markup.md#attach-a-file) |
 
 Esc always returns to the read tool, and LimarePDF always starts with it; so does a tool's button clicked again.
 Pressed while something is being dragged
@@ -518,7 +519,7 @@ LimarePDF manages to delete it, or you do. The limits of this promise:
 
 What you select decides what the inspector, the right-click menu and the floating toolbar offer.
 
-<img src="images/inspector.png" width="500" alt="A text box selected on the page, with its handles and the floating toolbar, and its options in the inspector at the right: text size and colour, background, border, opacity, its text, Delete and a reply box">
+<img src="images/inspector.png" width="500" alt="A text box selected on the page, with its handles and the floating toolbar, and its options in the inspector at the right: its status and Tick box, text size and colour, background, border, opacity, its text, Delete and a reply box">
 
 The inspector is headed by what it shows. Under the heading come a few facts, then buttons, then folded sections:
 click a section's name to open or fold it.
@@ -721,9 +722,9 @@ say which view is shown, and so do the status bar's Page view and Organise pages
 The thumbnails are one stop, Page thumbnails, and Organise's grid another, Page grid, where the arrow keys move between the pages; each card is
 named after its page (Page 3) and says whether it is selected, and its checkbox is named Select page 3. The
 Comments view's cards are one stop too, Comment list; each card is named by what it says (Highlight · Sam Lee ·
-2026-10-28 14:02: and the comment or the marked words, then Draft reply when it has one) and says whether it is
-selected. A planned feature's name ends in "Planned", and icon-only buttons are named in words, such as Close
-Watermark for a tool's × and Underline and Strikethrough for the Font group's **U** and **S**. The edges of the
+2026-10-28 14:02, its status and an attached file's name when it has them: and the comment or the marked words,
+then Draft reply when it has one) and says whether it is selected; its tick box is named Tick. A planned
+feature's name ends in "Planned", and icon-only buttons are named in words, such as Close Watermark for a tool's × and Underline and Strikethrough for the Font group's **U** and **S**. The edges of the
 side panel and the inspector are named Side panel width and Inspector width; they move with the arrow keys, and a
 screen reader can set them too.
 

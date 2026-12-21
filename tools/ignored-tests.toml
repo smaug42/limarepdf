@@ -397,6 +397,14 @@ group = "G6"
 needs = ["pdftoppm"]
 
 [[test]]
+name = "attachments::cross_check_attached_files_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/attachments.rs"
+group = "G6"
+needs = ["pdfdetach"]
+
+[[test]]
 name = "cropping::cross_check_cropped_pictures_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

@@ -7,7 +7,7 @@ use crate::editor::TOO_LARGE;
 use egui::accesskit::{Node, Role, Toggled, TreeUpdate};
 use limarepdf_core::{budget_seam, Annot, AnnotKind};
 
-fn test_ctx() -> egui::Context {
+pub(super) fn test_ctx() -> egui::Context {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     theme::install(&ctx);
@@ -16,7 +16,7 @@ fn test_ctx() -> egui::Context {
 
 /// A tab of one page with two notes by "Tester": "Walrus one" at (100, 100) and "Walrus
 /// two" at (100, 300), page points; the window settled. Their ids.
-fn two_notes(ctx: &egui::Context) -> (App, (u32, u16), (u32, u16)) {
+pub(super) fn two_notes(ctx: &egui::Context) -> (App, (u32, u16), (u32, u16)) {
     let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
     let mut pdf = Pdf::new();
     pdf.insert_blank(0, 612.0, 792.0).unwrap();
@@ -33,7 +33,7 @@ fn two_notes(ctx: &egui::Context) -> (App, (u32, u16), (u32, u16)) {
 }
 
 /// Select comment `id` on page 1, as a click on it does, and let the window settle.
-fn select(app: &mut App, ctx: &egui::Context, id: (u32, u16)) {
+pub(super) fn select(app: &mut App, ctx: &egui::Context, id: (u32, u16)) {
     app.tabs[app.active].ed.selection = Selection::Annot { page: 0, id };
     settle(app, ctx);
 }
@@ -91,10 +91,10 @@ const YELLOW: [f32; 3] = [1.0, 1.0, 0.0];
 /// What a card's name ends with when its comment has a draft reply.
 const DRAFT: &str = " · Draft reply";
 /// The kinds of comment these tests make, as their cards name them.
-const KINDS: [&str; 4] = ["Note", "Highlight", "Underline", "Reply"];
+const KINDS: [&str; 5] = ["Note", "Highlight", "Underline", "Reply", "File attachment"];
 
 /// A document of `n` blank US Letter pages.
-fn blank(n: usize) -> Pdf {
+pub(super) fn blank(n: usize) -> Pdf {
     let mut pdf = Pdf::new();
     for i in 0..n {
         pdf.insert_blank(i, 612.0, 792.0).unwrap();
@@ -103,7 +103,7 @@ fn blank(n: usize) -> Pdf {
 }
 
 /// A note by `author` saying `text`, at (100, `y`) on page `page` (0-based); its id.
-fn note(pdf: &mut Pdf, page: usize, y: f32, text: &str, author: &str) -> (u32, u16) {
+pub(super) fn note(pdf: &mut Pdf, page: usize, y: f32, text: &str, author: &str) -> (u32, u16) {
     pdf.add_note(page, (100.0, y), YELLOW, text, author)
         .unwrap()
 }
@@ -134,7 +134,7 @@ fn otters() -> Pdf {
 
 /// An app with one tab of `pdf`, as if just opened, showing the Comments view; the window
 /// settled.
-fn comments_tab(ty: &Typist, pdf: Pdf) -> App {
+pub(super) fn comments_tab(ty: &Typist, pdf: Pdf) -> App {
     let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
     assert!(app.add_tab(ty.ctx, pdf, None, None, false));
     app.show_view(Side::Comments);
@@ -149,7 +149,7 @@ fn sync(ty: &Typist) {
 
 /// Frames with no input for 0.4 s at the typist's pace: enough for the list to scroll, and
 /// for the next click not to make a double-click with the last.
-fn calm(app: &mut App, ty: &Typist) -> TreeUpdate {
+pub(super) fn calm(app: &mut App, ty: &Typist) -> TreeUpdate {
     for _ in 0..7 {
         ty.frame(app, vec![]);
     }
@@ -157,13 +157,13 @@ fn calm(app: &mut App, ty: &Typist) -> TreeUpdate {
 }
 
 /// A click at `p`, then calm.
-fn tap(app: &mut App, ty: &Typist, p: egui::Pos2) -> TreeUpdate {
+pub(super) fn tap(app: &mut App, ty: &Typist, p: egui::Pos2) -> TreeUpdate {
     ty.frame(app, click_at(p));
     calm(app, ty)
 }
 
 /// A right-click at `p`, then calm.
-fn right_click(app: &mut App, ty: &Typist, p: egui::Pos2) -> TreeUpdate {
+pub(super) fn right_click(app: &mut App, ty: &Typist, p: egui::Pos2) -> TreeUpdate {
     let button = |pressed| egui::Event::PointerButton {
         pos: p,
         button: egui::PointerButton::Secondary,
@@ -189,18 +189,18 @@ fn type_in(app: &mut App, ty: &Typist, text: &str) -> TreeUpdate {
 }
 
 /// Click the control named `name`, the biggest of that name.
-fn click_on(app: &mut App, ty: &Typist, name: &str) -> TreeUpdate {
+pub(super) fn click_on(app: &mut App, ty: &Typist, name: &str) -> TreeUpdate {
     let tree = calm(app, ty);
     tap(app, ty, middle(&tree, name))
 }
 
-fn rect(b: egui::accesskit::Rect) -> egui::Rect {
+pub(super) fn rect(b: egui::accesskit::Rect) -> egui::Rect {
     let (min, max) = ((b.x0 as f32, b.y0 as f32), (b.x1 as f32, b.y1 as f32));
     egui::Rect::from_min_max(min.into(), max.into())
 }
 
 /// The control named `name` with role `role`.
-fn with_role<'a>(tree: &'a TreeUpdate, name: &str, role: Role) -> Option<&'a Node> {
+pub(super) fn with_role<'a>(tree: &'a TreeUpdate, name: &str, role: Role) -> Option<&'a Node> {
     let mut all = tree.nodes.iter();
     let (_, n) = all.find(|(_, n)| n.label() == Some(name) && n.role() == role)?;
     Some(n)
@@ -208,13 +208,13 @@ fn with_role<'a>(tree: &'a TreeUpdate, name: &str, role: Role) -> Option<&'a Nod
 
 /// Whether the control named `name` with role `role` is ticked or chosen; `None` when it
 /// isn't drawn.
-fn ticked(tree: &TreeUpdate, name: &str, role: Role) -> Option<bool> {
+pub(super) fn ticked(tree: &TreeUpdate, name: &str, role: Role) -> Option<bool> {
     with_role(tree, name, role).map(|n| n.toggled() == Some(Toggled::True))
 }
 
 /// The middle of the control named `name` nearest `p`: a menu's item, not the band's of
 /// the same name.
-fn nearest(tree: &TreeUpdate, name: &str, p: egui::Pos2) -> Option<egui::Pos2> {
+pub(super) fn nearest(tree: &TreeUpdate, name: &str, p: egui::Pos2) -> Option<egui::Pos2> {
     (tree.nodes.iter())
         .filter(|(_, n)| n.label() == Some(name))
         .filter_map(|(_, n)| n.bounds().map(|b| rect(b).center()))
@@ -222,21 +222,21 @@ fn nearest(tree: &TreeUpdate, name: &str, p: egui::Pos2) -> Option<egui::Pos2> {
 }
 
 /// Whether a label in the window reads `text`, all of it.
-fn reads(tree: &TreeUpdate, text: &str) -> bool {
+pub(super) fn reads(tree: &TreeUpdate, text: &str) -> bool {
     (tree.nodes.iter()).any(|(_, n)| n.value() == Some(text))
 }
 
 /// How many controls are named `name`.
-fn named(tree: &TreeUpdate, name: &str) -> usize {
+pub(super) fn named(tree: &TreeUpdate, name: &str) -> usize {
     (tree.nodes.iter())
         .filter(|(_, n)| n.label() == Some(name))
         .count()
 }
 
 /// A card of the Comments view, as drawn.
-struct Card {
-    name: String,
-    rect: egui::Rect,
+pub(super) struct Card {
+    pub(super) name: String,
+    pub(super) rect: egui::Rect,
     selected: bool,
     /// A stop of its own for Tab.
     stop: bool,
@@ -258,7 +258,7 @@ impl Card {
     }
 
     /// A point inside it, in its first line, away from the Reply button under its words.
-    fn spot(&self) -> egui::Pos2 {
+    pub(super) fn spot(&self) -> egui::Pos2 {
         let r = self.rect;
         egui::pos2(
             r.left() + r.width() / 4.0,
@@ -276,7 +276,7 @@ fn is_card(name: &str) -> bool {
 }
 
 /// The Comments view's cards drawn in `tree`, top to bottom.
-fn cards(tree: &TreeUpdate) -> Vec<Card> {
+pub(super) fn cards(tree: &TreeUpdate) -> Vec<Card> {
     let focus = egui::accesskit::Action::Focus;
     let mut out: Vec<Card> = (tree.nodes.iter())
         .filter(|(_, n)| n.role() == Role::Button)
@@ -295,17 +295,17 @@ fn cards(tree: &TreeUpdate) -> Vec<Card> {
 }
 
 /// What the cards drawn say, top to bottom (see [`Card::says`]).
-fn listed(tree: &TreeUpdate) -> Vec<String> {
+pub(super) fn listed(tree: &TreeUpdate) -> Vec<String> {
     cards(tree).iter().map(|c| c.says().to_string()).collect()
 }
 
 /// The card drawn that says `says`.
-fn card(tree: &TreeUpdate, says: &str) -> Option<Card> {
+pub(super) fn card(tree: &TreeUpdate, says: &str) -> Option<Card> {
     cards(tree).into_iter().find(|c| c.says() == says)
 }
 
 /// Click the card that says `says`, as people click.
-fn click_card(app: &mut App, ty: &Typist, says: &str) -> TreeUpdate {
+pub(super) fn click_card(app: &mut App, ty: &Typist, says: &str) -> TreeUpdate {
     let tree = calm(app, ty);
     let c = card(&tree, says);
     let c = c.unwrap_or_else(|| panic!("no card says {says:?}: {:?}", listed(&tree)));
@@ -332,7 +332,7 @@ fn filter_open(tree: &TreeUpdate) -> bool {
 }
 
 /// Open the Filter menu, when it isn't; the window then.
-fn open_filter(app: &mut App, ty: &Typist) -> TreeUpdate {
+pub(super) fn open_filter(app: &mut App, ty: &Typist) -> TreeUpdate {
     let tree = calm(app, ty);
     if filter_open(&tree) {
         return tree;
@@ -344,7 +344,7 @@ fn open_filter(app: &mut App, ty: &Typist) -> TreeUpdate {
 
 /// Click `name` (of `role`) in the Filter menu, opening it first when it isn't open; the
 /// window then.
-fn tick(app: &mut App, ty: &Typist, name: &str, role: Role) -> TreeUpdate {
+pub(super) fn tick(app: &mut App, ty: &Typist, name: &str, role: Role) -> TreeUpdate {
     let tree = open_filter(app, ty);
     let n = with_role(&tree, name, role);
     let n = n.unwrap_or_else(|| panic!("no {name} in the Filter menu"));
@@ -382,12 +382,12 @@ fn draft_on(app: &mut App, ty: &Typist, page: usize, id: (u32, u16), text: &str)
 }
 
 /// The comment selected in the tab in front, if any.
-fn chosen(app: &App) -> Option<(u32, u16)> {
+pub(super) fn chosen(app: &App) -> Option<(u32, u16)> {
     app.tabs[app.active].ed.selection.annot().map(|(_, id)| id)
 }
 
 /// The steps Undo can take back in the tab in front.
-fn steps(app: &App) -> usize {
+pub(super) fn steps(app: &App) -> usize {
     app.tabs[app.active].history().1
 }
 

@@ -17,10 +17,11 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeK
 use limarepdf_core::frame;
 use limarepdf_core::page_colours::PageColours;
 use limarepdf_core::{
-    words_text, Annot, AnnotKind, Block, BoxSetting, DecoKind, Decorated, DocWords, FieldValue,
-    FontChoice, FontRefusal, LineFont, Link, LinkId, LinkTarget, NewField, ObjectKind, PageObject,
-    PageWord, ParagraphSetting, PartFont, PathStyle, Shape, ShapeLook, SignPlace, StampColor,
-    StampKind, StampPlace, TextEdit, TextPart, TextStyle, Unfollowed, MIN_SIGNATURE_BOX,
+    words_text, Annot, AnnotKind, AttachIcon, Block, BoxSetting, DecoKind, Decorated, DocWords,
+    FieldValue, FontChoice, FontRefusal, LineFont, Link, LinkId, LinkTarget, NewField, ObjectKind,
+    PageObject, PageWord, ParagraphSetting, PartFont, PathStyle, ReviewState, Shape, ShapeLook,
+    SignPlace, StampColor, StampKind, StampPlace, TextEdit, TextPart, TextStyle, Unfollowed,
+    MIN_SIGNATURE_BOX,
 };
 use paragraph::{para_id, ParaEdit, Then};
 use std::collections::{BTreeMap, HashMap};
@@ -55,6 +56,10 @@ pub enum Tool {
     Line,
     /// Click to put a sticky note on the page, then type its comment.
     Note,
+    /// Click on the page to attach a file there (#245), as Acrobat's Attach File: the file
+    /// chooser opens, and the file's icon goes where clicked, selected. It goes back to the
+    /// read tool, as the Note tool does.
+    Attach,
     /// Drag a box, then type text straight onto the page.
     TextBox,
     /// Draw freehand; strokes made in quick succession make one drawing.
@@ -84,7 +89,7 @@ pub enum Tool {
 
 impl Tool {
     /// The tools behind the toolbar's Comment button.
-    pub const COMMENTING: [Tool; 7] = [
+    pub const COMMENTING: [Tool; 8] = [
         Tool::Note,
         Tool::TextBox,
         Tool::Rect,
@@ -92,10 +97,11 @@ impl Tool {
         Tool::Line,
         Tool::Pen,
         Tool::Stamp,
+        Tool::Attach,
     ];
 
     /// The tools that add annotations: the commenting tools and redaction marks.
-    pub const ANNOTATE: [Tool; 8] = [
+    pub const ANNOTATE: [Tool; 9] = [
         Tool::Note,
         Tool::TextBox,
         Tool::Rect,
@@ -103,6 +109,7 @@ impl Tool {
         Tool::Line,
         Tool::Pen,
         Tool::Stamp,
+        Tool::Attach,
         Tool::Redact,
     ];
 
@@ -138,6 +145,7 @@ impl Tool {
             | Tool::Select
             | Tool::Pen
             | Tool::Note
+            | Tool::Attach
             | Tool::DigitalSign
             | Tool::Link
             | Tool::OcrArea
@@ -160,6 +168,7 @@ impl Tool {
                 | Tool::Ellipse
                 | Tool::Line
                 | Tool::Note
+                | Tool::Attach
                 | Tool::TextBox
                 | Tool::Pen
                 | Tool::Stamp
@@ -676,6 +685,15 @@ pub enum Action {
     SignatureDetails(String),
     /// Answer an annotation.
     Reply(usize, (u32, u16), String),
+    /// Set a comment's review status, or tick it or take the tick off, under the comment
+    /// name (#244): nothing when it already is so.
+    SetStatus(usize, (u32, u16), ReviewState),
+    SetTicked(usize, (u32, u16), bool),
+    /// Choose a file and attach it to a page, its icon centred there (#245).
+    AttachFile(usize, (f32, f32)),
+    /// Open, or save, a file attachment's file: its comment selected, then the command.
+    OpenAttached(usize, (u32, u16)),
+    SaveAttached(usize, (u32, u16)),
 }
 
 /// An annotation's properties as the inspector edits them.
@@ -688,6 +706,8 @@ pub struct AnnotEdit {
     pub text: Option<TextStyle>,
     /// A shape's, line's or drawing's fill, width and arrowhead.
     pub shape: Option<ShapeLook>,
+    /// A file attachment's icon (#245).
+    pub icon: Option<AttachIcon>,
 }
 
 impl AnnotEdit {
@@ -699,6 +719,7 @@ impl AnnotEdit {
             contents: a.contents.clone(),
             text: a.text_style,
             shape: a.shape,
+            icon: (a.kind == AnnotKind::Attachment).then(|| AttachIcon::of(&a.name)),
         }
     }
 
@@ -725,6 +746,7 @@ impl AnnotEdit {
             && self.contents == was.contents
             && text
             && shape
+            && self.icon == was.icon
     }
 }
 
@@ -2195,6 +2217,8 @@ pub struct Editor {
     /// else, whichever page it was on.
     note_closed: Option<u64>,
     pub note_color: [f32; 3],
+    /// The colour of the icons of files attached with the Attach file tool (#245).
+    pub attach_color: [f32; 3],
     /// How new text boxes are set.
     pub box_style: TextStyle,
     /// The name new annotations are signed with (from the settings).
@@ -2356,6 +2380,8 @@ impl Default for Editor {
             match_note_at: None,
             note_closed: None,
             note_color: [1.0, 0.85, 0.2],
+            // Acrobat's attachments are blue.
+            attach_color: [0.0, 0.35, 0.9],
             box_style: TextStyle {
                 border: 1.0,
                 ..TextStyle::default()
@@ -2440,6 +2466,12 @@ fn fit_aspect(a: Pos2, b: Pos2, aspect: f32) -> Pos2 {
 /// What an annotation listed past the budget for reading them shows for its text
 /// ([`Annot::unread`]).
 pub const TOO_LARGE: &str = "Too large to show";
+
+/// What a comment's tick box says on hover (#244, Q1).
+pub const TICK_TIP: &str = "A tick of your own, to keep track: others see only their own ticks.";
+
+/// The statuses a comment's inspector lists, newest first (#244); the rest are counted.
+const STATUS_LINES: usize = 20;
 
 /// Hover text for an annotation: its kind, author and date, then its comment.
 pub fn annot_tip(a: &Annot) -> String {
@@ -5781,7 +5813,14 @@ impl Editor {
                     }
                 }
                 if resp.double_clicked() && self.selection.annot().is_some() {
-                    self.write_selected();
+                    // A file attachment's file opens, as Acrobat's (#245).
+                    let attached = (self.selected_annot())
+                        .filter(|a| a.kind == AnnotKind::Attachment)
+                        .map(|a| (a.page, a.id));
+                    match attached {
+                        Some((p, id)) => self.actions.push(Action::OpenAttached(p, id)),
+                        None => self.write_selected(),
+                    }
                 } else if resp.double_clicked() {
                     // On page text: edit its line there, the word selected, as the read tool
                     // does.
@@ -5912,7 +5951,14 @@ impl Editor {
                         .filter(|_| line.is_none() && scan.is_none())
                         .and_then(|p| Some((p, self.unread_picture(page, p)?)));
                     let annot = click_at().and_then(|p| self.annot_at(pdf, page, p));
-                    if let Some(id) = annot.filter(|a| writable(a)).map(|a| a.id) {
+                    // A file attachment's file opens, as Acrobat's (#245).
+                    let attached =
+                        (annot.filter(|a| a.kind == AnnotKind::Attachment)).map(|a| a.id);
+                    let typed = annot.filter(|a| writable(a)).map(|a| a.id);
+                    if let Some(id) = attached {
+                        self.selection = Selection::Annot { page, id };
+                        self.actions.push(Action::OpenAttached(page, id));
+                    } else if let Some(id) = typed {
                         self.selection = Selection::Annot { page, id };
                         self.write_selected();
                     } else if picture.is_some_and(|(at, b)| {
@@ -6054,6 +6100,16 @@ impl Editor {
                         let rect = [x, y, x + 20.0, y + 20.0];
                         self.start_writing(Writing::new(page, true, rect, 0.0));
                     }
+                }
+                if let Some(a) = hover_pt.and_then(|p| self.annot_at(pdf, page, p)) {
+                    resp = resp.on_hover_text_at_pointer(annot_tip(a));
+                }
+            }
+            // The file is chosen once the click is taken (`Tab::apply_actions`).
+            Tool::Attach => {
+                ui.ctx().set_cursor_icon(CursorIcon::Cell);
+                if let Some(p) = click_pt(&resp).filter(|_| resp.clicked()) {
+                    self.actions.push(Action::AttachFile(page, (p.x, p.y)));
                 }
                 if let Some(a) = hover_pt.and_then(|p| self.annot_at(pdf, page, p)) {
                     resp = resp.on_hover_text_at_pointer(annot_tip(a));
@@ -7131,6 +7187,7 @@ impl Editor {
             Tool::Line => "New line",
             Tool::Pen => "Pen",
             Tool::Note => "New note",
+            Tool::Attach => "Attach a file",
             Tool::Stamp => "New stamp",
             Tool::Sign => "Fill and sign",
             Tool::DigitalSign if self.digital_certify => "Certify with a digital ID",
@@ -8146,9 +8203,6 @@ impl Editor {
             .filter(|r| r.reply_to == Some(a.id))
             .cloned()
             .collect();
-        let Some((_, e)) = self.annot_insp.as_mut() else {
-            return;
-        };
         // What it is heads the panel (`Editor::heading`).
         let page = (self.annot_page.clone()).unwrap_or_else(|| (a.page + 1).to_string());
         let mut about = vec![format!("Page {page}")];
@@ -8165,7 +8219,12 @@ impl Editor {
         if a.unread {
             note(ui, format!("{TOO_LARGE}: can't be changed."));
         }
+        // They don't change it: a locked one takes them too, as it is answered.
+        self.status_ui(ui, &a);
         ui.separator();
+        let Some((_, e)) = self.annot_insp.as_mut() else {
+            return;
+        };
         let mut done = false;
         ui.add_enabled_ui(!a.locked(), |ui| {
             // Its text and looks weren't read: it can only be deleted.
@@ -8220,6 +8279,20 @@ impl Editor {
                     _ => {}
                 }
             }
+            // A file attachment's icon, as Acrobat offers them (#245).
+            if let Some(icon) = e.icon.as_mut() {
+                ui.horizontal(|ui| {
+                    ui.label("Icon");
+                    let r = egui::ComboBox::from_id_salt(("attach-icon", a.id))
+                        .selected_text(icon.label())
+                        .show_ui(ui, |ui| {
+                            for i in AttachIcon::ALL {
+                                ui.selectable_value(icon, i, i.label());
+                            }
+                        });
+                    dialogs::set_name(&r.response, "Icon");
+                });
+            }
             ui.horizontal(|ui| {
                 ui.label("Opacity");
                 let mut pct = e.opacity * 100.0;
@@ -8232,7 +8305,12 @@ impl Editor {
             let typed_on_page = self.writing.as_ref().is_some_and(|w| w.id == Some(a.id));
             let mut left = false;
             if !typed_on_page {
-                let label = if e.text.is_some() { "Text" } else { "Comment" };
+                let label = match a.kind {
+                    _ if e.text.is_some() => "Text",
+                    // Acrobat's name for an attachment's text.
+                    AnnotKind::Attachment => "Description",
+                    _ => "Comment",
+                };
                 ui.label(label);
                 // A text box's text is set in Helvetica, or its embedded face: what neither
                 // has isn't typed, as on the page. A comment is a text string, which takes
@@ -8294,6 +8372,7 @@ impl Editor {
         if done {
             self.annot_insp = None;
         }
+        self.file_ui(ui, &a);
         // Replies, then a box to add one. Answering doesn't change the annotation, so
         // locked ones can be answered too.
         ui.separator();
@@ -8354,6 +8433,80 @@ impl Editor {
         }
         if self.drafts.get(&a.id).is_some_and(|d| d.text.is_empty()) {
             self.drafts.remove(&a.id);
+        }
+    }
+
+    /// File attachment `a`'s file (#245): its name and size, then Open file and Save file….
+    /// Neither changes the comment, so a locked one's file opens too.
+    fn file_ui(&mut self, ui: &mut egui::Ui, a: &Annot) {
+        let Some(f) = &a.file else {
+            return;
+        };
+        ui.separator();
+        let mut line = limarepdf_core::display_line(&f.name, 120);
+        if let Some(n) = f.size {
+            let n = usize::try_from(n).unwrap_or(usize::MAX);
+            line += &format!(" · {}", crate::reduce_size::size_text(n));
+        }
+        ui.label(line);
+        if !f.embedded {
+            note(ui, "The document only names this file: it doesn't hold it.");
+            return;
+        }
+        let opens = crate::opened::can_open(&f.name);
+        ui.horizontal(|ui| {
+            let open = ui.add_enabled(opens, egui::Button::new("Open file"));
+            let why = crate::actions::OPENS_NOT;
+            if open.on_disabled_hover_text(why).clicked() {
+                self.actions.push(Action::OpenAttached(a.page, a.id));
+            }
+            if ui.button("Save file…").clicked() {
+                self.actions.push(Action::SaveAttached(a.page, a.id));
+            }
+        });
+    }
+
+    /// Comment `a`'s review status, as Acrobat's Set Status, and the comment name's tick
+    /// (#244), each change one undo step; then who set the status and when, the newest first,
+    /// the earlier ones faint (at most [`STATUS_LINES`]).
+    fn status_ui(&mut self, ui: &mut egui::Ui, a: &Annot) {
+        ui.horizontal(|ui| {
+            ui.label("Status");
+            let now = a.review_state();
+            let mut chosen = now;
+            let r = egui::ComboBox::from_id_salt(("annot-status", a.id))
+                .selected_text(now.name())
+                .show_ui(ui, |ui| {
+                    for s in ReviewState::ALL {
+                        ui.selectable_value(&mut chosen, s, s.name());
+                    }
+                });
+            dialogs::set_name(&r.response, "Status");
+            if chosen != now {
+                self.actions.push(Action::SetStatus(a.page, a.id, chosen));
+            }
+            let mut on = a.is_ticked_by(&self.author);
+            let tick = ui.checkbox(&mut on, "Tick").on_hover_text(TICK_TIP);
+            if tick.changed() {
+                self.actions.push(Action::SetTicked(a.page, a.id, on));
+            }
+        });
+        for (i, s) in a.status.iter().take(STATUS_LINES).enumerate() {
+            let mut line = s.state.name().to_string();
+            let by = limarepdf_core::display_line(&s.by, 80);
+            if !by.is_empty() {
+                line += &format!(" by {by}");
+            }
+            if !s.date.is_empty() {
+                line += &format!(" · {}", s.date);
+            }
+            match i {
+                0 => ui.label(egui::RichText::new(line).size(12.0)),
+                _ => note(ui, line),
+            };
+        }
+        if let Some(more) = a.status.len().checked_sub(STATUS_LINES).filter(|&n| n > 0) {
+            note(ui, format!("and {more} earlier"));
         }
     }
 
@@ -8628,6 +8781,14 @@ impl Editor {
                         w.refocus = true;
                     }
                 }
+                return;
+            }
+            Tool::Attach => {
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    color_button(ui, &mut self.attach_color, "Attachment colour");
+                });
+                note(ui, "Click where the file goes, then choose the file.");
                 return;
             }
             Tool::Stamp => {

@@ -12,6 +12,7 @@ use crate::incoming::Incoming;
 use crate::inspector::{self, Apply, Section};
 use crate::markup;
 use crate::menu;
+use crate::opened::{Opens, WARNING};
 use crate::page_text;
 use crate::panels::{self, Panel};
 use crate::print_preview;
@@ -301,6 +302,8 @@ const INCORRECT_PASSWORD: &str = "Incorrect password.";
 
 /// The title of the message about a file that can't be opened, and of several together.
 const CANNOT_OPEN: &str = "Cannot open file";
+/// The title of what is said when an attached file can't be opened (#245).
+const ATTACHED_NOT_OPENED: &str = "Can't open the attached file";
 const CANNOT_OPEN_SEVERAL: &str = "Cannot open files";
 
 enum Loaded {
@@ -850,47 +853,9 @@ fn email_with_folder(ctx: &egui::Context, url: &str, file: &Path) {
     #[cfg(test)]
     tests::EMAILED.with(|e| e.borrow_mut().push((url.to_string(), file.to_path_buf())));
     ctx.open_url(egui::OpenUrl::new_tab(url));
-    show_in_folder(file);
-}
-
-/// The folder holding `file` shown in the system's file manager, the file selected where
-/// the system can: Windows' Explorer and the macOS Finder select it, Linux's file managers
-/// open the folder (`xdg-open`). Nothing is said when it can't be shown: the button's
-/// question named the address to attach it for. Tests show nothing.
-fn show_in_folder(file: &Path) {
-    #[cfg(test)]
-    let _ = file;
-    #[cfg(not(test))]
-    {
-        use std::process::Command;
-        #[cfg(target_os = "windows")]
-        let cmd = {
-            use std::os::windows::process::CommandExt;
-            let mut c = Command::new("explorer");
-            c.raw_arg(format!("/select,\"{}\"", file.display()));
-            c
-        };
-        #[cfg(target_os = "macos")]
-        let cmd = {
-            let mut c = Command::new("open");
-            c.arg("-R").arg(file);
-            c
-        };
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let cmd = {
-            let mut c = Command::new("xdg-open");
-            c.arg(file.parent().unwrap_or(Path::new(".")));
-            c
-        };
-        let mut cmd = cmd;
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        // Waited for on a thread of its own, so it leaves nothing behind.
-        if let Ok(mut child) = cmd.spawn() {
-            std::thread::spawn(move || child.wait());
-        }
-    }
+    // Nothing is said when it can't be shown: the button's question named the address to
+    // attach it for.
+    let _ = crate::launch::show_in_folder(file);
 }
 
 /// Summary of a scan optimisation for the user, and whether any page changed.
@@ -1105,6 +1070,9 @@ enum Dialog {
     SaveSelection(Asked, dlg::Layout),
     /// Open this web or email address from a link?
     OpenLink(String),
+    /// Open the file a file attachment holds, named so, with the system's app for it (#245)?
+    /// Asked every time (the plan's Q2).
+    OpenAttached(Asked, String, (u32, u16)),
     /// A button fills the form in from a form data file it names (#401): choose the file?
     ButtonImport(Asked, String),
     /// A button would send the form (#401): save it to send it yourself, or copy the address?
@@ -1166,6 +1134,7 @@ impl Dialog {
             | Dialog::ButtonImport(a, _)
             | Dialog::ButtonSend(a, _)
             | Dialog::SheetRow(a, _)
+            | Dialog::OpenAttached(a, ..)
             | Dialog::ConfirmReload(a) => Some(a),
             Dialog::ConfirmSaveDisallowed(s) => Some(&s.asked),
             Dialog::ConfirmPrintFields(q) => Some(&q.asked),
@@ -1199,6 +1168,7 @@ impl Dialog {
             | Dialog::ButtonImport(a, _)
             | Dialog::ButtonSend(a, _)
             | Dialog::SheetRow(a, _)
+            | Dialog::OpenAttached(a, ..)
             | Dialog::ConfirmReload(a) => Some(a),
             Dialog::ConfirmSaveDisallowed(s) => Some(&mut s.asked),
             Dialog::ConfirmPrintFields(q) => Some(&mut q.asked),
@@ -1683,6 +1653,9 @@ pub struct App {
     detecting: Option<Detecting>,
     /// Gather form data's job, while it runs (#428).
     gathering: Option<GatheringJob>,
+    /// This run's folder for attached files opened outside LimarePDF (#245), removed at
+    /// close.
+    opened: crate::opened::Opened,
     /// Tests: the next save's thread waits for this before writing.
     #[cfg(test)]
     save_gate: Option<Receiver<()>>,
@@ -1734,6 +1707,9 @@ impl App {
         #[cfg(target_os = "macos")]
         crate::macos::route_quit();
         app.start_recovery(&cc.egui_ctx, files, page);
+        // Attached files opened by runs that stopped without closing (#245), on a thread of
+        // its own: the temporary folder may be large.
+        std::thread::spawn(|| crate::opened::clear_left(&std::env::temp_dir()));
         timing::mark("app made", String::new);
         app
     }
@@ -1833,6 +1809,7 @@ impl App {
             appending: None,
             detecting: None,
             gathering: None,
+            opened: crate::opened::Opened::default(),
             #[cfg(test)]
             save_gate: None,
             #[cfg(test)]
@@ -3642,6 +3619,107 @@ impl App {
         });
     }
 
+    /// Open the selected file attachment's file (#245, the plan's Q2): a PDF in a tab of its
+    /// own; a program, a script or a file with no type never (the command is greyed); any
+    /// other file after the warning, asked every time ([`Self::open_outside`]).
+    fn open_attached(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tabs.get(self.active) else {
+            return;
+        };
+        let Some(a) = t.ed.selected_annot() else {
+            return;
+        };
+        let Some(f) = a.file.as_ref().filter(|f| f.embedded) else {
+            return;
+        };
+        let (id, name) = (a.id, f.name.clone());
+        match crate::opened::opens(&name) {
+            Opens::SaveOnly => {}
+            Opens::Here => self.open_attached_pdf(ctx, id),
+            Opens::Outside => {
+                let asked = self.asked();
+                self.show(Dialog::OpenAttached(asked, name, id));
+            }
+        }
+    }
+
+    /// Open file attachment `id`'s PDF in a tab of its own named as the file, with no file
+    /// on disk (Save asks where), its signatures checked as a file's are.
+    fn open_attached_pdf(&mut self, ctx: &egui::Context, id: (u32, u16)) {
+        let read = self.tabs[self.active].pdf.attached_file(id);
+        let opened = read.and_then(|(name, bytes)| {
+            let bytes: Arc<[u8]> = Arc::from(bytes);
+            let pdf = crate::guard(|| Pdf::from_bytes(&bytes, None))?;
+            Ok((name, bytes, pdf))
+        });
+        match opened {
+            Ok((name, bytes, pdf)) => {
+                if self.add_tab(ctx, pdf, None, None, false) {
+                    self.tabs[self.active].label = Some(name);
+                    self.check_signatures(ctx, self.active, bytes, None);
+                }
+            }
+            Err(e) => self.show(Dialog::Message(
+                ATTACHED_NOT_OPENED.into(),
+                format!("{e:#}. To open it another way, save it with Save file… first."),
+            )),
+        }
+    }
+
+    /// Write file attachment `id`'s file read-only into this run's own folder and open it
+    /// with the app the system has for its type (#245): asked first ([`Dialog::OpenAttached`]).
+    /// Never a PDF, which opens here, nor a file that is only saved.
+    fn open_outside(&mut self, id: (u32, u16)) {
+        let read = self.tabs[self.active].pdf.attached_file(id);
+        let opened = (read.map_err(|e| format!("{e:#}."))).and_then(|(name, bytes)| {
+            if crate::opened::opens(&name) != Opens::Outside {
+                return Err(actions::OPENS_NOT.into());
+            }
+            let path = (self.opened.write(&name, &bytes))
+                .map_err(|e| format!("LimarePDF can't put it in the temporary folder: {e}."))?;
+            crate::launch::open_with_app(&path)
+                .map_err(|e| format!("LimarePDF can't start an app for it: {e}."))
+        });
+        if let Err(why) = opened {
+            self.show(Dialog::Message(ATTACHED_NOT_OPENED.into(), why));
+        }
+    }
+
+    /// Save the selected file attachment's file where the user chooses (#245), named as it
+    /// is attached, written in the background as Save image does. The document isn't
+    /// changed.
+    fn save_attached(&mut self, ctx: &egui::Context) {
+        let t = &self.tabs[self.active];
+        let Some(a) = t.ed.selected_annot() else {
+            return;
+        };
+        let Some(f) = a.file.as_ref().filter(|f| f.embedded) else {
+            return;
+        };
+        let id = a.id;
+        let d = Self::chooser_for(Some(t), self.settings.folder.as_deref())
+            .set_title("Save file")
+            .set_file_name(&f.name);
+        let Some(path) = Self::save_as(d) else {
+            return;
+        };
+        self.spawn_job(ctx, "Save file", vec![path.clone()], move |p| {
+            let (_, bytes) = p.attached_file(id)?;
+            match limarepdf_core::write_file(&path, &bytes) {
+                Ok(()) => Ok((false, format!("Saved the file as {}.", path.display()))),
+                Err(err) if not_confirmed(&err) => Ok((
+                    false,
+                    format!(
+                        "Saved the file as {}, but your system couldn't confirm it is safely on \
+                         disk. If the computer lost power just now, save it again.",
+                        path.display()
+                    ),
+                )),
+                Err(err) => Err(err),
+            }
+        });
+    }
+
     /// Save every picture of the document to a folder the user picks (NEW-09's stage 2),
     /// asking first when files there have the names they would get.
     fn save_all_images(&mut self, ctx: &egui::Context) {
@@ -5237,6 +5315,24 @@ impl App {
                     t.apply_actions(ctx);
                 } else {
                     self.tabs[self.active].ed.delete_selected();
+                }
+            }
+            // The selected file attachment's (#245).
+            Act::OpenAttached => self.open_attached(ctx),
+            Act::SaveAttached => self.save_attached(ctx),
+            // The selected comment's (#244).
+            Act::SetStatus(state) => {
+                let t = &mut self.tabs[self.active];
+                if let Some((page, id)) = t.ed.selection.annot() {
+                    t.ed.actions.push(EdAction::SetStatus(page, id, state));
+                }
+            }
+            Act::Tick => {
+                let t = &mut self.tabs[self.active];
+                let a = t.ed.selected_annot();
+                let on = a.is_some_and(|a| !a.is_ticked_by(&t.ed.author));
+                if let Some((page, id)) = t.ed.selection.annot() {
+                    t.ed.actions.push(EdAction::SetTicked(page, id, on));
                 }
             }
             Act::LockField | Act::UnlockField => {
@@ -7488,6 +7584,23 @@ impl App {
                 Outcome::Cancel => done = true,
                 Outcome::Open => {}
             },
+            // The plan's Q2: asked every time, nothing remembered.
+            Dialog::OpenAttached(asked, name, id) => {
+                let shown = limarepdf_core::display_line(name, 120);
+                let text =
+                    format!("{WARNING}\n\n\"{shown}\" opens with the app your system has for it.");
+                let ask = Ask::new("Open attached file?", &text, Btn::primary("Open"));
+                match dlg::confirm(ctx, ask.file(file)) {
+                    Outcome::Apply => {
+                        if self.still(asked) {
+                            self.open_outside(*id);
+                        }
+                        done = true;
+                    }
+                    Outcome::Cancel => done = true,
+                    Outcome::Open => {}
+                }
+            }
             Dialog::ButtonImport(asked, named) => {
                 let text = button_import_text(named);
                 let yes = Btn::primary("Choose file…");
@@ -11465,6 +11578,8 @@ impl eframe::App for App {
         } else {
             self.leave_recovery();
         }
+        // Attached files opened outside go; what an app still holds open, at a later start.
+        self.opened.remove();
         // The window's size, for the next start. With the window gone, a failure can only
         // be said where the app was started from.
         self.settings.save();
@@ -11581,6 +11696,7 @@ mod tests {
     use limarepdf_core::{password_seam, Cipher, Encryption, FontChoice, Restrictions, SignPlace};
 
     mod align;
+    mod attachments;
     mod backdrop;
     mod bookmarks;
     mod clipboard_pictures;
@@ -11623,6 +11739,7 @@ mod tests {
     mod reduce;
     mod replace;
     mod review;
+    mod review_status;
     mod rulers;
     mod save_image;
     mod security;
@@ -11825,6 +11942,9 @@ mod tests {
                 let red = Some([1.0, 0.0, 0.0]);
                 comments.push(p.add_shape_annotation(0, shape, rect, red, &look, "Tester")?);
             }
+            // A file attachment (#245): its Icon, file, Open file and Save file….
+            let (blue, at) = ([0.0, 0.35, 0.9], (450.0, 600.0));
+            comments.push(p.add_attachment(0, at, blue, "a.txt", b"Walrus", "Tester")?);
             p.add_bookmark("Walrus", 0, BookmarkPlace::End).map(drop)
         }));
         app.tabs[0].query = "Walrus".into();
@@ -11842,6 +11962,7 @@ mod tests {
             Tool::Ellipse,
             Tool::Line,
             Tool::Note,
+            Tool::Attach,
             Tool::TextBox,
             Tool::Pen,
             Tool::Stamp,
@@ -17260,6 +17381,7 @@ mod tests {
             contents: a.contents.clone(),
             text: a.text_style,
             shape: None,
+            icon: None,
         };
         let b = a.bbox;
         let wider = [b[0], b[1], b[2] + 50.0, b[3]];
