@@ -1747,7 +1747,7 @@ drawn into the page). Selected, a polygon, cloud or polyline with points gets a 
 `point_hit`, winning over the box's eight, the plan's Q2), dragged as `Mode::Point(i)` (`orig` holds the point and
 the one before it, which Shift keeps a side at 45° from) and let go as `Action::SetVertices`; the box's handles
 stretch the whole through `move_annotation`, the points' handles drawn carried along. The turn handle is a
-drawing's (`turns_by_handle`: `Mode::Rotate`, `Action::RotatePoints`), its preview turning about the middle of the
+drawing's (`turns_by_handle`: `Mode::Rotate`, `Action::RotateAnnot`), its preview turning about the middle of the
 points' box (`points_box`) as core turns them, and `selection_box` takes the knob in for them all. A right-click
 notes the corner or the side under it (`point_menu_at`: `PointMenu`, `PointAt`), which gives `Ctx::point_side` and
 `point_corner` for `Act::AddPoint` (a point there, after the side's first, `add_point`) and `Act::DeletePoint`
@@ -1756,6 +1756,34 @@ picks a polygon inside it (`in_polygon`, even-odd) or near its sides (`poly_side
 bumps (core's `CLOUD_RADIUS`), and a polyline near its line. The inspector gives Square, Circle and Polygon Fill and
 Cloudy border (`ShapeLook::cloudy`), Line and PolyLine Arrowhead; `AnnotEdit::same_as` compares the cloudy border
 too, so a change to it alone is kept. The cards and the filter call a cloudy polygon a Cloud (`Annot::label`).
+
+Turned comments in the app (#247): a rectangle, ellipse or text box turns on its own box (`turns_on_own_box`, in
+`turns_by_handle`). `own_turn` gives it as a `Shown` of core's `frame` and `turn`, whose sides place its outline
+and eight handles along its own sides and whose `knob` places the turn handle above them (`sel_turned`,
+`annot_knob`; `selection_box` takes the knob in). `annot_sides` is the box a drag starts from: a callout's box
+alone, a turned comment's sides, else its `bbox`. The knob starts `Mode::Rotate` with `orig` its frame; a text
+box's turn snaps to quarter turns, the others' to 15° with Shift, and let go it queues `Action::RotateAnnot`
+(once `RotatePoints`) for `rotate_annotation`. A handle of a tilted one resizes it along its sides
+(`resize_turned`) and queues `Action::ShapeFrame` (`set_shape_frame`); a drag moves it turned (`MoveAnnot`, its
+listed box shifted). `annot_at` picks a tilted one only inside its own box (`frame::contains`), so a click in the
+empty corners of the box round it goes through. `Editor::turn`, behind Rotate ▾ and Alt with the arrows, turns the
+selected comment that turns; `Editor::annot_turns` gives `Ctx::annot_turns` and `annot_steps` (false for a text
+box, which turns by quarter turns alone), and `actions::why_not` says why the 15° steps are greyed for a text box
+and the flips for any comment (the plan's Q3).
+
+Callouts in the app (#243): `Tool::Callout`, in Text box ▾ (`band::TEXT_BOX`, a split now, Minimal's Tools too),
+☰ > Review and the command search, takes its point first (the plan's Q2): a click (`point_first`) notes
+`Editor::callout_point`, which Esc and another tool drop. Then the box is the Text box tool's, dragged or a click
+for its usual size, and typing starts at once, `Writing::callout` holding the point, kept as `Action::AddCallout`
+(`add_callout`, with the tool's text style and `Editor::callout_arrow`). The preview shows the point and a line to
+the pointer, then core's `callout_line` while the box is dragged, and `writing_ui` draws the line while it is
+typed. Selected, its box drags alone as `Mode::Box` (`move_mode`: a press inside its box), and the box's handles
+resize it alone, both queuing `Action::CalloutBox` (`set_callout_box`, the plan's Q4); its point and knee have
+round handles (`sel_callout`, `callout_hit`; the end has none, as it follows the box), dragged as `Mode::Point(i)`
+and queued as `Action::CalloutPoints` (`set_callout_points`), the end previewed with `callout_end`; its line
+dragged, and the arrow keys, move the whole (`MoveAnnot`). `annot_at` picks a callout inside its box or near its
+line. The inspector gives it the text box's rows and Arrowhead (`AnnotEdit::arrow`, compared in `same_as`;
+`SetAnnot` calls `set_callout_arrow` when it changes).
 
 #436's two drawing lines: the placing tools take a press held still and let go as a click there
 (`Editor::still`'s `still_click`), so the Rectangle tool puts down its usual size and the Line tool its 120-point
@@ -2069,11 +2097,43 @@ room for the line's width, a cloud's bumps (`annot_ap::CLOUD`, exported as `CLOU
 `/LE` (`/None /OpenArrow`), and a cloud's `/BE` (style `C`, intensity 1) with `/IT /PolygonCloud`; a rectangle or
 ellipse takes the cloudy border too. `set_vertices` gives one new points, its look kept (`poly_room`), and
 `set_shape_look` takes both, rewriting `/LE` only when the arrowhead is switched and `/BE` only when the cloudy
-border is, so another app's endings and intensity stay. `rotate_points` (once `rotate_ink`) turns a drawing's
-`/InkList` or a polygon's or polyline's `/Vertices` about the middle of its points' box. The listings give a
+border is, so another app's endings and intensity stay. `turn_points` (once `rotate_points`, and before that
+`rotate_ink`; now behind `rotate_annotation`) turns a drawing's `/InkList` or a polygon's or polyline's `/Vertices`
+about the middle of its points' box. The listings give a
 polygon its corners in `paths` and both a `shape` (`ShapeLook`, whose `cloudy` is a `/BE` of style `C`);
 `Annot::cloud` is a cloudy polygon, labelled "Cloud". `annot_ap` draws a polyline's endings (`line_end`, as a
 line's) and joins their corners round, since a sharp corner's mitre would reach past the room `/Rect` leaves.
+
+Turned rectangles, ellipses and text boxes (#247) are `annot_turn.rs`. `Pdf::rotate_annotation` turns any kind
+that turns, clockwise as shown: a drawing, polygon or polyline by `turn_points`; a text box (a callout too) by
+quarter turns about its box's middle (`turn_text_box`: its `/Rotate` taken round, its `/Rect` and `/RD` turned
+with it, a callout's `/CL` turned and laid out again, then fitted to its text; off a quarter turn refused); a
+rectangle or ellipse by any angle (`turn_shape`). A shape is an `Outline` (an ellipse or not, its middle, its
+width and height along its own sides, and its angle, in the page's own space), read by `shape_outline` from a
+`/Square` or `/Circle` (`shown_upright` giving it its sides along the displayed page's) or from a polygon whose
+LimarePDF record still fits its points (`recorded`: `/PieceInfo /LimarePDF /Private /Shape` with `/Is /Rectangle`
+or `/Ellipse`, `/Size [w h]` and `/Turn`, `page_data.rs`; the plan's Q1). `write_outline` writes it as a `/Square`
+or `/Circle` at a quarter turn, its record taken away, and otherwise as a `/Polygon` along the middle of its line:
+four corners, or an ellipse's outline in `ellipse_count` points whose sides keep within `ELLIPSE_TOLERANCE` (a
+quarter point) of it, with `/Rect` round it and its bumps (`room`), `/IT /PolygonCloud` for a cloudy border, and
+the record. Its angle is kept in the page's own space (`own_angle`, `shown_turn`), so it holds when the page
+turns. `set_shape_frame` resizes it along its own sides. `set_vertices`, and a stretch through `move_annotation`,
+take the record away (`forget_shape`), leaving a plain polygon; `set_shape_look` keeps its room round its outline
+(`recorded_room`). The listings give every annotation a `frame` and `turn` (`crate::frame`'s own box and turn on
+the displayed page, `shown_frame`; a text box's from its `/Rotate`), and `annot_ap` draws a recorded ellipse true.
+`AnnotKind::label` calls a `/Square` a Rectangle and a `/Circle` an Ellipse, as the tools name them.
+
+Callouts (#243) are `callouts.rs`, written as Acrobat's Callout tool writes them: `add_callout` makes a
+`/FreeText` with `/IT /FreeTextCallout`, its line in `/CL` (the point, a knee and the end: `callout_line`, the
+knee out from the middle of the box's side nearest the point, half way to it and at most `KNEE`, 24 points, none
+when the point is beside the box), `/LE /OpenArrow` with the arrowhead, and the box's place inside `/Rect` in
+`/RD`. `place_callout` is the one layout: the end at the middle of the box's side nearest the knee (the point,
+without one; `callout_end`, `nearest_side`), and `/Rect` and `/RD` round the box and the line with room for the
+arrowhead. `set_callout_box`, `set_callout_points` and `set_callout_arrow` lay it out again and draw it again, as
+turning and `fit_text_box` do; `move_annotation` moving it whole moves `/CL` with it, and stretching it scales
+`/RD` with `/Rect`, so its box stays inside. `callout_points` keeps another app's `/CL` of two points as two. The
+listings give a callout `Annot::callout` (its line on the displayed page, and its arrowhead), and its `frame` is
+its box alone. `callout_line` and `callout_end` are exported for the app to show a callout while it is placed.
 
 Links (ENH-17) are `links.rs`, kept apart from comments: `AnnotKind::of` leaves them out, so they are never in
 the Comments view or `Pdf::annotations`. `Pdf::page_links` reads every link of a page with an area: its id

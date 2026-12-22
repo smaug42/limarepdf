@@ -44,7 +44,8 @@ How a release is made, for maintainers.
      actions](#pinned-actions)), and check that `dtolnay/rust-toolchain` is at its `stable` branch's latest commit;
    - check that the user guide's screenshots (`docs/images/`) still show the app as it is, and retake any that
      don't: a 1000×660 window in the light theme under a virtual X server, made-up documents and digital IDs only,
-     cut down to the part the page is about. `tools/docshots/docshots.sh` takes `comments`, `editable-text`,
+     cut down to the part the page is about. `tools/docshots/docshots.sh` takes `callouts-and-turned-shapes`,
+     `comments`, `editable-text`,
      `fill-and-sign`, `form-field`, `forms`, `inspector`, `limarepdf`, `making-forms`, `making-forms-button`,
      `making-forms-copy-pages`, `making-forms-detect`, `making-forms-order`, `making-forms-properties`,
      `making-forms-several`, `minimal`, `organise`, `picture-crop`, `picture-text`, `polygons-and-clouds`,
