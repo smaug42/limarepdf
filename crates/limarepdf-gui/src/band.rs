@@ -320,7 +320,13 @@ const COMMENTS: Item = split(
     icon::CHAT_TEXT,
     &[Act::CommentName],
 );
-const TEXT_BOX: Item = b(Act::Tool(Tool::TextBox), "Text box", icon::TEXTBOX);
+// A callout beside the text box, as Acrobat's comment tools have them (#243).
+const TEXT_BOX: Item = split(
+    Act::Tool(Tool::TextBox),
+    "Text box",
+    icon::TEXTBOX,
+    &[Act::Tool(Tool::TextBox), Act::Tool(Tool::Callout)],
+);
 const DRAW: Item = split(
     Act::Tool(Tool::Pen),
     "Draw",

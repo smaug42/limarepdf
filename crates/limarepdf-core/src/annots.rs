@@ -3,9 +3,11 @@
 //! code and are not listed here.
 
 use crate::annot_ap::{self, drawable, Place, DRAWN, MAX_POINTS};
+use crate::annot_turn::{self, Outline};
 use crate::budget::{TooComplex, Work};
 use crate::doc::decode_text;
 use crate::form_flatten::{self, Flat};
+use crate::frame;
 use crate::matrix as mx;
 use crate::sanitise::Layers;
 use crate::{Align, Pdf, Result};
@@ -159,6 +161,9 @@ impl AnnotKind {
         match self {
             Self::StrikeOut => "Strike-out".into(),
             Self::TextBox => "Text box".into(),
+            // As the tools name them, not by their PDF types.
+            Self::Square => "Rectangle".into(),
+            Self::Circle => "Ellipse".into(),
             Self::PolyLine => "Polyline".into(),
             Self::Ink => "Drawing".into(),
             Self::Redact => "Redaction mark".into(),
@@ -226,12 +231,34 @@ pub struct Annot {
     /// they are painted; `None` for other kinds.
     pub shape: Option<ShapeLook>,
     /// For lines, polygons, polylines and drawings, their points in displayed-page points,
-    /// one list per stroke (a polygon's corners in one); empty for other kinds.
+    /// one list per stroke (a polygon's corners in one); empty for other kinds, a turned
+    /// rectangle or ellipse too.
     pub paths: Vec<Vec<(f32, f32)>>,
+    /// Its own box on the displayed page, its size as if it weren't turned about its middle,
+    /// and how far it is turned there, in degrees clockwise from 0 up to 360, as a page
+    /// object's are ([`crate::PageObject::frame`], [`crate::PageObject::turn`]; #247): a
+    /// turned rectangle's or ellipse's, with its line and a cloudy border's bumps inside it;
+    /// a text box's (a callout's without its line), turned whole quarters by its `/Rotate`
+    /// against the page. For anything else, an upright rectangle or ellipse too, `bbox` and 0.
+    pub frame: [f32; 4],
+    pub turn: f32,
+    /// For a callout (a text box with a line to what it points at, #243), its line; `None`
+    /// for anything else.
+    pub callout: Option<Callout>,
     /// Listed past the budget for reading the annotations ([`crate::TooComplex`]): its
     /// text, points and text style weren't read, and are empty (`None` for the style). It
     /// is shown, and can be selected, moved and deleted, but its text can't be changed.
     pub unread: bool,
+}
+
+/// A callout's line (#243), in displayed-page points: from what it points at, through the
+/// knee where it bends when it has one, to its end at the middle of its box's side nearest
+/// the knee.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Callout {
+    pub line: Vec<(f32, f32)>,
+    /// An arrowhead at the point.
+    pub arrow: bool,
 }
 
 /// How a rectangle, ellipse, polygon, line, polyline or drawing is painted. Its line's
@@ -293,8 +320,10 @@ impl Annot {
     pub fn label(&self) -> String {
         match crate::sign_label(&self.name) {
             Some(l) if self.kind == AnnotKind::Stamp => l.into(),
-            // A polygon with a cloudy border, as Acrobat names its Cloud tool's.
+            // A polygon with a cloudy border, as Acrobat names its Cloud tool's, and a text
+            // box with a line, as its Callout tool's.
             _ if self.cloud() => "Cloud".into(),
+            _ if self.callout.is_some() => "Callout".into(),
             _ => self.kind.label(),
         }
     }
@@ -923,6 +952,27 @@ impl Pdf {
         let read = place.read(|work| self.annot_read(d, &kind, rect, to_vis, work));
         let unread = read.is_none();
         let read = read.unwrap_or_default();
+        // A turned rectangle or ellipse, written as a polygon, is listed as what it is (#247).
+        let kind = match read.outline {
+            Some(o) if o.ellipse => AnnotKind::Circle,
+            Some(_) => AnnotKind::Square,
+            None => kind,
+        };
+        let bbox = mx::transform_rect(to_vis, rect);
+        let (frame, turn) = match (&read.outline, &read.box_turn) {
+            (Some(o), _) => Pdf::shown_frame(o, self.outline_reach(d), to_vis),
+            // A callout's own box is its box, without its line.
+            (None, Some(t)) => {
+                let b = match read.callout.is_some() {
+                    true => self.inner(d, rect),
+                    false => rect,
+                };
+                let t = annot_turn::shown_turn(to_vis, *t as f32);
+                let shown = mx::transform_rect(to_vis, b);
+                (frame::own_box(shown, t, std::iter::empty(), 0.0), t)
+            }
+            (None, None) => (bbox, 0.0),
+        };
         let date = |key: &[u8]| {
             let (_, o) = self.doc.dereference(d.get(key).ok()?).ok()?;
             let s = o.as_str().ok()?;
@@ -955,7 +1005,7 @@ impl Pdf {
             id,
             page,
             kind,
-            bbox: mx::transform_rect(to_vis, rect),
+            bbox,
             quads: read.quads,
             color: self.colour(d, b"C").map(|c| rgb(&c)),
             opacity: d
@@ -984,6 +1034,9 @@ impl Pdf {
             text_style,
             shape,
             paths: read.paths,
+            frame,
+            turn,
+            callout: (read.callout).map(|(line, arrow)| Callout { line, arrow }),
             unread,
         })
     }
@@ -1026,12 +1079,27 @@ impl Pdf {
                 b
             })
             .collect();
-        let style = match *kind == AnnotKind::TextBox {
-            // As it is drawn: from `/DA`, else `/DS`.
+        let (style, box_turn) = match *kind == AnnotKind::TextBox {
+            // As it is drawn: from `/DA`, else `/DS`; turned by its `/Rotate`.
             true => {
                 let g = self.box_geometry(d, rect, work)?;
-                Some((g.size, rgb(&g.text_rgb)))
+                (Some((g.size, rgb(&g.text_rgb))), Some(g.turn))
             }
+            false => (None, None),
+        };
+        let shown = |p: Vec<(f32, f32)>| -> Vec<(f32, f32)> {
+            p.into_iter()
+                .map(|(x, y)| mx::apply(to_vis, x, y))
+                .collect()
+        };
+        // A callout's line, as it is drawn: two or three points.
+        let line = match *kind == AnnotKind::TextBox {
+            true => self.points_charged(d.get(b"CL").ok(), 3, work)?,
+            false => None,
+        };
+        let callout = (line.filter(|l| l.len() >= 2)).map(|l| (shown(l), self.callout_arrow(d)));
+        let outline = match *kind == AnnotKind::Polygon {
+            true => self.recorded(d, work)?,
             false => None,
         };
         let points = |key: &[u8], n: usize, work: &mut Work| {
@@ -1044,6 +1112,8 @@ impl Pdf {
         };
         let paths: Vec<Vec<(f32, f32)>> = match kind {
             AnnotKind::Line => points(b"L", 2, work)?,
+            // A turned rectangle or ellipse is listed by its own box, not its points.
+            AnnotKind::Polygon if outline.is_some() => Vec::new(),
             AnnotKind::Polygon | AnnotKind::PolyLine => points(b"Vertices", MAX_POINTS, work)?,
             AnnotKind::Ink => match ink() {
                 Some(list) => self.ink_strokes(list, work)?,
@@ -1065,18 +1135,15 @@ impl Pdf {
         Ok(Read {
             file,
             quads,
-            paths: (paths.into_iter())
-                .map(|p| {
-                    p.into_iter()
-                        .map(|(x, y)| mx::apply(to_vis, x, y))
-                        .collect()
-                })
-                .collect(),
+            paths: paths.into_iter().map(shown).collect(),
             contents: text(b"Contents", work)?,
             author: text(b"T", work)?,
             subject: text(b"Subj", work)?,
             name,
             text: style,
+            box_turn,
+            callout,
+            outline,
         })
     }
 }
@@ -1093,6 +1160,13 @@ struct Read {
     name: String,
     /// A text box's text size and colour, as it is drawn: from `/DA`, else `/DS`.
     text: Option<(f32, [f32; 3])>,
+    /// A text box's `/Rotate`, as it is drawn: 0, 90, 180 or 270.
+    box_turn: Option<i64>,
+    /// A callout's line (displayed-page points) and whether it has an arrowhead.
+    callout: Option<(Vec<(f32, f32)>, bool)>,
+    /// A turned rectangle's or ellipse's outline, as LimarePDF's record says it is
+    /// ([`Pdf::recorded`]).
+    outline: Option<Outline>,
     /// A file attachment's file, as its file specification says.
     file: Option<crate::AttachedFile>,
 }

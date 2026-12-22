@@ -62,17 +62,17 @@ fn own(app: &App, picture: usize) -> ([f32; 4], f32) {
 }
 
 /// Whether two boxes are the same, within `tol` points.
-fn near(a: [f32; 4], b: [f32; 4], tol: f32) -> bool {
+pub(super) fn near(a: [f32; 4], b: [f32; 4], tol: f32) -> bool {
     a.iter().zip(&b).all(|(p, q)| (p - q).abs() < tol)
 }
 
 /// How far apart two points are.
-fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
+pub(super) fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
 /// The point `r` points from `c`, `deg` degrees clockwise from straight up.
-fn round_from(c: (f32, f32), r: f32, deg: f32) -> (f32, f32) {
+pub(super) fn round_from(c: (f32, f32), r: f32, deg: f32) -> (f32, f32) {
     frame::turned((c.0, c.1 - r), c, deg)
 }
 
@@ -86,7 +86,7 @@ fn knob(app: &mut App, ctx: &egui::Context, picture: usize) -> (f32, f32) {
 }
 
 /// Undo, then let the window carry it out.
-fn undo(app: &mut App, ctx: &egui::Context) {
+pub(super) fn undo(app: &mut App, ctx: &egui::Context) {
     app.act(ctx, Act::Undo);
     settle(app, ctx);
 }
@@ -207,13 +207,13 @@ fn a_drawing_still_turns_by_its_handle() {
 }
 
 /// Run command `act`, then let the window carry it out.
-fn run(app: &mut App, ctx: &egui::Context, act: Act) {
+pub(super) fn run(app: &mut App, ctx: &egui::Context, act: Act) {
     app.act(ctx, act);
     settle(app, ctx);
 }
 
 /// Press `key` with `modifiers` in the window, then let it carry the command out.
-fn key(app: &mut App, ctx: &egui::Context, key: Key, modifiers: egui::Modifiers) {
+pub(super) fn key(app: &mut App, ctx: &egui::Context, key: Key, modifiers: egui::Modifiers) {
     window(app, ctx, 1400.0, vec![key_with(key, modifiers)]);
     settle(app, ctx);
 }

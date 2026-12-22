@@ -11,6 +11,7 @@ use crate::form_ap::{
     self, encode, fill_color, nums, op, stroke_color, Body, Border, BoxSetting, Look, Metrics,
 };
 use crate::form_write::parse_da;
+use crate::frame;
 use crate::layout::Setter;
 use crate::links::LINK_BLUE;
 use crate::matrix as mx;
@@ -577,6 +578,10 @@ impl Pdf {
         let quads = |work: &mut Work| -> Result<Vec<[(f32, f32); 4]>, TooComplex> {
             Ok(corners(work)?.iter().map(orient).collect())
         };
+        let recorded = match sub {
+            b"Polygon" => self.recorded(d, work)?,
+            _ => None,
+        };
         match sub {
             b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly" => {
                 let quads = quads(work)?;
@@ -663,6 +668,26 @@ impl Pdf {
                     let (at, from) = if i == 0 { (q[0], q[1]) } else { (q[1], q[0]) };
                     line_end(&mut ops, end, at, from, &line);
                 }
+            }
+            // A turned rectangle or ellipse (#247): a rectangle's corners square, as a
+            // `/Square`'s, an ellipse true rather than its points.
+            b"Polygon" if recorded.is_some() => {
+                let Some(o) = recorded else {
+                    return Ok(None);
+                };
+                match (self.cloud_radius(d), o.ellipse) {
+                    (Some(c), true) => cloud_path(&mut ops, &o.cloud_points(c), c),
+                    (Some(c), false) => cloud_path(&mut ops, &o.points(), c),
+                    (None, true) => {
+                        let m = o.middle;
+                        turned_ellipse(&mut ops, m, (o.w / 2.0, o.h / 2.0), o.angle);
+                    }
+                    (None, false) => {
+                        polyline(&mut ops, &o.points());
+                        ops.push(op("h", vec![]));
+                    }
+                }
+                line.paint(&mut ops, true);
             }
             b"Polygon" | b"PolyLine" => {
                 let Some(p) = self
@@ -991,7 +1016,7 @@ impl Pdf {
     }
 
     /// The rectangle less the `/RD` differences, when they leave something.
-    fn inner(&self, d: &Dictionary, r: [f32; 4]) -> [f32; 4] {
+    pub(crate) fn inner(&self, d: &Dictionary, r: [f32; 4]) -> [f32; 4] {
         match self.numbers_upto(d.get(b"RD").ok(), 4).as_deref() {
             Some(&[l, b, rt, t, ..]) if l + rt < r[2] - r[0] && b + t < r[3] - r[1] => {
                 [r[0] + l, r[1] + b, r[2] - rt, r[3] - t]
@@ -1035,7 +1060,7 @@ impl Pdf {
     }
 
     /// The first `n` points of an array of numbers.
-    fn points_upto(&self, o: Option<&Object>, n: usize) -> Option<Vec<(f32, f32)>> {
+    pub(crate) fn points_upto(&self, o: Option<&Object>, n: usize) -> Option<Vec<(f32, f32)>> {
         let v = self.numbers_upto(o, 2 * n)?;
         Some(v.as_chunks::<2>().0.iter().map(|&[x, y]| (x, y)).collect())
     }
@@ -1295,26 +1320,25 @@ fn extent(ops: &[Operation]) -> Option<[f32; 4]> {
 
 /// An ellipse filling `r`, as four Bézier curves.
 fn ellipse(ops: &mut Vec<Operation>, r: [f32; 4]) {
-    let (cx, cy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
-    let (rx, ry) = ((r[2] - r[0]) / 2.0, (r[3] - r[1]) / 2.0);
+    let c = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    turned_ellipse(ops, c, ((r[2] - r[0]) / 2.0, (r[3] - r[1]) / 2.0), 0.0);
+}
+
+/// An ellipse about `c` with half-sides `(rx, ry)` along its own sides, turned `angle`
+/// degrees anticlockwise about `c`, as four curves.
+fn turned_ellipse(ops: &mut Vec<Operation>, c: (f32, f32), (rx, ry): (f32, f32), angle: f32) {
     let (kx, ky) = (rx * KAPPA, ry * KAPPA);
-    ops.push(op("m", nums(&[cx + rx, cy])));
-    ops.push(op(
-        "c",
-        nums(&[cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry]),
-    ));
-    ops.push(op(
-        "c",
-        nums(&[cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy]),
-    ));
-    ops.push(op(
-        "c",
-        nums(&[cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry]),
-    ));
-    ops.push(op(
-        "c",
-        nums(&[cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy]),
-    ));
+    let at = |x: f32, y: f32| frame::turned((c.0 + x, c.1 + y), c, angle);
+    let curve = |ops: &mut Vec<Operation>, p: [(f32, f32); 3]| {
+        let [a, b, e] = p.map(|(x, y)| at(x, y));
+        ops.push(op("c", nums(&[a.0, a.1, b.0, b.1, e.0, e.1])));
+    };
+    let start = at(rx, 0.0);
+    ops.push(op("m", nums(&[start.0, start.1])));
+    curve(ops, [(rx, ky), (kx, ry), (0.0, ry)]);
+    curve(ops, [(-kx, ry), (-rx, ky), (-rx, 0.0)]);
+    curve(ops, [(-rx, -ky), (-kx, -ry), (0.0, -ry)]);
+    curve(ops, [(kx, -ry), (rx, -ky), (rx, 0.0)]);
     ops.push(op("h", vec![]));
 }
 
@@ -1779,7 +1803,7 @@ fn cloud_path(ops: &mut Vec<Operation>, p: &[(f32, f32)], r: f32) {
 }
 
 /// Points round the ellipse filling `r`, anticlockwise, two bump radii `c` apart.
-fn ellipse_points(r: [f32; 4], c: f32) -> Vec<(f32, f32)> {
+pub(crate) fn ellipse_points(r: [f32; 4], c: f32) -> Vec<(f32, f32)> {
     let (cx, cy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
     let (rx, ry) = ((r[2] - r[0]) / 2.0, (r[3] - r[1]) / 2.0);
     let around = std::f32::consts::PI * (rx + ry);

@@ -4,6 +4,7 @@
 //! * Rasterisation: [`hayro`] (CPU, no unsafe, no C/C++ dependencies)
 
 mod annot_ap;
+mod annot_turn;
 mod annot_write;
 mod annots;
 mod asn1;
@@ -14,6 +15,7 @@ mod base_encodings;
 mod bidi;
 mod blank;
 mod budget;
+mod callouts;
 mod carry;
 mod child;
 mod cms_check;
@@ -129,7 +131,7 @@ mod viewprefs;
 mod xfa;
 
 pub use annot_ap::{TextBoxSetting, CLOUD as CLOUD_RADIUS};
-pub use annots::{Annot, AnnotKind, Flattened, ShapeLook, TextStyle, MAX_ANNOTS};
+pub use annots::{Annot, AnnotKind, Callout, Flattened, ShapeLook, TextStyle, MAX_ANNOTS};
 #[cfg(any(test, feature = "test-seams"))]
 pub use atomic::{commit_seam, sync_seam};
 pub use atomic::{ChangedOnDisk, NotConfirmed};
@@ -138,6 +140,7 @@ pub use blank::BLANK_TOLERANCE;
 #[cfg(any(test, feature = "test-seams"))]
 pub use budget::budget_seam;
 pub use budget::TooComplex;
+pub use callouts::{callout_end, callout_line};
 #[cfg(any(test, feature = "test-seams"))]
 pub use child::child_seam;
 pub use cms_check::CertInfo;

@@ -1,9 +1,11 @@
-//! LimarePDF's own data on a page: ISO 32000's page-piece dictionary, `/PieceInfo
-//! /LimarePDF`, whose `/Private` holds each kind under a key of its own (`/Frames`, the
-//! frames of the paragraphs LimarePDF set, [`crate::para_frames`]; `/Guides`, the guides,
-//! [`crate::guides`]), with the date of its change, and the page's, the standard asks for
-//! beside it. Other apps leave it alone, and their own entries in the page-piece dictionary
-//! stay as they are. Remove hidden data's private data takes it away.
+//! LimarePDF's own data on a page, or on an annotation: ISO 32000's page-piece dictionary,
+//! `/PieceInfo /LimarePDF`, whose `/Private` holds each kind under a key of its own (a page's
+//! `/Frames`, the frames of the paragraphs LimarePDF set, [`crate::para_frames`]; its
+//! `/Guides`, the guides, [`crate::guides`]; an annotation's `/Shape`, what a turned rectangle
+//! or ellipse is, [`crate::annot_turn`]), with the date of its change, and on a page the
+//! page's, the standard asks for beside it (an annotation dates its own changes, `/M`). Other
+//! apps leave it alone, and their own entries in the page-piece dictionary stay as they are.
+//! Remove hidden data's private data takes it away.
 
 use crate::{Pdf, Result};
 use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
@@ -25,9 +27,19 @@ impl Pdf {
     /// What LimarePDF keeps on page `page` under `key`, the object referred to where it is a
     /// reference; `None` where it is missing or a dictionary on the way to it isn't one.
     pub(crate) fn page_data(&self, page: ObjectId, key: &[u8]) -> Option<&Object> {
+        self.piece_data(page, key)
+    }
+
+    /// What LimarePDF keeps in the page or annotation `holder` under `key`, as
+    /// [`Pdf::page_data`] reads it.
+    pub(crate) fn piece_data(&self, holder: ObjectId, key: &[u8]) -> Option<&Object> {
+        self.piece_in(self.doc.get_dictionary(holder).ok()?, key)
+    }
+
+    /// [`Pdf::piece_data`] of the dictionary `holder` itself.
+    pub(crate) fn piece_in<'a>(&'a self, holder: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
         let doc = &self.doc;
-        let page = doc.get_dictionary(page).ok()?;
-        let pieces = dict(doc, page.get(b"PieceInfo").ok()?)?;
+        let pieces = dict(doc, holder.get(b"PieceInfo").ok()?)?;
         let ours = dict(doc, pieces.get(KEY).ok()?)?;
         let private = dict(doc, ours.get(b"Private").ok()?)?;
         Some(doc.dereference(private.get(key).ok()?).ok()?.1)
@@ -43,11 +55,29 @@ impl Pdf {
         key: &[u8],
         value: Option<Object>,
     ) -> Result<()> {
-        if value.is_none() && self.page_data(page, key).is_none() {
-            return Ok(());
+        if self.set_piece_data(page, key, value)? {
+            let now = Object::String(
+                crate::annot_write::pdf_now().into_bytes(),
+                StringFormat::Literal,
+            );
+            self.doc.get_dictionary_mut(page)?.set("LastModified", now);
+        }
+        Ok(())
+    }
+
+    /// [`Pdf::set_page_data`] in the page or annotation `holder`, which isn't dated: an
+    /// annotation dates its changes itself. Returns whether anything changed.
+    pub(crate) fn set_piece_data(
+        &mut self,
+        holder: ObjectId,
+        key: &[u8],
+        value: Option<Object>,
+    ) -> Result<bool> {
+        if value.is_none() && self.piece_data(holder, key).is_none() {
+            return Ok(false);
         }
         let doc = &self.doc;
-        let mut pieces = owned(doc, doc.get_dictionary(page)?.get(b"PieceInfo").ok());
+        let mut pieces = owned(doc, doc.get_dictionary(holder)?.get(b"PieceInfo").ok());
         let mut ours = owned(doc, pieces.get(KEY).ok());
         let mut private = owned(doc, ours.get(b"Private").ok());
         match value {
@@ -63,18 +93,17 @@ impl Pdf {
         if private.is_empty() {
             pieces.remove(KEY);
         } else {
-            ours.set("LastModified", now.clone());
+            ours.set("LastModified", now);
             ours.set("Private", private);
             pieces.set(KEY, ours);
         }
-        let page = self.doc.get_dictionary_mut(page)?;
+        let holder = self.doc.get_dictionary_mut(holder)?;
         if pieces.is_empty() {
-            page.remove(b"PieceInfo");
+            holder.remove(b"PieceInfo");
         } else {
-            page.set("PieceInfo", pieces);
+            holder.set("PieceInfo", pieces);
         }
-        page.set("LastModified", now);
-        Ok(())
+        Ok(true)
     }
 }
 

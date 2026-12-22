@@ -725,6 +725,10 @@ pub struct Ctx {
     pub xfa_only: bool,
     /// The selected annotation can be moved with the current tool.
     pub annot_moves: bool,
+    /// The selected annotation can be turned with the current tool by quarter turns, and by
+    /// any angle: a text box turns by quarter turns only (#247).
+    pub annot_turns: bool,
+    pub annot_steps: bool,
     /// The selected polygon or polyline was right-clicked on a side, and on a point it can
     /// do without (#243).
     pub point_side: bool,
@@ -896,13 +900,19 @@ fn alignable(c: &Ctx) -> bool {
 fn orderable(c: &Ctx) -> bool {
     c.object_moves && !c.held
 }
-/// Objects selected that the current tool can move (#238): what Rotate turns.
+/// Objects selected that the current tool can move (#238), or an annotation it can turn
+/// (#247): what Rotate's quarter turns turn.
 fn turnable(c: &Ctx) -> bool {
-    c.object_moves && !c.held
+    (c.object_moves || c.annot_turns) && !c.held
 }
-/// What Rotate turns, but a line of text, which mirrored couldn't be read or edited (#239).
+/// What Alt and the arrows turn 15°: what [`turnable`] says, but a text box (#247).
+fn steppable(c: &Ctx) -> bool {
+    (c.object_moves || c.annot_steps) && !c.held
+}
+/// Objects selected that the current tool can move, but a line of text, which mirrored
+/// couldn't be read or edited (#239). Not annotations.
 fn flippable(c: &Ctx) -> bool {
-    turnable(c) && !lines_among(c)
+    c.object_moves && !c.held && !lines_among(c)
 }
 /// Three or more of them, which Distribute spaces out.
 fn distributable(c: &Ctx) -> bool {
@@ -1951,7 +1961,8 @@ pub static ACTIONS: &[Action] = &[
         label: "Rotate clockwise 90°",
         icon: icon::ARROW_CLOCKWISE,
         enabled: turnable,
-        hint: "Turn the selected objects a quarter clockwise, each about its own middle.",
+        hint: "Turn the selected objects a quarter clockwise, each about its own middle, or \
+               the selected comment about its middle.",
         ..BASE
     },
     Action {
@@ -1960,7 +1971,7 @@ pub static ACTIONS: &[Action] = &[
         icon: icon::ARROW_COUNTER_CLOCKWISE,
         enabled: turnable,
         hint: "Turn the selected objects a quarter counter-clockwise, each about its own \
-               middle.",
+               middle, or the selected comment about its middle.",
         ..BASE
     },
     Action {
@@ -1968,8 +1979,9 @@ pub static ACTIONS: &[Action] = &[
         label: "Rotate clockwise 15°",
         icon: icon::ARROW_CLOCKWISE,
         keys: &[k(A, Key::ArrowRight)],
-        enabled: turnable,
-        hint: "Turn the selected objects 15° clockwise, each about its own middle.",
+        enabled: steppable,
+        hint: "Turn the selected objects 15° clockwise, each about its own middle, or the \
+               selected comment about its middle.",
         ..BASE
     },
     Action {
@@ -1977,8 +1989,9 @@ pub static ACTIONS: &[Action] = &[
         label: "Rotate counter-clockwise 15°",
         icon: icon::ARROW_COUNTER_CLOCKWISE,
         keys: &[k(A, Key::ArrowLeft)],
-        enabled: turnable,
-        hint: "Turn the selected objects 15° counter-clockwise, each about its own middle.",
+        enabled: steppable,
+        hint: "Turn the selected objects 15° counter-clockwise, each about its own middle, \
+               or the selected comment about its middle.",
         ..BASE
     },
     // Google Slides' Flip (#239), each object across the line through its own middle; no
@@ -2601,6 +2614,15 @@ pub static ACTIONS: &[Action] = &[
         label: "Add a text box",
         icon: icon::TEXTBOX,
         hint: "Drag a box on the page, or click for a default size, then type.",
+        ..BASE
+    },
+    // Acrobat's Callout tool (#243): the point, then the box.
+    Action {
+        act: Act::Tool(Tool::Callout),
+        label: "Add a callout",
+        icon: icon::CHAT_CENTERED_TEXT,
+        hint: "Click where the line points, then drag a box, or click for a default size, \
+               then type.",
         ..BASE
     },
     Action {
@@ -3472,6 +3494,14 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     // Objects that could be flipped but for a line of text among them (#239).
     if matches!(a.act, Act::Flip(_)) && lines_among(c) {
         return "Lines of text can't be flipped.";
+    }
+    // A comment that turns, which isn't flipped; a text box turned by quarter turns (#247).
+    if matches!(a.act, Act::Flip(_)) && c.annot_turns && !c.held {
+        return "Comments can't be flipped.";
+    }
+    if matches!(a.act, Act::Turn(_)) && c.annot_turns && !c.annot_steps && !c.held {
+        return "A text box turns by quarter turns: Rotate clockwise or counter-clockwise 90°, \
+                or its turn handle.";
     }
     // An XFA-only form's fields are out of reach: said as that, not as no fields (#233).
     if matches!(a.act, Act::ImportFormData | Act::ExportFormData) && c.xfa_only {

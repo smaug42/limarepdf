@@ -27,9 +27,9 @@ A selection across pages gets one highlight on each page, all in one undo step.
 
 ## Add a note or a text box
 
-**Review** in the command band holds the commenting tools: **Note**, **Text box**, **Draw** (the pen; its ▾ has
-rectangles, ellipses and lines), **Stamp** and **Attach file** ([Attach a file](#attach-a-file); also in ☰ >
-Review).
+**Review** in the command band holds the commenting tools: **Note**, **Text box** (its ▾ has callouts), **Draw**
+(the pen; its ▾ has rectangles, ellipses and lines), **Stamp** and **Attach file** ([Attach a file](#attach-a-file);
+also in ☰ > Review).
 
 **A note** (a sticky note with a comment):
 
@@ -43,9 +43,20 @@ Review).
 2. Type straight onto the page. Enter starts a new line.
 3. Click outside the box, or press Esc or Ctrl+Enter, to finish.
 
-Before you start, or while you type, the inspector sets the note's colour, or the text box's text size and colour,
-its background (none at first) and its border. When you finish, the read tool comes back with the new note or text
-box selected, so you can move it straight away.
+**A callout** (a text box with a line to what it is about, as in Acrobat):
+
+1. Pick **Review > Text box ▾ > Add a callout** (or ☰ > Review > Add a callout), then click where the line points.
+2. Drag the box, or click for a default size. A line runs from the point to the box's nearest side, bent once, with
+   an open arrowhead at the point.
+3. Type, and finish as for a text box.
+
+Esc before the box is down drops the point, and the next click puts down a new one.
+
+<img src="images/callouts-and-turned-shapes.png" width="815" alt="A report page with a callout whose line, bent once, points with an open arrowhead at the last word of the first paragraph from a box in the margin that says Check these figures, and a yellow rectangle turned 30° below the box, beside the second paragraph; the rectangle is selected, its eight square handles along its own turned sides and the turn handle above it, and the inspector at the right shows its Outline, Fill and Cloudy border">
+
+Before you start, or while you type, the inspector sets the note's colour, or the text box's or callout's text size
+and colour, its background (none at first) and its border, and a callout's **Arrowhead**. When you finish, the read
+tool comes back with the new note, text box or callout selected, so you can move it straight away.
 
 More about notes and text boxes:
 
@@ -82,8 +93,9 @@ More about notes and text boxes:
   had, and its lines show aligned as you type, as they are written.
 - When you finish a text box, it grows downward to fit its text inside its margins and cloudy border, keeping its
   width. It stops at the bottom of the page, and never shrinks (resize it by dragging its handles).
-- The Text box tool can be kept on to add several in a row (see [Keep tool active](gui.md#keep-tool-active)). The
-  Note tool can't, so after each note the read tool is back to select, move or open notes.
+- The Text box and Callout tools can be kept on to add several in a row (see [Keep tool
+  active](gui.md#keep-tool-active)), each callout from a new point. The Note tool can't, so after each note the read
+  tool is back to select, move or open notes.
 
 ## Draw shapes, lines and freehand
 
@@ -151,7 +163,8 @@ attachment that only names a file elsewhere, without holding it, shows the name 
 Click a highlight, note, shape or any other annotation with the read tool to select it. (With another tool on,
 Ctrl+click it.) It is outlined, and the inspector shows who made it and when, its
 [status and your tick](#set-a-comments-status-or-tick-it), with its colour, opacity and comment, and for a shape
-its width, fill, cloudy border and arrowhead, for a text box its text, size, colours, background and border.
+its width, fill, cloudy border and arrowhead, for a text box its text, size, colours, background and border, and for
+a callout those and its arrowhead.
 
 - **Change it** in the inspector. Changes are kept as you make them, each one a step to undo; a comment being typed
   is kept when you leave its box.
@@ -184,10 +197,27 @@ Some things to know:
   point** to take it out. A polygon or cloud keeps at least three corners, and a polyline two.
 - **Cloudy border** in the inspector gives a rectangle, ellipse or polygon a cloud's bumps, or takes them away; a
   polygon with them is a cloud. A polygon's or cloud's inspector has Fill, a polyline's Arrowhead.
-- A selected freehand drawing, polygon, cloud or polyline has a round rotate handle above its box; the pointer
-  becomes a circular arrow over it. Drag it around to turn it about its middle. The angle shows while you drag, and
-  Shift keeps to steps of 15°. Rectangles, ellipses and text boxes can't be turned: PDF stores them as upright
-  boxes.
+- A selected callout has the square handles of its box and a round handle on its point and on its knee (where its
+  line bends). Drag the box, or one of its square handles, to move or resize the box alone: the point and the knee
+  stay, and the line's end follows the box to its nearest side. Drag the point or the knee by its handle to move it.
+  Drag the line itself, or use the arrow keys, to move the whole callout. A callout another app made with a straight
+  line, without a knee, keeps it so.
+- A selected freehand drawing, polygon, cloud, polyline, rectangle, ellipse, text box or callout has a round rotate
+  handle above it; the pointer becomes a circular arrow over it. Drag it around to turn it about its middle. The
+  angle shows while you drag, and Shift keeps to steps of 15°. **Edit > Rotate ▾** (also in ☰ > Edit > Rotate and
+  the command search) turns the selected comment a quarter turn either way, and Alt+→ and Alt+← (Option on a Mac)
+  15°, as for objects ([Rotate objects](content-editing.md#rotate-objects)). Each turn is one undo step, and the
+  comment stays selected. Comments can't be flipped: the flips are greyed, saying so.
+- A text box or callout turns by quarter turns only, as its text is written up, down or across the page: its turn
+  handle snaps to them, and Alt+→ and Alt+← are greyed for it, saying why. A callout's line turns with its box. Typed
+  in, it shows upright while you type and turns back when you finish, as one another app turned does.
+- A turned rectangle or ellipse keeps its handles on its own sides, so dragging one resizes it along them, and it
+  moves turned. A click in the corners of the space it covers, outside it, doesn't pick it.
+- A rectangle or ellipse turned off a quarter turn is saved as a polygon, as PDF keeps rectangles and ellipses
+  upright: four corners, or an ellipse's outline in points within a quarter point of it. LimarePDF keeps a note of
+  what it is in the file, so here it is still listed, drawn and changed as a rectangle or ellipse; other apps show
+  it as it looks, and list it as a polygon. Once another app moves one of its corners, it is a polygon here too.
+  Turned back to a quarter turn, it is saved as a rectangle or ellipse again.
 
 ## See every comment, and reply
 

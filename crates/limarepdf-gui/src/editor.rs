@@ -71,6 +71,9 @@ pub enum Tool {
     Attach,
     /// Drag a box, then type text straight onto the page.
     TextBox,
+    /// A text box with a line to what it points at, as Acrobat's Callout tool (#243): click
+    /// where the line points, then click or drag the box, then type.
+    Callout,
     /// Draw freehand; strokes made in quick succession make one drawing.
     Pen,
     /// Click to put down a stamp, or drag a box to size it.
@@ -98,9 +101,10 @@ pub enum Tool {
 
 impl Tool {
     /// The tools behind the toolbar's Comment button.
-    pub const COMMENTING: [Tool; 11] = [
+    pub const COMMENTING: [Tool; 12] = [
         Tool::Note,
         Tool::TextBox,
+        Tool::Callout,
         Tool::Rect,
         Tool::Ellipse,
         Tool::Polygon,
@@ -113,9 +117,10 @@ impl Tool {
     ];
 
     /// The tools that add annotations: the commenting tools and redaction marks.
-    pub const ANNOTATE: [Tool; 12] = [
+    pub const ANNOTATE: [Tool; 13] = [
         Tool::Note,
         Tool::TextBox,
+        Tool::Callout,
         Tool::Rect,
         Tool::Ellipse,
         Tool::Polygon,
@@ -136,7 +141,7 @@ impl Tool {
     /// (see [`Editor::keep`]). The pen stays in hand until Esc or another tool, as a
     /// drawing takes several strokes. The Note tool always goes back: kept active, every
     /// click put down a note, so none could be opened or deleted.
-    pub const PLACING: [Tool; 12] = [
+    pub const PLACING: [Tool; 13] = [
         Tool::Text,
         Tool::Image,
         Tool::Rect,
@@ -146,6 +151,7 @@ impl Tool {
         Tool::Line,
         Tool::Polyline,
         Tool::TextBox,
+        Tool::Callout,
         Tool::Stamp,
         Tool::Redact,
         Tool::Sign,
@@ -163,6 +169,7 @@ impl Tool {
             Tool::Line => "line",
             Tool::Polyline => "polyline",
             Tool::TextBox => "text_box",
+            Tool::Callout => "callout",
             Tool::Stamp => "stamp",
             Tool::Redact => "redact",
             Tool::Sign => "fill_and_sign",
@@ -198,6 +205,7 @@ impl Tool {
                 | Tool::Note
                 | Tool::Attach
                 | Tool::TextBox
+                | Tool::Callout
                 | Tool::Pen
                 | Tool::Stamp
                 | Tool::Redact
@@ -463,6 +471,8 @@ pub struct Writing {
     refused: page_text::Refused,
     /// What an input method is composing in it, from and to ([`page_text::composition`]).
     composing: Option<(usize, usize)>,
+    /// A new callout's point (#243): its line runs from there to the box.
+    callout: Option<(f32, f32)>,
 }
 
 impl Writing {
@@ -495,6 +505,7 @@ impl Writing {
             picking: false,
             refused: page_text::Refused::default(),
             composing: None,
+            callout: None,
         }
     }
 
@@ -701,8 +712,18 @@ pub enum Action {
     MoveAnnot(usize, (u32, u16), [f32; 4]),
     /// Move a line's ends (x1, y1, x2, y2 in displayed-page points).
     LineEnds(usize, (u32, u16), [f32; 4]),
-    /// Turn a drawing, polygon or polyline by this many degrees, clockwise.
-    RotatePoints(usize, (u32, u16), f32),
+    /// Turn an annotation by this many degrees, clockwise as shown (#247).
+    RotateAnnot(usize, (u32, u16), f32),
+    /// Give a turned rectangle or ellipse this own box, turned this far (displayed-page
+    /// points): resized along its own sides (#247).
+    ShapeFrame(usize, (u32, u16), [f32; 4], f32),
+    /// A new callout (#243): its point, its box and its text (displayed-page points).
+    AddCallout(usize, (f32, f32), [f32; 4], String),
+    /// Move or resize a callout's box alone, its point and knee staying (displayed-page
+    /// points).
+    CalloutBox(usize, (u32, u16), [f32; 4]),
+    /// Move a callout's point and knee (displayed-page points), its box staying.
+    CalloutPoints(usize, (u32, u16), (f32, f32), Option<(f32, f32)>),
     /// Give a polygon or polyline these points (displayed-page points): one moved, added or
     /// deleted (#243).
     SetVertices(usize, (u32, u16), Vec<(f32, f32)>),
@@ -808,6 +829,8 @@ pub struct AnnotEdit {
     pub shape: Option<ShapeLook>,
     /// A file attachment's icon (#245).
     pub icon: Option<AttachIcon>,
+    /// Whether a callout has an arrowhead at its point (#243).
+    pub arrow: Option<bool>,
 }
 
 impl AnnotEdit {
@@ -820,6 +843,7 @@ impl AnnotEdit {
             text: a.text_style,
             shape: a.shape,
             icon: (a.kind == AnnotKind::Attachment).then(|| AttachIcon::of(&a.name)),
+            arrow: a.callout.as_ref().map(|c| c.arrow),
         }
     }
 
@@ -850,6 +874,7 @@ impl AnnotEdit {
             && text
             && shape
             && self.icon == was.icon
+            && self.arrow == was.arrow
     }
 }
 
@@ -872,13 +897,57 @@ pub fn resizable(a: &Annot) -> bool {
     movable(a) && !matches!(a.kind, AnnotKind::Note | AnnotKind::Line) && !mark
 }
 
-/// Whether it has a turn handle above its box when selected: a drawing, or a polygon or
-/// polyline with points (#243).
+/// Whether it has a turn handle when selected: a drawing, or a polygon or polyline with
+/// points (#243), above its box; a rectangle, ellipse or text box (a callout too), above its
+/// own box's top, turned with it (#247).
 fn turns_by_handle(a: &Annot) -> bool {
     match a.kind {
         AnnotKind::Ink => true,
         AnnotKind::Polygon | AnnotKind::PolyLine => !a.paths.is_empty(),
-        _ => false,
+        _ => turns_on_own_box(a),
+    }
+}
+
+/// Whether it turns about its own box, as an object does (#238, #247): a rectangle, ellipse
+/// or text box, whose outline and handles are on its own sides when it is tilted.
+fn turns_on_own_box(a: &Annot) -> bool {
+    matches!(
+        a.kind,
+        AnnotKind::Square | AnnotKind::Circle | AnnotKind::TextBox
+    )
+}
+
+/// Annotation `a` as it is shown for its turn handle and outline ([`Shown`]), when it turns
+/// on its own box.
+fn own_turn(a: &Annot) -> Option<Shown> {
+    turns_on_own_box(a).then_some(Shown {
+        id: 0,
+        bbox: a.bbox,
+        frame: a.frame,
+        turn: a.turn,
+    })
+}
+
+/// The box annotation `a`'s outline and handles are on, and how far that is turned: a
+/// callout's box without its line (#243); a tilted rectangle's or ellipse's own box (#247);
+/// else its box.
+fn annot_sides(a: &Annot) -> ([f32; 4], f32) {
+    if a.callout.is_some() {
+        return (frame::bounds(a.frame, a.turn), 0.0);
+    }
+    match own_turn(a) {
+        Some(s) => s.sides(),
+        None => (a.bbox, 0.0),
+    }
+}
+
+/// How a press at `p` (page points) on annotation `a` moves it: a callout's box alone from
+/// inside its box, the whole callout from its line (#243's Q4); anything else whole.
+fn move_mode(a: &Annot, p: Pos2) -> Mode {
+    let (b, _) = annot_sides(a);
+    match a.callout.is_some() && frame::contains(b, 0.0, (p.x, p.y), 0.0) {
+        true => Mode::Box,
+        false => Mode::Move,
     }
 }
 
@@ -892,11 +961,15 @@ fn in_mark_box(a: &Annot, p: Pos2) -> bool {
 #[derive(Clone, Copy)]
 enum Mode {
     Move,
+    /// A callout's box alone (#243's Q4): its point and knee stay, its line's end following
+    /// the box. `Drag::orig` and `cur` are its box.
+    Box,
     Handle(usize),
     /// One end of a line (0 is its start); `Drag::orig` and `cur` hold both ends.
     End(usize),
-    /// Point `i` of a polygon or polyline (#243): `Drag::orig` holds where it was and the
-    /// point Shift keeps its side at 45° from, `cur` where it goes and that point.
+    /// Point `i` of a polygon or polyline (#243), or a callout's point (0) or knee (1):
+    /// `Drag::orig` holds where it was and the point Shift keeps its side at 45° from, `cur`
+    /// where it goes and that point.
     Point(usize),
     /// Turning a drawing about the middle of its box (`orig`), or an object about the
     /// middle of its own box (`orig`, its turn `Drag::turn`); `cur[0]` holds the angle
@@ -2361,6 +2434,11 @@ pub struct Editor {
     pub draw_permanent: bool,
     /// New lines get an arrowhead.
     pub arrow: bool,
+    /// New callouts get an arrowhead at their point (#243): on, as Acrobat's.
+    pub callout_arrow: bool,
+    /// Where the Callout tool's line points, clicked first: its page and the point, until
+    /// the box is placed (#243).
+    callout_point: Option<(usize, Pos2)>,
     pub pen_color: [f32; 3],
     pub pen_width: f32,
     pen_stroke: Option<PenStroke>,
@@ -2524,6 +2602,8 @@ impl Default for Editor {
             zoom: 1.0,
             draw_permanent: false,
             arrow: false,
+            callout_arrow: true,
+            callout_point: None,
             pen_color: [0.1, 0.25, 0.8],
             pen_width: 2.0,
             pen_stroke: None,
@@ -2564,7 +2644,7 @@ fn seg_dist(p: Pos2, a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 /// The box round the points of `paths`: its middle is what a drawing, polygon or polyline
-/// turns about, as core turns them ([`limarepdf_core::Pdf::rotate_points`]).
+/// turns about, as core turns them ([`limarepdf_core::Pdf::rotate_annotation`]).
 fn points_box(paths: &[Vec<(f32, f32)>]) -> [f32; 4] {
     let all = paths.iter().flatten();
     all.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, &(x, y)| {
@@ -3043,7 +3123,8 @@ impl Editor {
 
     /// The topmost shown annotation under `p` (page points): over one of its lines for
     /// markup, near its strokes for lines, drawings and polylines, inside a polygon's shape or
-    /// near its sides (a cloud's bumps too, #243), else inside its box.
+    /// near its sides (a cloud's bumps too, #243), in a callout's box or near its line, inside
+    /// a tilted rectangle's or ellipse's own box (#247), else inside its box.
     fn annot_at(&mut self, pdf: &limarepdf_core::Pdf, page: usize, p: Pos2) -> Option<&Annot> {
         let inside = |b: &[f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
         let zoom = self.zoom;
@@ -3061,6 +3142,12 @@ impl Editor {
                     in_polygon(p, s) || poly_sides(s, true).any(on_side)
                 } else if !a.paths.is_empty() {
                     a.paths.iter().filter(|s| !s.is_empty()).any(near)
+                } else if let Some(c) = &a.callout {
+                    // In a callout's box, or near its line (#243).
+                    inside(&annot_sides(a).0) || near(&c.line)
+                } else if tilted(a.turn) {
+                    // A tilted rectangle or ellipse: in its own box (#247).
+                    frame::contains(a.frame, a.turn, (p.x, p.y), 0.0)
                 } else if a.quads.is_empty() {
                     inside(&shown_box(a.kind == AnnotKind::Note, a.bbox, zoom))
                 } else {
@@ -3140,12 +3227,13 @@ impl Editor {
             Typed::Writing => {
                 let w = self.writing.take().filter(Writing::changed)?;
                 let (r, text) = (w.rect, w.text.clone());
-                let a = match w.id {
-                    Some(id) => Action::AnnotText(w.page, id, text),
-                    None if w.note => {
+                let a = match (w.id, w.callout) {
+                    (Some(id), _) => Action::AnnotText(w.page, id, text),
+                    (None, _) if w.note => {
                         Action::AddNote(w.page, ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0), text)
                     }
-                    None => Action::AddTextBox(w.page, r, text),
+                    (None, Some(point)) => Action::AddCallout(w.page, point, r, text),
+                    (None, None) => Action::AddTextBox(w.page, r, text),
                 };
                 (a, Kept::Writing(w))
             }
@@ -4113,6 +4201,15 @@ impl Editor {
         let to_screen = |x: f32, y: f32| Pos2::new(r.min.x + x * k, r.min.y + y * k);
         let b = shown_box(w.note, w.rect, k);
         let area = Rect::from_min_max(to_screen(b[0], b[1]), to_screen(b[2], b[3]));
+        // A new callout's line to its box, as it will be laid out, in its text's colour
+        // (#243).
+        if let Some(at) = w.callout {
+            let line = limarepdf_core::callout_line(norm(w.rect), at);
+            let pts = line.iter().map(|&(x, y)| to_screen(x, y)).collect();
+            let [cr, cg, cb] = self.box_style.color.map(|v| (v * 255.0).round() as u8);
+            let st = Stroke::new((1.0 * k).max(1.0), Color32::from_rgb(cr, cg, cb));
+            ui.painter().add(egui::Shape::line(pts, st));
+        }
         // Light colours in either theme, as for form fields: the text sits on the paper.
         let theme = ui.visuals().clone();
         // `held`: a click on the page that only closed a list or colour picker.
@@ -4331,6 +4428,7 @@ impl Editor {
         self.marquee = None;
         self.pen_stroke = None;
         self.corners = None;
+        self.callout_point = None;
         self.scan_ask = None;
         self.scan_line = None;
         self.picture_drag = None;
@@ -5669,7 +5767,7 @@ impl Editor {
         let sel_annot = self
             .selected_annot()
             .filter(|a| a.page == page && self.arranging() && movable(a))
-            .map(|a| (a.id, a.bbox, resizable(a)));
+            .map(|a| (a.id, annot_sides(a), resizable(a)));
         // A selected line's two ends, which have handles instead of its box.
         let sel_line = self
             .selected_annot()
@@ -5689,7 +5787,20 @@ impl Editor {
         let sel_ink = self
             .selected_annot()
             .filter(|a| a.page == page && self.arranging() && movable(a) && turns_by_handle(a))
+            .filter(|a| !turns_on_own_box(a))
             .map(|a| (a.id, a.bbox, a.paths.clone(), a.kind == AnnotKind::Polygon));
+        // A selected rectangle, ellipse or text box, which turns on its own box (#247): as it
+        // is shown, turned along while its turn handle is dragged.
+        let sel_turned = (self.selected_annot())
+            .filter(|a| a.page == page && self.arranging() && movable(a))
+            .and_then(|a| {
+                let mut s = own_turn(a)?;
+                let d = self.drag.as_ref().filter(|d| d.annot == Some(a.id));
+                if let Some(d) = d.filter(|d| matches!(d.mode, Mode::Rotate)) {
+                    s.turn = frame::normal(s.turn + d.cur[0]);
+                }
+                Some((a.id, s))
+            });
         // A selected polygon's or polyline's points, each with a round handle that moves it
         // (#243), and whether it is closed: the handle nearest the pointer takes a press
         // there.
@@ -5703,17 +5814,38 @@ impl Editor {
             let near = all.min_by(|a, b| a.1.total_cmp(&b.1));
             near.filter(|n| n.1 <= htol).map(|n| n.0)
         };
+        // A selected callout's line: its point and its knee each have a round handle that
+        // moves it, its end following to the box (#243).
+        let sel_callout = (self.selected_annot())
+            .filter(|a| a.page == page && self.arranging() && movable(a))
+            .and_then(|a| Some((a.id, a.callout.as_ref()?.line.clone(), annot_sides(a).0)));
+        let callout_hit = |p: Pos2| {
+            let (_, line, _) = sel_callout.as_ref()?;
+            let handles = line.len().saturating_sub(1);
+            (0..handles).find(|&i| p.distance(Pos2::new(line[i].0, line[i].1)) <= htol)
+        };
         let rotate_at = |b: [f32; 4]| Pos2::new((b[0] + b[2]) / 2.0, b[1] - ROTATE_GAP / k);
         let sel_note = self
             .selected_annot()
             .is_some_and(|a| a.kind == AnnotKind::Note);
         let sel_held = sel_here.and_then(|(_, id)| held_here.iter().find(|h| h.id == id));
         // The box with the selection's outline, and how far it is turned (#238).
+        // A rectangle, ellipse or text box on its own sides when tilted, and turned along by
+        // its handle (#247); a tilted one moved or resized along its own sides.
+        // A callout's on its box, without its line (#243).
         let sel_box = sel_held.map(Shown::sides).or_else(|| {
-            let (id, b, _) = sel_annot?;
+            let (id, (b, turn), _) = sel_annot?;
             let d = self.drag.as_ref().filter(|d| d.annot == Some(id));
+            let turning = d.is_some_and(|d| matches!(d.mode, Mode::Rotate));
+            if let Some((_, s)) = sel_turned.filter(|_| turning) {
+                return Some((s.frame, s.turn));
+            }
             let d = d.filter(|d| !matches!(d.mode, Mode::Rotate | Mode::Point(_)));
-            Some((shown_box(sel_note, d.map_or(b, |d| d.cur), k), 0.0))
+            let b = d.map_or(b, |d| d.cur);
+            match tilted(turn) {
+                true => Some((b, turn)),
+                false => Some((shown_box(sel_note, b, k), 0.0)),
+            }
         });
         // The box that has handles: not a note's, nor page text's with the read tool, nor
         // several objects' (they move together, one resizes alone).
@@ -5725,12 +5857,16 @@ impl Editor {
         // has above its box (#238): the object, its top's middle and the handle.
         let knob = (sel_held.filter(|_| sel_annot.is_none() && sized_box.is_some()))
             .map(|h| (*h, h.knob(ROTATE_GAP / k)));
+        // A rectangle's, ellipse's or text box's, as an object's (#247).
+        let annot_knob = sel_turned.map(|(id, s)| (id, s, s.knob(ROTATE_GAP / k)));
         let rotate_hit = |p: Pos2| {
             let at = |(_, b, _, _): &(_, [f32; 4], _, _)| p.distance(rotate_at(*b)) <= htol;
             let ink = sel_ink.as_ref().is_some_and(at);
-            ink || knob.is_some_and(|(_, (_, at))| p.distance(at) <= htol)
+            let own = annot_knob.is_some_and(|(_, _, (_, at))| p.distance(at) <= htol);
+            ink || own || knob.is_some_and(|(_, (_, at))| p.distance(at) <= htol)
         };
-        let on_point = |p: Pos2| end_hit(p).is_some() || point_hit(p).is_some();
+        let on_point =
+            |p: Pos2| end_hit(p).is_some() || point_hit(p).is_some() || callout_hit(p).is_some();
         // With the read tool, a press on the selected item (or its handles) moves it.
         let grabs = |ed: &mut Self, p: Pos2| {
             let on_handle = sized_box.is_some_and(|b| ed.handle_hit(b, p, htol).is_some());
@@ -5750,18 +5886,23 @@ impl Editor {
             sized || field || rotate_hit(p) || on_point(p)
         });
         self.on_handle = handle_here;
-        let annot_drag = |a: &Annot, mode: Mode, start: Pos2| Drag {
-            page,
-            id: 0,
-            annot: Some(a.id),
-            fields: Vec::new(),
-            mode,
-            start,
-            orig: a.bbox,
-            cur: a.bbox,
-            group: Vec::new(),
-            snapping: Snapping::default(),
-            turn: 0.0,
+        // A tilted rectangle or ellipse is moved and resized by its own box (#247), a
+        // callout by its box (#243).
+        let annot_drag = |a: &Annot, mode: Mode, start: Pos2| {
+            let (b, turn) = annot_sides(a);
+            Drag {
+                page,
+                id: 0,
+                annot: Some(a.id),
+                fields: Vec::new(),
+                mode,
+                start,
+                orig: b,
+                cur: b,
+                group: Vec::new(),
+                snapping: Snapping::default(),
+                turn,
+            }
         };
         // A press at `p` starts moving, resizing or turning: by the selected item's
         // handles; else with the arrow whatever is under it, which is selected, and with
@@ -5785,6 +5926,23 @@ impl Editor {
                     group: Vec::new(),
                     snapping: Snapping::default(),
                     turn: 0.0,
+                });
+            } else if let Some((id, s, _)) =
+                annot_knob.filter(|(_, _, (_, at))| p.distance(*at) <= htol)
+            {
+                // Turned about its own box's middle, from the turn it has (#247).
+                ed.drag = Some(Drag {
+                    page,
+                    id: 0,
+                    annot: Some(id),
+                    fields: Vec::new(),
+                    mode: Mode::Rotate,
+                    start: p,
+                    orig: s.frame,
+                    cur: [0.0; 4],
+                    group: Vec::new(),
+                    snapping: Snapping::default(),
+                    turn: s.turn,
                 });
             } else if let Some((h, _)) = knob.filter(|(_, (_, at))| p.distance(*at) <= htol) {
                 // Turned about its own box's middle, from the turn it has.
@@ -5838,13 +5996,30 @@ impl Editor {
                     snapping: Snapping::default(),
                     turn: 0.0,
                 });
+            } else if let (Some(i), Some((id, line, _))) = (callout_hit(p), &sel_callout) {
+                // A callout's point or knee (#243), before its box's handles: with Shift, its
+                // side from the other at 45° steps.
+                let (q, o) = (line[i], line[1 - i]);
+                ed.drag = Some(Drag {
+                    page,
+                    id: 0,
+                    annot: Some(*id),
+                    fields: Vec::new(),
+                    mode: Mode::Point(i),
+                    start: p,
+                    orig: [q.0, q.1, o.0, o.1],
+                    cur: [q.0, q.1, o.0, o.1],
+                    group: Vec::new(),
+                    snapping: Snapping::default(),
+                    turn: 0.0,
+                });
             } else if let (Some(h), Some(a)) = (h, &selected) {
                 ed.drag = Some(annot_drag(a, Mode::Handle(h), p));
             } else if let (Some(h), Some((_, id))) = (h, sel_here) {
                 ed.start_drag(page, id, Mode::Handle(h), p);
             } else if read {
                 match &selected {
-                    Some(a) => ed.drag = Some(annot_drag(a, Mode::Move, p)),
+                    Some(a) => ed.drag = Some(annot_drag(a, move_mode(a, p), p)),
                     None => ed.start_move(page, p),
                 }
             } else if shift {
@@ -5857,7 +6032,7 @@ impl Editor {
             } else if let Some(a) = ed.annot_at(pdf, page, p).cloned() {
                 ed.selection = Selection::Annot { page, id: a.id };
                 if movable(&a) {
-                    ed.drag = Some(annot_drag(&a, Mode::Move, p));
+                    ed.drag = Some(annot_drag(&a, move_mode(&a, p), p));
                 }
             } else if under.is_some_and(|i| ed.selection.holds(page, i)) {
                 ed.start_move(page, p);
@@ -6334,13 +6509,18 @@ impl Editor {
             | Tool::Ellipse
             | Tool::Line
             | Tool::TextBox
+            | Tool::Callout
             | Tool::Stamp
             | Tool::Redact
             | Tool::OcrArea
             | Tool::Sign
             | Tool::DigitalSign => {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                if resp.drag_started() {
+                // The Callout tool takes where its line points first, a click there; then its
+                // box, as the Text box tool's (#243's Q2).
+                let point_first =
+                    self.tool == Tool::Callout && self.callout_point.is_none_or(|(p, _)| p != page);
+                if resp.drag_started() && !point_first {
                     if let Some(p) = ui.input(|i| i.pointer.press_origin()).map(to_pt) {
                         self.draw = Some(Draw {
                             page,
@@ -6421,6 +6601,9 @@ impl Editor {
                         let at = StampPlace::Centre(p.x, p.y);
                         self.actions.push(Action::AddStamp(page, at));
                     }
+                } else if let Some(p) = click.filter(|_| point_first) {
+                    self.finish_writing();
+                    self.callout_point = Some((page, p));
                 } else if click.is_some() && !matches!(self.tool, Tool::Redact | Tool::OcrArea) {
                     // A click makes a default size; a redaction mark and an area to read
                     // have none.
@@ -6428,7 +6611,9 @@ impl Editor {
                         let (w, h) = match (self.tool, &self.pending_image) {
                             (Tool::Image, Some((_, aspect))) => (200.0, 200.0 / aspect.max(0.01)),
                             (Tool::Line, _) => (120.0, 0.0),
-                            (Tool::TextBox, _) => (200.0, (self.box_style.size * 2.5).max(20.0)),
+                            (Tool::TextBox | Tool::Callout, _) => {
+                                (200.0, (self.box_style.size * 2.5).max(20.0))
+                            }
                             _ => (120.0, 80.0),
                         };
                         finish = Some((p, Pos2::new(p.x + w, p.y + h)));
@@ -6477,6 +6662,16 @@ impl Editor {
                                 let size = self.box_style.size;
                                 self.start_writing(Writing::new(page, false, n, size));
                             }
+                            // Typing starts at once, the line shown to the box (#243's Q2).
+                            Tool::Callout => {
+                                if let Some((_, at)) = self.callout_point.take() {
+                                    let size = self.box_style.size;
+                                    self.start_writing(Writing {
+                                        callout: Some((at.x, at.y)),
+                                        ..Writing::new(page, false, n, size)
+                                    });
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -6493,6 +6688,24 @@ impl Editor {
                             painter.rect_stroke(rr, 0.0, st, StrokeKind::Inside);
                         }
                     }
+                }
+                // The Callout tool's point, and its line to where the box goes: to the
+                // pointer before the box is dragged, then to the box as it will be laid out.
+                if let Some((_, at)) = self.callout_point.filter(|(p, _)| *p == page) {
+                    let st = Stroke::new(1.5, accent_strong);
+                    let drawn = self.draw.as_ref().filter(|d| d.page == page);
+                    let line = match (drawn, hover_pt) {
+                        (Some(d), _) => {
+                            let b = norm([d.start.x, d.start.y, d.cur.x, d.cur.y]);
+                            limarepdf_core::callout_line(b, (at.x, at.y))
+                        }
+                        (None, Some(h)) => vec![(at.x, at.y), (h.x, h.y)],
+                        (None, None) => vec![(at.x, at.y)],
+                    };
+                    let pts: Vec<Pos2> = line.iter().map(|&(x, y)| to_screen(x, y)).collect();
+                    painter.add(egui::Shape::line(pts, st));
+                    let c = to_screen(at.x, at.y);
+                    painter.circle_filled(c, 3.5, accent_strong);
                 }
             }
             // A click for each corner, as Acrobat's Polygon, Cloud and Polyline tools (#243):
@@ -6744,8 +6957,10 @@ impl Editor {
                 painter.circle_filled(knob, 5.0, Color32::WHITE);
                 painter.circle_stroke(knob, 5.0, Stroke::new(1.5, accent_strong));
             }
-            if let Some((_, (top, at))) = knob {
-                // An object's turn handle, as a drawing's, turned with it.
+            let own_knob = annot_knob.map(|(_, _, k)| k);
+            if let Some((top, at)) = knob.map(|(_, k)| k).or(own_knob) {
+                // An object's turn handle, as a drawing's, turned with it; a rectangle's,
+                // ellipse's or text box's too (#247).
                 let (top, at) = (to_screen(top.x, top.y), to_screen(at.x, at.y));
                 painter.line_segment([top, at], Stroke::new(1.0, accent_strong));
                 painter.circle_filled(at, 5.0, Color32::WHITE);
@@ -6799,6 +7014,42 @@ impl Editor {
                     painter.add(egui::Shape::line(ring.concat(), st));
                 }
                 for &c in &shown {
+                    painter.circle_filled(c, 4.5, Color32::WHITE);
+                    painter.circle_stroke(c, 4.5, Stroke::new(1.5, accent_strong));
+                }
+            }
+            // A callout's point and knee, round handles (#243): its line as it will be laid
+            // out while it, its box or a handle is dragged, its end following the box.
+            if let Some((id, line, b)) = &sel_callout {
+                let d = self.drag.as_ref().filter(|d| d.annot == Some(*id));
+                let knee = (line.len() == 3).then(|| line[1]);
+                let relaid = |b: [f32; 4], point: (f32, f32), knee: Option<(f32, f32)>| {
+                    let end = limarepdf_core::callout_end(b, knee.unwrap_or(point));
+                    let all = std::iter::once(point).chain(knee).chain([end]);
+                    all.collect::<Vec<_>>()
+                };
+                let shown = match d.map(|d| (d, d.mode)) {
+                    Some((d, Mode::Move)) => {
+                        let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
+                        Some(line.iter().map(|&(x, y)| (x + dx, y + dy)).collect())
+                    }
+                    Some((d, Mode::Box | Mode::Handle(_))) => Some(relaid(d.cur, line[0], knee)),
+                    Some((d, Mode::Point(i))) => {
+                        let q = (d.cur[0], d.cur[1]);
+                        Some(match i {
+                            0 => relaid(*b, q, knee),
+                            _ => relaid(*b, line[0], Some(q)),
+                        })
+                    }
+                    _ => None,
+                };
+                let now = shown.as_ref().unwrap_or(line);
+                if shown.is_some() {
+                    let pts = now.iter().map(|&(x, y)| to_screen(x, y)).collect();
+                    painter.add(egui::Shape::line(pts, Stroke::new(1.5, accent_strong)));
+                }
+                for &(x, y) in &now[..now.len().saturating_sub(1)] {
+                    let c = to_screen(x, y);
                     painter.circle_filled(c, 4.5, Color32::WHITE);
                     painter.circle_stroke(c, 4.5, Stroke::new(1.5, accent_strong));
                 }
@@ -7329,6 +7580,13 @@ impl Editor {
                 .collect(),
             true => Vec::new(),
         };
+        // An annotation dragged that turns on its own box (#247): whether it is a text box,
+        // which turns by quarter turns.
+        let own = (self.drag.as_ref()).and_then(|d| {
+            let id = d.annot?;
+            let a = self.annots.get(&d.page)?.iter().find(|a| a.id == id)?;
+            turns_on_own_box(a).then_some(a.kind == AnnotKind::TextBox)
+        });
         let Some(d) = self.drag.as_mut().filter(|d| d.page == page) else {
             return;
         };
@@ -7379,6 +7637,7 @@ impl Editor {
                     None => b,
                 }
             }
+            Mode::Box => shifted(d.orig, dx, dy),
             Mode::Handle(h) if tilted(d.turn) => resize_turned(d.orig, d.turn, h, (dx, dy), shift),
             Mode::Handle(h) => {
                 let pointer = (dx, dy);
@@ -7417,27 +7676,32 @@ impl Editor {
                 [q.x, q.y, other.x, other.y]
             }
             // The angle swept about the box's middle since the press; with Shift, to a turn
-            // of a whole number of 15° steps (an object's from the turn it had).
+            // of a whole number of 15° steps (an object's from the turn it had); a text box's
+            // always to a whole number of quarter turns (#247).
             Mode::Rotate => {
                 let o = d.orig;
                 let c = Pos2::new((o[0] + o[2]) / 2.0, (o[1] + o[3]) / 2.0);
                 let angle = |q: Pos2| (q.y - c.y).atan2(q.x - c.x);
                 let mut deg = (angle(p) - angle(d.start)).to_degrees();
                 deg = (deg + 180.0).rem_euclid(360.0) - 180.0;
-                if shift {
-                    deg = ((d.turn + deg) / 15.0).round() * 15.0 - d.turn;
+                let step = match own {
+                    Some(true) => Some(90.0),
+                    _ => shift.then_some(15.0),
+                };
+                if let Some(step) = step {
+                    deg = ((d.turn + deg) / step).round() * step - d.turn;
                 }
                 [deg, 0.0, 0.0, 0.0]
             }
         };
         d.snapping.guides = guides;
         match d.mode {
-            Mode::Move => ctx.set_cursor_icon(CursorIcon::Grabbing),
+            Mode::Move | Mode::Box => ctx.set_cursor_icon(CursorIcon::Grabbing),
             Mode::Handle(h) => ctx.set_cursor_icon(handle_cursor(h, d.turn)),
             Mode::End(_) | Mode::Point(_) => ctx.set_cursor_icon(CursorIcon::Crosshair),
             Mode::Rotate => {
                 rotate_cursor(ctx);
-                if d.annot.is_none() {
+                if d.annot.is_none() || own.is_some() {
                     turn_by_pointer(ctx, d.turn + d.cur[0]);
                 }
             }
@@ -7464,20 +7728,47 @@ impl Editor {
             self.actions.push(Action::MoveFields(d.page, to));
         } else if let (Some(id), Mode::Point(i), true) = (d.annot, d.mode, d.page == page && moved)
         {
-            // The point moved among the others, as listed (#243).
+            // The point moved among the others, as listed (#243); a callout's point or knee,
+            // the other staying.
             let listed = self.annots.get(&page);
             let a = listed.and_then(|v| v.iter().find(|a| a.id == id));
-            if let Some(mut pts) = a.and_then(|a| a.paths.first().cloned()) {
-                if let Some(q) = pts.get_mut(i) {
-                    *q = (d.cur[0], d.cur[1]);
+            let q = (d.cur[0], d.cur[1]);
+            if let Some(line) = a.and_then(|a| Some(&a.callout.as_ref()?.line)) {
+                let knee = (line.len() == 3).then(|| line[1]);
+                let (point, knee) = match i {
+                    0 => (q, knee),
+                    _ => (line[0], Some(q)),
+                };
+                self.actions
+                    .push(Action::CalloutPoints(page, id, point, knee));
+            } else if let Some(mut pts) = a.and_then(|a| a.paths.first().cloned()) {
+                if let Some(p) = pts.get_mut(i) {
+                    *p = q;
                     self.actions.push(Action::SetVertices(page, id, pts));
                 }
             }
         } else if d.page == page && moved {
             let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
+            // An annotation dragged by its own box, a tilted rectangle's or ellipse's (#247)
+            // or a callout's (#243): moved whole, its box goes as far.
+            let listed = |id| {
+                let a = self.annots.get(&page)?.iter().find(|a| a.id == id)?;
+                Some((a.bbox, a.callout.is_some()))
+            };
+            let callout = d.annot.and_then(listed).is_some_and(|(_, c)| c);
             self.actions.push(match (d.annot, d.mode) {
                 (Some(id), Mode::End(_)) => Action::LineEnds(d.page, id, d.cur),
-                (Some(id), Mode::Rotate) => Action::RotatePoints(d.page, id, d.cur[0]),
+                (Some(id), Mode::Rotate) => Action::RotateAnnot(d.page, id, d.cur[0]),
+                (Some(id), Mode::Handle(_)) if tilted(d.turn) => {
+                    Action::ShapeFrame(d.page, id, d.cur, d.turn)
+                }
+                // A callout's box alone, moved or resized (#243's Q4).
+                (Some(id), Mode::Box) => Action::CalloutBox(d.page, id, d.cur),
+                (Some(id), Mode::Handle(_)) if callout => Action::CalloutBox(d.page, id, d.cur),
+                (Some(id), Mode::Move) => match listed(id) {
+                    Some((b, _)) => Action::MoveAnnot(d.page, id, shifted(b, dx, dy)),
+                    None => return,
+                },
                 (Some(id), _) => Action::MoveAnnot(d.page, id, d.cur),
                 // Turned about its own box's middle, or resized along its sides (#238).
                 (None, Mode::Rotate) => {
@@ -7589,6 +7880,7 @@ impl Editor {
             Tool::Redact => "Mark for redaction",
             Tool::OcrArea => "Recognise text in an area",
             Tool::TextBox => "New text box",
+            Tool::Callout => "New callout",
             // The Link tool has no options: the inspector shows a link selected with it; so
             // with the field tools and a field.
             Tool::Select | Tool::Read | Tool::Link | Tool::Field(_) => return None,
@@ -7633,9 +7925,17 @@ impl Editor {
         }
         if let Some(a) = self.selected_annot() {
             let mut b = a.bbox;
-            // Room for a turn handle, the floating bar above it (#243).
+            // Room for a turn handle, the floating bar above it (#243), on its own box's top
+            // for a rectangle, ellipse or text box (#247).
             if turns_by_handle(a) && self.arranging() && movable(a) {
-                b[1] -= (ROTATE_GAP + 8.0) / self.zoom.max(0.01);
+                let gap = (ROTATE_GAP + 8.0) / self.zoom.max(0.01);
+                match own_turn(a) {
+                    Some(s) => {
+                        let (_, at) = s.knob(gap);
+                        b = union(b, [at.x, at.y, at.x, at.y]);
+                    }
+                    None => b[1] -= gap,
+                }
             }
             return Some((a.page, b));
         }
@@ -7882,9 +8182,27 @@ impl Editor {
         self.actions.push(Action::Restack(page, ids, order));
     }
 
+    /// Whether the selected annotation can be turned now with the tool in use: by quarter
+    /// turns, and by any angle (#247). A text box (a callout too) turns by quarter turns.
+    pub fn annot_turns(&self) -> (bool, bool) {
+        match self.selected_annot().filter(|_| self.annot_moves()) {
+            Some(a) if turns_by_handle(a) => (true, a.kind != AnnotKind::TextBox),
+            _ => (false, false),
+        }
+    }
+
     /// Turn the objects selected as far as `how` says, each about its own middle (#238's
-    /// Q2), if the tool in use can move them, in one change.
+    /// Q2), if the tool in use can move them, in one change; or the annotation selected,
+    /// about its middle, a text box by quarter turns only (#247).
     pub fn turn(&mut self, how: Turn) {
+        let (quarters, any) = self.annot_turns();
+        if let Some(a) = self.selected_annot().filter(|_| quarters) {
+            let deg = how.degrees();
+            if any || frame::quarter(deg).is_some() {
+                self.actions.push(Action::RotateAnnot(a.page, a.id, deg));
+            }
+            return;
+        }
         let Some((page, held)) = self.selection.objects().filter(|_| self.object_moves()) else {
             return;
         };
@@ -8089,8 +8407,9 @@ impl Editor {
             }
             return;
         }
-        // A polygon, cloud or polyline under way is dropped, the tool kept (#243).
-        if self.corners.take().is_some() {
+        // A polygon, cloud or polyline under way is dropped, the tool kept (#243); so is a
+        // callout's point, before its box.
+        if self.corners.take().is_some() || self.callout_point.take().is_some() {
             self.draw = None;
             return;
         }
@@ -8794,6 +9113,10 @@ impl Editor {
                     _ => {}
                 }
             }
+            // A callout's, after its text box's rows (#243).
+            if let Some(on) = e.arrow.as_mut() {
+                ui.checkbox(on, "Arrowhead");
+            }
             // A file attachment's icon, as Acrobat offers them (#245).
             if let Some(icon) = e.icon.as_mut() {
                 ui.horizontal(|ui| {
@@ -9378,8 +9701,12 @@ impl Editor {
                 );
                 return;
             }
-            Tool::TextBox => {
+            // A callout is set as a text box is, with an arrowhead or none (#243).
+            Tool::TextBox | Tool::Callout => {
                 text_style_ui(ui, &mut self.box_style);
+                if self.tool == Tool::Callout {
+                    ui.checkbox(&mut self.callout_arrow, "Arrowhead");
+                }
                 // Words Helvetica lacks in a new text box, which go to an installed font.
                 if let Some(w) = self.writing.as_ref().filter(|w| !w.note && w.id.is_none()) {
                     let helvetica = FontChoice::default();

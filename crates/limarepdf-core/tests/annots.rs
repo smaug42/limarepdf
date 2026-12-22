@@ -1676,13 +1676,13 @@ fn a_drawing_turns_about_its_middle() {
     let id = p
         .add_ink(0, &[vec![(50.0, 100.0), (150.0, 100.0)]], [0.0; 3], 2.0, "")
         .unwrap();
-    p.rotate_points(0, id, 90.0).unwrap();
+    p.rotate_annotation(0, id, 90.0).unwrap();
     let a = &p.annotations()[0];
     let s = &a.paths[0];
     let near = |q: (f32, f32), x: f32, y: f32| (q.0 - x).abs() < 0.01 && (q.1 - y).abs() < 0.01;
     assert!(near(s[0], 100.0, 50.0) && near(s[1], 100.0, 150.0), "{s:?}");
     assert!(a.bbox[0] > 95.0 && a.bbox[2] < 105.0, "{:?}", a.bbox);
-    assert!(p.rotate_points(0, (999, 0), 10.0).is_err());
+    assert!(p.rotate_annotation(0, (999, 0), 10.0).is_err());
 }
 
 #[test]

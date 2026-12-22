@@ -82,6 +82,19 @@
   line. The inspector's **Cloudy border** gives a rectangle, ellipse or polygon a cloud's bumps. Each change is one
   undo step, and other readers show them
   ([Draw shapes, lines and freehand](docs/comments-and-markup.md#draw-shapes-lines-and-freehand)) (#243).
+- Add callouts, as in Acrobat: a text box with a line to what it is about. **Review > Text box ▾ > Add a callout**
+  (also in ☰ > Review and the command search): click where the line points, then drag the box or click for the
+  usual size, and type. The line bends once to the box's nearest side and has an open arrowhead, which the
+  inspector's **Arrowhead** takes off or puts back. Drag the box, or its handles, to move or resize it alone, the
+  line following; drag the point or the knee by its round handle; drag the line, or use the arrow keys, to move the
+  whole callout. Other readers show them, and another app's callouts are changed the same way
+  ([Add a note or a text box](docs/comments-and-markup.md#add-a-note-or-a-text-box)) (#243).
+- Turn rectangles, ellipses, text boxes and callouts: the round handle above a selected one turns it about its
+  middle (Shift for steps of 15°), and **Edit > Rotate ▾** and **Alt+→**, **Alt+←** turn it too, each turn one
+  undo step. A text box or callout turns by quarter turns, its handle snapping to them. A turned rectangle or
+  ellipse is resized along its own sides; off a quarter turn it is saved as a polygon, which other readers show
+  turned, and LimarePDF still treats it as the rectangle or ellipse it is
+  ([Change, move or delete a comment](docs/comments-and-markup.md#change-move-or-delete-a-comment)) (#247).
 
 ### Changed
 
@@ -112,6 +125,8 @@
 
 ### Fixed
 
+- A rectangle or ellipse comment is called a Rectangle or an Ellipse, as the tools name them, in the inspector, the
+  Comments view and its filter; before, it was a Square or a Circle, its PDF type's name (#247).
 - A screen reader hears which of the floating toolbar's alignment buttons is pressed; before, it heard each as a
   plain button (#239).
 - A shape or a line filled with a gradient or a pattern keeps it when moved or resized; before, it showed blank
@@ -128,6 +143,10 @@
   nothing to draw and disappeared (#436).
 - A polyline's arrowhead, or another ending another app gave it, is drawn where the file has no drawing of its
   own; before, its line was drawn without it (#243).
+- An XFDF file with `%FDF-` or `%PDF-` in a field's name or value near its start is read as XFDF by Import form
+  data…, Gather form data… and `limarepdf-cli form fill --values`, and Gather form data… reads an FDF file with
+  `%PDF-` in a value. Before, they were refused as a damaged FDF file or left out as PDF documents that couldn't
+  be opened, even files LimarePDF had exported.
 
 ## [0.16.0] - 2026-12-14
 

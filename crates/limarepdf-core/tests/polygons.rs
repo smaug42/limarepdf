@@ -232,7 +232,7 @@ fn polygons_and_polylines_turn_about_their_middle() {
     // Shown 200 wide and 300 high.
     let across = [(40.0, 100.0), (160.0, 100.0), (160.0, 120.0)];
     let id = draw(&mut p, &across, true, RED, look(1.0, None, false, true));
-    p.rotate_points(0, id, 90.0).unwrap();
+    p.rotate_annotation(0, id, 90.0).unwrap();
     let a = p.annotation(id).unwrap();
     // About (100, 110): each point a quarter turn clockwise.
     let turned = [(110.0, 50.0), (110.0, 170.0), (90.0, 170.0)];
@@ -240,7 +240,7 @@ fn polygons_and_polylines_turn_about_their_middle() {
     assert!(a.cloud(), "no longer a cloud");
     assert!(a.bbox[0] <= 85.25 && a.bbox[2] >= 114.75, "{:?}", a.bbox);
     let line = draw(&mut p, &across, false, BLUE, look(2.0, None, true, false));
-    p.rotate_points(0, line, -90.0).unwrap();
+    p.rotate_annotation(0, line, -90.0).unwrap();
     let a = p.annotation(line).unwrap();
     let back = [(90.0, 170.0), (90.0, 50.0), (110.0, 50.0)];
     assert!(same_points(&a.paths[0], &back), "{:?}", a.paths);

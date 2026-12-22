@@ -405,6 +405,22 @@ group = "G6"
 needs = ["pdftoppm"]
 
 [[test]]
+name = "turned_shapes::cross_check_turned_shapes_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/turned_shapes.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
+name = "callouts::cross_check_callouts_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/callouts.rs"
+group = "G6"
+needs = ["pdftoppm"]
+
+[[test]]
 name = "attachments::cross_check_attached_files_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

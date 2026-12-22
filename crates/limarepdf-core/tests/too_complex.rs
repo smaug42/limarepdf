@@ -1108,7 +1108,7 @@ fn changing_a_drawing_past_its_points_is_refused() {
     let change = |p: &mut Pdf, id, n| match n {
         0 => p.add_ink_stroke(0, id, &[(150.0, 150.0), (200.0, 160.0)]),
         1 => p.set_shape_look(id, &look),
-        2 => p.rotate_points(0, id, 30.0),
+        2 => p.rotate_annotation(0, id, 30.0),
         _ => p.move_annotation(0, id, [50.0, 50.0, 400.0, 300.0]),
     };
     for (points, times) in [(60_000, 2), (150_000, 1)] {
@@ -1212,7 +1212,10 @@ fn polygons_past_their_points_are_refused() {
     let id = annotate(&mut p, d);
     let before = p.state_before();
     let wider = ShapeLook { width: 3.0, ..look };
-    for e in [p.set_shape_look(id, &wider), p.rotate_points(0, id, 30.0)] {
+    for e in [
+        p.set_shape_look(id, &wider),
+        p.rotate_annotation(0, id, 30.0),
+    ] {
         let e = e.expect_err("refused");
         assert!(past_its_points(&e), "{e:#}");
     }

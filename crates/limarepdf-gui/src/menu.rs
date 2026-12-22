@@ -228,6 +228,7 @@ static REVIEW: &[Entry] = &[
     Cmd(Act::Mark(Mark::StrikeOut)),
     Cmd(Act::Mark(Mark::Squiggly)),
     Cmd(Act::Tool(Tool::TextBox)),
+    Cmd(Act::Tool(Tool::Callout)),
     Sub(
         "Draw",
         &[

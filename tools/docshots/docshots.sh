@@ -405,6 +405,17 @@ take() {
         d:470,688,905,762 p:1 k:ctrl+shift+p p:0.8 t:"add a polyline" p:0.8 k:Return p:1 c:1459,448 \
         p:0.6 c:540,900 p:0.5 c:740,850 p:0.5 c:900,920 p:0.5 2:1040,800 p:1 c:1127,650 p:1 h:1000,40 p:0.6
       crop polygons-and-clouds 1630x680+370+282 ;;
+    # The plain report; from the command search, Add a callout: a click on "targets" at the end of the first
+    # paragraph for its point, a click in the margin for its box, "Check these figures" typed, Esc; then Add
+    # a rectangle with Fill ticked, dragged beside the second paragraph and turned 30° by Alt+→ twice: its
+    # handles along its own sides, the turn handle, and the inspector's Outline, Fill and Cloudy border. The
+    # callout is placed at 71 % and the rest at 61 %, the zoom following the inspector's width.
+    callouts-and-turned-shapes)
+      shot "$OUT/raw/callouts-and-turned-shapes.png" "$OUT/fix/plain.pdf" p:1.5 k:ctrl+shift+p p:0.8 \
+        t:"add a callout" p:0.8 k:Return p:1 c:930,712 p:0.6 c:1120,560 p:0.8 t:"Check these figures" \
+        p:0.6 k:Escape p:1 k:ctrl+shift+p p:0.8 t:"add a rectangle" p:0.8 k:Return p:1 c:1459,390 p:0.6 \
+        d:1020,720,1240,830 p:1 k:alt+Right p:0.6 k:alt+Right p:1 h:1000,40 p:0.6
+      crop callouts-and-turned-shapes 1630x680+370+282 ;;
     # Two photos; Select > Select, move and resize objects, the first photo clicked, the inspector's Crop
     # image, its right handle dragged in to under half, Esc, then Reduce file size from the command search
     # (Ctrl+Shift+P): its window, at Print, worked out. The window is 840 points high, so the dialog shows
@@ -461,7 +472,7 @@ take() {
   esac
 }
 
-ALL="comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
+ALL="callouts-and-turned-shapes comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
   making-forms-copy-pages making-forms-detect making-forms-order making-forms-properties making-forms-several minimal organise
   picture-crop picture-text polygons-and-clouds recognised-text redaction reduce-file-size rulers-grid-guides signatures-panel window-tour
   xfa-answers"

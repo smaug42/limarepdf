@@ -42,6 +42,7 @@ pub const CARET_LEFT: &str = "\u{E138}";
 pub const CARET_RIGHT: &str = "\u{E13A}";
 pub const CARET_UP: &str = "\u{E13C}";
 pub const CERTIFICATE: &str = "\u{E766}";
+pub const CHAT_CENTERED_TEXT: &str = "\u{E166}";
 pub const CHATS: &str = "\u{E17C}";
 pub const CHAT_TEXT: &str = "\u{E17A}";
 pub const CHECK: &str = "\u{E182}";

@@ -502,6 +502,43 @@ fn broken_or_other_files_are_refused_saying_so() {
 }
 
 #[test]
+fn a_header_inside_a_file_doesnt_change_its_kind() {
+    // Names and values near an XFDF file's start may hold `%FDF-` or `%PDF-`: a file that
+    // begins as XML is XFDF whatever it holds (the `form_data` fuzz target's find).
+    let xfdf = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="ad%FDF-"><field name="city"><value>Montréal</value></field></field>
+<field name="version"><value>%PDF-1.7</value></field></fields></xfdf>"#;
+    assert_eq!(DataFormat::of(xfdf.as_bytes()), Some(DataFormat::Xfdf));
+    let (format, data) = parse(xfdf.as_bytes()).unwrap();
+    assert_eq!(format, DataFormat::Xfdf);
+    assert_eq!(
+        values(&data),
+        [
+            ("ad%FDF-.city", &text("Montréal")),
+            ("version", &text("%PDF-1.7")),
+        ]
+    );
+    // As LimarePDF writes them, in both formats.
+    let data = FormData {
+        values: vec![
+            ("ad%FDF-.city".into(), text("Montréal")),
+            ("version".into(), text("%PDF-1.7")),
+        ],
+        ..Default::default()
+    };
+    for format in [DataFormat::Fdf, DataFormat::Xfdf] {
+        let written = write_form_data(&data, format).unwrap();
+        let (read_as, read) = parse(&written.bytes).unwrap();
+        assert_eq!((read_as, &read.values), (format, &data.values));
+    }
+    // Of the two headers, the first: a PDF document holding `%FDF-` is a PDF document.
+    let pdf = b"%PDF-1.7\n1 0 obj\n(%FDF-1.2)\nendobj\n%%EOF";
+    assert_eq!(DataFormat::of(pdf), None);
+    let e = parse(pdf).unwrap_err().to_string();
+    assert!(e.contains("is a PDF document"), "{e}");
+}
+
+#[test]
 fn xfdf_leaves_out_what_xml_cant_hold() {
     let data = FormData {
         values: vec![

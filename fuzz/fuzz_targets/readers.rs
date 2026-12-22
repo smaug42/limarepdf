@@ -7,14 +7,17 @@
 //! Adobe Reader alone, its answers (#236's stage 3). The first file attachments' files are
 //! read (#245), and the first comment given a status and a tick on a copy, read back (#244).
 //! The first polygon or polyline, on a copy, is given a point more, a new look and a turn,
-//! and drawn on the first page as a new one too, read back (#243).
+//! and drawn on the first page as a new one too, read back (#243). The first rectangle or
+//! ellipse is turned and resized along its own sides, and the first text box turned a
+//! quarter, its line's box, point and arrowhead changed when it is a callout; a new callout
+//! is drawn on the first page; each on a copy, read back (#243, #247).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use limarepdf_core::{
     Annot, AnnotKind, ButtonAction, ButtonStep, CalcKind, CalcSetting, Field, FieldKind,
     FieldValue, Format, KindProperties, NumberFormat, Pdf, ReviewState, Setting, ShapeLook,
-    Validate,
+    TextStyle, Validate,
 };
 
 /// The push buttons pressed in each input: their changes are made on a copy each, as are
@@ -39,6 +42,7 @@ fuzz_target!(|data: &[u8]| {
         let _ = copy.annotations();
     }
     poly_edits(&pdf, &annots);
+    turn_edits(&pdf, &annots);
     let fields = pdf.form_fields();
     let _ = pdf.calculations();
     let read = (fields.iter())
@@ -96,9 +100,48 @@ fn poly_edits(pdf: &Pdf, annots: &[Annot]) {
     let mut copy = pdf.clone();
     let _ = copy.set_vertices(a.page, a.id, &points);
     let _ = copy.set_shape_look(a.id, &look);
-    let _ = copy.rotate_points(a.page, a.id, 30.0);
+    let _ = copy.rotate_annotation(a.page, a.id, 30.0);
     let red = Some([1.0, 0.0, 0.0]);
     let _ = copy.add_polygon(0, &points, true, red, &look, "Fuzz");
+    let _ = copy.annotations();
+}
+
+/// On copies, as the app's turn handle, Rotate, handles and inspector change them: the first
+/// rectangle or ellipse turned 30°, then resized along its own sides and turned back to a
+/// quarter turn; the first text box turned a quarter, and when a callout, its box moved, its
+/// point and knee moved and its arrowhead taken off or put on; a new callout drawn on the
+/// first page; all read back.
+fn turn_edits(pdf: &Pdf, annots: &[Annot]) {
+    let shape = |a: &&Annot| matches!(a.kind, AnnotKind::Square | AnnotKind::Circle);
+    if let Some(a) = annots.iter().find(shape) {
+        let mut copy = pdf.clone();
+        let _ = copy.rotate_annotation(a.page, a.id, 30.0);
+        if let Some(t) = copy.annotations().into_iter().find(|t| t.id == a.id) {
+            let f = t.frame;
+            let wider = [f[0] - 5.0, f[1], f[2] + 15.0, f[3] + 10.0];
+            let _ = copy.set_shape_frame(t.page, t.id, wider, t.turn);
+            let _ = copy.set_shape_frame(t.page, t.id, wider, 90.0);
+        }
+        let _ = copy.annotations();
+    }
+    if let Some(a) = annots.iter().find(|a| a.kind == AnnotKind::TextBox) {
+        let mut copy = pdf.clone();
+        let _ = copy.rotate_annotation(a.page, a.id, 90.0);
+        if let Some(c) = &a.callout {
+            let f = a.frame;
+            let _ = copy.set_callout_box(a.page, a.id, [f[0] + 10.0, f[1], f[2] + 30.0, f[3]]);
+            let (x, y) = c.line.first().copied().unwrap_or((20.0, 5.0));
+            let point = (x - 10.0, y + 5.0);
+            let knee = c.line.get(1).filter(|_| c.line.len() > 2).copied();
+            let _ = copy.set_callout_points(a.page, a.id, point, knee);
+            let _ = copy.set_callout_arrow(a.id, !c.arrow);
+        }
+        let _ = copy.annotations();
+    }
+    let mut copy = pdf.clone();
+    let style = TextStyle::default();
+    let rect = [60.0, 40.0, 200.0, 80.0];
+    let _ = copy.add_callout(0, (20.0, 20.0), rect, "Fuzz", &style, true, "Fuzz");
     let _ = copy.annotations();
 }
 

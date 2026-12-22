@@ -66,7 +66,7 @@ Documents open with the read tool, the text cursor. It does most things:
 Tools such as **Insert > Watermark**, **Pages > Crop** and **Protect > Passwords** open in the inspector on their
 own. The × at the top of the inspector closes the tool.
 
-<img src="images/inspector.png" width="500" alt="A text box selected on the page, with its handles and a small toolbar, and its options in the inspector at the right: its status and Tick box, text size and colour, background, border, opacity, its text, Delete and a reply box">
+<img src="images/inspector.png" width="500" alt="A text box selected on the page, with its handles, its turn handle and a small toolbar, and its options in the inspector at the right: its status and Tick box, text size and colour, background, border, opacity, its text, Delete and a reply box">
 
 Right-click anything for a short menu of what you can do with it.
 

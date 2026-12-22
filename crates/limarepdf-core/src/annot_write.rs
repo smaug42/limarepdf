@@ -16,11 +16,11 @@ use anyhow::{anyhow, bail};
 use lopdf::{dictionary, Dictionary, Object, ObjectId, StringFormat};
 
 /// Annotation flags (`/F`): printed; not zoomed or turned with the page (notes).
-const PRINT: i64 = 1 << 2;
+pub(crate) const PRINT: i64 = 1 << 2;
 const NO_ZOOM: i64 = 1 << 3;
 const NO_ROTATE: i64 = 1 << 4;
 /// Room around the lines in `/Rect`, for the wavy line and strokes on the edge.
-const PAD: f32 = 1.0;
+pub(crate) const PAD: f32 = 1.0;
 /// How far a simplified pen stroke may stray from the one drawn, in points.
 const INK_TOLERANCE: f32 = 0.35;
 /// Most points kept from one pen stroke.
@@ -309,6 +309,8 @@ impl Pdf {
             d.set("Vertices", nums(&v));
             d.set("Rect", nums(&rect));
             d.set("M", Object::string_literal(pdf_now()));
+            // A turned rectangle or ellipse with a point moved is a plain polygon (#247).
+            p.forget_shape(id)?;
             p.draw_annotations(&[id])?;
             Ok(())
         })
@@ -417,15 +419,21 @@ impl Pdf {
             )),
             s @ (b"Polygon" | b"PolyLine") => {
                 let closed = s == b"Polygon";
-                let mut left = MAX_POINTS;
-                let v = self.numbers_within(d.get(b"Vertices").ok(), &mut left)?;
                 let cloud = match (look.cloudy, had_cloud) {
                     (true, true) => self.cloud_radius(d),
                     (true, false) => Some(CLOUD),
                     (false, _) => None,
                 };
                 let cloud = cloud.filter(|_| closed);
-                v.map(|v| poly_rect(&v, look.width, cloud, look.arrow && !closed))
+                // A turned rectangle's or ellipse's room is round its outline (#247).
+                match self.recorded_room(d, look.width, cloud)? {
+                    Some(r) => Some(r),
+                    None => {
+                        let mut left = MAX_POINTS;
+                        let v = self.numbers_within(d.get(b"Vertices").ok(), &mut left)?;
+                        v.map(|v| poly_rect(&v, look.width, cloud, look.arrow && !closed))
+                    }
+                }
             }
             _ => bail!("not a shape, line or drawing"),
         };
@@ -498,8 +506,13 @@ impl Pdf {
 
     /// Turn the drawing, polygon (a cloud too) or polyline `id` on page `page_index`
     /// (zero-based) by `degrees` about the middle of its points, clockwise as the page is
-    /// shown, and draw it again.
-    pub fn rotate_points(&mut self, page_index: usize, id: (u32, u16), degrees: f32) -> Result<()> {
+    /// shown, and draw it again: [`Pdf::rotate_annotation`]'s turn for those.
+    pub(crate) fn turn_points(
+        &mut self,
+        page_index: usize,
+        id: (u32, u16),
+        degrees: f32,
+    ) -> Result<()> {
         let page = self.page_id_at(page_index)?;
         let (to_user, _, _) = self.vis_down(page);
         let to_vis = mx::inv(to_user).ok_or_else(|| anyhow!("degenerate page transform"))?;
@@ -680,12 +693,23 @@ impl Pdf {
                 .collect();
             changed.push((b"InkList", strokes.into()));
         }
+        // A callout's box is stretched with its line: `/RD` places it inside `/Rect` (#243).
+        if resized && self.callout_points(d).is_some() {
+            if let Some(&[l, b, r, t, ..]) = self.numbers(d.get(b"RD").ok()).as_deref() {
+                changed.push((b"RD", nums(&[l * sx, b * sy, r * sx, t * sy]).into()));
+            }
+        }
+        // A turned rectangle or ellipse stretched across its sides is a plain polygon (#247).
+        let stretched = resized && by_vertices(d) == Some(true);
         self.atomically(|p| {
             let d = p.doc.get_dictionary_mut(id)?;
             for (k, v) in changed {
                 d.set(k, v);
             }
             d.set("M", Object::string_literal(pdf_now()));
+            if stretched {
+                p.forget_shape(id)?;
+            }
             if drawn && resized {
                 p.draw_annotations(&[id])?;
             }
@@ -694,10 +718,12 @@ impl Pdf {
     }
 
     /// Make a text box tall enough for its text, as it is set inside the box's `/RD` margins
-    /// and cloudy border: it grows downward as the page is shown, keeping its width, and
-    /// stops at the page's edge. It never shrinks. Not drawn here, but each measure is
-    /// charged as setting the text ([`annot_ap::SETTING`]), within a drawing budget.
-    fn fit_text_box(&mut self, id: ObjectId) -> Result<()> {
+    /// and cloudy border: it grows down its lines (down the page as shown, unless it is
+    /// turned against it), keeping its width, and stops at the page's edge. It never shrinks.
+    /// A callout's box grows so, and is laid out again ([`Pdf::place_callout`]). Not drawn
+    /// here, but each measure is charged as setting the text ([`annot_ap::SETTING`]), within a
+    /// drawing budget.
+    pub(crate) fn fit_text_box(&mut self, id: ObjectId) -> Result<()> {
         let d = self.doc.get_dictionary(id)?;
         let rect = self
             .rect(d.get(b"Rect")?)
@@ -721,7 +747,7 @@ impl Pdf {
                 break;
             }
             let grow = need - look.h;
-            // Down the page as shown: down, right, up or left in the page's own space.
+            // Down its lines: down, right, up or left in the page's own space.
             let was = r;
             match g.turn {
                 90 => r[2] = (r[2] + grow).min(pb[2]).max(r[2]),
@@ -735,6 +761,11 @@ impl Pdf {
         }
         if r != rect {
             self.doc.get_dictionary_mut(id)?.set("Rect", nums(&r));
+        }
+        let d = self.doc.get_dictionary(id)?;
+        if let Some((point, knee)) = self.callout_points(d) {
+            let b = self.inner(d, r);
+            self.place_callout(id, b, point, knee)?;
         }
         Ok(())
     }
@@ -880,7 +911,7 @@ pub(crate) fn set_text(d: &mut Dictionary, key: &str, text: &str) {
 /// A text box's style entries: `/DA` for the text, `/C` for the fill (removed for none),
 /// `/BS` for the border and `/Q` for the alignment (removed for left, which readers take
 /// when it is missing).
-fn text_style(d: &mut Dictionary, s: &TextStyle) {
+pub(crate) fn text_style(d: &mut Dictionary, s: &TextStyle) {
     let [r, g, b] = s.color;
     let da = format!("/Helv {} Tf {r} {g} {b} rg", s.size.clamp(1.0, 400.0));
     d.set("DA", Object::string_literal(da));

@@ -14,9 +14,9 @@ use limarepdf_core::{
     append_edits, sign_document, sign_locks, signing_refused, verify_signatures, AnnotKind,
     AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges, Encryption, FieldLock,
     FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField, NewId, Pdf, Permissions,
-    Restrictions, ReviewState, ShapeLook, SigKind, SigStatus, SignArt, SignLocks, SignPlace,
-    SignRequest, SignRole, SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace, Trust,
-    TrustList, TrustRole, UnlockedId,
+    Restrictions, ReviewState, Shape, ShapeLook, SigKind, SigStatus, SignArt, SignLocks, SignPlace,
+    SignRequest, SignRole, SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace,
+    TextStyle, Trust, TrustList, TrustRole, UnlockedId,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
 use sigkit::*;
@@ -1746,6 +1746,46 @@ fn polygons_drawn_after_signing_are_comment_changes() {
             .unwrap();
     });
     for a in [&drawn, &moved] {
+        assert!(a.disallowed.is_none());
+        let rep = report(&a.bytes);
+        assert_eq!(rep.signatures[0].status, SigStatus::Valid);
+        let k = kinds(&rep, 0);
+        assert!(
+            k.iter().all(|k| *k == ChangeKind::CommentAdded) && !k.is_empty(),
+            "{k:?}"
+        );
+    }
+}
+
+/// Rectangles and ellipses turned, and callouts made and changed, after signing are
+/// comment changes the signature allows (#247, #243).
+#[test]
+fn turned_shapes_and_callouts_after_signing_are_comment_changes() {
+    let s = sign(&base_pdf(), &req(rsa(), new_box(0))).bytes;
+    let made = save(&s, |p| {
+        let red = Some([1.0, 0.0, 0.0]);
+        let look = ShapeLook::default();
+        for shape in [Shape::Rect, Shape::Ellipse] {
+            let r = [40.0, 40.0, 120.0, 90.0];
+            let id = p
+                .add_shape_annotation(0, shape, r, red, &look, "Jane")
+                .unwrap();
+            p.rotate_annotation(0, id, 30.0).unwrap();
+        }
+        let style = TextStyle::default();
+        let box_ = [100.0, 120.0, 180.0, 150.0];
+        p.add_callout(0, (40.0, 160.0), box_, "Here", &style, true, "Jane")
+            .unwrap();
+    });
+    let changed = save(&made.bytes, |p| {
+        let all = p.annotations();
+        let callout = all.iter().find(|a| a.callout.is_some()).unwrap().id;
+        p.rotate_annotation(0, all[0].id, 15.0).unwrap();
+        p.set_callout_box(0, callout, [110.0, 100.0, 190.0, 130.0])
+            .unwrap();
+        p.rotate_annotation(0, callout, 90.0).unwrap();
+    });
+    for a in [&made, &changed] {
         assert!(a.disallowed.is_none());
         let rep = report(&a.bytes);
         assert_eq!(rep.signatures[0].status, SigStatus::Valid);
