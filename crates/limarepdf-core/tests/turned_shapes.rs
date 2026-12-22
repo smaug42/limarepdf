@@ -148,7 +148,7 @@ fn a_rectangle_turned_is_a_polygon_kept_a_rectangle_here() {
         let list = q.annotations();
         let a = list.iter().find(|a| a.id == id).unwrap();
         assert_eq!(a.kind, AnnotKind::Square);
-        assert_eq!(a.label(), "Square");
+        assert_eq!(a.label(), "Rectangle");
         assert!(near(a.turn, 30.0, 0.01), "{}", a.turn);
         assert!(same_box(a.frame, BOX), "{:?}", a.frame);
         assert!(a.paths.is_empty(), "{:?}", a.paths);
@@ -233,6 +233,8 @@ fn an_ellipse_turned_is_written_within_a_quarter_point_and_drawn_true() {
     }
     let a = p.annotation(id).unwrap();
     assert_eq!(a.kind, AnnotKind::Circle);
+    // Named as the tools name it, not by its PDF type.
+    assert_eq!(a.label(), "Ellipse");
     assert!(near(a.turn, 20.0, 0.01) && same_box(a.frame, OVAL), "{a:?}");
     let drawn = drawing(&p, id);
     assert!(ops(&drawn, "c") >= 4 && ops(&drawn, "l") == 0, "{drawn}");
@@ -344,7 +346,7 @@ fn a_turned_cloudy_rectangle_keeps_its_bumps() {
     assert!(d.has(b"BE"));
     let a = p.annotation(id).unwrap();
     assert!(a.shape.unwrap().cloudy && !a.cloud(), "{a:?}");
-    assert_eq!(a.label(), "Square");
+    assert_eq!(a.label(), "Rectangle");
     assert!(same_box(a.frame, BOX), "{:?}", a.frame);
     // Bumps reach the box's turned top side, not past it.
     let bmp = shot(&mut p);

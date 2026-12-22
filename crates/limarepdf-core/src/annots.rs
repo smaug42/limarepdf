@@ -161,6 +161,9 @@ impl AnnotKind {
         match self {
             Self::StrikeOut => "Strike-out".into(),
             Self::TextBox => "Text box".into(),
+            // As the tools name them, not by their PDF types.
+            Self::Square => "Rectangle".into(),
+            Self::Circle => "Ellipse".into(),
             Self::PolyLine => "Polyline".into(),
             Self::Ink => "Drawing".into(),
             Self::Redact => "Redaction mark".into(),
