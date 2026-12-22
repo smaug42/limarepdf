@@ -96,7 +96,7 @@ fn poly_edits(pdf: &Pdf, annots: &[Annot]) {
     let mut copy = pdf.clone();
     let _ = copy.set_vertices(a.page, a.id, &points);
     let _ = copy.set_shape_look(a.id, &look);
-    let _ = copy.rotate_points(a.page, a.id, 30.0);
+    let _ = copy.rotate_annotation(a.page, a.id, 30.0);
     let red = Some([1.0, 0.0, 0.0]);
     let _ = copy.add_polygon(0, &points, true, red, &look, "Fuzz");
     let _ = copy.annotations();

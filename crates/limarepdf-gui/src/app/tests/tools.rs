@@ -58,6 +58,7 @@ fn a_tool_chosen_again_goes_back_to_the_read_tool() {
         Tool::Select,
         Tool::Note,
         Tool::TextBox,
+        Tool::Callout,
         Tool::Pen,
         Tool::Rect,
         Tool::Ellipse,

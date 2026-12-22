@@ -11704,6 +11704,7 @@ mod tests {
     mod attachments;
     mod backdrop;
     mod bookmarks;
+    mod callouts;
     mod clipboard_pictures;
     mod copy_objects;
     mod destinations;
@@ -11758,6 +11759,7 @@ mod tests {
     mod tasks;
     mod text_align;
     mod tools;
+    mod turned_comments;
     mod turned_lines;
     mod turning;
     mod typing_box;
@@ -11984,6 +11986,7 @@ mod tests {
             Tool::Note,
             Tool::Attach,
             Tool::TextBox,
+            Tool::Callout,
             Tool::Pen,
             Tool::Stamp,
             Tool::Redact,
@@ -13180,7 +13183,8 @@ mod tests {
         theme::install(&ctx);
         let mut app = app_with(&ctx, 1);
         app.band = Band::Review;
-        let tree = settled_at(&mut app, &ctx, 1400.0);
+        // Wide enough that the Review group isn't folded (it needs about 1420 since #243).
+        let tree = settled_at(&mut app, &ctx, 1500.0);
         let name = "Export comments — Planned";
         let (at, _) = node(&tree, name).expect("Export comments");
         let link = (tree.nodes.iter()).find(|(_, n)| n.label() == Some(name));
@@ -13188,14 +13192,14 @@ mod tests {
         let before = "Stamp";
         let (marks, _) = node(&tree, before).expect(before);
         let undo = app.tabs[0].can_undo();
-        window(&mut app, &ctx, 1400.0, click_at(at.center()));
-        settled_at(&mut app, &ctx, 1400.0);
+        window(&mut app, &ctx, 1500.0, click_at(at.center()));
+        settled_at(&mut app, &ctx, 1500.0);
         let t = &app.tabs[0];
         assert!(matches!(app.dialog, Dialog::None), "a dialog opened");
         assert!(!egui::Popup::is_any_open(&ctx), "a menu opened");
         let now = (t.ed.tool, t.can_undo(), t.side);
         assert_eq!(now, (Tool::Read, undo, Side::Pages));
-        let stops = tab_walk(&mut app, &ctx, 1400.0, 40);
+        let stops = tab_walk(&mut app, &ctx, 1500.0, 40);
         assert!(!stops.iter().any(|n| n.ends_with("Planned")), "{stops:?}");
         let planned = |n: &Option<String>| n.as_deref().is_some_and(|n| n.ends_with("Planned"));
 
@@ -13203,17 +13207,17 @@ mod tests {
         assert!(!app.settings.show_planned);
         for band in Band::ALL {
             app.band = band;
-            let tree = settled_at(&mut app, &ctx, 1400.0);
+            let tree = settled_at(&mut app, &ctx, 1500.0);
             let shown = (tree.nodes.iter()).find(|(_, n)| planned(&n.label().map(str::to_string)));
             assert!(shown.is_none(), "{}: {shown:?}", band.name());
         }
         app.band = Band::Review;
-        let tree = settled_at(&mut app, &ctx, 1400.0);
+        let tree = settled_at(&mut app, &ctx, 1500.0);
         // Those before the planned ones stay where they were.
         let now = node(&tree, before).map(|(r, _)| r);
         assert_eq!(now, Some(marks), "{before} moved");
         app.act(&ctx, Act::TogglePlanned);
-        let tree = settled_at(&mut app, &ctx, 1400.0);
+        let tree = settled_at(&mut app, &ctx, 1500.0);
         assert!(node(&tree, name).is_some(), "not back");
     }
 
@@ -15057,6 +15061,7 @@ mod tests {
         for (tool, heading) in [
             (Tool::Text, "New text"),
             (Tool::TextBox, "New text box"),
+            (Tool::Callout, "New callout"),
             (Tool::Rect, "New rectangle"),
             (Tool::Ellipse, "New ellipse"),
             (Tool::Polygon, "New polygon"),
@@ -17405,6 +17410,7 @@ mod tests {
             text: a.text_style,
             shape: None,
             icon: None,
+            arrow: None,
         };
         let b = a.bbox;
         let wider = [b[0], b[1], b[2] + 50.0, b[3]];

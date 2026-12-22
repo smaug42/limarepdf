@@ -1746,8 +1746,13 @@ impl Tab {
                         if let Some(s) = &e.shape {
                             pdf.set_shape_look(id, s)?;
                         }
-                        match &e.text {
-                            Some(s) => pdf.set_text_style(id, s),
+                        if let Some(s) = &e.text {
+                            pdf.set_text_style(id, s)?;
+                        }
+                        // A callout's arrowhead (#243).
+                        let had = pdf.annotation(id)?.callout.map(|c| c.arrow);
+                        match e.arrow.filter(|&on| Some(on) != had) {
+                            Some(on) => pdf.set_callout_arrow(id, on),
                             None => Ok(()),
                         }
                     });
@@ -1767,8 +1772,18 @@ impl Tab {
                 Action::LineEnds(p, id, ends) => {
                     self.edit_pages(ctx, &[p], |pdf| pdf.set_line_ends(p, id, ends));
                 }
-                Action::RotatePoints(p, id, degrees) => {
-                    self.edit_pages(ctx, &[p], |pdf| pdf.rotate_points(p, id, degrees));
+                Action::RotateAnnot(p, id, degrees) => {
+                    self.edit_pages(ctx, &[p], |pdf| pdf.rotate_annotation(p, id, degrees));
+                }
+                Action::ShapeFrame(p, id, frame, turn) => {
+                    self.edit_pages(ctx, &[p], |pdf| pdf.set_shape_frame(p, id, frame, turn));
+                }
+                // A callout's box alone, and its point and knee (#243's Q4).
+                Action::CalloutBox(p, id, to) => {
+                    self.edit_pages(ctx, &[p], |pdf| pdf.set_callout_box(p, id, to));
+                }
+                Action::CalloutPoints(p, id, point, knee) => {
+                    self.edit_pages(ctx, &[p], |pdf| pdf.set_callout_points(p, id, point, knee));
                 }
                 Action::SetVertices(p, id, points) => {
                     self.edit_pages(ctx, &[p], |pdf| pdf.set_vertices(p, id, &points));
@@ -2062,6 +2077,20 @@ impl Tab {
                     };
                     // Finished by choosing another tool: that tool stays.
                     let placing = matches!(self.ed.tool, Tool::TextBox | Tool::Read);
+                    if self.edit_pages(ctx, &[p], add) && placing {
+                        self.after_annot(p, new);
+                    }
+                }
+                // Set as a text box is, its arrowhead as the Callout tool has it (#243).
+                Action::AddCallout(p, point, rect, text) => {
+                    let (style, author) = (self.ed.box_style, self.ed.author.clone());
+                    let arrow = self.ed.callout_arrow;
+                    let mut new = None;
+                    let add = |pdf: &mut Pdf| {
+                        new = Some(pdf.add_callout(p, point, rect, &text, &style, arrow, &author)?);
+                        Ok(())
+                    };
+                    let placing = matches!(self.ed.tool, Tool::Callout | Tool::Read);
                     if self.edit_pages(ctx, &[p], add) && placing {
                         self.after_annot(p, new);
                     }
@@ -3766,6 +3795,7 @@ impl Tab {
         c.annot_file = file.is_some();
         c.annot_opens = file.is_some_and(|f| crate::opened::can_open(&f.name));
         c.annot_moves = self.ed.annot_moves();
+        (c.annot_turns, c.annot_steps) = self.ed.annot_turns();
         c.point_side = self.ed.point_side() && !c.annot_locked;
         c.point_corner = self.ed.point_corner() && !c.annot_locked;
         c.field_sel = self.ed.selection.fields().is_some();
@@ -5003,6 +5033,8 @@ mod tests {
             page,
             kind: limarepdf_core::AnnotKind::Note,
             bbox: [0.0; 4],
+            frame: [0.0; 4],
+            turn: 0.0,
             quads: Vec::new(),
             color: None,
             opacity: 1.0,
@@ -5021,6 +5053,7 @@ mod tests {
             text_style: None,
             shape: None,
             paths: Vec::new(),
+            callout: None,
             unread: false,
         };
         // 3 answers 1, 4 answers 3, 5 answers a comment on another page, 6 and 7 answer

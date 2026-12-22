@@ -361,7 +361,7 @@ fn line_tab() -> (egui::Context, App) {
 }
 
 /// Double-click page point `at` on the first page.
-fn double_click_at(app: &mut App, ctx: &egui::Context, at: (f32, f32)) {
+pub(super) fn double_click_at(app: &mut App, ctx: &egui::Context, at: (f32, f32)) {
     let (min, k) = page_on_screen(app, ctx);
     let p = min + egui::vec2(at.0, at.1) * k;
     window(app, ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
