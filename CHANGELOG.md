@@ -128,6 +128,10 @@
   nothing to draw and disappeared (#436).
 - A polyline's arrowhead, or another ending another app gave it, is drawn where the file has no drawing of its
   own; before, its line was drawn without it (#243).
+- An XFDF file with `%FDF-` or `%PDF-` in a field's name or value near its start is read as XFDF by Import form
+  data…, Gather form data… and `limarepdf-cli form fill --values`, and Gather form data… reads an FDF file with
+  `%PDF-` in a value. Before, they were refused as a damaged FDF file or left out as PDF documents that couldn't
+  be opened, even files LimarePDF had exported.
 
 ## [0.16.0] - 2026-12-14
 

@@ -83,16 +83,15 @@ impl DataFormat {
         matches!(self, DataFormat::Csv | DataFormat::Text)
     }
 
-    /// The format `bytes` seem to be in, as [`read_form_data`] tells them apart: FDF with
-    /// `%FDF-` in its first 1,024 bytes, XFDF beginning as XML does (a byte order mark, or `<`
-    /// after any spaces); `None` for anything else, a PDF document and a sheet among them.
+    /// The format `bytes` seem to be in, as [`read_form_data`] tells them apart: XFDF beginning
+    /// as XML does (a byte order mark, or `<` after any spaces), whatever text it holds; else
+    /// FDF with `%FDF-` in its first 1,024 bytes, before any `%PDF-`; `None` for anything else,
+    /// a PDF document and a sheet among them.
     pub fn of(bytes: &[u8]) -> Option<DataFormat> {
-        if fdf_at(bytes).is_some() {
-            Some(DataFormat::Fdf)
-        } else if is_xml(bytes) {
-            Some(DataFormat::Xfdf)
-        } else {
-            None
+        match kind(bytes)? {
+            Kind::Xml => Some(DataFormat::Xfdf),
+            Kind::Fdf(_) => Some(DataFormat::Fdf),
+            Kind::Pdf => None,
         }
     }
 }
@@ -216,16 +215,12 @@ pub fn read_form_data(bytes: &[u8]) -> Result<(DataFormat, FormData)> {
             MAX_DATA_BYTES >> 20
         );
     }
-    if let Some(at) = fdf_at(bytes) {
-        return Ok((DataFormat::Fdf, read_fdf(bytes, at)?));
+    match kind(bytes) {
+        Some(Kind::Fdf(at)) => Ok((DataFormat::Fdf, read_fdf(bytes, at)?)),
+        Some(Kind::Pdf) => bail!("this is a PDF document, not a form data file (FDF or XFDF)"),
+        Some(Kind::Xml) => Ok((DataFormat::Xfdf, read_xfdf(bytes)?)),
+        None => bail!("this isn't a form data file: LimarePDF reads FDF and XFDF files"),
     }
-    if is_pdf(bytes) {
-        bail!("this is a PDF document, not a form data file (FDF or XFDF)");
-    }
-    if is_xml(bytes) {
-        return Ok((DataFormat::Xfdf, read_xfdf(bytes)?));
-    }
-    bail!("this isn't a form data file: LimarePDF reads FDF and XFDF files")
 }
 
 /// The first bytes, where a file's header is looked for.
@@ -233,15 +228,38 @@ fn head(bytes: &[u8]) -> &[u8] {
     &bytes[..bytes.len().min(HEADER_WITHIN)]
 }
 
-/// Whether `bytes` are a PDF document's: its header (`%PDF-`) within their first bytes, as
-/// PDF readers look for it.
-pub(crate) fn is_pdf(bytes: &[u8]) -> bool {
-    find(head(bytes), b"%PDF-").is_some()
+/// What a file is, by what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// It begins as XML does: XFDF, or XML of another kind.
+    Xml,
+    /// An FDF file, its header (`%FDF-`) at this offset.
+    Fdf(usize),
+    /// A PDF document.
+    Pdf,
 }
 
-/// Where an FDF file's header (`%FDF-`) is, within its first bytes.
-fn fdf_at(bytes: &[u8]) -> Option<usize> {
-    find(head(bytes), b"%FDF-")
+/// What `bytes` are, the one rule [`read_form_data`], [`DataFormat::of`] and [`is_pdf`] go
+/// by: XML when they begin as XML does, whatever text they hold (a name or value can hold
+/// either header); else the file whose header (`%FDF-`, `%PDF-`) comes first within their
+/// first bytes, as PDF readers look for theirs; `None` when neither is there.
+fn kind(bytes: &[u8]) -> Option<Kind> {
+    if is_xml(bytes) {
+        return Some(Kind::Xml);
+    }
+    let head = head(bytes);
+    match (find(head, b"%FDF-"), find(head, b"%PDF-")) {
+        (Some(fdf), Some(pdf)) if pdf < fdf => Some(Kind::Pdf),
+        (Some(fdf), _) => Some(Kind::Fdf(fdf)),
+        (None, Some(_)) => Some(Kind::Pdf),
+        (None, None) => None,
+    }
+}
+
+/// Whether `bytes` are a PDF document's: its header (`%PDF-`) within their first bytes, as
+/// PDF readers look for it, before any FDF header, in a file that doesn't begin as XML.
+pub(crate) fn is_pdf(bytes: &[u8]) -> bool {
+    kind(bytes) == Some(Kind::Pdf)
 }
 
 /// Whether `bytes` begin as XML does: `<` after any spaces, in UTF-8 or after a byte order

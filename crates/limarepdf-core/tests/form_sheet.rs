@@ -470,6 +470,30 @@ fn filled_forms_are_gathered_into_one_sheet() {
     assert_eq!(kept_values(&p), kept_values(&filled_form()));
 }
 
+/// Data files holding `%PDF-` near their start, in a value, are gathered as data, not taken
+/// for PDF documents (as the `form_data` fuzz target found reading XFDF).
+#[test]
+fn data_files_holding_a_pdf_header_are_gathered_as_data() {
+    let dir = Scratch::new("form-sheet-gather-headers");
+    let data = FormData {
+        values: vec![("version".into(), text("%PDF-1.7"))],
+        ..Default::default()
+    };
+    let path = dir.join("answers.csv");
+    let mut g = Gathering::new(&path).unwrap();
+    for format in [DataFormat::Fdf, DataFormat::Xfdf] {
+        let file = dir.join(format!("data.{}", format.extension()));
+        std::fs::write(&file, write_form_data(&data, format).unwrap().bytes).unwrap();
+        g.add_file(&file);
+    }
+    let done = g.write().unwrap();
+    assert!(done.left_out.is_empty(), "{:?}", done.left_out);
+    let sheet = parse(&std::fs::read(&path).unwrap(), DataFormat::Csv).unwrap();
+    assert_eq!(sheet.columns, ["File", "version"]);
+    let want = [["data.fdf", "%PDF-1.7"], ["data.xfdf", "%PDF-1.7"]];
+    assert_eq!(sheet.rows, want.map(|r| strings(&r)));
+}
+
 /// Rows added to a sheet go under its own, in its delimiter; a sheet another app changed
 /// meanwhile isn't written over, nor is one when nothing was gathered.
 #[test]

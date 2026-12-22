@@ -176,7 +176,8 @@ first (in Recognise text's language, its file checked only then); `Detecting` ho
 read and pages done and the Cancel flag the status bar shows and sets, and `form_detect::said` writes the message.
 
 Form data files are read and written in `form_data.rs` (#233): FDF (ISO 32000 §12.7.8) and XFDF (ISO 19444-1), told
-apart by content (`read_form_data`: `%FDF-` within the first 1,024 bytes, or XML). An FDF file is loaded by lopdf
+apart by content, one rule for every reader (`kind`: XML when the file begins as XML, whatever it holds; else
+`%FDF-` or `%PDF-`, whichever comes first within the first 1,024 bytes). An FDF file is loaded by lopdf
 with a `%PDF-` header in its place, one without a cross-reference table through `repair::rebuild`; an encrypted one
 is refused, and text in a legacy `/Encoding` is read only when it is plain ASCII. XFDF is read with roxmltree, which
 refuses a document type declaration (`allow_dtd` off, so no entity is ever expanded) and more than 1,000,000 nodes.
