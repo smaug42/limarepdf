@@ -282,6 +282,51 @@ fn a_link_is_selected_moved_changed_and_removed_with_the_link_tool() {
     assert_eq!(app.tabs[0].ed.tool, Tool::Read);
 }
 
+/// A link moved with the Link tool whose page goes out of view before the button is let go
+/// still moves when it is, as a moved object does (#436, PB-14): nothing is left being
+/// dragged. The let-go wasn't seen, so the link stayed half-dragged until the tool changed.
+#[test]
+fn a_link_moved_ends_when_let_go_with_its_page_out_of_view() {
+    let (ctx, _) = paragraphs::new_app();
+    let mut app = with_link(&ctx);
+    assert!(app.tabs[0].edit(&ctx, |p| p.insert_blank(2, 612.0, 792.0)));
+    app.act(&ctx, Act::Link);
+    settle(&mut app, &ctx);
+    let (min, k) = page_on_screen(&mut app, &ctx);
+    let at = |x: f32, y: f32| min + egui::vec2(x, y) * k;
+    let moved_to = |app: &mut App, p: egui::Pos2| {
+        window(app, &ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
+    };
+    moved_to(&mut app, at(175.0, 120.0));
+    window(&mut app, &ctx, 1400.0, vec![press(at(175.0, 120.0), true)]);
+    for y in [140.0, 160.0, 180.0] {
+        moved_to(&mut app, at(175.0, y));
+    }
+    assert!(app.tabs[0].ed.dragging());
+    // Page 3 at the top of the view: page 1 is no longer drawn.
+    app.tabs[0].go_to(2);
+    let mut tree = window(&mut app, &ctx, 1400.0, vec![]);
+    for _ in 0..3 {
+        tree = window(&mut app, &ctx, 1400.0, vec![]);
+    }
+    // Its thumbnail in the side panel has the same name.
+    let page_1 = node(&tree, "Page 1").filter(|(r, _)| r.width() > 500.0);
+    assert!(page_1.is_none_or(|(r, _)| r.max.y < 0.0), "page 1 in view");
+    window(&mut app, &ctx, 1400.0, vec![press(at(175.0, 180.0), false)]);
+    settle(&mut app, &ctx);
+    assert!(
+        !app.tabs[0].ed.dragging(),
+        "still dragging after the button was let go"
+    );
+    // Where the pointer is let go, on page 1 as it lies above the view now: further down
+    // than the drag had it before the view moved, the same size.
+    let moved = links(&app)[0].bbox;
+    let size = |b: [f32; 4]| [b[2] - b[0], b[3] - b[1]];
+    let kept = (size(moved).iter().zip(size(BOX))).all(|(a, b)| (a - b).abs() < 0.6);
+    let lower = moved[1] > 160.0 && (moved[0] - BOX[0]).abs() < 0.6;
+    assert!(kept && lower, "the move was lost: {moved:?}");
+}
+
 /// A right-click on a web link with the read tool selects it and offers Word's four: Edit
 /// link…, Open link, Copy link address and Remove link; Remove link takes it away. (A link
 /// to a page has no address to copy, so the menu leaves Copy link address out.)

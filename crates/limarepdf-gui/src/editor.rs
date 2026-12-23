@@ -8015,23 +8015,23 @@ impl Editor {
         self.text_drag
     }
 
-    /// The page a move, resize, turn, shape, pen stroke or selection rectangle being dragged
-    /// is on.
+    /// The page a move, resize, turn, shape, pen stroke, selection rectangle, link's move or
+    /// resize, or crop being dragged is on: the view draws it while it is out of view, so
+    /// letting go ends the drag there (PB-14; a link's and a crop's, #436).
     pub fn gesture_page(&self) -> Option<usize> {
         let drag = self.drag.as_ref().map(|d| d.page);
         let draw = self.draw.as_ref().map(|d| d.page);
         let marquee = self.marquee.as_ref().map(|m| m.page);
-        (drag.or(draw).or(marquee)).or(self.pen_stroke.as_ref().map(|s| s.page))
+        let pen = self.pen_stroke.as_ref().map(|s| s.page);
+        let link = self.link_drag.as_ref().map(|d| d.page);
+        let crop = (self.picture_crop.as_ref()).filter(|c| c.drag.is_some());
+        (drag.or(draw).or(marquee).or(pen).or(link)).or(crop.map(|c| c.page))
     }
 
-    /// The pointer is moving, resizing, drawing or selecting something.
+    /// The pointer is moving, resizing, drawing or selecting something: a drag on a page
+    /// ([`Self::gesture_page`]), or words selected by dragging, which may cross pages.
     pub fn dragging(&self) -> bool {
-        self.drag.is_some()
-            || self.draw.is_some()
-            || self.marquee.is_some()
-            || self.text_drag
-            || self.link_drag.is_some()
-            || (self.picture_crop.as_ref()).is_some_and(|c| c.drag.is_some())
+        self.gesture_page().is_some() || self.text_drag
     }
 
     /// One line of page text is selected, for Edit text to edit on the page.
@@ -8413,7 +8413,7 @@ impl Editor {
             self.draw = None;
             return;
         }
-        if self.dragging() || self.pen_stroke.is_some() {
+        if self.dragging() {
             self.drag = None;
             self.draw = None;
             self.marquee = None;
