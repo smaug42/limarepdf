@@ -338,6 +338,27 @@ fn comments_and_objects_are_never_selected_together() {
     assert_ne!(heading(&app), "2 comments");
 }
 
+/// Zoomed out, a note's icon is bigger than its box: the floating toolbar goes by the icon,
+/// so it doesn't cover the icon's foot, with one note selected or two.
+#[test]
+fn the_toolbar_keeps_off_a_note_s_icon_when_zoomed_out() {
+    let (ctx, mut app, _) = comments_tab();
+    app.tabs[0].set_zoom(0.5);
+    let (_, k) = page_on_screen(&mut app, &ctx);
+    let icon = crate::editor::NOTE_PX / k;
+    assert!(icon > 20.0, "the icon is bigger than the note's 20 points");
+    let foot = |at: (f32, f32)| at.1 - 10.0 + icon;
+    let toolbar = |app: &App| app.tabs[0].ed.selection_box().map(|(_, b)| b[3]);
+    let foot = foot(OVER);
+    click_page(&mut app, &ctx, OVER, false);
+    let bottom = toolbar(&app).expect("one note");
+    assert!(bottom >= foot - 0.01, "one: {bottom} above {foot}");
+    click_page(&mut app, &ctx, NOTE, true);
+    assert_eq!(heading(&app), "2 comments");
+    let bottom = toolbar(&app).expect("two notes");
+    assert!(bottom >= foot - 0.01, "two: {bottom} above {foot}");
+}
+
 /// Several comments selected: Set status and the tick set them on each, one undo step each;
 /// the inspector's Opacity changes each one's, one step; its Colour shows while each has a
 /// colour of its own, not with a text box among them.

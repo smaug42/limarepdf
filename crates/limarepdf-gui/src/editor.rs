@@ -520,7 +520,7 @@ impl Writing {
 }
 
 /// A note's icon on screen, in pixels, whatever the zoom, as other readers show notes.
-const NOTE_PX: f32 = 24.0;
+pub(crate) const NOTE_PX: f32 = 24.0;
 
 /// The box an annotation takes up on screen, in page points at `zoom` pixels per point:
 /// a note's icon grows from its top left corner to [`NOTE_PX`].
@@ -8165,7 +8165,7 @@ impl Editor {
     /// words, for placing the floating toolbar. For words, the part on the page where the
     /// selection's moving end is. A drawing's box includes its rotate handle, and an
     /// object's its turn handle, wherever its turn puts it (#238), so the toolbar doesn't
-    /// cover it.
+    /// cover it; a note's, its icon as shown, and several comments', the box round them all.
     pub fn selection_box(&self) -> Option<(usize, [f32; 4])> {
         if let Some((page, held)) = self.selection.objects() {
             let objs = self.objs.get(&page)?;
@@ -8183,8 +8183,10 @@ impl Editor {
             }
             return Some((page, b));
         }
+        // A note by its icon as shown, which is bigger than its box when zoomed out.
+        let shown = |a: &Annot| shown_box(a.kind == AnnotKind::Note, a.bbox, self.zoom);
         if let Some(a) = self.selected_annot() {
-            let mut b = a.bbox;
+            let mut b = shown(a);
             // Room for a turn handle, the floating bar above it (#243), on its own box's top
             // for a rectangle, ellipse or text box (#247).
             if turns_by_handle(a) && self.arranging() && movable(a) {
@@ -8201,7 +8203,7 @@ impl Editor {
         }
         // Several comments (#246): the box round them all.
         if let Some((page, _)) = self.selection.annots().filter(|_| self.several_annots()) {
-            let boxes = self.selected_annots().into_iter().map(|a| a.bbox);
+            let boxes = self.selected_annots().into_iter().map(shown);
             return Some((page, boxes.reduce(union)?));
         }
         let Selection::Words { end: (page, _), .. } = self.selection else {
