@@ -159,12 +159,12 @@ the row, **Tools**, the floating toolbar and the inspector, and the rest in ☰'
 
 Documents open with the read tool, Read and select text (the text cursor). It selects text, follows links, fills in
 forms, edits a line of text when you double-click it, and selects pictures, shapes and comments to move them
-(Shift+click for several pictures and shapes). The
+(Shift+click for several pictures and shapes, or several comments). The
 other tools:
 
 | Tool | What it does | See |
 | --- | --- | --- |
-| Select, move and resize objects (the arrow: Edit > Select) | Selects any object, page text and full-page pictures included; several with Shift+click, a rectangle or Ctrl+A. Form fields are outlined, and a click selects one to move, resize or delete; several with Shift+click or a rectangle, moved and deleted together | [Editing](content-editing.md#move-resize-or-delete), [several](content-editing.md#select-several-objects), [form fields](making-forms.md#move-resize-and-delete), [several fields](making-forms.md#select-several-fields) |
+| Select, move and resize objects (the arrow: Edit > Select) | Selects any object, page text and full-page pictures included; several with Shift+click, a rectangle or Ctrl+A. Comments too, several with Shift+click or a rectangle, moved and deleted together. Form fields are outlined, and a click selects one to move, resize or delete; several with Shift+click or a rectangle, moved and deleted together | [Editing](content-editing.md#move-resize-or-delete), [several](content-editing.md#select-several-objects), [several comments](comments-and-markup.md#select-several-comments), [form fields](making-forms.md#move-resize-and-delete), [several fields](making-forms.md#select-several-fields) |
 | Add text (Insert > Text, or Edit > Edit text with nothing selected) | Click and type new text, or click a line to change it | [Add text](content-editing.md#add-text) |
 | Add image (Insert > Image) | Choose a picture, then drag a box | [Add a picture](content-editing.md#add-a-picture) |
 | Redact (Protect > Mark redaction) | Drag a box to mark an area for redaction | [Redaction](redaction.md) |
@@ -694,6 +694,7 @@ Shortcuts show ⌘ instead of Ctrl, and ⌥ instead of Alt, on macOS.
 | Down, Up (in recognised text being corrected) | Keep the line and open the recognised line below or above ([Scans and OCR](scanning-and-ocr.md#seeing-and-correcting-recognised-text)) |
 | Ctrl+A (arrow) | Select every object on the page |
 | Shift+click (read tool: pictures and shapes; arrow: any object) | Add an object to the selection or take it out |
+| Shift+click (read tool or arrow), Ctrl+Shift+click (other tools), on a comment | Add the comment to those selected or take it out ([Select several comments](comments-and-markup.md#select-several-comments)) |
 | Shift+drag (arrow) | Add what a rectangle holds to the selection |
 | Alt while dragging an object or one of its handles | Move or resize it freely, without snapping to the page, other objects, the grid or guides |
 | Ctrl+Shift+], Ctrl+], Ctrl+[, Ctrl+Shift+[ | Bring the selected objects to the front, bring them forward, send them backward, send them to the back, as in PowerPoint ([Put objects in front or behind](content-editing.md#put-objects-in-front-or-behind)) |

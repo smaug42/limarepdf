@@ -452,6 +452,13 @@ take() {
       SETTINGS=$OUT/rulers-cfg shot "$OUT/raw/rulers-grid-guides.png" "$OUT/fix/gauge-log.pdf" p:2 \
         d:340,700,544,700 p:0.8 d:1000,300,1000,929 p:0.8 h:1700,40 p:0.5
       crop rulers-grid-guides 960x960+320+282 ;;
+    # Comments view; Alex Kim's note clicked on the page (the inspector opens, so the page zooms to fit the
+    # narrower view and the notes move), then Sam Lee's and Pat Example's with Shift: the three framed
+    # together, their cards marked, the inspector headed 3 comments.
+    several-comments)
+      shot "$OUT/raw/several-comments.png" "$OUT/fix/review.pdf" p:1.5 c:34,520 p:1 c:1399,940 p:0.8 \
+        m:shift,1252,453 p:0.6 m:shift,1176,555 p:0.8 h:1000,40 p:0.5
+      crop several-comments 2000x966+0+282 ;;
     # The signed copy; Signatures in the banner, for the Digital signatures view.
     signatures-panel)
       signed
@@ -474,8 +481,8 @@ take() {
 
 ALL="callouts-and-turned-shapes comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
   making-forms-copy-pages making-forms-detect making-forms-order making-forms-properties making-forms-several minimal organise
-  picture-crop picture-text polygons-and-clouds recognised-text redaction reduce-file-size rulers-grid-guides signatures-panel window-tour
-  xfa-answers"
+  picture-crop picture-text polygons-and-clouds recognised-text redaction reduce-file-size rulers-grid-guides several-comments
+  signatures-panel window-tour xfa-answers"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"

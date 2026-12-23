@@ -219,6 +219,37 @@ Some things to know:
   it as it looks, and list it as a polygon. Once another app moves one of its corners, it is a polygon here too.
   Turned back to a quarter turn, it is saved as a rectangle or ellipse again.
 
+## Select several comments
+
+Hold **Shift** and click comments with the read tool or the arrow to select several on one page, and Shift+click one
+again to take it out. (With another tool on, Ctrl+Shift+click them. With the read tool and words selected,
+Shift+click extends the words instead.) With the arrow you can also drag a rectangle round them: it selects the
+comments wholly inside it, and with Shift adds them to those selected. A rectangle round comments and pictures or
+shapes of the page selects the comments, and form fields come before both. Comments are never selected with
+pictures, shapes or text of the page: Shift+click one of those and it takes their place.
+
+<img src="images/several-comments.png" width="1000" alt="The Comments view at the left, beside the report's first page, where three notes in the margin are selected together: each note is framed, a dashed box goes round all three, and their floating toolbar sits under them; in the Comments view the cards of Pat Example's note and Sam Lee's note are marked as selected, and the inspector at the right, headed 3 comments, shows Page 1, a Status list (None), the Tick box, Colour, Opacity and Delete">
+
+- Each is outlined, with a dashed box round them all, and the inspector says how many, such as **3 comments**.
+- **Move them** by dragging any one of them, or with the arrow keys: they all move as far, in one undo step, and
+  stay selected. A callout moves whole. Highlights and other marks on text stay on their text, and LimarePDF says
+  so.
+- **Delete them** with Delete or Backspace, or Delete on the inspector, the floating toolbar or the right-click menu
+  (right-click one of them: the others stay selected). They go with their replies, in one undo step, and LimarePDF
+  says how many it deleted.
+- **Status and tick:** the inspector's **Status** and **Tick**, and **Set status** and **Tick** on the right-click
+  menu, set them on each, in one step. Status shows **Mixed** while they don't share one, and the tick comes off
+  only when each has it.
+- **Colour and opacity:** the inspector's **Colour** and **Opacity** change them for all, in one step. Colour shows
+  while each has a colour of its own: not with a text box, callout or stamp among them, whose colours are set with
+  their text or are part of their drawing. Their comments and other looks change with each one selected alone.
+- They have no handles: resize and turn them one at a time. **Rotate** is greyed while several are selected,
+  saying so.
+- A locked comment is left out of them, and LimarePDF says so ("1 locked comment left out: it can't be moved or
+  deleted"). Clicked alone, it is still selected, to reply to it or set its status.
+- The Comments view shows each one's card selected, and clicking a card selects that comment alone. Esc, or a click
+  on nothing, lets them go.
+
 ## See every comment, and reply
 
 The **Comments** view shows the document's annotations as cards under the name of their page, with replies
@@ -231,7 +262,8 @@ one annotation on several pages: each of them shows it, and it has one card, und
 <img src="images/comments.png" width="1000" alt="The Comments view at the left, with cards under the name of their page: Alex Kim's highlight is selected, with its Reply and Status buttons and Sam Lee's reply indented under it, each card with a tick box at its top right, and a card further down says Draft reply; the highlighted words are selected on the page, and the inspector at the right shows the highlight's status (None) and Tick box, its colour, opacity and comment box, Sam Lee's reply, and the Reply box with Add reply">
 
 - **Click a card** to select its annotation and show it on the page, scrolling only as far as needed when its page
-  is on screen. Selecting an annotation on the page selects its card too, and brings it into view.
+  is on screen. Selecting an annotation on the page selects its card too, and brings it into view; with
+  [several selected](#select-several-comments), each one's card is selected, and the last one is brought into view.
 - **Previous and Next:** **Review > Previous** and **Review > Next** (or ☰ > Review > Previous comment, Next comment)
   select the comment before or after the one selected, in the order the Comments view shows them, and show it on
   the page. With nothing selected, Next starts from the page you are reading.

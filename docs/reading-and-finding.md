@@ -300,7 +300,8 @@ More ways to select:
   the line, across pages. Ctrl+A, or **Edit > Select > Select all text on the page**, selects the whole page in
   view, with the read tool or the Text tool. Esc,
   or a click, clears the selection. With no words selected, Shift+click on a picture or shape adds it to those
-  selected instead ([Select several objects](content-editing.md#select-several-objects)).
+  selected instead ([Select several objects](content-editing.md#select-several-objects)), and on a comment adds
+  it to the comments selected ([Select several comments](comments-and-markup.md#select-several-comments)).
 - Double-clicking page text edits its line (see [Editing text and pictures](content-editing.md)). Where there is
   no line to edit, such as recognised (OCR) text, a double-click selects one word and a triple-click a line. A
   double-click or triple-click away from any text selects nothing.

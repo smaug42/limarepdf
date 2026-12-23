@@ -49,7 +49,8 @@ How a release is made, for maintainers.
      `fill-and-sign`, `form-field`, `forms`, `inspector`, `limarepdf`, `making-forms`, `making-forms-button`,
      `making-forms-copy-pages`, `making-forms-detect`, `making-forms-order`, `making-forms-properties`,
      `making-forms-several`, `minimal`, `organise`, `picture-crop`, `picture-text`, `polygons-and-clouds`,
-     `recognised-text`, `redaction`, `reduce-file-size`, `rulers-grid-guides`, `signatures-panel`, `window-tour` (its numbers drawn on) and `xfa-answers` this way (its
+     `recognised-text`, `redaction`, `reduce-file-size`, `rulers-grid-guides`, `several-comments`, `signatures-panel`,
+     `window-tour` (its numbers drawn on) and `xfa-answers` this way (its
      header says how). `icon` is `icon.ico`'s 256-pixel image; the other four (`create-signature`, `insert-link`,
      `print`, `print-more`) are compared with the app by eye.
 2. Open a pull request. CI builds, tests and packages every platform; check the archives in the run's artifacts.

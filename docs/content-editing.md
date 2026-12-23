@@ -413,8 +413,9 @@ Each change is one undo step.
 
 Several objects are selected on one page at a time. They move, restyle and delete together, and line up or space
 out evenly with **Align objects** (see [Line up objects](#line-up-objects)), but are resized one at a time.
-Comments and markup are selected one at a time, never with page objects. Form fields are selected several at a time
-too, but only with each other ([Select several fields](making-forms.md#select-several-fields)).
+Comments and markup are selected several at a time too, but only with each other: they move and delete together
+([Select several comments](comments-and-markup.md#select-several-comments)). So are form fields
+([Select several fields](making-forms.md#select-several-fields)).
 
 ## Line up objects
 
@@ -467,8 +468,8 @@ Align objects > Snap to objects** turns snapping to the page and objects off, or
 ticked while it is on, and remembered the next time you start LimarePDF. **Snap to grid**, under it, is off at
 first. The arrow keys still move selected objects by 1 point (10 with Shift), and never snap.
 
-Comments and markup don't snap and can't be aligned, as they are selected one at a time. Objects are lined up on
-one page at a time.
+Comments and markup don't snap and can't be aligned, even several selected together. Objects are lined up on one
+page at a time.
 
 ## Rulers, grid and guides
 

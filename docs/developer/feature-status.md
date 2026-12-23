@@ -177,8 +177,9 @@ this list once it works. The feature table below has the details.
 
 - Several objects selected together (one page at a time) move, restyle, line up and delete together but can't be
   resized together (PF-45), and turn each about its own middle, not together about the box round them (#293).
-  Comments and markup are selected one at a time (PF-44), never with page objects; they can't be aligned or
-  spaced out, and don't snap when moved or resized (PF-53). Snapping is to the page's and other objects' edges
+  Several comments selected together (one page at a time, never with page objects, #246) move and delete together
+  and share their status, tick, colour and opacity, but are resized and turned one at a time, and a locked one is
+  left out of them. Comments can't be aligned or spaced out, and don't snap when moved or resized (PF-53). Snapping is to the page's and other objects' edges
   and middles, and to the grid and guides (#242); a nudge with the arrow keys never snaps. Guides are reached by
   the pointer only, not the keyboard; a signed document's are kept only while it is open, by page number.
 - Order puts objects in front or behind among the others on their page. It refuses a line sharing its tag for

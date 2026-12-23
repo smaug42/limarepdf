@@ -95,6 +95,13 @@
   ellipse is resized along its own sides; off a quarter turn it is saved as a polygon, which other readers show
   turned, and LimarePDF still treats it as the rectangle or ellipse it is
   ([Change, move or delete a comment](docs/comments-and-markup.md#change-move-or-delete-a-comment)) (#247).
+- Select several comments at once: Shift+click them with the read tool or the arrow (Ctrl+Shift+click with
+  another tool on), or drag a rectangle round them with the arrow, which takes the comments wholly inside it
+  before page objects. They move together, by a drag or the arrow keys, a callout whole, and delete together with
+  their replies, each in one undo step; highlights and other marks on text stay on it. The inspector, headed
+  "3 comments" say, sets their status, tick, colour and opacity together, and the Comments view shows each card
+  selected. A locked comment is left out, LimarePDF saying so, and comments are never selected with page objects
+  ([Select several comments](docs/comments-and-markup.md#select-several-comments)) (#246).
 
 ### Changed
 
@@ -135,6 +142,11 @@
   asks for a line end, now shows its content, as other PDF apps show it, and saving keeps it. Before, the page
   showed blank, with a note that other apps may show the file differently, and saving dropped its content, so
   every app then showed it blank (#210).
+- A link moved or resized with the Link tool, or a picture's crop dragged, while its page scrolls out of view ends
+  when the button is let go, as a move of objects does; before, the drag went on after the button was let go
+  (#436).
+- Zoomed out, the floating toolbar of a selected note keeps clear of its icon, which shows bigger than the note's
+  own box then; before, a toolbar put below the note covered the icon's foot (#246).
 - A press held still for a moment with a tool that puts something down (rectangle, ellipse, line, text box,
   picture, stamp, Fill and sign) is a click, putting down the usual size; before, it put down nothing, and the
   Line tool said the line was too short (#436).
