@@ -5320,19 +5320,22 @@ impl App {
             // The selected file attachment's (#245).
             Act::OpenAttached => self.open_attached(ctx),
             Act::SaveAttached => self.save_attached(ctx),
-            // The selected comment's (#244).
+            // The selected comment's (#244), or each of those selected (#246's Q4 B): ticked
+            // unless all are, when the ticks come off.
             Act::SetStatus(state) => {
                 let t = &mut self.tabs[self.active];
-                if let Some((page, id)) = t.ed.selection.annot() {
-                    t.ed.actions.push(EdAction::SetStatus(page, id, state));
+                if let Some((page, ids)) = t.ed.selection.annots() {
+                    let ids = ids.to_vec();
+                    t.ed.actions.push(EdAction::SetStatus(page, ids, state));
                 }
             }
             Act::Tick => {
                 let t = &mut self.tabs[self.active];
-                let a = t.ed.selected_annot();
-                let on = a.is_some_and(|a| !a.is_ticked_by(&t.ed.author));
-                if let Some((page, id)) = t.ed.selection.annot() {
-                    t.ed.actions.push(EdAction::SetTicked(page, id, on));
+                let all = t.ed.selected_annots();
+                let on = !all.iter().all(|a| a.is_ticked_by(&t.ed.author));
+                if let Some((page, ids)) = t.ed.selection.annots() {
+                    let ids = ids.to_vec();
+                    t.ed.actions.push(EdAction::SetTicked(page, ids, on));
                 }
             }
             Act::AddPoint => self.tabs[self.active].ed.add_point(),
@@ -6090,7 +6093,7 @@ impl App {
         let ed = &mut t.ed;
         ed.selection.clear_object();
         ed.selection.clear_words();
-        if ed.selection.annot().is_some() {
+        if ed.selection.annots().is_some() {
             ed.selection = Selection::None;
         }
         if ed.owns_panel() {
@@ -10158,10 +10161,11 @@ fn inspector_body(
         t.ed.sign_kit = s.sign.clone();
         // Lent for the tools' placing; the pin in the heading changes it (`inspector_head`).
         t.ed.keep.clone_from(&s.keep_tools);
-        // The selected comment's or form fields' page by its label, as the Comments view
-        // names it.
+        // The selected comment's, comments' (#246) or form fields' page by its label, as the
+        // Comments view names it.
         let sel = &t.ed.selection;
-        let page = sel.annot().map(|(p, _)| p).or(sel.fields().map(|(p, _)| p));
+        let fields = sel.fields().map(|(p, _)| p);
+        let page = sel.annots().map(|(p, _)| p).or(fields);
         t.ed.annot_page = page.map(|p| t.page_name(p));
         // For the selected link's page box.
         t.ed.page_count = t.page_count();
@@ -11275,10 +11279,13 @@ impl eframe::App for App {
             if t.ed.owns_panel() {
                 t.forms.task = None;
             }
-            // As the floating bar: words, a comment or an object, not pages or nothing.
+            // As the floating bar: words, comments or objects, not pages or nothing.
             let selected = matches!(
                 t.ed.selection,
-                Selection::Words { .. } | Selection::Annot { .. } | Selection::Objects { .. }
+                Selection::Words { .. }
+                    | Selection::Annot { .. }
+                    | Selection::Annots { .. }
+                    | Selection::Objects { .. }
             );
             let groups = if self.settings.controls_docked && selected {
                 actions::toolbar_items(&t.ed.selection, &c)
@@ -11752,6 +11759,7 @@ mod tests {
     mod save_image;
     mod security;
     mod settings_window;
+    mod several_comments;
     mod shortcuts;
     mod sign;
     mod spelling;

@@ -520,7 +520,7 @@ impl Writing {
 }
 
 /// A note's icon on screen, in pixels, whatever the zoom, as other readers show notes.
-const NOTE_PX: f32 = 24.0;
+pub(crate) const NOTE_PX: f32 = 24.0;
 
 /// The box an annotation takes up on screen, in page points at `zoom` pixels per point:
 /// a note's icon grows from its top left corner to [`NOTE_PX`].
@@ -652,6 +652,17 @@ fn crop_dragged(
     (whole, crop_turned(p, whole, turn))
 }
 
+/// An annotation and a box of it (displayed-page points), as several selected move (#246).
+pub type AnnotBox = ((u32, u16), [f32; 4]);
+
+/// Several comments' colour and opacity as the inspector changes them (#246's Q4 B): for
+/// which, the colour while each has one of its own, and the opacity.
+struct AnnotsLook {
+    ids: Vec<(u32, u16)>,
+    colour: Option<[f32; 3]>,
+    opacity: f32,
+}
+
 /// A change requested by the interface, applied by the tab after the frame is drawn.
 pub enum Action {
     /// Objects of a page moved or resized: each to the box given.
@@ -710,6 +721,12 @@ pub enum Action {
     AnnotText(usize, (u32, u16), String),
     /// Give an annotation a new box (displayed-page points).
     MoveAnnot(usize, (u32, u16), [f32; 4]),
+    /// Give annotations of a page new boxes (displayed-page points), in one step: several
+    /// selected moved together (#246).
+    MoveAnnots(usize, Vec<AnnotBox>),
+    /// Give annotations of a page a colour and an opacity (`None` keeps each one's), their
+    /// comments kept, in one step: several selected changed together (#246's Q4 B).
+    SetAnnotLooks(usize, Vec<(u32, u16)>, Option<[f32; 3]>, Option<f32>),
     /// Move a line's ends (x1, y1, x2, y2 in displayed-page points).
     LineEnds(usize, (u32, u16), [f32; 4]),
     /// Turn an annotation by this many degrees, clockwise as shown (#247).
@@ -727,7 +744,9 @@ pub enum Action {
     /// Give a polygon or polyline these points (displayed-page points): one moved, added or
     /// deleted (#243).
     SetVertices(usize, (u32, u16), Vec<(f32, f32)>),
-    DeleteAnnot(usize, (u32, u16)),
+    /// Delete annotations of a page with their replies, in one step: one, or several
+    /// selected (#246).
+    DeleteAnnots(usize, Vec<(u32, u16)>),
     /// A new note centred on a point, with its comment.
     AddNote(usize, (f32, f32), String),
     /// A new text box and its text.
@@ -806,10 +825,11 @@ pub enum Action {
     SignatureDetails(String),
     /// Answer an annotation.
     Reply(usize, (u32, u16), String),
-    /// Set a comment's review status, or tick it or take the tick off, under the comment
-    /// name (#244): nothing when it already is so.
-    SetStatus(usize, (u32, u16), ReviewState),
-    SetTicked(usize, (u32, u16), bool),
+    /// Set the review status of comments of a page, or tick them or take the tick off, under
+    /// the comment name (#244), in one step (several selected, #246): those already so are
+    /// left, and nothing changes when all are.
+    SetStatus(usize, Vec<(u32, u16)>, ReviewState),
+    SetTicked(usize, Vec<(u32, u16)>, bool),
     /// Choose a file and attach it to a page, its icon centred there (#245).
     AttachFile(usize, (f32, f32)),
     /// Open, or save, a file attachment's file: its comment selected, then the command.
@@ -888,6 +908,9 @@ pub fn movable(a: &Annot) -> bool {
     );
     !a.locked() && ((a.quads.is_empty() && !(a.unread && markup)) || a.kind == AnnotKind::Redact)
 }
+
+/// Said when several comments selected move and marks on text among them stay (#246).
+const STAY_ON_TEXT: &str = "Highlights and other marks on text stay on their text";
 
 /// Whether it can also be resized by its box: a note's icon keeps its size, a line has
 /// handles on its ends instead, and a redaction mark's areas over several lines follow
@@ -1015,6 +1038,9 @@ struct Drag {
     /// box as it was. A move takes them all, `orig` and `cur` the box round them; a resize
     /// one, the field framed with handles.
     fields: Vec<making::FieldBox>,
+    /// Moving several annotations together (#246), not object `id`: each that can move, with
+    /// its box as it was; `orig` and `cur` the box round them.
+    annots: Vec<AnnotBox>,
     mode: Mode,
     start: Pos2,
     orig: [f32; 4],
@@ -1027,6 +1053,15 @@ struct Drag {
     /// The object's turn when `orig` and `cur` are its own box (#238): while it is turned,
     /// and while a tilted one is resized along its sides. 0 for anything else.
     turn: f32,
+}
+
+impl Drag {
+    /// Annotation `id`'s box where a move of several takes it (#246), if it is one of them.
+    fn carried(&self, id: (u32, u16)) -> Option<[f32; 4]> {
+        let (_, b) = self.annots.iter().find(|m| m.0 == id)?;
+        let (dx, dy) = (self.cur[0] - self.orig[0], self.cur[1] - self.orig[1]);
+        Some(shifted(*b, dx, dy))
+    }
 }
 
 /// The lines a move or resize of objects snaps to, read when it first follows the pointer,
@@ -2343,6 +2378,12 @@ pub struct Editor {
     /// A line's paragraph, which an alignment pressed in the line was to open aligned, can't
     /// be: what to say. The tab says it.
     pub align_note: Option<String>,
+    /// What to say about comments being selected or moved together (#246): locked ones left
+    /// out, marks on text staying on it. The tab says it.
+    pub select_note: Option<String>,
+    /// Several comments' shared colour and opacity being changed in the inspector (#246's
+    /// Q4 B), until the change is made.
+    annots_insp: Option<AnnotsLook>,
     /// The document's language (`/Lang`), as the pages were drawn last: text typed on the
     /// page is drawn in the fonts core sets it in for it ([`page_text::runs`]).
     lang: Option<String>,
@@ -2556,6 +2597,8 @@ impl Default for Editor {
             left_out: false,
             left_composing: None,
             align_note: None,
+            select_note: None,
+            annots_insp: None,
             lang: None,
             show_hidden: false,
             scan_answer: None,
@@ -4381,6 +4424,124 @@ impl Editor {
         self.annots.get(&page)?.iter().find(|a| a.id == id)
     }
 
+    /// The annotations selected, one or several (#246), in the order selected, once their
+    /// page's annotations have been read.
+    pub fn selected_annots(&self) -> Vec<&Annot> {
+        let Some((page, ids)) = self.selection.annots() else {
+            return Vec::new();
+        };
+        let listed = self.annots.get(&page).map_or(&[][..], |v| v);
+        (ids.iter())
+            .filter_map(|id| listed.iter().find(|a| a.id == *id))
+            .collect()
+    }
+
+    /// Several annotations are selected (#246), not one alone.
+    pub fn several_annots(&self) -> bool {
+        matches!(self.selection, Selection::Annots { .. })
+    }
+
+    /// Shift+click on annotation `id` on `page` (#246): added to those selected there, or
+    /// taken out, a locked one left out of several ([`Self::leave_out_locked`]).
+    fn shift_annot(&mut self, page: usize, id: (u32, u16)) {
+        self.selection.toggle_annot(page, id);
+        self.leave_out_locked();
+    }
+
+    /// Annotations `new` on `page` selected, added to those selected there with `add`, a
+    /// locked one left out of several ([`Self::leave_out_locked`]).
+    fn select_annots(&mut self, page: usize, new: &[(u32, u16)], add: bool) {
+        if !add {
+            self.selection = Selection::None;
+        }
+        self.selection.add_annots(page, new);
+        self.leave_out_locked();
+    }
+
+    /// Locked annotations are left out of several selected, which move and delete together
+    /// (#246's Q1 A), and the tab says so; one alone stays selected, to answer it or set its
+    /// status.
+    fn leave_out_locked(&mut self) {
+        let Some((page, ids)) = self.selection.annots().filter(|(_, ids)| ids.len() > 1) else {
+            return;
+        };
+        let listed = self.annots.get(&page).map_or(&[][..], |v| v);
+        let locked = |id: &(u32, u16)| listed.iter().any(|a| a.id == *id && a.locked());
+        let out: Vec<(u32, u16)> = ids.iter().copied().filter(locked).collect();
+        if out.is_empty() {
+            return;
+        }
+        self.selection.let_go_annots(|id| out.contains(&id));
+        self.select_note = Some(crate::app::plural(
+            out.len(),
+            "1 locked comment left out: it can't be moved or deleted",
+            "{n} locked comments left out: they can't be moved or deleted",
+        ));
+    }
+
+    /// The annotations shown on `page` wholly inside `rect` (page points), as the arrow's
+    /// rectangle takes them (#246's Q2 A).
+    fn annots_inside(&self, page: usize, rect: [f32; 4]) -> Vec<(u32, u16)> {
+        let listed = self.annots.get(&page).map_or(&[][..], |v| v);
+        (listed.iter())
+            .filter(|a| a.on_page() && inside(a.bbox, rect))
+            .map(|a| a.id)
+            .collect()
+    }
+
+    /// Whether `p` (page points) on `page` is on one of several annotations selected there
+    /// (#246): the topmost under it, or a redaction mark's box, as for one selected.
+    fn on_annots(&mut self, pdf: &limarepdf_core::Pdf, page: usize, p: Pos2) -> bool {
+        let here = self.selection.annots().is_some_and(|(on, _)| on == page);
+        if !here || !self.several_annots() {
+            return false;
+        }
+        let top = self.annot_at(pdf, page, p).map(|a| a.id);
+        top.is_some_and(|id| self.selection.holds_annot(page, id))
+            || self.selected_annots().iter().any(|a| in_mark_box(a, p))
+    }
+
+    /// Start moving the several annotations selected on `page` together, from `start`:
+    /// those that can move, by the box round them. Marks on text stay on it, and the tab
+    /// says so once the move is made.
+    fn start_annots_move(&mut self, page: usize, start: Pos2) {
+        let moving: Vec<AnnotBox> = (self.selected_annots().into_iter())
+            .filter(|a| movable(a))
+            .map(|a| (a.id, a.bbox))
+            .collect();
+        let Some(b) = moving.iter().map(|m| m.1).reduce(union) else {
+            self.select_note = Some(STAY_ON_TEXT.into());
+            return;
+        };
+        self.drag = Some(Drag {
+            page,
+            id: 0,
+            annot: None,
+            fields: Vec::new(),
+            annots: moving,
+            mode: Mode::Move,
+            start,
+            orig: b,
+            cur: b,
+            group: Vec::new(),
+            snapping: Snapping::default(),
+            turn: 0.0,
+        });
+    }
+
+    /// The several annotations selected that can move, each with its box moved by `(dx, dy)`
+    /// points, for a move of them all in one step; what to say when marks on text among them
+    /// stay.
+    fn annots_moved(&self, dx: f32, dy: f32) -> (Vec<AnnotBox>, Option<String>) {
+        let all = self.selected_annots();
+        let to = (all.iter())
+            .filter(|a| movable(a))
+            .map(|a| (a.id, shifted(a.bbox, dx, dy)))
+            .collect();
+        let stay = all.iter().any(|a| !movable(a));
+        (to, stay.then(|| STAY_ON_TEXT.into()))
+    }
+
     /// Put the Sign tool's picked item at `place` on `page`; with no signature saved yet,
     /// open the Create window first and put the new one there.
     pub fn place_sign(&mut self, page: usize, place: StampPlace) {
@@ -5875,7 +6036,9 @@ impl Editor {
                     || ed.selected_annot().is_some_and(|a| in_mark_box(a, p))
             });
             let on_object = ed.arrangeable() && on_held(p);
-            on_handle || on_annot || on_object || rotate_hit(p) || on_point(p)
+            // One of several comments selected, which move together (#246).
+            let on_annots = ed.arranging() && ed.on_annots(pdf, page, p);
+            on_handle || on_annot || on_object || on_annots || rotate_hit(p) || on_point(p)
         };
         // On a handle where the pointer is, a guide in front of the page or not (#242).
         let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -5895,6 +6058,7 @@ impl Editor {
                 id: 0,
                 annot: Some(a.id),
                 fields: Vec::new(),
+                annots: Vec::new(),
                 mode,
                 start,
                 orig: b,
@@ -5906,9 +6070,10 @@ impl Editor {
         };
         // A press at `p` starts moving, resizing or turning: by the selected item's
         // handles; else with the arrow whatever is under it, which is selected, and with
-        // the read tool the selected item itself (see `grabs`). With the arrow, a press on
-        // nothing, on a background not selected, or with Shift away from the objects
-        // selected, starts a rectangle that selects what is wholly inside it.
+        // the read tool the selected item itself (see `grabs`); on one of several comments
+        // selected, with Shift too, all of them (#246). With the arrow, a press on nothing,
+        // on a background not selected, or with Shift away from the objects selected,
+        // starts a rectangle that selects what is wholly inside it.
         let start_arrange = |ed: &mut Self, p: Pos2, read: bool| {
             let h = sized_box.and_then(|b| ed.handle_hit(b, p, htol));
             let selected = ed.selected_annot().filter(|_| sel_annot.is_some()).cloned();
@@ -5919,6 +6084,7 @@ impl Editor {
                     id: 0,
                     annot: Some(*id),
                     fields: Vec::new(),
+                    annots: Vec::new(),
                     mode: Mode::Rotate,
                     start: p,
                     orig: points_box(paths),
@@ -5936,6 +6102,7 @@ impl Editor {
                     id: 0,
                     annot: Some(id),
                     fields: Vec::new(),
+                    annots: Vec::new(),
                     mode: Mode::Rotate,
                     start: p,
                     orig: s.frame,
@@ -5951,6 +6118,7 @@ impl Editor {
                     id: h.id,
                     annot: None,
                     fields: Vec::new(),
+                    annots: Vec::new(),
                     mode: Mode::Rotate,
                     start: p,
                     orig: h.frame,
@@ -5965,6 +6133,7 @@ impl Editor {
                     id: 0,
                     annot: Some(id),
                     fields: Vec::new(),
+                    annots: Vec::new(),
                     mode: Mode::End(i),
                     start: p,
                     orig: ends,
@@ -5988,6 +6157,7 @@ impl Editor {
                     id: 0,
                     annot: Some(*id),
                     fields: Vec::new(),
+                    annots: Vec::new(),
                     mode: Mode::Point(i),
                     start: p,
                     orig: [q.0, q.1, o.0, o.1],
@@ -6005,6 +6175,7 @@ impl Editor {
                     id: 0,
                     annot: Some(*id),
                     fields: Vec::new(),
+                    annots: Vec::new(),
                     mode: Mode::Point(i),
                     start: p,
                     orig: [q.0, q.1, o.0, o.1],
@@ -6017,6 +6188,8 @@ impl Editor {
                 ed.drag = Some(annot_drag(a, Mode::Handle(h), p));
             } else if let (Some(h), Some((_, id))) = (h, sel_here) {
                 ed.start_drag(page, id, Mode::Handle(h), p);
+            } else if ed.on_annots(pdf, page, p) {
+                ed.start_annots_move(page, p);
             } else if read {
                 match &selected {
                     Some(a) => ed.drag = Some(annot_drag(a, move_mode(a, p), p)),
@@ -6090,12 +6263,13 @@ impl Editor {
             .map(|a| a.id);
 
         match self.tool {
-            // Ctrl+click on an annotation selects it in the annotation tools.
-            _ if ctrl_annot.is_some() => {
-                if let Some(id) = ctrl_annot {
-                    self.selection = Selection::Annot { page, id };
-                }
-            }
+            // Ctrl+click on an annotation selects it in the annotation tools; Ctrl+Shift+click
+            // adds it to those selected or takes it out (#246).
+            _ if ctrl_annot.is_some() => match ctrl_annot {
+                Some(id) if shift => self.shift_annot(page, id),
+                Some(id) => self.selection = Selection::Annot { page, id },
+                None => {}
+            },
             Tool::Link => {
                 if let Some(tip) = self.link_tool(ui, pdf, page, &resp, r, k) {
                     resp = resp.on_hover_text_at_pointer(tip);
@@ -6118,8 +6292,9 @@ impl Editor {
                 }
             }
             Tool::Select => {
-                // A click selects what is under it, alone; Shift+click adds an object to
-                // those selected, or takes it out, and does nothing on a comment or field.
+                // A click selects what is under it, alone; Shift+click adds an object or a
+                // comment to those of its kind selected, or takes it out (#246), and does
+                // nothing on a field.
                 let click = (resp.clicked())
                     .then(|| resp.interact_pointer_pos().map(to_pt))
                     .flatten()
@@ -6188,7 +6363,7 @@ impl Editor {
                     if h.is_none() {
                         let annot = self.annot_at(pdf, page, p).map(|a| a.id);
                         match (annot, self.hit(page, p, tol)) {
-                            (Some(_), _) if shift => {}
+                            (Some(id), _) if shift => self.shift_annot(page, id),
                             (Some(id), _) => self.selection = Selection::Annot { page, id },
                             (None, Some(i)) if shift => self.toggle_object(page, i),
                             (None, Some(i)) => self.select_object(page, i),
@@ -6383,19 +6558,29 @@ impl Editor {
                     // A click on a comment or markup selects it, as one off the text on a
                     // picture or shape does; a drag still selects the text under them.
                     // Shift+click extends the words selected; else, as with the arrow, it
-                    // adds a picture or shape to those selected or takes it out, and
-                    // changes nothing elsewhere.
-                    let annot = (!shift)
-                        .then(|| self.annot_at(pdf, page, p).map(|a| a.id))
-                        .flatten();
+                    // adds a comment, picture or shape to those of its kind selected or
+                    // takes it out (#246), and changes nothing elsewhere.
+                    let under = self.annot_at(pdf, page, p).map(|a| a.id);
+                    let (annot, added) = match shift {
+                        false => (under, None),
+                        true => (None, under),
+                    };
                     let object = object_at(self, p);
                     let extend = shift && self.selection.words().is_some();
+                    let added = added.filter(|_| !extend);
                     match (annot, object, nearest(Some(p))) {
+                        _ if added.is_some() => {
+                            if let Some(id) = added {
+                                self.shift_annot(page, id);
+                            }
+                        }
                         (Some(id), _, _) => self.selection = Selection::Annot { page, id },
                         (None, _, Some(i)) if extend => self.extend_words(pdf, (page, i)),
                         (None, Some(i), _) if shift => self.toggle_object(page, i),
                         (None, Some(i), _) => self.select_object(page, i),
-                        _ if shift && self.selection.objects().is_some() => {}
+                        _ if shift
+                            && (self.selection.objects().is_some()
+                                || self.selection.annots().is_some()) => {}
                         _ => {
                             self.selection.clear_words();
                             self.selection.clear_annot();
@@ -7062,10 +7247,23 @@ impl Editor {
             .filter(|m| m.page == page)
             .map(Marquee::rect)
         {
+            // The comments it holds, which it takes before objects (#246's Q2 A).
             let objs = self.objs.get(&page).map_or(&[][..], |v| v);
-            for i in self.inside_rect(page, rect) {
+            let listed = self.annots.get(&page).map_or(&[][..], |v| v);
+            let comments: Vec<[f32; 4]> = (self.annots_inside(page, rect).into_iter())
+                .filter_map(|id| listed.iter().find(|a| a.id == id))
+                .map(|a| shown_box(a.kind == AnnotKind::Note, a.bbox, k))
+                .collect();
+            let objects = match comments.is_empty() {
+                true => {
+                    let inside = self.inside_rect(page, rect);
+                    inside.iter().map(|&i| objs[i].bbox).collect()
+                }
+                false => comments,
+            };
+            for b in objects {
                 let st = Stroke::new(1.0, accent_strong.gamma_multiply(0.8));
-                painter.rect_stroke(screen_rect(objs[i].bbox), 0.0, st, StrokeKind::Outside);
+                painter.rect_stroke(screen_rect(b), 0.0, st, StrokeKind::Outside);
             }
             let st = Stroke::new(1.0, accent_strong);
             let fill = accent.gamma_multiply(0.25);
@@ -7087,8 +7285,11 @@ impl Editor {
             if a.kind != AnnotKind::Note || !a.on_page() {
                 continue;
             }
-            let moving = self.drag.as_ref().filter(|d| d.annot == Some(a.id));
-            let b = shown_box(true, moving.map_or(a.bbox, |d| d.cur), k);
+            // Where a move takes it: its own, or several's together (#246).
+            let drag = self.drag.as_ref().filter(|d| d.page == page);
+            let alone = drag.filter(|d| d.annot == Some(a.id)).map(|d| d.cur);
+            let moved = alone.or_else(|| drag?.carried(a.id));
+            let b = shown_box(true, moved.unwrap_or(a.bbox), k);
             let sr = Rect::from_min_size(to_screen(b[0], b[1]), Vec2::splat(NOTE_PX));
             let [cr, cg, cb] = a
                 .color
@@ -7153,6 +7354,39 @@ impl Editor {
                         StrokeKind::Outside,
                     );
                 }
+            }
+        }
+        // Several comments selected (#246): each framed, a mark's lines or its box, as one is
+        // with the read tool, and a dashed box round them all, with no handles; while they
+        // move, those that move go as far as the pointer has.
+        if self.several_annots() && self.selection.annots().is_some_and(|(p, _)| p == page) {
+            let drag = self.drag.as_ref().filter(|d| d.page == page);
+            let mut round: Option<[f32; 4]> = None;
+            for a in self.selected_annots() {
+                let moved = drag.and_then(|d| d.carried(a.id));
+                let (dx, dy) = moved.map_or((0.0, 0.0), |b| (b[0] - a.bbox[0], b[1] - a.bbox[1]));
+                let shown = [shown_box(a.kind == AnnotKind::Note, a.bbox, k)];
+                let boxes = match a.quads.is_empty() {
+                    true => &shown[..],
+                    false => &a.quads[..],
+                };
+                for &b in boxes {
+                    let b = shifted(b, dx, dy);
+                    round = Some(round.map_or(b, |r| union(r, b)));
+                    painter.rect_stroke(
+                        screen_rect(b).expand(2.0),
+                        2.0,
+                        Stroke::new(2.0, accent_strong),
+                        StrokeKind::Outside,
+                    );
+                }
+            }
+            if let Some(b) = round {
+                let sr = screen_rect(b).expand(6.0);
+                let corners = [sr.left_top(), sr.right_top(), sr.right_bottom()];
+                let ring = [&corners[..], &[sr.left_bottom(), sr.left_top()]].concat();
+                let st = Stroke::new(1.0, accent_strong);
+                painter.extend(egui::Shape::dashed_line(&ring, st, 5.0, 3.0));
             }
         }
         // The selected link: its areas framed (the Link tool frames it with its handles). One
@@ -7361,9 +7595,12 @@ impl Editor {
         let annotating =
             matches!(self.tool, Tool::Select | Tool::Sign) || Tool::ANNOTATE.contains(&self.tool);
         match (self.tool, p) {
+            // One of the comments selected keeps them all, for the menu for them (#246).
             (_, Some(p)) if annotating && self.annot_at(pdf, page, p).is_some() => {
                 if let Some(id) = self.annot_at(pdf, page, p).map(|a| a.id) {
-                    self.selection = Selection::Annot { page, id };
+                    if !self.selection.holds_annot(page, id) {
+                        self.selection = Selection::Annot { page, id };
+                    }
                 }
                 return;
             }
@@ -7406,7 +7643,9 @@ impl Editor {
                     return;
                 }
                 if let Some(id) = self.annot_at(pdf, page, p).map(|a| a.id) {
-                    self.selection = Selection::Annot { page, id };
+                    if !self.selection.holds_annot(page, id) {
+                        self.selection = Selection::Annot { page, id };
+                    }
                     return;
                 }
                 if let Some(i) = under {
@@ -7447,6 +7686,7 @@ impl Editor {
                 id,
                 annot: None,
                 fields: Vec::new(),
+                annots: Vec::new(),
                 mode,
                 start,
                 orig: b,
@@ -7470,6 +7710,7 @@ impl Editor {
             id: group[0].0,
             annot: None,
             fields: Vec::new(),
+            annots: Vec::new(),
             mode: Mode::Move,
             start,
             orig: b,
@@ -7505,8 +7746,9 @@ impl Editor {
 
     /// The rectangle on `page` was let go: what it wholly holds is selected, added to what
     /// was selected when it was started with Shift. Form fields come first (#402): holding
-    /// any, it selects them and no objects. Holding nothing, it clears the selection, as a
-    /// click on nothing does, or with Shift leaves it as it was.
+    /// any, it selects them and nothing else; then comments (#246's Q2 A), a locked one left
+    /// out of several; then objects. Holding nothing, it clears the selection, as a click on
+    /// nothing does, or with Shift leaves it as it was.
     fn marquee_done(&mut self, page: usize) {
         let Some(m) = self.marquee.take().filter(|m| m.page == page) else {
             return;
@@ -7517,6 +7759,11 @@ impl Editor {
                 self.selection.clear_field();
             }
             self.selection.add_fields(page, &fields);
+            return;
+        }
+        let comments = self.annots_inside(page, m.rect());
+        if !comments.is_empty() {
+            self.select_annots(page, &comments, m.add);
             return;
         }
         let new = self.inside_rect(page, m.rect());
@@ -7595,6 +7842,7 @@ impl Editor {
         // could select. Comments, a line's ends and turns don't snap, nor a tilted object's
         // resize, whose sides no line meets along their length (#238).
         let objects = d.annot.is_none()
+            && d.annots.is_empty()
             && match d.mode {
                 Mode::Move => true,
                 Mode::Handle(_) => !tilted(d.turn),
@@ -7726,6 +7974,14 @@ impl Editor {
                     .collect(),
             };
             self.actions.push(Action::MoveFields(d.page, to));
+        } else if !d.annots.is_empty() && d.page == page && moved {
+            // Several comments, as far as the box round them went (#246); marks on text
+            // among those selected stayed on it.
+            let to = (d.annots.iter()).filter_map(|&(id, _)| Some((id, d.carried(id)?)));
+            self.actions.push(Action::MoveAnnots(d.page, to.collect()));
+            if self.selected_annots().iter().any(|a| !movable(a)) {
+                self.select_note = Some(STAY_ON_TEXT.into());
+            }
         } else if let (Some(id), Mode::Point(i), true) = (d.annot, d.mode, d.page == page && moved)
         {
             // The point moved among the others, as listed (#243); a callout's point or knee,
@@ -7814,16 +8070,20 @@ impl Editor {
         }
         self.tool.has_options()
             || self.has_object()
-            || self.selection.annot().is_some()
+            || self.selection.annots().is_some()
             || self.selection.link().is_some()
             || self.selection.fields().is_some()
             || self.words_panel()
     }
 
     /// The inspector's heading for the editor's section, as it shows them: the selected
-    /// comment or words, else the tool's options, else the selected object or objects
-    /// ("Comment", "Selected text", "New rectangle", "Image", "3 objects").
+    /// comment or comments, or words, else the tool's options, else the selected object or
+    /// objects ("Comment", "3 comments", "Selected text", "New rectangle", "Image",
+    /// "3 objects").
     pub fn heading(&self) -> String {
+        if let Some((_, ids)) = self.selection.annots().filter(|(_, ids)| ids.len() > 1) {
+            return format!("{} comments", ids.len());
+        }
         if self.selection.annot().is_some() {
             return match self.selected_annot() {
                 Some(a) if a.reply_to.is_some() => "Reply".into(),
@@ -7905,7 +8165,7 @@ impl Editor {
     /// words, for placing the floating toolbar. For words, the part on the page where the
     /// selection's moving end is. A drawing's box includes its rotate handle, and an
     /// object's its turn handle, wherever its turn puts it (#238), so the toolbar doesn't
-    /// cover it.
+    /// cover it; a note's, its icon as shown, and several comments', the box round them all.
     pub fn selection_box(&self) -> Option<(usize, [f32; 4])> {
         if let Some((page, held)) = self.selection.objects() {
             let objs = self.objs.get(&page)?;
@@ -7923,8 +8183,10 @@ impl Editor {
             }
             return Some((page, b));
         }
+        // A note by its icon as shown, which is bigger than its box when zoomed out.
+        let shown = |a: &Annot| shown_box(a.kind == AnnotKind::Note, a.bbox, self.zoom);
         if let Some(a) = self.selected_annot() {
-            let mut b = a.bbox;
+            let mut b = shown(a);
             // Room for a turn handle, the floating bar above it (#243), on its own box's top
             // for a rectangle, ellipse or text box (#247).
             if turns_by_handle(a) && self.arranging() && movable(a) {
@@ -7938,6 +8200,11 @@ impl Editor {
                 }
             }
             return Some((a.page, b));
+        }
+        // Several comments (#246): the box round them all.
+        if let Some((page, _)) = self.selection.annots().filter(|_| self.several_annots()) {
+            let boxes = self.selected_annots().into_iter().map(shown);
+            return Some((page, boxes.reduce(union)?));
         }
         let Selection::Words { end: (page, _), .. } = self.selection else {
             return None;
@@ -8015,23 +8282,23 @@ impl Editor {
         self.text_drag
     }
 
-    /// The page a move, resize, turn, shape, pen stroke or selection rectangle being dragged
-    /// is on.
+    /// The page a move, resize, turn, shape, pen stroke, selection rectangle, link's move or
+    /// resize, or crop being dragged is on: the view draws it while it is out of view, so
+    /// letting go ends the drag there (PB-14; a link's and a crop's, #436).
     pub fn gesture_page(&self) -> Option<usize> {
         let drag = self.drag.as_ref().map(|d| d.page);
         let draw = self.draw.as_ref().map(|d| d.page);
         let marquee = self.marquee.as_ref().map(|m| m.page);
-        (drag.or(draw).or(marquee)).or(self.pen_stroke.as_ref().map(|s| s.page))
+        let pen = self.pen_stroke.as_ref().map(|s| s.page);
+        let link = self.link_drag.as_ref().map(|d| d.page);
+        let crop = (self.picture_crop.as_ref()).filter(|c| c.drag.is_some());
+        (drag.or(draw).or(marquee).or(pen).or(link)).or(crop.map(|c| c.page))
     }
 
-    /// The pointer is moving, resizing, drawing or selecting something.
+    /// The pointer is moving, resizing, drawing or selecting something: a drag on a page
+    /// ([`Self::gesture_page`]), or words selected by dragging, which may cross pages.
     pub fn dragging(&self) -> bool {
-        self.drag.is_some()
-            || self.draw.is_some()
-            || self.marquee.is_some()
-            || self.text_drag
-            || self.link_drag.is_some()
-            || (self.picture_crop.as_ref()).is_some_and(|c| c.drag.is_some())
+        self.gesture_page().is_some() || self.text_drag
     }
 
     /// One line of page text is selected, for Edit text to edit on the page.
@@ -8070,19 +8337,25 @@ impl Editor {
         self.arrangeable()
     }
 
-    /// Whether the selected annotation can be moved now.
+    /// Whether the selected annotation can be moved now, or any of several selected (#246).
     pub fn annot_moves(&self) -> bool {
-        self.arranging() && self.selected_annot().is_some_and(movable)
+        let all = self.selected_annots();
+        self.arranging() && all.iter().any(|a| movable(a))
     }
 
-    /// Delete the selected objects, or the selected annotation unless it is locked.
+    /// Delete the selected objects, or the selected annotations unless locked: several
+    /// together, with their replies (#246).
     pub fn delete_selected(&mut self) {
+        let annots: Vec<(u32, u16)> = (self.selected_annots().iter())
+            .filter(|a| !a.locked())
+            .map(|a| a.id)
+            .collect();
         if let Some((p, ids)) = self.selection.object_ids() {
             self.actions.push(Action::Delete(p, ids));
         } else if let Some((p, id)) = self.selection.link() {
             self.actions.push(Action::RemoveLink(p, id));
-        } else if let Some(a) = self.selected_annot().filter(|a| !a.locked()) {
-            self.actions.push(Action::DeleteAnnot(a.page, a.id));
+        } else if let Some((p, _)) = self.selection.annots().filter(|_| !annots.is_empty()) {
+            self.actions.push(Action::DeleteAnnots(p, annots));
         } else if let Some((p, fields)) = self.changeable_fields() {
             let ids = fields.into_iter().map(|f| f.0).collect();
             self.actions.push(Action::DeleteFields(p, ids));
@@ -8114,6 +8387,15 @@ impl Editor {
                 let b = a.bbox;
                 let to = [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy];
                 self.actions.push(Action::MoveAnnot(a.page, a.id, to));
+                return;
+            }
+            // Several, as a drag moves them (#246).
+            if let Some((p, _)) = self.selection.annots() {
+                let (to, said) = self.annots_moved(dx, dy);
+                self.actions.push(Action::MoveAnnots(p, to));
+                if said.is_some() {
+                    self.select_note = said;
+                }
                 return;
             }
         }
@@ -8413,7 +8695,7 @@ impl Editor {
             self.draw = None;
             return;
         }
-        if self.dragging() || self.pen_stroke.is_some() {
+        if self.dragging() {
             self.drag = None;
             self.draw = None;
             self.marquee = None;
@@ -8446,7 +8728,7 @@ impl Editor {
             self.end_paragraph(false);
             return;
         }
-        if self.selection.annot().is_some() {
+        if self.selection.annots().is_some() {
             self.selection.clear_annot();
             return;
         }
@@ -8496,7 +8778,7 @@ impl Editor {
     /// Whether the inspector's heading has the Keep tool active pin: a tool that puts
     /// things down is in use and its options are shown (no comment selected).
     pub fn keeps_pin(&self) -> bool {
-        Tool::PLACING.contains(&self.tool) && self.selection.annot().is_none()
+        Tool::PLACING.contains(&self.tool) && self.selection.annots().is_none()
     }
 
     /// The Keep tool active pin, in the inspector's heading row beside its other buttons
@@ -9039,7 +9321,7 @@ impl Editor {
             // Its text and looks weren't read: it can only be deleted.
             if a.unread {
                 if theme::glyph_button(ui, icon::TRASH, "Delete").clicked() {
-                    self.actions.push(Action::DeleteAnnot(a.page, a.id));
+                    self.actions.push(Action::DeleteAnnots(a.page, vec![a.id]));
                     done = true;
                 }
                 return;
@@ -9199,7 +9481,7 @@ impl Editor {
                 if typed_on_page {
                     self.writing = None;
                 }
-                self.actions.push(Action::DeleteAnnot(a.page, a.id));
+                self.actions.push(Action::DeleteAnnots(a.page, vec![a.id]));
                 done = true;
             } else if !e.same_as(&now) && (settled || left) {
                 self.actions.push(Action::SetAnnot(a.page, a.id, e.clone()));
@@ -9274,6 +9556,93 @@ impl Editor {
         }
     }
 
+    /// Several comments selected (#246's Q4 B): their page; Status and the tick, set on them
+    /// all; their colour, while each has one of its own (not a text box's or callout's, set
+    /// with its text, nor a stamp's), and their opacity, each change one undo step; then
+    /// Delete, which takes them all with their replies. Their text and other looks are each
+    /// one's own, changed with it selected alone.
+    fn annots_inspector(&mut self, ui: &mut egui::Ui) {
+        let all: Vec<Annot> = self.selected_annots().into_iter().cloned().collect();
+        let Some((page, _)) = self.selection.annots().filter(|_| !all.is_empty()) else {
+            ui.weak("Nothing selected.");
+            return;
+        };
+        let ids: Vec<(u32, u16)> = all.iter().map(|a| a.id).collect();
+        let shown = (self.annot_page.clone()).unwrap_or_else(|| (page + 1).to_string());
+        note(ui, format!("Page {shown}"));
+        ui.horizontal(|ui| {
+            ui.label("Status");
+            let states: Vec<ReviewState> = all.iter().map(Annot::review_state).collect();
+            let shared = (states.first().copied()).filter(|s| states.iter().all(|t| t == s));
+            let mut chosen = shared;
+            let r = egui::ComboBox::from_id_salt(("annots-status", page))
+                .selected_text(shared.map_or("Mixed", ReviewState::name))
+                .show_ui(ui, |ui| {
+                    for s in ReviewState::ALL {
+                        ui.selectable_value(&mut chosen, Some(s), s.name());
+                    }
+                });
+            dialogs::set_name(&r.response, "Status");
+            if let Some(s) = chosen.filter(|_| chosen != shared) {
+                self.actions.push(Action::SetStatus(page, ids.clone(), s));
+            }
+            // On for all, or off for all once each has it.
+            let mut on = all.iter().all(|a| a.is_ticked_by(&self.author));
+            let tick = ui.checkbox(&mut on, "Tick").on_hover_text(TICK_TIP);
+            if tick.changed() {
+                self.actions.push(Action::SetTicked(page, ids.clone(), on));
+            }
+        });
+        ui.separator();
+        // Those whose looks were read: one too large to read can only be deleted.
+        let read: Vec<&Annot> = all.iter().filter(|a| !a.unread).collect();
+        let read_ids: Vec<(u32, u16)> = read.iter().map(|a| a.id).collect();
+        let own = |a: &&Annot| a.text_style.is_none() && a.kind != AnnotKind::Stamp;
+        let coloured = !read.is_empty() && read.iter().all(own);
+        let colour_now = coloured.then(|| read.iter().find_map(|a| a.color).unwrap_or([0.0; 3]));
+        let opacity_now = read.first().map_or(1.0, |a| a.opacity);
+        if (self.annots_insp.as_ref()).is_none_or(|l| l.ids != read_ids) {
+            self.annots_insp = Some(AnnotsLook {
+                ids: read_ids.clone(),
+                colour: colour_now,
+                opacity: opacity_now,
+            });
+        }
+        let Some(look) = self.annots_insp.as_mut() else {
+            return;
+        };
+        ui.add_enabled_ui(!read.is_empty(), |ui| {
+            if let Some(c) = look.colour.as_mut() {
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    color_button(ui, c, "Colour");
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label("Opacity");
+                let mut pct = look.opacity * 100.0;
+                let r = dialogs::slider(ui, &mut pct, 0.0..=100.0, " %", "Opacity");
+                if r.changed() {
+                    look.opacity = pct / 100.0;
+                }
+            });
+        });
+        // Each change made once it settles, as one comment's is.
+        let new_colour = match (look.colour, colour_now) {
+            (Some(c), Some(was)) if !same_color(c, was) => Some(c),
+            _ => None,
+        };
+        let new_opacity = Some(look.opacity).filter(|o| (o - opacity_now).abs() > 1e-4);
+        if (new_colour.is_some() || new_opacity.is_some()) && settled(ui.ctx()) {
+            let change = Action::SetAnnotLooks(page, read_ids, new_colour, new_opacity);
+            self.actions.push(change);
+            self.annots_insp = None;
+        }
+        if theme::glyph_button(ui, icon::TRASH, "Delete").clicked() {
+            self.actions.push(Action::DeleteAnnots(page, ids));
+        }
+    }
+
     /// File attachment `a`'s file (#245): its name and size, then Open file and Save file….
     /// Neither changes the comment, so a locked one's file opens too.
     fn file_ui(&mut self, ui: &mut egui::Ui, a: &Annot) {
@@ -9321,12 +9690,13 @@ impl Editor {
                 });
             dialogs::set_name(&r.response, "Status");
             if chosen != now {
-                self.actions.push(Action::SetStatus(a.page, a.id, chosen));
+                self.actions
+                    .push(Action::SetStatus(a.page, vec![a.id], chosen));
             }
             let mut on = a.is_ticked_by(&self.author);
             let tick = ui.checkbox(&mut on, "Tick").on_hover_text(TICK_TIP);
             if tick.changed() {
-                self.actions.push(Action::SetTicked(a.page, a.id, on));
+                self.actions.push(Action::SetTicked(a.page, vec![a.id], on));
             }
         });
         for (i, s) in a.status.iter().take(STATUS_LINES).enumerate() {
@@ -9509,6 +9879,10 @@ impl Editor {
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
         if self.selection.annot().is_some() {
             self.annot_inspector(ui);
+            return;
+        }
+        if self.several_annots() {
+            self.annots_inspector(ui);
             return;
         }
         if self.selection.link().is_some() {

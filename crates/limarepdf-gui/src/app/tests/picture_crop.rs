@@ -280,6 +280,53 @@ fn a_handle_crops_the_picture_each_drag_one_undo_step() {
     assert!(near(part, OWN, 0.05) && part == whole, "{part:?} {whole:?}");
 }
 
+/// A crop's handle dragged while its page goes out of view crops the picture when the button
+/// is let go, as a moved object does (#436's link drag, PB-14): nothing is left being
+/// dragged, and the picture is still being cropped.
+#[test]
+fn a_crop_dragged_ends_when_let_go_with_its_page_out_of_view() {
+    let (ctx, mut app, picture, _) = picture_tab(0.0);
+    assert!(app.tabs[0].edit(&ctx, |p| {
+        p.insert_blank(1, 612.0, 792.0)?;
+        p.insert_blank(2, 612.0, 792.0)
+    }));
+    select(&mut app, &ctx, &[picture]);
+    settle(&mut app, &ctx);
+    crop(&mut app, &ctx, picture);
+    let (min, k) = page_on_screen(&mut app, &ctx);
+    let at = |x: f32, y: f32| min + egui::vec2(x, y) * k;
+    let moved_to = |app: &mut App, p: egui::Pos2| {
+        window(app, &ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
+    };
+    moved_to(&mut app, at(400.0, 350.0));
+    window(&mut app, &ctx, 1400.0, vec![press(at(400.0, 350.0), true)]);
+    for x in [380.0, 340.0, 300.0] {
+        moved_to(&mut app, at(x, 350.0));
+    }
+    assert!(app.tabs[0].ed.dragging());
+    // Page 3 at the top of the view: page 1 is no longer drawn.
+    app.tabs[0].go_to(2);
+    let mut tree = window(&mut app, &ctx, 1400.0, vec![]);
+    for _ in 0..3 {
+        tree = window(&mut app, &ctx, 1400.0, vec![]);
+    }
+    // Its thumbnail in the side panel has the same name.
+    let page_1 = node(&tree, "Page 1").filter(|(r, _)| r.width() > 500.0);
+    assert!(page_1.is_none_or(|(r, _)| r.max.y < 0.0), "page 1 in view");
+    window(&mut app, &ctx, 1400.0, vec![press(at(300.0, 350.0), false)]);
+    settle(&mut app, &ctx);
+    assert!(
+        !app.tabs[0].ed.dragging(),
+        "still dragging after the button was let go"
+    );
+    let (part, whole, _) = crop_of(&app, picture);
+    let left = [200.0, 300.0, 300.0, 400.0];
+    assert!(near(part, left, 0.05), "the crop was lost: {part:?}");
+    assert!(near(whole, OWN, 0.05), "{whole:?}");
+    let still = cropping(&app) == Some((0, picture));
+    assert!(still, "the drag ended cropping");
+}
+
 /// Cropped to its left half, the picture dragged 50 points left moves under its crop: the
 /// part that shows stays, now the middle of the picture, red and blue at its top; dragged
 /// further, it stops with its right edge at the crop's.

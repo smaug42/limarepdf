@@ -702,11 +702,13 @@ pub struct Ctx {
     pub link: bool,
     pub link_opens: bool,
     pub link_address: bool,
-    /// An annotation is selected, and whether it may be changed.
+    /// An annotation is selected, or several (#246), how many, and whether any may not be
+    /// changed.
     pub annot: bool,
+    pub annots: usize,
     pub annot_locked: bool,
-    /// The selected comment's status ([`ReviewState::None`] when none is set), and whether
-    /// it has the comment name's tick (#244).
+    /// The selected comment's status ([`ReviewState::None`] when none is set), or several's
+    /// when they share it, and whether it has the comment name's tick, or each has (#244).
     pub annot_status: Option<ReviewState>,
     pub annot_ticked: bool,
     /// The selected comment is a file attachment whose file the document holds, and whether
@@ -3232,6 +3234,8 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
             &[Act::Tick],
             &[Act::DeleteSelection],
         ],
+        // Several: what they do together (#246's Q4 B).
+        Selection::Annots { .. } => &[&STATUS, &[Act::Tick], &[Act::DeleteSelection]],
         // As Acrobat's field menu has them; only the one of Lock and Unlock that applies.
         Selection::Fields { .. } => &[
             &[
@@ -3497,6 +3501,13 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // A comment that turns, which isn't flipped; a text box turned by quarter turns (#247).
     if matches!(a.act, Act::Flip(_)) && c.annot_turns && !c.held {
+        return "Comments can't be flipped.";
+    }
+    // Several comments, which move together but turn one at a time (#246).
+    if matches!(a.act, Act::Turn(_)) && c.annots > 1 && !c.held {
+        return "Comments turn one at a time: select one to turn it.";
+    }
+    if matches!(a.act, Act::Flip(_)) && c.annots > 1 && !c.held {
         return "Comments can't be flipped.";
     }
     if matches!(a.act, Act::Turn(_)) && c.annot_turns && !c.annot_steps && !c.held {

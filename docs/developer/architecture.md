@@ -1246,7 +1246,8 @@ PowerPoint's X, Y, Width and Height as if not turned).
 Gestures (PB-14): `Editor::escape` first lets go of a move, resize or turn (`drag`), a shape (`draw`), a polygon's corners
 placed (`corners`), a selection rectangle (`marquee`), a pen stroke or a word selection being dragged (`text_drag`), changing nothing and keeping the
 tool; only then does Esc do what it did. egui forgets a drag whose widget isn't drawn, so the page a gesture is on (`Editor::gesture_page`) keeps
-its `page_ui` drawn by `Tab`'s page loop while it is out of view, and letting go ends the gesture there. The
+its `page_ui` drawn by `Tab`'s page loop while it is out of view, and letting go ends the gesture there: a link's
+move or resize and a crop's drag too (#436), `Editor::dragging` being built on it. The
 inspector's Text and Comment boxes keep a change when they lose the keyboard (PB-20), as Tab moves on to a button
 and `settled` waits while any widget has the keyboard.
 
@@ -1734,6 +1735,26 @@ Save file… writes the file where chosen, in the background (`save_attached`). 
 for files and folders (`show_in_folder`, for recovery and Email too, and `open_with_app`); tests record what would
 be started (`LAUNCHED`) and start nothing.
 
+Several comments (#246): `Selection::Annots` holds two or more of one page in the order selected, never with
+objects or fields; `Selection::annots_from` keeps one as `Selection::Annot`, which the handles, the inspector's
+looks and text, Reply, a file attachment's commands and a polygon's points keep to. `Selection::annots` gives one or
+several alike, and `Editor::selected_annots` them as listed. Shift+click with the arrow or the read tool (unless
+words are selected, which it extends) and Ctrl+Shift+click with a tool that adds comments toggle one
+(`Editor::shift_annot`); the arrow's rectangle takes those wholly inside it (`annots_inside`, after fields and
+before objects, `select_annots`), drawn outlined as it grows. `leave_out_locked` lets a locked one go from several,
+`Editor::select_note` saying so through the tab's `info`; one alone stays selected. A press on one of them
+(`on_annots`, in `grabs` and `start_arrange`) starts the shared `Drag` with its `annots` set (each one that can
+move, with its box; text markup stays on its text, `STAY_ON_TEXT` said), which doesn't snap; `Drag::carried` draws
+each frame and note where the move takes it, and `drag_done` gives one `Action::MoveAnnots` (core's
+`move_annotation` for each, in one `edit_pages`), as the arrow keys do (`nudge`, `annots_moved`). Delete gives
+`Action::DeleteAnnots`, for one too (`Pdf::remove_annotations_by_id`: one `drop_annotations` pass, replies and all).
+The inspector (`annots_inspector`) sets `SetStatus` and `SetTicked` on all of them (those already so left out, and
+nothing when all are), and their colour, while each has one of its own (not a text box's, a callout's or a stamp's),
+and opacity through `SetAnnotLooks` once the change settles (`AnnotsLook`). `Ctx::annots` counts them, so
+`why_not` greys Rotate and the flips with their reasons, the status checked only when they share it. The Comments
+view marks each card selected (`picked`), seeks the last, and keeps Reply and Status to one selected alone; the
+right-click on one of them keeps them all (`select_for_menu`), and `let_go_of_gone` lets go of those gone.
+
 Polygons, clouds and polylines in the app (#243): `Tool::Polygon`, `Tool::Cloud` and `Tool::Polyline`
 (`Tool::BY_CORNERS`) gather corners in `Editor::corners` (`Corners`, one page a shape: the others take no corners
 meanwhile). A press let go places one where it is let go, so one held still is a click; a double-click, Enter or a
@@ -2029,8 +2050,8 @@ selected, moved and deleted as if read (text markup still stays on its text; a r
 areas unknown), never changed: a double-click doesn't open one for typing (`writable`), its inspector offers only
 Delete. Changing one reads it alone (`Pdf::annotation`, as the listings list it but within budgets of its own,
 as the app does to type in a comment), so `change_annotation` refuses only when that one alone is past the
-budget, rather than write what is shown over its text. Deleting one (`Pdf::remove_annotation`, from the Comments
-view or the page) reads no other annotation. The listings read each page's list once however many pages share it,
+budget, rather than write what is shown over its text. Deleting one or several (`Pdf::remove_annotation`,
+`remove_annotations_by_id`, from the Comments view or the page) reads no other annotation. The listings read each page's list once however many pages share it,
 or times the page tree lists a page that writes its list in (`each_annots`, keyed by the list's object or else the
 page's), and list each annotation once, on the first page that lists it: the Comments view and `annot list` give it
 one card or line, under that page, and each page still shows it (`page_annotations`).
@@ -3197,7 +3218,8 @@ right-click was inside it (one elsewhere puts the caret there, as word processor
 came elsewhere in that frame, so a box read back by its id lost the keyboard it had just been given back: the menu
 is opened on the `Response` kept when the box was drawn, never one read back by id.
 `tab::bar_place` places it from its size as last drawn (kept in egui's data under the bar's id), the selection's
-box on screen (for a line being edited, joined with where its editor was drawn as typed, `Editor::line_area`) and
+box on screen (`Editor::selection_box`: a note's by its icon as shown, `shown_box`, bigger than its box when zoomed
+out, #246; for a line being edited, joined with where its editor was drawn as typed, `Editor::line_area`) and
 the page's text (`Editor::text_boxes`: its lines and words as far as they have been read): above the selection,
 below, right, then left, the first inside the view that covers no text; else just above or below it, whichever
 covers less text (`overlap`), as Word's mini toolbar sits by the selection (the user, 2026-10-28, after the first

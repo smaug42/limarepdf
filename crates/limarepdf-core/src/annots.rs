@@ -614,7 +614,16 @@ impl Pdf {
     /// annotation; with nothing changed when it fails. Returns how many were removed,
     /// replies included.
     pub fn remove_annotation(&mut self, id: (u32, u16)) -> Result<usize> {
-        self.atomically(|p| p.drop_annotations(HashSet::from([id])))
+        self.remove_annotations_by_id(&[id])
+    }
+
+    /// Remove annotations `ids` together (#246, the comments selected in the app), as
+    /// [`Pdf::remove_annotation`] removes one: with the replies to them and their popups, in
+    /// one pass, each counted once, reading no other annotation; with nothing changed when it
+    /// fails. Returns how many were removed, replies included.
+    pub fn remove_annotations_by_id(&mut self, ids: &[(u32, u16)]) -> Result<usize> {
+        let gone = ids.iter().copied().collect();
+        self.atomically(|p| p.drop_annotations(gone))
     }
 
     /// Remove the annotations `gone` (of any kind, links and form widgets too), with the

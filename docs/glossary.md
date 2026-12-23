@@ -110,7 +110,7 @@ Turning off Show planned features, in the status bar or View > Show, hides them.
 
 **Read tool.** The tool every document opens with (the text cursor): it selects text, follows links, fills in
 forms, and selects and moves pictures, shapes and comments on the page (Shift+click for several pictures and
-shapes). Words it selects can be made a link with Link (Ctrl+K).
+shapes, or several comments). Words it selects can be made a link with Link (Ctrl+K).
 
 **Recovery copy.** A private copy LimarePDF keeps of a document with unsaved changes, so it can offer the document
 back if the app stops unexpectedly. It never changes your own file.
