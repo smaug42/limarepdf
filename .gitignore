@@ -12,3 +12,5 @@ __pycache__/
 # The AUR's, winget-pkgs' and the Scoop bucket's clones a release updates (releasing.md); never committed.
 /aur/
 /win/
+# Run logs and scratch; they belong outside the repository (working.md), ignored in case one lands here.
+/runs/
