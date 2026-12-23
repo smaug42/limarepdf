@@ -10,7 +10,9 @@
 //! and drawn on the first page as a new one too, read back (#243). The first rectangle or
 //! ellipse is turned and resized along its own sides, and the first text box turned a
 //! quarter, its line's box, point and arrowhead changed when it is a callout; a new callout
-//! is drawn on the first page; each on a copy, read back (#243, #247).
+//! is drawn on the first page; each on a copy, read back (#243, #247). The first comments of
+//! the first page, on a copy, are moved together and removed together, as the app moves and
+//! deletes several selected, read back (#246).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -26,6 +28,9 @@ const PRESSED: usize = 4;
 
 /// The file attachments whose files are read in each input.
 const ATTACHED: usize = 4;
+
+/// The comments moved and removed together in each input.
+const TOGETHER: usize = 4;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(pdf) = Pdf::from_bytes(data, None) else {
@@ -43,6 +48,7 @@ fuzz_target!(|data: &[u8]| {
     }
     poly_edits(&pdf, &annots);
     turn_edits(&pdf, &annots);
+    several_edits(&pdf, &annots);
     let fields = pdf.form_fields();
     let _ = pdf.calculations();
     let read = (fields.iter())
@@ -142,6 +148,27 @@ fn turn_edits(pdf: &Pdf, annots: &[Annot]) {
     let style = TextStyle::default();
     let rect = [60.0, 40.0, 200.0, 80.0];
     let _ = copy.add_callout(0, (20.0, 20.0), rect, "Fuzz", &style, true, "Fuzz");
+    let _ = copy.annotations();
+}
+
+/// On a copy, as the app moves and deletes several comments selected on a page (#246): the
+/// first page's first comments moved 10 points right and down together, then removed
+/// together with their replies; read back.
+fn several_edits(pdf: &Pdf, annots: &[Annot]) {
+    let first: Vec<&Annot> = (annots.iter())
+        .filter(|a| a.page == 0 && a.on_page())
+        .take(TOGETHER)
+        .collect();
+    if first.is_empty() {
+        return;
+    }
+    let mut copy = pdf.clone();
+    for a in &first {
+        let to = a.bbox.map(|v| v + 10.0);
+        let _ = copy.move_annotation(0, a.id, to);
+    }
+    let ids: Vec<(u32, u16)> = first.iter().map(|a| a.id).collect();
+    let _ = copy.remove_annotations_by_id(&ids);
     let _ = copy.annotations();
 }
 

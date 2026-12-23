@@ -317,6 +317,7 @@ fn several_comments_go_together_with_their_replies() {
     p.set_status(h, ReviewState::Rejected, "Bob").unwrap();
     let k = (p.add_note(0, (200.0, 20.0), yellow, "Otter note", "Sam")).unwrap();
     p.add_reply(k, "Otter reply", "Bob").unwrap();
+    seeds::pdf(&p);
     let gone = p.remove_annotations_by_id(&[n, h, r]).unwrap();
     assert_eq!(gone, 4, "the note, its reply, the highlight and its state");
     let left: Vec<_> = p.annotations().into_iter().map(|a| a.contents).collect();
