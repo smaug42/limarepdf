@@ -301,6 +301,38 @@ fn states_go_with_their_comment_alone() {
     Saved::of(&mut p).assert_gone(&["Rejected set by Bob", "Marked set by Bob"]);
 }
 
+/// Several comments removed together (#246), as the app deletes those selected: each with
+/// its replies and states, in one pass, counted once each, a reply chosen with its comment
+/// too; the comment not chosen kept with its reply. None of what went is left in the saved
+/// file, nor anything it held left unreachable there.
+#[test]
+fn several_comments_go_together_with_their_replies() {
+    let mut p = page();
+    let yellow = [1.0, 0.8, 0.2];
+    let n = (p.add_note(0, (20.0, 20.0), yellow, "Walrus note", "Sam")).unwrap();
+    let r = p.add_reply(n, "Walrus reply", "Bob").unwrap();
+    let line = [[50.0, 50.0, 150.0, 62.0]];
+    let h = p.add_markup(0, &AnnotKind::Highlight, &line, [1.0; 3], "Seal mark");
+    let h = h.unwrap();
+    p.set_status(h, ReviewState::Rejected, "Bob").unwrap();
+    let k = (p.add_note(0, (200.0, 20.0), yellow, "Otter note", "Sam")).unwrap();
+    p.add_reply(k, "Otter reply", "Bob").unwrap();
+    let gone = p.remove_annotations_by_id(&[n, h, r]).unwrap();
+    assert_eq!(gone, 4, "the note, its reply, the highlight and its state");
+    let left: Vec<_> = p.annotations().into_iter().map(|a| a.contents).collect();
+    assert_eq!(left, ["Otter note", "Otter reply"]);
+    let saved = Saved::of(&mut p);
+    saved.assert_gone(&["Walrus note", "Walrus reply", "Seal mark"]);
+    saved.assert_gone(&["Rejected set by Bob"]);
+    saved.assert_kept(&["Otter note", "Otter reply"]);
+    assert_eq!(saved.unreachable(), []);
+    let mut p = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    assert_eq!(p.annotations().len(), 2, "read again");
+    // Nothing to remove changes nothing.
+    assert_eq!(p.remove_annotations_by_id(&[]).unwrap(), 0);
+    assert_eq!(p.annotations().len(), 2);
+}
+
 /// Flattening draws a comment in and drops its states, as it drops replies.
 #[test]
 fn flattening_drops_the_states() {
