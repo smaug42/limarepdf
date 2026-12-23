@@ -1,8 +1,8 @@
 //! What the user has selected in a document. There is one selection at a time: pages in
 //! the thumbnails, objects on one page (one or several with the arrow), a run of words,
-//! possibly across pages (read tool), or one annotation. Selecting one kind replaces
-//! another, except that clearing objects, words or an annotation leaves a page selection
-//! alone.
+//! possibly across pages (read tool), one annotation or several on one page (#246), a link,
+//! or form fields on one page. Selecting one kind replaces another, except that clearing
+//! objects, words or annotations leaves a page selection alone.
 
 use limarepdf_core::{LinkId, ObjectKind, PageObject};
 use std::collections::BTreeSet;
@@ -114,8 +114,14 @@ pub enum Selection {
     /// Words in reading order from `anchor`, where the selection started, to `end`, which
     /// moves; `end` may come before `anchor`.
     Words { anchor: WordAt, end: WordAt },
-    /// One annotation (a comment or markup), by its page and object id.
+    /// One annotation (a comment or markup), by its page and object id: the one the
+    /// inspector, its handles and Reply change.
     Annot { page: usize, id: (u32, u16) },
+    /// Two annotations or more on one page (#246), by their object ids, in the order they
+    /// were selected: they move and delete together and share their colour, opacity, status
+    /// and tick. Never fewer than two ([`Selection::annots_from`]), nor mixed with objects or
+    /// fields.
+    Annots { page: usize, ids: Vec<(u32, u16)> },
     /// One link (ENH-17), by its page and id.
     Link { page: usize, id: LinkId },
     /// Form fields' widgets on one page (#231, #402), by their object ids, in the order they
@@ -281,12 +287,72 @@ impl Selection {
         (from <= to).then_some(from..=to)
     }
 
-    /// The selected annotation's page and id.
+    /// The selected annotation's page and id, when one annotation is selected.
     pub fn annot(&self) -> Option<(usize, (u32, u16))> {
         match *self {
             Selection::Annot { page, id } => Some((page, id)),
             _ => None,
         }
+    }
+
+    /// Annotations `ids` on `page`, in their order: nothing when there are none, and
+    /// [`Selection::Annot`] for one.
+    pub fn annots_from(page: usize, ids: Vec<(u32, u16)>) -> Self {
+        match ids[..] {
+            [] => Selection::None,
+            [id] => Selection::Annot { page, id },
+            _ => Selection::Annots { page, ids },
+        }
+    }
+
+    /// The selected annotations' page and ids, one or more, in the order selected.
+    pub fn annots(&self) -> Option<(usize, &[(u32, u16)])> {
+        match self {
+            Selection::Annot { page, id } => Some((*page, std::slice::from_ref(id))),
+            Selection::Annots { page, ids } => Some((*page, ids)),
+            _ => None,
+        }
+    }
+
+    /// Whether annotation `id` on `page` is selected, alone or with others.
+    pub fn holds_annot(&self, page: usize, id: (u32, u16)) -> bool {
+        self.annots()
+            .is_some_and(|(p, ids)| p == page && ids.contains(&id))
+    }
+
+    /// Shift+click on annotation `id` on `page` (#246): taken out of those selected there,
+    /// or added to them; anything else selected, another page's annotations too, gives way
+    /// to it.
+    pub fn toggle_annot(&mut self, page: usize, id: (u32, u16)) {
+        let mut ids = self.annots_on(page);
+        toggled(&mut ids, id);
+        *self = Selection::annots_from(page, ids);
+    }
+
+    /// Annotations `new` on `page` added to those selected there, in their order, any
+    /// already selected staying where they are; anything else selected gives way to them.
+    /// Nothing changes when `new` is empty.
+    pub fn add_annots(&mut self, page: usize, new: &[(u32, u16)]) {
+        if new.is_empty() {
+            return;
+        }
+        let mut ids = self.annots_on(page);
+        joined(&mut ids, new);
+        *self = Selection::annots_from(page, ids);
+    }
+
+    /// Let go of the selected annotations `gone` names, the others staying as they are.
+    pub fn let_go_annots(&mut self, gone: impl Fn((u32, u16)) -> bool) {
+        if let Some((page, ids)) = self.annots() {
+            let left = ids.iter().copied().filter(|&id| !gone(id)).collect();
+            *self = Selection::annots_from(page, left);
+        }
+    }
+
+    /// The annotations selected on `page`: none when anything else is selected.
+    fn annots_on(&self, page: usize) -> Vec<(u32, u16)> {
+        let on = self.annots().filter(|(p, _)| *p == page);
+        on.map_or_else(Vec::new, |(_, ids)| ids.to_vec())
     }
 
     /// The selected link's page and id.
@@ -345,14 +411,9 @@ impl Selection {
     pub fn toggle_field(&mut self, page: usize, id: (u32, u16)) {
         match self {
             Selection::Fields { page: on, ids } if *on == page => {
-                match ids.iter().position(|&i| i == id) {
-                    Some(at) => {
-                        ids.remove(at);
-                        if ids.is_empty() {
-                            *self = Selection::None;
-                        }
-                    }
-                    None => ids.push(id),
+                toggled(ids, id);
+                if ids.is_empty() {
+                    *self = Selection::None;
                 }
             }
             _ => *self = Selection::one_field(page, id),
@@ -367,18 +428,11 @@ impl Selection {
             return;
         }
         match self {
-            Selection::Fields { page: on, ids } if *on == page => {
-                for &id in new {
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                }
-            }
+            Selection::Fields { page: on, ids } if *on == page => joined(ids, new),
             _ => {
-                *self = Selection::Fields {
-                    page,
-                    ids: new.to_vec(),
-                }
+                let mut ids = Vec::new();
+                joined(&mut ids, new);
+                *self = Selection::Fields { page, ids };
             }
         }
     }
@@ -410,9 +464,9 @@ impl Selection {
         }
     }
 
-    /// Clear an annotation selection; anything else stays.
+    /// Clear an annotation selection, of one or several; anything else stays.
     pub fn clear_annot(&mut self) {
-        if matches!(self, Selection::Annot { .. }) {
+        if matches!(self, Selection::Annot { .. } | Selection::Annots { .. }) {
             *self = Selection::None;
         }
     }
@@ -443,6 +497,7 @@ impl Selection {
             }
             Selection::Objects { page, .. }
             | Selection::Annot { page, .. }
+            | Selection::Annots { page, .. }
             | Selection::Link { page, .. }
             | Selection::Fields { page, .. }
                 if *page >= n =>
@@ -453,6 +508,26 @@ impl Selection {
                 *self = Selection::None;
             }
             _ => {}
+        }
+    }
+}
+
+/// Shift+click's rule, for form fields and annotations alike: `id` taken out of `ids` if
+/// it is there, else added after them.
+fn toggled(ids: &mut Vec<(u32, u16)>, id: (u32, u16)) {
+    match ids.iter().position(|&i| i == id) {
+        Some(at) => {
+            ids.remove(at);
+        }
+        None => ids.push(id),
+    }
+}
+
+/// `new` added after `ids` in their order, those already there staying where they are.
+fn joined(ids: &mut Vec<(u32, u16)>, new: &[(u32, u16)]) {
+    for &id in new {
+        if !ids.contains(&id) {
+            ids.push(id);
         }
     }
 }
@@ -591,6 +666,55 @@ mod tests {
         let mut s = Selection::one_field(4, a);
         s.retain_pages(4);
         assert_eq!(s, Selection::None, "its page gone");
+    }
+
+    /// Annotations are selected on one page, in the order selected (#246); Shift+click takes
+    /// one out or adds it; one alone is the one annotation, two or more several; anything
+    /// else gives way to them, and they to anything else.
+    #[test]
+    fn annotations_are_added_taken_out_and_never_mixed() {
+        let (a, b, c) = ((5, 0), (7, 0), (9, 0));
+        let one = |page, id| Selection::Annot { page, id };
+        let mut s = one(2, a);
+        assert_eq!(s.annots(), Some((2, &[a][..])));
+        s.toggle_annot(2, b);
+        s.toggle_annot(2, c);
+        assert_eq!(s.annots(), Some((2, &[a, b, c][..])));
+        assert_eq!(s.annot(), None, "one annotation, when several are selected");
+        assert!(s.holds_annot(2, b) && !s.holds_annot(1, b));
+        s.toggle_annot(2, b);
+        assert_eq!(s.annots(), Some((2, &[a, c][..])));
+        s.toggle_annot(2, a);
+        assert_eq!(s, one(2, c), "down to one");
+        // On another page, an annotation starts afresh; so does one after objects or fields.
+        s.toggle_annot(3, a);
+        assert_eq!(s, one(3, a));
+        let path = obj(ObjectKind::Path, [0.0, 0.0, 10.0, 10.0], None);
+        let mut s = Selection::objects_from(3, vec![Selected::of(0, &path)]);
+        s.toggle_annot(3, a);
+        assert_eq!(s, one(3, a));
+        let mut s = Selection::one_field(3, a);
+        s.add_annots(3, &[a, b]);
+        assert_eq!(s.annots(), Some((3, &[a, b][..])));
+        assert_eq!(s.fields(), None, "a field and an annotation together");
+        s.add_annots(3, &[b, c]);
+        assert_eq!(s.annots(), Some((3, &[a, b, c][..])), "b twice");
+        s.add_annots(3, &[]);
+        s.let_go_annots(|id| id != b);
+        assert_eq!(s, one(3, b));
+        s.toggle_annot(3, b);
+        assert_eq!(s, Selection::None);
+        assert_eq!(Selection::annots_from(1, vec![]), Selection::None);
+        // Clearing objects or fields leaves them; clearing annotations takes them.
+        let mut s = Selection::annots_from(3, vec![a, b]);
+        s.clear_object();
+        s.clear_field();
+        assert_eq!(s.annots(), Some((3, &[a, b][..])));
+        s.clear_annot();
+        assert_eq!(s, Selection::None);
+        let mut s = Selection::annots_from(4, vec![a, b]);
+        s.retain_pages(4);
+        assert_eq!(s, Selection::None, "their page gone");
     }
 
     #[test]

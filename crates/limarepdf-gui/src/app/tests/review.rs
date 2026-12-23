@@ -237,7 +237,7 @@ pub(super) fn named(tree: &TreeUpdate, name: &str) -> usize {
 pub(super) struct Card {
     pub(super) name: String,
     pub(super) rect: egui::Rect,
-    selected: bool,
+    pub(super) selected: bool,
     /// A stop of its own for Tab.
     stop: bool,
 }
@@ -245,7 +245,7 @@ pub(super) struct Card {
 impl Card {
     /// What it says of its comment: the words after its kind, author and date, without the
     /// mention of a draft; for a card with no words, its kind.
-    fn says(&self) -> &str {
+    pub(super) fn says(&self) -> &str {
         let name = self.name.strip_suffix(DRAFT).unwrap_or(&self.name);
         match name.split_once(": ") {
             Some((_, words)) => words,

@@ -851,6 +851,7 @@ impl Editor {
                 id: 0,
                 annot: None,
                 fields,
+                annots: Vec::new(),
                 mode,
                 start,
                 orig: b,

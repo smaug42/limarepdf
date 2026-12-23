@@ -311,9 +311,14 @@ impl Tab {
         let Some((_, list)) = &self.comments else {
             return;
         };
+        // Each comment selected has its card selected (#246's Q3 A); the one selected alone
+        // has Reply and Status under it. The card sought is that one, or the last of several.
+        let picked: Vec<(u32, u16)> =
+            (self.ed.selection.annots()).map_or_else(Vec::new, |(_, ids)| ids.to_vec());
         let chosen_id = self.ed.selection.annot().map(|(_, id)| id);
-        if chosen_id != self.review.shown {
-            self.review.shown = chosen_id;
+        let sought = picked.last().copied();
+        if sought != self.review.shown {
+            self.review.shown = sought;
             self.review.seek = true;
         }
 
@@ -410,7 +415,7 @@ impl Tab {
         if std::mem::take(&mut r.seek) {
             let at = rows
                 .iter()
-                .position(|row| matches!(*row, Row::Card(i, _) if Some(list[i].id) == chosen_id));
+                .position(|row| matches!(*row, Row::Card(i, _) if Some(list[i].id) == sought));
             if let (Some(k), Some(view)) = (at, r.view) {
                 let (top, bottom) = (tops[k], tops[k] + heights[k]);
                 // Only as far as it must, the page's name with it when it is just above.
@@ -472,7 +477,7 @@ impl Tab {
                             origin + Vec2::new(indent, tops[k]),
                             Vec2::new(w - indent - BAR, h - GAP),
                         );
-                        let selected = chosen_id == Some(a.id);
+                        let selected = picked.contains(&a.id);
                         let id = ui.scope_id().with(("comment card", a.id));
                         // Clicks only: the list is the Tab stop, not each card.
                         let resp = ui.interact(rect, id, Sense::CLICK);
@@ -540,7 +545,7 @@ impl Tab {
                             egui::WidgetInfo::selected(egui::Role::CheckBox, true, ticked, "Tick")
                         });
                         if t.on_hover_text(TICK_TIP).clicked() {
-                            marks.push(Action::SetTicked(a.page, a.id, !ticked));
+                            marks.push(Action::SetTicked(a.page, vec![a.id], !ticked));
                         }
                         let mut y = inner.min.y + line;
                         let sub = sub_line(a);
@@ -614,7 +619,7 @@ impl Tab {
                         });
                         let resp = resp.on_hover_text(annot_tip(a));
                         // The selected card's Reply puts the keyboard in the reply box.
-                        if selected {
+                        if chosen_id == Some(a.id) {
                             let at = Rect::from_min_size(
                                 egui::pos2(inner.min.x, y + 6.0),
                                 Vec2::new(REPLY * 4.0, REPLY).min(inner.size()),
@@ -637,7 +642,7 @@ impl Tab {
                             crate::dialogs::set_name(&s, "Set status");
                             egui::Popup::menu(&s).show(|ui| {
                                 if let Some(state) = status_items(ui, a.review_state()) {
-                                    marks.push(Action::SetStatus(a.page, a.id, state));
+                                    marks.push(Action::SetStatus(a.page, vec![a.id], state));
                                 }
                             });
                         }
@@ -666,7 +671,7 @@ impl Tab {
                             ui.separator();
                             ui.menu_button("Set status", |ui| {
                                 if let Some(state) = status_items(ui, a.review_state()) {
-                                    marks.push(Action::SetStatus(a.page, a.id, state));
+                                    marks.push(Action::SetStatus(a.page, vec![a.id], state));
                                 }
                             });
                             let mut on = ticked;
@@ -675,7 +680,7 @@ impl Tab {
                                 .on_hover_text(TICK_TIP)
                                 .changed()
                             {
-                                marks.push(Action::SetTicked(a.page, a.id, on));
+                                marks.push(Action::SetTicked(a.page, vec![a.id], on));
                                 ui.close();
                             }
                             ui.separator();
@@ -751,11 +756,10 @@ impl Tab {
         };
         let order = self.shown_order();
         let list = self.comments.as_ref().map_or(&[][..], |(_, l)| l);
-        let at = self
-            .ed
-            .selection
-            .annot()
-            .and_then(|(_, id)| order.iter().position(|&(i, _)| list[i].id == id));
+        // From the comment selected, or the last of several (#246).
+        let at = (self.ed.selection.annots())
+            .and_then(|(_, ids)| ids.last().copied())
+            .and_then(|id| order.iter().position(|&(i, _)| list[i].id == id));
         let last = order.len().saturating_sub(1);
         let to = match key {
             Key::Escape => CardKey::Leave,
@@ -796,9 +800,10 @@ impl Tab {
         }
         let list = self.comments.as_ref().map_or(&[][..], |(_, l)| l);
         let shown: HashSet<usize> = order.iter().map(|&(i, _)| i).collect();
-        let sel = self.ed.selection.annot().map(|(_, id)| id);
+        let sel = (self.ed.selection.annots()).and_then(|(_, ids)| ids.last().copied());
         let to = match sel.and_then(|id| list.iter().position(|a| a.id == id)) {
-            // From the selected comment, shown or not, by its place among them all.
+            // From the selected comment, or the last of several (#246), shown or not, by its
+            // place among them all.
             Some(at) => {
                 let all: Vec<usize> = thread_order(list).into_iter().map(|(i, _)| i).collect();
                 let k = all.iter().position(|&i| i == at).unwrap_or(0);

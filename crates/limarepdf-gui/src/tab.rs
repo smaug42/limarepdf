@@ -1769,6 +1769,21 @@ impl Tab {
                 Action::MoveAnnot(p, id, to) => {
                     self.edit_pages(ctx, &[p], |pdf| pdf.move_annotation(p, id, to));
                 }
+                // Several comments moved together, and their looks changed (#246).
+                Action::MoveAnnots(p, to) => {
+                    self.edit_pages(ctx, &[p], |pdf| {
+                        (to.iter()).try_for_each(|&(id, b)| pdf.move_annotation(p, id, b))
+                    });
+                }
+                Action::SetAnnotLooks(p, ids, color, opacity) => {
+                    self.edit_pages(ctx, &[p], |pdf| {
+                        ids.iter().try_for_each(|&id| {
+                            let a = pdf.annotation(id)?;
+                            let (c, o) = (color.or(a.color), opacity.unwrap_or(a.opacity));
+                            pdf.set_annotation(id, c, o, &a.contents)
+                        })
+                    });
+                }
                 Action::LineEnds(p, id, ends) => {
                     self.edit_pages(ctx, &[p], |pdf| pdf.set_line_ends(p, id, ends));
                 }
@@ -2163,11 +2178,15 @@ impl Tab {
                     }
                 }
                 // Only a change makes a step to undo.
-                Action::SetStatus(p, id, state) => {
+                Action::SetStatus(p, ids, state) => {
                     let me = self.ed.author.clone();
-                    let so = (self.pdf.annotation(id)).is_ok_and(|a| a.has_status(state, &me));
-                    if !so {
-                        let set = |pdf: &mut Pdf| pdf.set_status(id, state, &me).map(drop);
+                    let so = |id| (self.pdf.annotation(id)).is_ok_and(|a| a.has_status(state, &me));
+                    let to_set: Vec<(u32, u16)> = ids.into_iter().filter(|&id| !so(id)).collect();
+                    if !to_set.is_empty() {
+                        let set = |pdf: &mut Pdf| {
+                            (to_set.iter())
+                                .try_for_each(|&id| pdf.set_status(id, state, &me).map(drop))
+                        };
                         self.edit_pages(ctx, &[p], set);
                     }
                 }
@@ -2181,19 +2200,26 @@ impl Tab {
                     self.ed.selection = Selection::Annot { page: p, id };
                     self.requested.push(Act::SaveAttached);
                 }
-                Action::SetTicked(p, id, on) => {
+                Action::SetTicked(p, ids, on) => {
                     let me = self.ed.author.clone();
-                    let so = (self.pdf.annotation(id)).is_ok_and(|a| a.is_ticked_by(&me) == on);
-                    if !so {
-                        let set = |pdf: &mut Pdf| pdf.set_ticked(id, on, &me).map(drop);
+                    let so =
+                        |id| (self.pdf.annotation(id)).is_ok_and(|a| a.is_ticked_by(&me) == on);
+                    let to_set: Vec<(u32, u16)> = ids.into_iter().filter(|&id| !so(id)).collect();
+                    if !to_set.is_empty() {
+                        let set = |pdf: &mut Pdf| {
+                            (to_set.iter())
+                                .try_for_each(|&id| pdf.set_ticked(id, on, &me).map(drop))
+                        };
                         self.edit_pages(ctx, &[p], set);
                     }
                 }
-                Action::DeleteAnnot(p, id) => {
-                    let gone = |pdf: &mut Pdf| pdf.remove_annotation(id).map(|_| ());
+                // With their replies, in one pass (#246).
+                Action::DeleteAnnots(p, ids) => {
+                    let gone = |pdf: &mut Pdf| pdf.remove_annotations_by_id(&ids).map(|_| ());
                     if self.edit_pages(ctx, &[p], gone) {
                         self.ed.selection.clear_annot();
-                        self.notice = Some("Deleted the comment".into());
+                        let (one, many) = ("Deleted the comment", "Deleted {n} comments");
+                        self.notice = Some(crate::app::plural(ids.len(), one, many));
                     }
                 }
             }
@@ -2215,6 +2241,9 @@ impl Tab {
             self.info = Some(crate::page_text::left_note(&c));
         }
         if let Some(said) = self.ed.align_note.take() {
+            self.info = Some(said);
+        }
+        if let Some(said) = self.ed.select_note.take() {
             self.info = Some(said);
         }
         self.show_whole_picture(ctx);
@@ -2597,16 +2626,17 @@ impl Tab {
 
     /// A selected comment the document no longer has, taken away by Undo say, is let go
     /// once the document has changed, whichever side view is open, so the inspector shows
-    /// what is there (#465). Its page's list is read once a revision.
+    /// what is there (#465); of several, those gone (#246). Its page's list is read once a
+    /// revision.
     pub fn let_go_of_gone(&mut self) {
         if self.gone_checked == self.revision {
             return;
         }
         self.gone_checked = self.revision;
-        if let Some((page, id)) = self.ed.selection.annot() {
-            let listed = self.pdf.annotation_ids_on(&[page]);
-            if !listed.is_ok_and(|ids| ids.contains(&id)) {
-                self.ed.selection.clear_annot();
+        if let Some(page) = self.ed.selection.annots().map(|(p, _)| p) {
+            match self.pdf.annotation_ids_on(&[page]) {
+                Ok(listed) => self.ed.selection.let_go_annots(|id| !listed.contains(&id)),
+                Err(_) => self.ed.selection.clear_annot(),
             }
         }
     }
@@ -3786,11 +3816,17 @@ impl Tab {
         c.link = link.is_some();
         c.link_opens = link.is_some_and(|t| !matches!(t, LinkTarget::Unfollowed(_)));
         c.link_address = link.is_some_and(|t| matches!(t, LinkTarget::Uri(_)));
+        // One comment or several (#246): their status when they share it, and ticked when
+        // each is.
+        let annots = self.ed.selected_annots();
         let annot = self.ed.selected_annot();
-        c.annot = annot.is_some();
-        c.annot_locked = annot.is_some_and(|a| a.locked());
-        c.annot_status = annot.map(Annot::review_state);
-        c.annot_ticked = annot.is_some_and(|a| a.is_ticked_by(&self.ed.author));
+        c.annot = !annots.is_empty();
+        c.annots = annots.len();
+        c.annot_locked = annots.iter().any(|a| a.locked());
+        let states = || annots.iter().map(|a| a.review_state());
+        c.annot_status = states().next().filter(|s| states().all(|t| t == *s));
+        let me = &self.ed.author;
+        c.annot_ticked = c.annot && annots.iter().all(|a| a.is_ticked_by(me));
         let file = (annot.and_then(|a| a.file.as_ref())).filter(|f| f.embedded);
         c.annot_file = file.is_some();
         c.annot_opens = file.is_some_and(|f| crate::opened::can_open(&f.name));
