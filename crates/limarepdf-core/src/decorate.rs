@@ -1102,11 +1102,11 @@ fn face_lines(data: &[u8], index: u32) -> (Option<Band>, Option<Band>) {
     let under = f.post().ok().and_then(|p| {
         let top = p.underline_position().to_i16() as f32;
         let thick = p.underline_thickness().to_i16() as f32;
-        (thick > 0.0).then(|| ((top - thick / 2.0) / em, thick / em))
+        (thick > 0.0).then_some(((top - thick / 2.0) / em, thick / em))
     });
     let strike = f.os2().ok().and_then(|o| {
         let (top, thick) = (o.y_strikeout_position() as f32, o.y_strikeout_size() as f32);
-        (thick > 0.0 && top > 0.0).then(|| ((top - thick / 2.0) / em, thick / em))
+        (thick > 0.0 && top > 0.0).then_some(((top - thick / 2.0) / em, thick / em))
     });
     (under, strike)
 }

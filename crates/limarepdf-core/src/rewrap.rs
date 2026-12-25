@@ -885,7 +885,7 @@ impl Pdf {
             .filter(|(_, (c, ch))| **c == ' ' && ch.from.is_some())
             .filter_map(|(k, (_, ch))| {
                 let size = para.spans.get(para.span_at(k)?)?.font_size;
-                (size > 0.0).then(|| (ch.x.1 - ch.x.0) / size)
+                (size > 0.0).then_some((ch.x.1 - ch.x.0) / size)
             })
             .collect();
         spaces.sort_by(f32::total_cmp);
