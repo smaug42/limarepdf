@@ -326,7 +326,7 @@ impl Pdf {
         let d = &(self.doc.get_object(t.id).ok()?.as_stream().ok()?).dict;
         let one_bit = d.get(b"BitsPerComponent").and_then(Object::as_i64).ok() == Some(1)
             || d.get(b"ImageMask").and_then(Object::as_bool).ok() == Some(true);
-        (one_bit && t.dpi > 0.0).then(|| 72.0 / t.dpi)
+        (one_bit && t.dpi > 0.0).then_some(72.0 / t.dpi)
     }
 }
 

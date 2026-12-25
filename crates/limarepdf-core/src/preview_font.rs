@@ -395,7 +395,7 @@ fn turns(p: [f64; 4]) -> impl Iterator<Item = f64> {
     // The derivative over 3 is a t² + b t + c.
     let (a, b, c) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
     let roots = if a == 0.0 {
-        [(b != 0.0).then(|| -c / b), None]
+        [(b != 0.0).then_some(-c / b), None]
     } else {
         let discriminant = b * b - 4.0 * a * c;
         if discriminant < 0.0 {

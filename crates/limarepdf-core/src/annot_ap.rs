@@ -1747,8 +1747,8 @@ fn stamp_look(name: &[u8]) -> (String, StampColor) {
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>()
         .to_ascii_lowercase();
-    let color = StampKind::from_name(&word).map_or_else(
-        || match key.as_str() {
+    let color = StampKind::from_name(&word).map_or(
+        match key.as_str() {
             "expired" | "notforpublicrelease" | "topsecret" | "rejected" => StampColor::Red,
             "forpublicrelease" | "sold" | "completed" | "accepted" => StampColor::Green,
             _ => StampColor::Blue,
