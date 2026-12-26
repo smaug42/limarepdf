@@ -102,6 +102,15 @@
   "3 comments" say, sets their status, tick, colour and opacity together, and the Comments view shows each card
   selected. A locked comment is left out, LimarePDF saying so, and comments are never selected with page objects
   ([Select several comments](docs/comments-and-markup.md#select-several-comments)) (#246).
+- Indent and space a paragraph as in Word, while you edit it with Paragraph on: **Increase indent** and **Decrease
+  indent** in **Edit > Paragraph** (Ctrl+M and Ctrl+Shift+M; ⌘ on a Mac) move its left indent by half an inch,
+  Ctrl+T and Ctrl+Shift+T give it a hanging indent, and **Line spacing ▾** sets Single, 1.15, 1.5 or Double
+  spacing. **Line spacing options…** opens the inspector's **Indents and spacing**, with Word's Left, Right,
+  Special (First line or Hanging) and By, the space Before and After, and Line spacing (Exactly or a Multiple
+  too). With the rulers shown, the top ruler has Word's indent markers to drag. Indents sit inside the
+  paragraph's edges; space after goes between the paragraphs Enter makes, as in Word. The paragraph rewraps at
+  once, each change a step of its own undo, and its indents and spacing are kept in the file's note, so it opens
+  again the same ([Indents and spacing](docs/content-editing.md#indents-and-spacing)) (#241).
 
 ### Changed
 
@@ -117,8 +126,11 @@
   click selects, and an object brought to the front is clicked again. A see-through shape or picture, such as a
   highlight flattened into the page, hides nothing (#237).
 - With Order and Rotate beside Align objects, Edit's Arrange group shows whole in windows from about 1390 points
-  wide, and Edit's Alignment beside it from about 1500; in narrower ones, the default 1200 among them, Alignment
-  folds to one icon first, then Arrange to the Align objects icon, each with a ▾ that opens it (#237, #238).
+  wide, and Edit's Paragraph beside it from about 1620; in narrower ones, the default 1200 among them, Paragraph
+  folds to one icon first, then Arrange to the Align objects icon, each with a ▾ that opens it (#237, #238, #241).
+- Edit's Alignment group is **Paragraph**, as Word's, its alignments followed by the indents and Line spacing ▾.
+  ☰ > Edit keeps **Align text** and adds **Indents and spacing** beside it. Screen readers call Text flow's
+  Paragraph button **Edit as paragraph**, its command's name, so it isn't taken for the group (#241).
 - A clip or soft mask that shapes only the objects moved, resized or turned goes with them: a picture cut to its
   own box, or shown through a soft mask of its own, keeps its shape where it goes. Before, the clip stayed where
   it was and cut the moved picture off (#238).
@@ -132,6 +144,16 @@
 
 ### Fixed
 
+- After an alignment's keys (Ctrl+L, Ctrl+E, Ctrl+R or Ctrl+J) in a paragraph, a line, a text box or new text
+  being typed, a click on another box, such as Search results' search box, finishes the paragraph, line or text
+  box as any click away does. Before, it stayed open and took the keyboard back from that box once you left it
+  (#241).
+- A paragraph's edge squares stay on its frame's edges while its fonts load as it opens; before, they sat for a
+  moment as far out as the text drawn in the interface's font, and a press there could miss them and end the
+  editing (#436).
+- Enter or Shift+Enter typed at the very end of a paragraph being edited, or the paragraph emptied, shows the new
+  line where it goes, with the first line's indent for Enter; before, the paragraph was drawn at the page's top
+  left until a letter was typed (#436).
 - A rectangle or ellipse comment is called a Rectangle or an Ellipse, as the tools name them, in the inspector, the
   Comments view and its filter; before, it was a Square or a Circle, its PDF type's name (#247).
 - A screen reader hears which of the floating toolbar's alignment buttons is pressed; before, it heard each as a

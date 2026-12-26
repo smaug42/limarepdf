@@ -13,8 +13,9 @@
 # Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
 # removed after): the light theme, LimarePDF's teal, "Pat Example" as the name for comments, and Sam Lee's
 # typed signatures and initials saved. The app's output goes to OUT/app-NAME.log. Only the Digital signatures
-# picture has digital IDs (made-up ones, in OUT/signed-cfg), and only the Rulers, grid and guides one shows
-# the rulers and the grid, in millimetres (OUT/rulers-cfg). The window is 1000 x 660 points at scale 2
+# picture has digital IDs (made-up ones, in OUT/signed-cfg); only the Rulers, grid and guides one shows
+# the rulers and the grid, in millimetres (OUT/rulers-cfg), and only the Indents and spacing one the rulers
+# in inches with Paragraph on (OUT/para-cfg). The window is 1000 x 660 points at scale 2
 # (2000 x 1320 pixels); the guide shows each picture at half its width, so it displays at scale 1's size.
 #
 # Look at each picture before copying it into docs/images: when a control moves, so does its click point
@@ -308,6 +309,19 @@ take() {
       shot "$OUT/raw/forms.png" "$OUT/fix/form-filled.pdf" p:2 c:1503,342 p:1 c:1060,1187 p:0.8 \
         "t:We will arrive by minibus at about 10:00" p:0.5 h:1000,40 p:0.5 k:period
       crop forms 1260x968+330+282 ;;
+    # The plain report, the rulers shown in inches and Paragraph on (settings of their own, OUT/para-cfg);
+    # a double-click on the second paragraph's "two", which opens the paragraph with the word selected,
+    # Ctrl+M for a half-inch indent, then "1.5 lines" from the command search; End, and the pointer left on
+    # the paragraph under the indent markers (with the pointer off it, the first line gets a second, thin
+    # outline, as the line in editable-text has: #436). The ruler's markers and the inspector's Indents and
+    # spacing.
+    indents-and-spacing)
+      rm -rf "$OUT/para-cfg"
+      cp -r "$OUT/cfg" "$OUT/para-cfg"
+      printf 'text_editing = paragraphs\nrulers = shown\nunits = inches\n' >> "$OUT/para-cfg/limarepdf/settings.txt"
+      SETTINGS=$OUT/para-cfg shot "$OUT/raw/indents-and-spacing.png" "$OUT/fix/plain.pdf" p:1.5 2:745,806 \
+        p:1.2 k:ctrl+m p:0.8 k:ctrl+shift+p p:0.8 "t:1.5 lines" p:0.8 k:Return p:1 k:End p:0.5 h:598,850 p:0.5
+      crop indents-and-spacing 1680x870+320+282 ;;
     # The report's "Peak after the August storms" text box selected, its options in the inspector.
     inspector)
       shot "$OUT/raw/inspector.png" "$OUT/fix/field-report.pdf" p:1.5 c:1232,976 p:0.5
@@ -479,10 +493,10 @@ take() {
   esac
 }
 
-ALL="callouts-and-turned-shapes comments editable-text fill-and-sign form-field forms inspector limarepdf making-forms making-forms-button
-  making-forms-copy-pages making-forms-detect making-forms-order making-forms-properties making-forms-several minimal organise
-  picture-crop picture-text polygons-and-clouds recognised-text redaction reduce-file-size rulers-grid-guides several-comments
-  signatures-panel window-tour xfa-answers"
+ALL="callouts-and-turned-shapes comments editable-text fill-and-sign form-field forms indents-and-spacing inspector
+  limarepdf making-forms making-forms-button making-forms-copy-pages making-forms-detect making-forms-order
+  making-forms-properties making-forms-several minimal organise picture-crop picture-text polygons-and-clouds
+  recognised-text redaction reduce-file-size rulers-grid-guides several-comments signatures-panel window-tour xfa-answers"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"
