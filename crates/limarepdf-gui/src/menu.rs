@@ -4,7 +4,7 @@
 //! it's odd to a user, it's at least consistent"), Help, Settings, and Close tab and Quit
 //! last. The commands are the registry's ([`crate::actions`]); this is only where they go.
 
-use crate::actions::{self, Act, Ctx, PageMove};
+use crate::actions::{self, Act, Ctx, LinePreset, PageMove};
 use crate::editor::{Align, Axis, Extent, TextAlign, Tool, Turn};
 use crate::markup::Mark;
 use crate::selection::Toward;
@@ -93,7 +93,8 @@ static EDIT: &[Entry] = &[
     Cmd(Act::Duplicate),
     Cmd(Act::DeleteSelection),
     Sep,
-    // Font and Alignment.
+    // Font and Paragraph: the text's alignments named apart from Align objects' (NEW-15),
+    // then Word's Paragraph group's indents and spacing (#241), named as its settings' tab.
     Cmd(Act::Bold),
     Cmd(Act::Italic),
     Cmd(Act::Underline),
@@ -105,6 +106,21 @@ static EDIT: &[Entry] = &[
             Cmd(Act::AlignText(TextAlign::Centre)),
             Cmd(Act::AlignText(TextAlign::Right)),
             Cmd(Act::AlignText(TextAlign::Justified)),
+        ],
+    ),
+    Sub(
+        "Indents and spacing",
+        &[
+            Cmd(Act::Indent(false)),
+            Cmd(Act::Indent(true)),
+            Cmd(Act::HangingIndent(true)),
+            Cmd(Act::HangingIndent(false)),
+            Sep,
+            Cmd(Act::LineSpacing(LinePreset::Single)),
+            Cmd(Act::LineSpacing(LinePreset::OneFifteen)),
+            Cmd(Act::LineSpacing(LinePreset::OneHalf)),
+            Cmd(Act::LineSpacing(LinePreset::Double)),
+            Cmd(Act::ParagraphOptions),
         ],
     ),
     Sep,

@@ -1654,12 +1654,13 @@ impl Tab {
                             words_only.then_some(((p, at), self.revision, self.undo.len(), now));
                     }
                 }
-                Action::EditParagraph(p, setting, parts, decos, (edges, align)) => {
+                Action::EditParagraph(p, setting, parts, decos, (edges, align, format)) => {
                     // The whole paragraph in one change, which one Undo takes back.
                     let mut lost = false;
                     let edit = |pdf: &mut Pdf| {
+                        let how = (edges, align, &format);
                         lost = !pdf
-                            .edit_paragraph_decorated(&setting, &parts, edges, align, &decos)?
+                            .edit_paragraph_decorated(&setting, &parts, how, &decos)?
                             .0
                             .is_empty();
                         Ok(())
@@ -3852,6 +3853,8 @@ impl Tab {
         c.line_edit = self.ed.editing_line();
         c.edit_text = self.ed.edit_text_on();
         c.paragraph = self.ed.paragraphs;
+        c.para_open = self.ed.editing_paragraph();
+        c.para_line = self.ed.para_format().map(|f| f.line);
         c.hyphen = self.ed.hyphen_here();
         c.aligns = self.ed.aligns_text();
         c.text_align = self.ed.text_align();
@@ -3887,6 +3890,8 @@ impl Tab {
         };
         let id = ui.scope_id().with(("rulers", self.id));
         let responses = rulers.show(ui, id, pointer);
+        // The paragraph being edited's indent markers, over the ruler (#241).
+        self.ed.indent_markers(ui, top, drawn, (k, base.units));
         self.ruler_drags(&responses, base);
         let mut c = *base;
         self.fill_ctx(&mut c);

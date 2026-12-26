@@ -1116,12 +1116,15 @@ pub fn set_in_box(
 /// justified line's are written, a soft hyphen shown only at the end of a line that ends
 /// with it, drawn in `runs` ([`runs`], `k` screen points a page point). egui wraps nothing:
 /// the rows are core's lines, so the caret, the selection and an input method go by the
-/// breaks that are written. Also returns where the galley's top left is on the screen.
+/// breaks that are written. The empty row egui lays out after a break typed at the end, or
+/// for text emptied, which core sets no line for, is put at `after` (page points: where it
+/// starts across the page and its baseline, [`limarepdf_core::ParagraphSetting::line_after`],
+/// #436). Also returns where the galley's top left is on the screen.
 pub fn paragraph_galley(
     ctx: &egui::Context,
     text: &str,
     runs: &[Run],
-    lines: &[SetLine],
+    (lines, after): (&[SetLine], (f32, f32)),
     k: f32,
     at: &dyn Fn(f32, f32) -> Pos2,
 ) -> (Arc<Galley>, Pos2) {
@@ -1239,7 +1242,11 @@ pub fn paragraph_galley(
         f.layout_job(job)
     });
     let mut g = (*laid).clone();
-    if g.rows.len() != lines.len() {
+    // Each row's place: its line's, and an empty row after them where a line would go.
+    let spots: Vec<(f32, f32)> = (lines.iter().map(|l| (l.x, l.baseline)))
+        .chain([after])
+        .collect();
+    if g.rows.len() > spots.len() || g.rows.len() < lines.len() {
         return (laid, at(0.0, 0.0));
     }
     // The breaks put in take no character; the job's text is the text as typed, what the
@@ -1287,13 +1294,13 @@ pub fn paragraph_galley(
     };
     // Each row's first character laid out: a glyph a character, and the break ending it.
     let mut start = 0;
-    let mut places = Vec::with_capacity(lines.len());
-    for (row, l) in g.rows.iter().zip(lines) {
+    let mut places = Vec::with_capacity(spots.len());
+    for (row, &(x, baseline)) in g.rows.iter().zip(&spots) {
         let base = match row.row.glyphs.first() {
             Some(gl) => gl.pos.y + rise(start),
             None => row.row.size.y * 0.8,
         };
-        places.push(at(l.x, l.baseline) - Vec2::new(0.0, base));
+        places.push(at(x, baseline) - Vec2::new(0.0, base));
         start += row.row.glyphs.len() + 1;
     }
     let min = (places.iter()).fold(Pos2::new(f32::MAX, f32::MAX), |m, p| m.min(*p));
@@ -1366,10 +1373,10 @@ pub fn edge_id(id: egui::Id, side: usize) -> egui::Id {
 }
 
 /// Draw a paragraph, `text`, for typing (the editor `id`) on the lines it will be written
-/// on ([`ParaStyle::laid`]), outlined round its frame, with a handle on the outline's left
-/// and right edges ([`edge_id`]) to drag or move from the keyboard. `covers`, rectangles on
-/// the screen, are hidden under it first as `hide` says: the lines being edited, so they
-/// don't show twice.
+/// on ([`ParaStyle::laid`]), outlined round its frame and its text, with a handle on the
+/// frame's left and right edges ([`edge_id`]) to drag or move from the keyboard. `covers`,
+/// rectangles on the screen, are hidden under it first as `hide` says: the lines being
+/// edited, so they don't show twice.
 pub fn paragraph_field(
     ctx: &egui::Context,
     id: egui::Id,
@@ -1442,9 +1449,13 @@ pub fn paragraph_field(
             // Its underlines and strike-throughs where they are written.
             let (bands, stretch) = (style.bands)(out.galley.text());
             paint_bands(ui.painter(), &out.galley, out.galley_pos, &bands, &stretch);
-            // After the text, so they are above it where they meet.
+            // After the text, so they are above it where they meet. On the frame's own
+            // edges, where the outline is when the text fits: not on text drawn past them
+            // (in a stand-in while the font loads, #436), so a font coming in can't move a
+            // handle away from the pointer between seeing it and pressing.
             let colour = outline_colour(ui, style.accent, warning);
-            edges = Some([0, 1].map(|side| edge_ui(ui, id, outline, side, colour)));
+            let at = [left - 3.0, right + 3.0];
+            edges = Some([0, 1].map(|side| edge_ui(ui, id, outline, at[side], side, colour)));
             out
         })
         .inner;
@@ -1457,18 +1468,19 @@ pub fn paragraph_field(
     }
 }
 
-/// A paragraph's frame's handle on the outline's `side` edge (0 left, 1 right) for the
-/// editor `id`: a small square in the middle of the edge, as an object's handles are drawn,
-/// filled while it is dragged or has the keyboard; the whole edge drags it, the pointer a
-/// horizontal resize over it. Named for screen readers as a splitter ([`EDGE_NAMES`]).
+/// A paragraph's frame's handle on its `side` edge (0 left, 1 right) for the editor `id`, at
+/// `x` on the screen, the height of the `outline`: a small square in the middle of the edge,
+/// as an object's handles are drawn, filled while it is dragged or has the keyboard; the
+/// whole edge drags it, the pointer a horizontal resize over it. Named for screen readers as
+/// a splitter ([`EDGE_NAMES`]).
 fn edge_ui(
     ui: &mut egui::Ui,
     id: egui::Id,
     outline: Rect,
+    x: f32,
     side: usize,
     colour: Color32,
 ) -> egui::Response {
-    let x = [outline.min.x, outline.max.x][side];
     let strip = Rect::from_x_y_ranges(x - 4.0..=x + 4.0, outline.y_range());
     let handle = Rect::from_center_size(Pos2::new(x, outline.center().y), Vec2::splat(7.0));
     let edge = edge_id(id, side);
@@ -2383,6 +2395,11 @@ impl PageText {
             // Nothing selected yet: none of an earlier text's selection held.
             ctx.data_mut(|d| d.remove::<(usize, usize)>(id.with(HELD)));
         }
+        // With the keyboard (back, or never gone, as after Ctrl+E), nothing waits to take it
+        // back from another field later.
+        if edit.has_focus() {
+            self.refocus = false;
+        }
         if self.fresh || (self.refocus && settled && !edit.has_focus()) {
             give_back(&ctx, id);
             let fresh = std::mem::take(&mut self.fresh);
@@ -2453,7 +2470,8 @@ mod tests {
             place: Place::Own(FontLines::STANDARD),
         };
         let at = |x: f32, y: f32| Pos2::new(10.0 + x * k, 20.0 + y * k);
-        let (g, origin) = paragraph_galley(&ctx, text, &[run], &lines, k, &at);
+        let after = (72.0, 100.0 + 14.0 * lines.len() as f32);
+        let (g, origin) = paragraph_galley(&ctx, text, &[run], (&lines, after), k, &at);
         assert_eq!(g.rows.len(), lines.len());
         assert_eq!(g.job.text, text);
         for (row, l) in g.rows.iter().zip(&lines) {

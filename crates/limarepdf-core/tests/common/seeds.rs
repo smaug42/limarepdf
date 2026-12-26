@@ -52,3 +52,34 @@ pub fn pdf(p: &limarepdf_core::Pdf) {
         pdf_bytes(&p.clone().to_bytes().unwrap());
     }
 }
+
+/// Keeps page 0 of `p` as a seed for the `content` target (#241): its content stream, then
+/// the line `%LimarePDF private` and the page's private data for LimarePDF as a PDF writes
+/// it, the frames and the indents and spacing kept for its paragraphs, references followed
+/// (the target's page has no other objects). A page without private data is left out.
+pub fn content(p: &limarepdf_core::Pdf) {
+    use lopdf::Object;
+    if folder().is_none() {
+        return;
+    }
+    let (doc, page) = (&p.doc, p.page_ids()[0]);
+    let resolved = |o: &Object| doc.dereference(o).ok().map(|(_, o)| o.clone());
+    let dict = |o: &Object| resolved(o)?.as_dict().ok().cloned();
+    let private = || {
+        let pieces = dict(doc.get_dictionary(page).ok()?.get(b"PieceInfo").ok()?)?;
+        let ours = dict(pieces.get(b"LimarePDF").ok()?)?;
+        dict(ours.get(b"Private").ok()?)
+    };
+    let Some(mut private) = private() else {
+        return;
+    };
+    for (_, v) in private.iter_mut() {
+        if let Some(o) = resolved(v) {
+            *v = o;
+        }
+    }
+    let mut bytes = doc.get_page_content(page);
+    bytes.extend_from_slice(b"\n%LimarePDF private\n");
+    lopdf::Writer::write_object(&mut bytes, &Object::Dictionary(private)).unwrap();
+    seed("content", &bytes);
+}

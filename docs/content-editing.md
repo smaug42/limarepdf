@@ -108,17 +108,21 @@ While you type:
   that edge a point at a time, ten with Shift; click in the text to type again. The edges stay on the page, and
   the paragraph can't be narrower than its longest word. Lines whose words and place stay the same are left as
   they were.
-- To align the paragraph, use **Edit > Alignment** in the band or press Ctrl+L, Ctrl+E, Ctrl+R or Ctrl+J, as in
+- To align the paragraph, use **Edit > Paragraph** in the band or press Ctrl+L, Ctrl+E, Ctrl+R or Ctrl+J, as in
   Word ([Align text](#align-text)): the lines move across between the paragraph's edges at once, keeping their
   words, and the editing stays open. Ctrl+Z inside takes the change back.
-- Once you move a paragraph's edges, change its alignment or split it with Enter, LimarePDF keeps a small note of
-  its edges, indent and line spacing in the file (in the page's private data, which other apps don't show), so
-  the paragraph opens again with the same edges, after saving too. Without it, a centred paragraph would open
-  narrower, as its lines no longer reach its edges. If another app moves the paragraph's lines, its edges are
+- To indent it or space its lines, use **Edit > Paragraph**'s indents and **Line spacing**, Ctrl+M or Ctrl+T, the
+  inspector's **Indents and spacing** or the top ruler's markers, as in Word ([Indents and
+  spacing](#indents-and-spacing)).
+- Once you move a paragraph's edges, change its alignment, indents or spacing, or split it with Enter, LimarePDF
+  keeps a small note of its edges, indents and spacing in the file (in the page's private data, which other apps
+  don't show), so the paragraph opens again the same, after saving too. Without it, a centred paragraph would
+  open narrower, as its lines no longer reach its edges. If another app moves the paragraph's lines, its edges are
   worked out from the lines again.
-- **Enter** starts a new paragraph within the frame, with the first line's indent if it has one; **Shift+Enter**
-  starts a new line. As in Word, each new paragraph keeps the frame: opened again, even with a single line, it
-  is a paragraph between the same edges, with the same line spacing, and can be aligned there.
+- **Enter** starts a new paragraph within the frame, with the first line's indent if it has one, its space after
+  and before between them; **Shift+Enter** starts a new line. As in Word, each new paragraph keeps the frame:
+  opened again, even with a single line, it is a paragraph between the same edges, with the same indents and
+  spacing, and can be aligned there.
 - Each word keeps its own style, and letters keep their font, as in a line (see
   [Edit a line of text](#edit-a-line-of-text)). Ctrl+B, Ctrl+I, Ctrl+U, **Edit > Font**, the floating toolbar and
   the right-click menu act on what is selected in the paragraph. The inspector shows its font and size, the PDF's
@@ -136,7 +140,7 @@ While you type:
   stay in place**: they keep their place on the page, and don't move with the words under them.
 - Ctrl+Z and Ctrl+Y (and **Undo** and **Redo** in the band) undo and redo your typing inside the paragraph, each
   move of its edges (a drag, or a run of arrow keys), with a frame edge's square selected too, and each change of
-  its alignment. Once kept, the whole change is one undo step. Opening a paragraph and leaving it as it was changes nothing.
+  its alignment, indents or spacing. Once kept, the whole change is one undo step. Opening a paragraph and leaving it as it was changes nothing.
 
 Words you select with the read tool in one paragraph (with **Paragraph** on; with it off, across the lines of one
 LimarePDF is sure is a paragraph) are typed over, deleted and cut in the paragraph, which rewraps; see
@@ -145,7 +149,7 @@ LimarePDF is sure is a paragraph) are typed over, deleted and cut in the paragra
 ## Align text
 
 Text is aligned as in a word processor: use **Align left**, **Centre**, **Align right** or **Justify** in **Edit >
-Alignment** in the band, or press Ctrl+L, Ctrl+E, Ctrl+R or Ctrl+J (⌘L, ⌘E, ⌘R or ⌘J on a Mac). They act on:
+Paragraph** in the band, or press Ctrl+L, Ctrl+E, Ctrl+R or Ctrl+J (⌘L, ⌘E, ⌘R or ⌘J on a Mac). They act on:
 
 - **A paragraph you are editing** (with **Paragraph** on): its lines move across between its edges at once, and
   the editing stays open. Ctrl+Z inside takes the change back.
@@ -177,6 +181,44 @@ text and the command search (Ctrl+Shift+P: type "align" or "centre").
 
 A line on its own (a heading, say) has no paragraph to align it in, and text in a table or form, turned text,
 invisible recognised text and vertical writing aren't aligned either: a notice says what was left as it was.
+
+## Indents and spacing
+
+A paragraph you are editing (with **Paragraph** on) is indented and spaced as in Word. Its indents sit inside
+its own edges, as text sits inside a text box in Acrobat: the outline stays where it is and the lines move in.
+
+<img src="images/indents-and-spacing.png" width="840" alt="A report's second paragraph being edited, indented half an inch and spaced 1.5 lines: its outline stays at its edges while its lines start half an inch in. The top ruler, in inches, has the paragraph's indent markers: the first line's and hanging indent's triangles over the left indent's box at 1.5 inches, and the right indent's triangle at its right edge. The inspector's Indents and spacing shows Left 0.5 in, Right 0 in, Special None, Before 0 pt, After 0 pt and Line spacing 1.5 lines.">
+
+- **Increase indent** and **Decrease indent** in **Edit > Paragraph** in the band, or Ctrl+M and Ctrl+Shift+M
+  (⌘M and ⇧⌘M on a Mac), move its left indent in to the next half inch or back to the one before, the first line
+  with it.
+- Ctrl+T and Ctrl+Shift+T move the lines after the first in half an inch, or back, the first line staying where it
+  starts: a hanging indent.
+- **Line spacing** in **Edit > Paragraph** spaces its lines **Single spacing**, **1.15 lines**, **1.5 lines** or
+  **Double spacing**, multiples of its font's own line height as in Word; the spacing it has is ticked. **Line
+  spacing options…**, at its foot, opens the inspector's **Indents and spacing**.
+- The inspector's **Indents and spacing**, while a paragraph is open, sets them all as Word's Paragraph settings
+  do: **Left** and **Right** (in the units the rulers show; Left is where the lines after the first start),
+  **Special** (None, First line or Hanging) and **By** how much, the space **Before** and **After** in points, and
+  **Line spacing**: Single, 1.5 lines, Double, Exactly a number of points, or a Multiple of single, **At** how much.
+- With the rulers shown (View > Rulers), the top ruler has Word's markers for the paragraph: the first line's
+  indent (the triangle at the top), the hanging indent (the triangle below), the left indent (the small box, which
+  moves both) and the right indent. Drag one to move it, a step of the ruler's units at a time (hold Alt for
+  none).
+
+Each change rewraps the paragraph at once and the editing stays open, the keyboard in the text; Ctrl+Z inside
+takes it back, a marker's whole drag at once. Indents that would leave the paragraph's longest word no room
+between them aren't taken, and the status bar says so.
+
+Space before moves the paragraph down from where it is, over what follows it as a longer paragraph is. Space
+after goes between the paragraphs Enter makes in it: as in Word, the space after one and the space before the
+next. A new line spacing moves the lines up or down, each keeping its words.
+
+A paragraph opened as the page has it has no indents (but its first line's) and the line spacing its lines have:
+Single, 1.15, 1.5 or Double when they are that far apart, else Exactly. Indents and spacing you set are kept in
+the file's note beside its edges and are there when it opens again. **Increase indent**, **Decrease indent** and
+the line spacings are in ☰ > Edit > Indents and spacing and the command search too, greyed until a paragraph is
+open.
 
 ## Style words in a line
 
@@ -292,7 +334,7 @@ afterwards it moves and is edited line by line.
 
 While you type, Ctrl+B, Ctrl+I, Ctrl+U and **Edit > Font** style what is selected, or what you type next, as when
 [styling words in a line](#style-words-in-a-line) (the keyboard comes back to the text afterwards), and Ctrl+L,
-Ctrl+E and Ctrl+R or **Edit > Alignment** line its lines up with each other ([Align text](#align-text)).
+Ctrl+E and Ctrl+R or **Edit > Paragraph**'s alignments line its lines up with each other ([Align text](#align-text)).
 Ctrl+Z and Ctrl+Y undo and redo typing, styles and alignment, and dragging the outline moves the text (Esc during the drag
 puts it back where it was). The next text you add
 starts in the style and alignment this one ended in; before you click, **Edit > Font** sets its style. A line with larger text in it
@@ -790,8 +832,12 @@ detail is in [How it is built](developer/architecture.md#content-editing).
   text and text boxes can't be justified, and a form field takes its form's alignment, which can't be changed in
   LimarePDF. New text's lines are aligned with each other once kept, but each stays a line of its own, so
   afterwards they move and are edited line by line, not as a paragraph. A paragraph is aligned between its own
-  edges; there are no indents, line spacing or spacing before and after a paragraph to set. Aligning the
-  paragraphs of a long selection takes a moment: about two seconds for 300 pages.
+  edges. Aligning the paragraphs of a long selection takes a moment: about two seconds for 300 pages.
+- Indents and spacing are set on a paragraph you are editing, one at a time, not on words selected across
+  several. Its indents sit inside its edges; there are no page margins or tab stops, and a line on its own, new
+  text and text boxes have no indents or spacing to set. Space before and after is between a paragraph's own
+  parts, the ones Enter makes; nothing else on the page moves for it. Another app sees only the lines where they
+  are written, not the indents and spacing they came from.
 - Editing a line does not change its width, and a paragraph keeps its frame's width unless you drag its edges:
   longer text can overlap its neighbours. The outline warns of it, a tag where it happens, but nothing is moved
   out of the way.

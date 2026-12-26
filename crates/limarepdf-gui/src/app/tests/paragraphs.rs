@@ -196,10 +196,10 @@ fn the_bands_paragraph_switches_the_line_being_edited_to_its_paragraph_and_back(
     prose_tab(&mut app, &ctx);
     double_click_word(&mut app, &ctx, "fishing");
     assert!(app.tabs[0].ed.editing_line() && !app.tabs[0].ed.editing_paragraph());
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(status_says(&tree, "Editing a paragraph"), "not switched");
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(status_says(&tree, "Editing one line"), "not switched back");
 }
@@ -211,7 +211,7 @@ fn the_bands_paragraph_switches_the_line_being_edited_to_its_paragraph_and_back(
 fn the_bands_paragraph_with_nothing_selected_turns_paragraph_editing_on_and_off() {
     let (ctx, mut app) = new_app();
     prose_tab(&mut app, &ctx);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     assert!(app.settings.paragraphs, "not remembered");
     double_click_word(&mut app, &ctx, "fishing");
     let tree = settled_at(&mut app, &ctx, 1400.0);
@@ -221,7 +221,7 @@ fn the_bands_paragraph_with_nothing_selected_turns_paragraph_editing_on_and_off(
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(status_says(&tree, "Editing one line"), "a line on its own");
     window(&mut app, &ctx, 1400.0, vec![key(Key::Escape)]);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     assert!(!app.settings.paragraphs);
     // Another word: two more clicks on "fishing" with no time between would be a third.
     double_click_word(&mut app, &ctx, "gulls");
@@ -252,7 +252,7 @@ fn edit_text_pressed_again_goes_back_to_the_read_tool() {
     // A paragraph being edited: the same.
     let text = paragraph_now(&app.tabs[0].pdf);
     double_click_word(&mut app, &ctx, "gulls");
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     assert!(app.tabs[0].ed.editing_paragraph());
     window(&mut app, &ctx, 1400.0, vec![key(Key::End)]);
     type_in(&mut app, &ctx, " again");
@@ -380,6 +380,39 @@ fn enter_starts_a_new_paragraph_and_shift_enter_a_new_line() {
     assert_eq!(now[n - 3], lines[lines.len() - 1], "{now:?}");
 }
 
+/// #436: a line break typed at the very end of a paragraph shows its new, empty line where
+/// it will be written before anything is typed on it, below the last line at the
+/// paragraph's left, a line's spacing down for Enter (no space after it) and for
+/// Shift+Enter; and a paragraph emptied shows its caret where its first line was. Not at
+/// the page's top left, where egui's own layout of the text was put.
+#[test]
+fn a_line_break_at_a_paragraphs_end_shows_its_new_line_where_it_goes() {
+    let (ctx, mut app) = new_app();
+    let lines = prose_tab(&mut app, &ctx);
+    let last = 100.0 + 15.0 * (lines.len() - 1) as f32;
+    let caret = |app: &App| app.tabs[0].ed.para_caret().expect("a caret");
+    // The middle of a 12-point line, a few points above its baseline.
+    let on = |p: egui::Pos2, y: f32| (p.x - 72.0).abs() < 1.5 && p.y < y && p.y > y - 12.0;
+    double_click_word(&mut app, &ctx, "allowed.");
+    app.act(&ctx, Act::EditParagraph);
+    settled_at(&mut app, &ctx, 1400.0);
+    window(&mut app, &ctx, 1400.0, vec![key(Key::End)]);
+    for held in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        window(&mut app, &ctx, 1400.0, vec![key_with(Key::Enter, held)]);
+        settled_at(&mut app, &ctx, 1400.0);
+        let at = caret(&app);
+        assert!(on(at, last + 15.0), "{held:?}: {at:?}, not below {last}");
+        window(&mut app, &ctx, 1400.0, vec![key(Key::Backspace)]);
+    }
+    // Emptied: where its first line was.
+    let all = vec![key_with(Key::A, CTRL), key(Key::Delete)];
+    window(&mut app, &ctx, 1400.0, all);
+    settled_at(&mut app, &ctx, 1400.0);
+    assert!(app.tabs[0].ed.editing_paragraph(), "emptying it ended it");
+    let at = caret(&app);
+    assert!(on(at, 100.0), "emptied: {at:?}");
+}
+
 /// CI's finding on Windows after 3a: a line switched to its paragraph, or back, while its
 /// font is still loading (drawn in Inter, wider, its caret past the line's end) is edited
 /// as switched to, not left with nothing being edited.
@@ -413,6 +446,24 @@ fn font_in_unseen(ctx: &egui::Context) {
         std::thread::sleep(std::time::Duration::from_millis(10));
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
         out.textures_delta.clear();
+    }
+    panic!("Liberation Sans never came in");
+}
+
+/// Helvetica, held back with [`crate::typing_fonts::hold`], let in and read while the window
+/// is drawn, frame after frame, as a slow computer draws it while the font loads; then one
+/// frame more, drawn in it.
+fn font_in_drawn(app: &mut App, ctx: &egui::Context) {
+    crate::typing_fonts::let_in(ctx, "Helvetica");
+    let want = egui::FontFamily::Name("Liberation Sans".into());
+    let helvetica = crate::typing_fonts::Wanted::Standard(FontChoice::default());
+    for _ in 0..6000 {
+        window(app, ctx, 1400.0, vec![]);
+        if crate::typing_fonts::family(ctx, helvetica) == want {
+            window(app, ctx, 1400.0, vec![]);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("Liberation Sans never came in");
 }
@@ -785,6 +836,29 @@ fn the_frames_right_edge_dragged_and_moved_by_a_point_rewraps_the_paragraph() {
     assert_eq!(content(&app.tabs[0].pdf), was, "one Undo, byte for byte");
 }
 
+/// #436's Windows flake: the frame's right edge read while the paragraph's font loads (the
+/// text drawn in Inter, wider) and dragged from there once the font is in still drags the
+/// edge, as the handle sits on the frame's own edge, not on the drawn text's: a font coming
+/// in between the frame the handle was seen in and the press moves nothing under the pointer.
+#[test]
+fn the_frames_right_edge_dragged_as_its_font_comes_in_is_still_dragged() {
+    let (ctx, mut app) = new_app();
+    prose_tab(&mut app, &ctx);
+    crate::typing_fonts::hold(&ctx, "Helvetica");
+    let tree = open_prose_paragraph(&mut app, &ctx);
+    let (_, right) = edges(&app);
+    let (handle, _) = node(&tree, "Paragraph's right edge").expect("the right edge");
+    let (_, k) = page_at(&tree);
+    font_in_drawn(&mut app, &ctx);
+    let from = handle.center();
+    drag(&mut app, &ctx, from, from - egui::vec2(100.0 * k, 0.0));
+    settled_at(&mut app, &ctx, 1400.0);
+    let open = app.tabs[0].ed.editing_paragraph();
+    assert!(open, "the drag ended the editing");
+    let (now, want) = (edges(&app).1, right - 100.0);
+    assert!((now - want).abs() < 0.6, "{now}, not {want}");
+}
+
 /// Tab from the paragraph's text reaches the frame's left edge, then its right, the paragraph
 /// staying open, so the keyboard alone can move them; Tab again leaves, keeping it, as Tab
 /// leaves the text with no edges to reach.
@@ -918,7 +992,7 @@ fn the_inspector_says_links_and_comments_over_a_paragraph_stay_in_place() {
 fn replace_types_over_a_match_across_a_paragraphs_lines() {
     let (ctx, mut app) = new_app();
     let lines = prose_tab(&mut app, &ctx);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     let last = lines[0].rsplit(' ').next().unwrap();
     let first = lines[1].split(' ').next().unwrap();
     let query = format!("{last} {first}");
@@ -949,7 +1023,7 @@ fn replace_types_over_a_match_across_a_paragraphs_lines() {
 fn replace_all_replaces_a_paragraphs_matches_in_it() {
     let (ctx, mut app) = new_app();
     let lines = prose_tab(&mut app, &ctx);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     // The words either side of the first line's end, and a word on a line.
     let last = lines[0].rsplit(' ').next().unwrap();
     let first = lines[1].split(' ').next().unwrap();
@@ -988,7 +1062,7 @@ fn replace_all_says_a_paragraph_grown_over_the_line_below() {
     let (ctx, mut app) = new_app();
     let below = [("Written down by the harbour master", 2)];
     prose_tab_with(&mut app, &ctx, PROSE, &below);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     let ty = Typist::new(&ctx);
     ty.pause(&mut app);
     app.act(&ctx, Act::Replace);
@@ -1094,7 +1168,7 @@ fn replace_all_judges_a_line_written_again_where_it_starts() {
     ] {
         let (ctx, mut app) = new_app();
         let lines = retried_tab(&mut app, &ctx, em, right);
-        click_band(&mut app, &ctx, "Paragraph");
+        click_band(&mut app, &ctx, "Edit as paragraph");
         let ty = Typist::new(&ctx);
         ty.pause(&mut app);
         app.act(&ctx, Act::Replace);

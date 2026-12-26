@@ -7,7 +7,8 @@
 use crate::editor::{same_color, word_around, TextAlign};
 use crate::{font_list, page_text};
 use limarepdf_core::{
-    DecoKind, Decorated, Decoration, Family, FontChoice, PageObject, PartFont, TextPart, TextSpan,
+    DecoKind, Decorated, Decoration, Family, FontChoice, PageObject, ParagraphFormat, PartFont,
+    TextPart, TextSpan,
 };
 
 /// A character's underline or strike-through (NEW-07).
@@ -1051,9 +1052,10 @@ const STEPS: usize = 100;
 /// the step before it as text editors join it, and each style change is a step of its own,
 /// changes made while a list or colour picker is open joining into one. For a paragraph, it
 /// watches its frame's edges too ([`Self::observe_edges`]): a drag of an edge is a step, as
-/// Word undoes a resize, and moves by the arrow keys close together one; and for a paragraph
-/// or new text its alignment ([`Self::observe_align`]), each change a step, as Word undoes
-/// one.
+/// Word undoes a resize, and moves by the arrow keys close together one; for a paragraph or
+/// new text its alignment ([`Self::observe_align`]), each change a step, as Word undoes one;
+/// and for a paragraph its indents and spacing ([`Self::observe_format`]), each change a
+/// step, a drag of a ruler's marker one.
 #[derive(Clone, Debug, Default)]
 pub struct History {
     undo: Vec<Step>,
@@ -1065,6 +1067,10 @@ pub struct History {
     edges: Option<(f32, f32)>,
     /// A paragraph's or new text's alignment when last watched; `None` for other text.
     align: Option<TextAlign>,
+    /// A paragraph's indents and spacing when last watched; `None` for other text.
+    format: Option<ParagraphFormat>,
+    /// The last change of them was by a drag still under way.
+    formatting: bool,
     /// The last change was typing, at this time, leaving the caret here.
     typing: Option<(f64, usize)>,
     /// The last change was a style change not yet finished.
@@ -1080,8 +1086,16 @@ struct Step {
     text: Styled,
     edges: Option<(f32, f32)>,
     align: Option<TextAlign>,
+    format: Option<ParagraphFormat>,
     sel: (usize, usize),
 }
+
+/// What of a paragraph's frame a step takes back or forward besides its text.
+type Framing = (
+    Option<(f32, f32)>,
+    Option<TextAlign>,
+    Option<ParagraphFormat>,
+);
 
 impl History {
     /// Nothing to undo yet in `text`.
@@ -1102,11 +1116,17 @@ impl History {
     }
 
     /// Nothing to undo yet in a paragraph's `text` set between its frame's `edges`, aligned
-    /// as `align` says.
-    pub fn with_frame(text: &Styled, edges: (f32, f32), align: TextAlign) -> Self {
+    /// as `align` says and indented and spaced as `format` does.
+    pub fn with_frame(
+        text: &Styled,
+        edges: (f32, f32),
+        align: TextAlign,
+        format: ParagraphFormat,
+    ) -> Self {
         Self {
             edges: Some(edges),
             align: Some(align),
+            format: Some(format),
             ..Self::new(text)
         }
     }
@@ -1119,6 +1139,31 @@ impl History {
     /// The paragraph's alignment as the last step taken back or forward left it.
     pub fn align(&self) -> Option<TextAlign> {
         self.align
+    }
+
+    /// The paragraph's indents and spacing as the last step taken back or forward left
+    /// them.
+    pub fn format(&self) -> Option<ParagraphFormat> {
+        self.format
+    }
+
+    /// Watch a paragraph's indents and spacing this frame, a ruler's marker being dragged
+    /// when `dragging`: a change since the last frame is a step to undo of its own, unless
+    /// it carries on the drag before.
+    pub fn observe_format(&mut self, format: ParagraphFormat, dragging: bool) {
+        if self.format == Some(format) {
+            self.formatting &= dragging;
+            return;
+        }
+        if !(self.formatting && dragging) {
+            self.push(self.sel);
+        }
+        self.formatting = dragging;
+        self.typing = None;
+        self.styling = false;
+        self.moving = None;
+        self.format = Some(format);
+        self.redo.clear();
     }
 
     /// Watch a paragraph's alignment this frame: a change since the last frame is a step to
@@ -1199,6 +1244,7 @@ impl History {
             text: was,
             edges: self.edges,
             align: self.align,
+            format: self.format,
             sel,
         });
         if self.undo.len() > STEPS {
@@ -1217,17 +1263,18 @@ impl History {
     }
 
     /// Take `text` back a step: returns the selection it had then, or `None` with nothing
-    /// to undo. A paragraph's frame's edges and alignment go back with it ([`Self::edges`],
-    /// [`Self::align`]).
+    /// to undo. A paragraph's frame's edges, alignment, indents and spacing go back with it
+    /// ([`Self::edges`], [`Self::align`], [`Self::format`]).
     pub fn undo(&mut self, text: &mut Styled) -> Option<(usize, usize)> {
         let was = self.undo.pop()?;
         self.redo.push(Step {
             text: std::mem::replace(text, was.text),
             edges: self.edges,
             align: self.align,
+            format: self.format,
             sel: self.sel,
         });
-        Some(self.went_to(text, (was.edges, was.align), was.sel))
+        Some(self.went_to(text, (was.edges, was.align, was.format), was.sel))
     }
 
     /// Take `text` forward a step undone: returns the selection it had then.
@@ -1237,26 +1284,29 @@ impl History {
             text: std::mem::replace(text, next.text),
             edges: self.edges,
             align: self.align,
+            format: self.format,
             sel: self.sel,
         });
-        Some(self.went_to(text, (next.edges, next.align), next.sel))
+        Some(self.went_to(text, (next.edges, next.align, next.format), next.sel))
     }
 
-    /// `text` is now a step taken back or forward, a paragraph set between `edges` and
-    /// aligned as `align` says, with `sel` selected.
+    /// `text` is now a step taken back or forward, a paragraph set between `edges`, aligned
+    /// as `align` says and indented and spaced as `format` does, with `sel` selected.
     fn went_to(
         &mut self,
         text: &Styled,
-        (edges, align): (Option<(f32, f32)>, Option<TextAlign>),
+        (edges, align, format): Framing,
         sel: (usize, usize),
     ) -> (usize, usize) {
         self.last = text.clone();
         self.edges = edges;
         self.align = align;
+        self.format = format;
         self.sel = sel;
         self.typing = None;
         self.styling = false;
         self.moving = None;
+        self.formatting = false;
         sel
     }
 }
@@ -1491,7 +1541,8 @@ mod tests {
     #[test]
     fn undo_takes_back_a_frames_edges_with_the_typing() {
         let mut s = Styled::plain("ab", CharStyle::default());
-        let mut h = History::with_frame(&s, (72.0, 400.0), TextAlign::Left);
+        let plain = ParagraphFormat::default();
+        let mut h = History::with_frame(&s, (72.0, 400.0), TextAlign::Left, plain);
         // A drag over five seconds, then let go.
         for i in 0..5 {
             h.observe_edges((72.0, 390.0 - i as f32), i as f64, true);
@@ -1530,7 +1581,8 @@ mod tests {
     #[test]
     fn undo_takes_back_a_paragraphs_alignment_with_the_typing() {
         let mut s = Styled::plain("ab", CharStyle::default());
-        let mut h = History::with_frame(&s, (72.0, 400.0), TextAlign::Left);
+        let plain = ParagraphFormat::default();
+        let mut h = History::with_frame(&s, (72.0, 400.0), TextAlign::Left, plain);
         h.observe_align(TextAlign::Centre);
         h.observe_align(TextAlign::Centre);
         s.sync("abc", Some(3));
@@ -1551,6 +1603,49 @@ mod tests {
         h.redo(&mut s);
         assert_eq!(h.align(), Some(TextAlign::Centre));
         assert_eq!(h.edges(), Some((72.0, 400.0)));
+    }
+
+    /// A paragraph's indents and spacing are undone with its typing (#241): each change a
+    /// step of its own, as Word undoes Increase indent, a drag of a ruler's marker one step
+    /// however many frames it takes, a second drag another; Undo and Redo put them back.
+    #[test]
+    fn undo_takes_back_a_paragraphs_indents_and_spacing_with_the_typing() {
+        let mut s = Styled::plain("ab", CharStyle::default());
+        let plain = ParagraphFormat::default();
+        let mut h = History::with_frame(&s, (72.0, 400.0), TextAlign::Left, plain);
+        let left = |left: f32| ParagraphFormat { left, ..plain };
+        let indented = left(72.0);
+        let first = |first: f32| ParagraphFormat { first, ..indented };
+        h.observe_format(left(36.0), false);
+        h.observe_format(left(36.0), false);
+        h.observe_format(left(72.0), false);
+        s.sync("abc", Some(3));
+        h.observe(&s, Some((3, 3)), 1.0, true);
+        // A drag of the first-line marker, then let go, then another.
+        for at in [3.0, 6.0, 9.0] {
+            h.observe_format(first(at), true);
+        }
+        h.observe_format(first(9.0), false);
+        h.observe_format(first(12.0), true);
+        let mut back = Vec::new();
+        while h.undo(&mut s).is_some() {
+            let f = h.format().unwrap();
+            back.push((s.text().to_string(), f.left, f.first));
+        }
+        let want = [
+            ("abc", 72.0, 9.0),
+            ("abc", 72.0, 0.0),
+            ("ab", 72.0, 0.0),
+            ("ab", 36.0, 0.0),
+            ("ab", 0.0, 0.0),
+        ];
+        let want: Vec<(String, f32, f32)> = (want.iter())
+            .map(|(t, l, f)| (t.to_string(), *l, *f))
+            .collect();
+        assert_eq!(back, want);
+        h.redo(&mut s);
+        assert_eq!(h.format(), Some(left(36.0)));
+        assert_eq!(h.align(), Some(TextAlign::Left));
     }
 
     #[test]

@@ -265,6 +265,7 @@ mod tests {
             right: 512.0,
             indent: 0.0,
             spacing: 12.0,
+            format: None,
         };
         pdf.keep_frames(page, &[frame], (100.0, 148.0)).unwrap();
         pdf.set_guides(0, &[up(72.0)]).unwrap();

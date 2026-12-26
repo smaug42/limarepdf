@@ -3782,6 +3782,28 @@ form XObject, and per inline image.
   in doubt; a block that is a record's lines already gets that frame and is confident too, so a line LimarePDF
   wrote as a paragraph of its own isn't "on its own" (the app's `paragraph::refused` refuses a one-line block
   only when it isn't confident).
+  **Indents and spacing** (#241, PF-54): `ParagraphFormat { left, right, first, line, before, after }`
+  (`paragraph.rs`): the left and right indents inside the frame's edges (Q1, as Acrobat's text boxes), the first
+  line's indent (below 0 hanging), `LineSpacing::Multiple(m)` of single or `Exactly(points)`, and the space
+  before and after in points. Single (`ParagraphSetting::single`) is the first part's font's line height as Word
+  sets it (`FontLines::single`, hhea's ascent less descent plus gap, a standard font by its Liberation
+  look-alike's: Helvetica 2355/2048; 1.2 where a font says none) at its size; `LineSpacing::read` takes a pitch
+  within 0.2 points of a preset (1, 1.15, 1.5, 2) as that preset, else `Exactly`. `ParagraphSetting::format` is
+  the paragraph's as recorded, else as its lines give it (no indents but the first line's, the spacing found, no
+  space); `edges` is the frame round its lines, a hanging first line and its indents (`edges_of`).
+  `set_with(parts, edges, align, &format)` (`set_in` is it with the format read) lays the lines between the
+  indents (`room_in`), the first `before` lower, at `format.line`'s pitch; a pitch or space changed places every
+  line again from the first and, with the edges and indents as they were, keeps each line's break (`laid_in`:
+  an old line whose words are whole on the same side of the edit ends where it ended), so only places change;
+  the paragraphs Enter makes in it are `after + before` apart (Q2, Word's), each with the format. `line_after`
+  says where the line a paragraph break at the end opens goes (#436's Enter: the app's empty last row).
+  `edit_paragraph_decorated` takes `(edges, align, &format)`. Kept: beside `/Frames`, `/Formats` lists
+  `[top bottom left right li ri /Multiple|/Exactly at before after]` for each paragraph whose format its lines
+  don't say (indents, space, a spacing other than as read: `LineSpacing::kept_as`, to a thousandth), matched to
+  its frame by the four places rounded (`KeptFormat`, read by `KeptFrame::of` only as ten items, every number
+  finite, indents and space not below 0, `at` above 0); `/Frames` keeps six numbers, so versions before read the
+  paragraph by its edges and leave `/Formats` alone. Undo, Remove hidden data and redaction treat it as
+  `/Frames`.
   Lines moved by other means stop matching and the frame is read from them again. Undo restores the page's
   dictionary with the content; Remove hidden data's private data drops `PieceInfo` and `LastModified`
   everywhere; redaction drops a redacted page's `PieceInfo`. The finding's other causes, found by realigning 406
@@ -3907,7 +3929,7 @@ form XObject, and per inline image.
   `Ctx::aligns_text` (`Editor::aligns_text`: page text being edited, words selected, or a text line among the
   objects selected), else "Click in a paragraph's text first."; `checked` by `Ctx::text_align`
   (`Editor::text_align`: the paragraph being edited's, else the alignment every block of the other text's lines
-  has, from blocks already read, `read_blocks` reading them for a visible page with selected lines too). In the band, Edit's Alignment group is `Item::Icons` (each command's registry icon
+  has, from blocks already read, `read_blocks` reading them for a visible page with selected lines too). In the band, Edit's Alignment group (Paragraph since #241) is `Item::Icons` (each command's registry icon
   alone, as Word's, named on hover with its key; a group that keeps typing open; without room it folds first after
   planned-only groups, `fold_order`, to the icon of the alignment in use and a caret, `folded_group`, 50 points
   against 160 open, so at a 1000-point window Editing's Edit text and Find stay shown); in menus they are buttons with
@@ -3918,7 +3940,31 @@ form XObject, and per inline image.
   keyboard back (`refocus`); each frame `History::observe_align` makes a change a step of its own, and the
   paragraph's Ctrl+Z and Ctrl+Y put it back with the text and edges (`History::align`, `para_undo_redo`).
   `para_change` counts a changed alignment as a change, and `Action::EditParagraph` carries `(edges, align)` to
-  `Pdf::edit_paragraph_decorated`. The Paragraph switch's icon is ¶, so it isn't read as Align left. **Page text not
+  `Pdf::edit_paragraph_decorated`. The Paragraph switch's icon is ¶, so it isn't read as Align left.
+  **Indents and spacing** (#241): the group, `PARAGRAPH_GROUP` (named Paragraph since), is `Item::Icons` (the four
+  alignments, then `Act::Indent(false)` and `Act::Indent(true)`) and an `Item::IconMenu`, Line spacing ▾
+  (`Act::LineSpacing(LinePreset)` ×4, then `Act::ParagraphOptions`), an icon with a caret that `Group::icons`
+  takes with the icons, so the group still folds first; `Act::HangingIndent` is keys alone (Ctrl+T, Ctrl+Shift+T)
+  and ☰ > Edit's "Indents and spacing" submenu, beside "Align text". They are enabled by `Ctx::para_open`
+  (`paragraph_open`), else "Click in a paragraph's text, with Paragraph on, first.", the presets checked by
+  `Ctx::para_line`. `ParaEdit::format` holds the paragraph's `ParagraphFormat`; `History::observe_format` makes
+  each change a step (a marker's drag one, taken when it ends), `para_change` counts it and
+  `Action::EditParagraph` carries `(edges, align, format)`. `Editor::format_paragraph` takes a format only if
+  the widest word still fits between its indents (`holds`, `narrowest_in`), else returns `NO_ROOM` for the status
+  bar; `step_indent` and `step_hanging` move Word's Left (`word_left`, where the lines after the first start) to
+  the next or previous half-inch stop (`INDENT_STEP`, `next_stop`). The inspector's section
+  (`paragraph_format_ui`, `format_fields`) is named Indents and spacing, Word's tab, as the Editing row's switch
+  is Paragraph; its boxes are lined up and sized to the inspector (`boxes_width`), Line spacing's list under its
+  name, so that no row widens the panel, which zoomed the page as a paragraph opened; `Act::ParagraphOptions` opens the inspector and sets `ParaEdit::reveal`, which opens the section,
+  gives Line spacing the keyboard and parks the typing (`Parked::Typing`) so that the keyboard leaving doesn't end
+  it. The ruler's markers (`Editor::indent_markers`, after `rulers.show` in `Tab::rulers_ui`, so they take the
+  press before the ruler's guide drag): `Marker::{FirstLine, Hanging, Left, Right}` drawn by `marker_shape` at
+  the frame's places on the top ruler, each a drag with Word's name, snapped to `units::step` (Alt none) and
+  taken by `format_paragraph`; their strip (`Editor::ruler_rect`) keeps the typing open as the band's groups
+  do. Text flow's button has `Button::name` "Edit as paragraph" for screen readers, the folded group being
+  Paragraph; Minimal's `text_look` draws the group on two rows. A typing's `refocus` (paragraph, line, text box,
+  new text) is spent once it has the keyboard, so keys pressed in it (Ctrl+L, Ctrl+M) leave nothing waiting to
+  take the keyboard back from another field later. **Page text not
   edited as a paragraph** (batch 49's stage 2): `App::act` hands `align_text` the document and shows what it returns
   as a notice. In a line edited alone it finds the line's block (`alignable`: hidden, vertical, turned, no block or
   `paragraph::refused` counted in `NotAligned` by why, the line given the keyboard back), then `line_to_paragraph`

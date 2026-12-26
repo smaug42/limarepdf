@@ -12,7 +12,7 @@ use crate::signing::SignPick;
 use crate::theme;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ThemePreference};
 use limarepdf_core::page_colours::PageColours;
-use limarepdf_core::{Flip, NewField, Order, ReviewState, SignRole};
+use limarepdf_core::{Flip, LineSpacing, NewField, Order, ReviewState, SignRole};
 
 /// A command. Running one goes through `App::act`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -89,6 +89,19 @@ pub enum Act {
     /// Align the text's paragraph left, centred, right or justified, as Word's Paragraph
     /// group's buttons: one already so goes back to left (NEW-15).
     AlignText(TextAlign),
+    /// Move the left indent of the paragraph being edited in to the next stop, half an inch
+    /// on (Word's Increase indent, `true`), or back to the stop before (Decrease indent), its
+    /// first line with it (#241).
+    Indent(bool),
+    /// Move the lines after the first of the paragraph being edited in to the next stop, a
+    /// hanging indent (Word's Ctrl+T, `true`), or back to the stop before (Ctrl+Shift+T), its
+    /// first line staying where it starts.
+    HangingIndent(bool),
+    /// Set the paragraph being edited's line spacing to one of Word's by name.
+    LineSpacing(LinePreset),
+    /// Open the inspector's Indents and spacing, for the paragraph's in full (Word's Line
+    /// spacing options…).
+    ParagraphOptions,
     /// Mark the selected words, in the colour last chosen for the kind.
     Mark(Mark),
     /// Choose the colour for highlights, or (`line`) for the other marks: an index into
@@ -366,6 +379,27 @@ pub enum Act {
     About,
 }
 
+/// A line spacing by name, as Word's Line spacing button lists them (#241): multiples of the
+/// font's own line height.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinePreset {
+    Single,
+    OneFifteen,
+    OneHalf,
+    Double,
+}
+
+impl LinePreset {
+    /// The spacing it names, one of [`LineSpacing::PRESETS`].
+    pub fn spacing(self) -> LineSpacing {
+        LineSpacing::Multiple(LineSpacing::PRESETS[self as usize])
+    }
+}
+
+/// How far Increase and Decrease indent, and a hanging indent's keys, move an indent: half an
+/// inch, Word's default stops.
+pub const INDENT_STEP: f32 = 36.0;
+
 /// Where [`Act::MovePages`] moves the selected pages: a place earlier or later, a row up or
 /// down (in Organise's grid; in the thumbnails a row is a page), or to the start or end.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -565,6 +599,11 @@ impl Act {
             | Act::UserGuide
             | Act::ReportProblem
             | Act::About => false,
+            // The paragraph being edited, which stays open, as an alignment there does.
+            Act::Indent(_)
+            | Act::HangingIndent(_)
+            | Act::LineSpacing(_)
+            | Act::ParagraphOptions => false,
         }
     }
 }
@@ -689,6 +728,10 @@ pub struct Ctx {
     pub edit_text: bool,
     /// Paragraph editing is on: page text opens as paragraphs where it can be one.
     pub paragraph: bool,
+    /// A paragraph is being edited, which the indents and line spacing act on (#241), and
+    /// its line spacing.
+    pub para_open: bool,
+    pub para_line: Option<LineSpacing>,
     /// The paragraph being edited has a marked line-end hyphen at the right-click or the
     /// caret.
     pub hyphen: bool,
@@ -954,6 +997,10 @@ fn text_alignable(c: &Ctx) -> bool {
 /// can't keep justified text.
 fn justifiable(c: &Ctx) -> bool {
     c.aligns == Aligns::PageText && !c.held
+}
+/// A paragraph being edited: what the indents and line spacing act on (#241).
+fn paragraph_open(c: &Ctx) -> bool {
+    c.para_open && !c.held
 }
 fn arrow_tool(c: &Ctx) -> bool {
     c.doc && c.tool == Some(Tool::Select) && !c.organise
@@ -1355,6 +1402,82 @@ pub static ACTIONS: &[Action] = &[
         enabled: justifiable,
         checked: Some(|c| c.text_align == Some(TextAlign::Justified)),
         hint: "Spread the paragraph's lines from edge to edge, the last line left as it is.",
+        ..BASE
+    },
+    // Word's Paragraph group's indents and line spacing (#241), with its keys.
+    Action {
+        act: Act::Indent(false),
+        label: "Decrease indent",
+        icon: icon::TEXT_OUTDENT,
+        keys: &[k(CS, Key::M)],
+        enabled: paragraph_open,
+        hint: "Move the paragraph's left indent back half an inch.",
+        ..BASE
+    },
+    Action {
+        act: Act::Indent(true),
+        label: "Increase indent",
+        icon: icon::TEXT_INDENT,
+        keys: &[k(C, Key::M)],
+        enabled: paragraph_open,
+        hint: "Move the paragraph's left indent in half an inch, inside its frame.",
+        ..BASE
+    },
+    Action {
+        act: Act::HangingIndent(true),
+        label: "Hanging indent",
+        keys: &[k(C, Key::T)],
+        enabled: paragraph_open,
+        hint: "Move the paragraph's lines after the first in half an inch, the first line \
+               staying where it starts.",
+        ..BASE
+    },
+    Action {
+        act: Act::HangingIndent(false),
+        label: "Reduce hanging indent",
+        keys: &[k(CS, Key::T)],
+        enabled: paragraph_open,
+        hint: "Move the paragraph's lines after the first back half an inch.",
+        ..BASE
+    },
+    Action {
+        act: Act::LineSpacing(LinePreset::Single),
+        label: "Single spacing",
+        enabled: paragraph_open,
+        checked: Some(|c| c.para_line == Some(LinePreset::Single.spacing())),
+        hint: "Set the paragraph's lines one line apart: its font's own line height.",
+        ..BASE
+    },
+    Action {
+        act: Act::LineSpacing(LinePreset::OneFifteen),
+        label: "1.15 lines",
+        enabled: paragraph_open,
+        checked: Some(|c| c.para_line == Some(LinePreset::OneFifteen.spacing())),
+        hint: "Set the paragraph's lines 1.15 lines apart.",
+        ..BASE
+    },
+    Action {
+        act: Act::LineSpacing(LinePreset::OneHalf),
+        label: "1.5 lines",
+        enabled: paragraph_open,
+        checked: Some(|c| c.para_line == Some(LinePreset::OneHalf.spacing())),
+        hint: "Set the paragraph's lines one and a half lines apart.",
+        ..BASE
+    },
+    Action {
+        act: Act::LineSpacing(LinePreset::Double),
+        label: "Double spacing",
+        enabled: paragraph_open,
+        checked: Some(|c| c.para_line == Some(LinePreset::Double.spacing())),
+        hint: "Set the paragraph's lines two lines apart.",
+        ..BASE
+    },
+    Action {
+        act: Act::ParagraphOptions,
+        label: "Line spacing options…",
+        enabled: paragraph_open,
+        hint: "Set the paragraph's indents, line spacing and the space before and after it in \
+               the inspector.",
         ..BASE
     },
     Action {
@@ -3539,7 +3662,7 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // What a command may wait for, given, and what it says then.
     type Fix = (fn(&mut Ctx), &'static str);
-    let fixes: [Fix; 52] = [
+    let fixes: [Fix; 53] = [
         (|d| d.busy = false, BUSY),
         (|d| d.held = false, BUSY),
         // A picture isn't cropped while the pages' crop is being set (#239).
@@ -3578,6 +3701,11 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
         (
             |d| d.aligns = Aligns::PageText,
             "Click in a paragraph's text first.",
+        ),
+        // Indents and line spacing act on a paragraph only, not a line edited alone (#241).
+        (
+            |d| d.para_open = true,
+            "Click in a paragraph's text, with Paragraph on, first.",
         ),
         (|d| d.pages = true, "Select pages first."),
         (
@@ -4302,6 +4430,7 @@ mod tests {
             Ctx {
                 line_edit: true,
                 paragraph: true,
+                para_open: true,
                 hyphen: true,
                 aligns: Aligns::PageText,
                 ..open

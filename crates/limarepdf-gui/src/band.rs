@@ -9,7 +9,7 @@
 //! fold, from the right, into a button with the group's name that opens them; groups of
 //! planned features alone are left out first.
 
-use crate::actions::{self, Act, Ctx};
+use crate::actions::{self, Act, Ctx, LinePreset};
 use crate::app::SIDE_VIEWS;
 use crate::editor::{Align, Axis, Extent, TextAlign, Tool};
 use crate::icon;
@@ -86,6 +86,7 @@ impl Group {
             match i {
                 Item::Button(b) => acts.extend(b.act.iter().chain(b.menu)),
                 Item::Icons(a) => acts.extend(a.iter()),
+                Item::IconMenu(b) => acts.extend(b.menu),
                 Item::Font => {
                     acts.extend([Act::Bold, Act::Italic, Act::Underline, Act::Strikethrough])
                 }
@@ -124,17 +125,24 @@ impl Group {
     /// doesn't end the typing.
     fn keeps_typing(&self) -> bool {
         // Paragraph switches the text being edited, which the click mustn't end first; the
-        // alignments align it.
+        // alignments align it, the indents and line spacing indent and space it.
         let keeps = |a: Act| {
             matches!(
                 a,
-                Act::Paste | Act::Cut | Act::Copy | Act::EditParagraph | Act::AlignText(_)
+                Act::Paste
+                    | Act::Cut
+                    | Act::Copy
+                    | Act::EditParagraph
+                    | Act::AlignText(_)
+                    | Act::Indent(_)
+                    | Act::LineSpacing(_)
             )
         };
         self.items.iter().any(|i| match i {
             Item::Font => true,
             Item::Button(b) => b.act.is_some_and(keeps),
             Item::Icons(acts) => acts.iter().any(|&a| keeps(a)),
+            Item::IconMenu(b) => b.menu.iter().any(|&a| keeps(a)),
             _ => false,
         })
     }
@@ -149,10 +157,15 @@ impl Group {
         self.items.iter().all(|i| matches!(i, Item::Planned(_)))
     }
 
-    /// The commands of a group of icons alone (Edit's Alignment), which folds to one icon.
+    /// The commands of a group of icons, and icon menus after them, alone (Edit's
+    /// Paragraph), which folds to one icon.
     fn icons(&self) -> Option<&'static [Act]> {
         match self.items {
-            [Item::Icons(acts)] => Some(acts),
+            [Item::Icons(acts), rest @ ..]
+                if rest.iter().all(|i| matches!(i, Item::IconMenu(_))) =>
+            {
+                Some(acts)
+            }
             _ => None,
         }
     }
@@ -161,7 +174,7 @@ impl Group {
     #[cfg(test)]
     pub fn first_name(&self) -> String {
         match &self.items[0] {
-            Item::Button(b) => b.label.into(),
+            Item::Button(b) | Item::IconMenu(b) => b.name().into(),
             Item::Icons(acts) => actions::get(acts[0]).label.into(),
             Item::Font => "Font".into(),
             Item::Sign => "Fill and sign".into(),
@@ -177,6 +190,9 @@ pub enum Item {
     /// Commands shown by their icons alone, named on hover with their keys, as Word's
     /// Paragraph group shows its alignments: each with the registry's label and icon.
     Icons(&'static [Act]),
+    /// A menu shown by its icon and a caret alone, named on hover, beside icons, as Word's
+    /// Paragraph group shows its Line spacing.
+    IconMenu(Button),
     /// Edit's font list and size, Bold, Italic, Underline, Strikethrough and the text
     /// colour, for the text selected or being typed (the editor's).
     Font,
@@ -196,6 +212,17 @@ pub struct Button {
     pub label: &'static str,
     pub icon: &'static str,
     pub menu: &'static [Act],
+    /// Its name for screen readers where its label alone would name another control too:
+    /// Text flow's Paragraph is Edit as paragraph, its command's name, beside Edit's
+    /// Paragraph group. `None`: its label.
+    pub name: Option<&'static str>,
+}
+
+impl Button {
+    /// The name screen readers give it.
+    pub fn name(&self) -> &'static str {
+        self.name.unwrap_or(self.label)
+    }
 }
 
 /// A feature planned but not built (ENH-41), shown greyed where it will be.
@@ -222,6 +249,7 @@ const fn b(act: Act, label: &'static str, icon: &'static str) -> Item {
         label,
         icon,
         menu: &[],
+        name: None,
     })
 }
 
@@ -231,6 +259,7 @@ const fn split(act: Act, label: &'static str, icon: &'static str, menu: &'static
         label,
         icon,
         menu,
+        name: None,
     })
 }
 
@@ -240,6 +269,7 @@ const fn menu(label: &'static str, icon: &'static str, items: &'static [Act]) ->
         label,
         icon,
         menu: items,
+        name: None,
     })
 }
 
@@ -266,12 +296,36 @@ const ALIGN_MENU: [Act; 13] = [
     Act::ToggleSnapGrid,
 ];
 
-/// The text's alignments (NEW-15), as Word's Paragraph group has them.
-const TEXT_ALIGNS: [Act; 4] = [
+/// The text's alignments (NEW-15) and indents (#241), as Word's Paragraph group has them.
+const PARAGRAPH_ICONS: [Act; 6] = [
     Act::AlignText(TextAlign::Left),
     Act::AlignText(TextAlign::Centre),
     Act::AlignText(TextAlign::Right),
     Act::AlignText(TextAlign::Justified),
+    Act::Indent(false),
+    Act::Indent(true),
+];
+
+/// Word's Line spacing button's menu (#241): the spacings by name, then the inspector's
+/// Indents and spacing for the rest.
+const LINE_SPACINGS: [Act; 5] = [
+    Act::LineSpacing(LinePreset::Single),
+    Act::LineSpacing(LinePreset::OneFifteen),
+    Act::LineSpacing(LinePreset::OneHalf),
+    Act::LineSpacing(LinePreset::Double),
+    Act::ParagraphOptions,
+];
+
+/// Edit's Paragraph group, Word's: the alignments and indents, then Line spacing ▾.
+const PARAGRAPH_GROUP: &[Item] = &[
+    Item::Icons(&PARAGRAPH_ICONS),
+    Item::IconMenu(Button {
+        act: None,
+        label: "Line spacing",
+        icon: icon::ARROWS_OUT_LINE_VERTICAL,
+        menu: &LINE_SPACINGS,
+        name: None,
+    }),
 ];
 
 // The planned features, each with the GitHub issue that builds it.
@@ -302,7 +356,13 @@ const SELECT: Item = menu(
         Act::SelectAllPages,
     ],
 );
-const PARAGRAPH: Item = b(Act::EditParagraph, "Paragraph", icon::PARAGRAPH);
+const PARAGRAPH: Item = Item::Button(Button {
+    act: Some(Act::EditParagraph),
+    label: "Paragraph",
+    icon: icon::PARAGRAPH,
+    menu: &[],
+    name: Some("Edit as paragraph"),
+});
 // Word's tooltip for its Align, and LibreOffice's name: not read as aligning text.
 const ALIGN_OBJECTS: Item = menu("Align objects", icon::ALIGN_LEFT, &ALIGN_MENU);
 // Google Docs' name for its four (#237), beside Align as Word's Arrange has them.
@@ -414,7 +474,7 @@ static EDIT: &[Group] = &[
     ),
     group("Font", &[Item::Font]),
     // Beside Font, as Word's Paragraph group is.
-    group("Alignment", &[Item::Icons(&TEXT_ALIGNS)]),
+    group("Paragraph", PARAGRAPH_GROUP),
     group(
         "Editing",
         &[
@@ -846,8 +906,9 @@ pub fn show(ui: &mut egui::Ui, band: Band, parts: &mut Parts, acts: &mut Vec<Act
 
 /// The order `groups` fold in as room runs out: those of planned features alone first (left
 /// out, as they run nothing), so that they never crowd out built commands; then a group of
-/// icons alone (Edit's Alignment), which folds to one icon and loses least, as Word folds
-/// its Paragraph group to its icon; then the rest; each from the right.
+/// icons alone (Edit's Paragraph, its Line spacing ▾ an icon too), which folds to one icon
+/// and loses least, as Word folds its Paragraph group to its icon; then the rest; each from
+/// the right.
 fn fold_order(groups: &[&Group]) -> Vec<usize> {
     let from_right = (0..groups.len()).rev();
     let (mut planned, rest): (Vec<usize>, Vec<usize>) =
@@ -1035,24 +1096,38 @@ pub fn tools(ui: &mut egui::Ui, parts: &mut Parts, acts: &mut Vec<Act>) -> bool 
 }
 
 /// Minimal's inspector's top while text is the target (ENH-45): Edit's Font group (`font`,
-/// on two rows) and its Alignment group's four buttons, as the band draws them, there being
-/// no band.
+/// on two rows) and its Paragraph group's buttons, as the band draws them, there being no
+/// band: on two rows in the panel's width as Word's group has them, the alignments, then
+/// the indents and Line spacing ▾.
 pub fn text_look(ui: &mut egui::Ui, c: &Ctx, font: &mut FontGroup, acts: &mut Vec<Act>) {
+    let &[Item::Icons(icons), ref spacing] = PARAGRAPH_GROUP else {
+        unreachable!("the Paragraph group: its icons, then Line spacing ▾")
+    };
+    let indents = (icons.iter())
+        .position(|a| matches!(a, Act::Indent(_)))
+        .unwrap_or(icons.len());
+    let (aligns, indents) = icons.split_at(indents);
+    let (aligns, indents) = ([Item::Icons(aligns)], [Item::Icons(indents)]);
+    let rows: [&[&[Item]]; 2] = [&[&aligns], &[&indents, std::slice::from_ref(spacing)]];
     ui.scope(|ui| {
         field_look(ui.style_mut());
         theme::inspector_style(ui.style_mut());
         font(ui);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            let mut none = |_: &mut egui::Ui| {};
-            let mut parts = Parts {
-                c,
-                sign: None,
-                font: &mut none,
-                compact: true,
-            };
-            items(ui, &[Item::Icons(&TEXT_ALIGNS)], &mut parts, acts);
-        });
+        for row in rows {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let mut none = |_: &mut egui::Ui| {};
+                let mut parts = Parts {
+                    c,
+                    sign: None,
+                    font: &mut none,
+                    compact: true,
+                };
+                for list in row {
+                    items(ui, list, &mut parts, acts);
+                }
+            });
+        }
     });
 }
 
@@ -1073,10 +1148,12 @@ fn items(ui: &mut egui::Ui, list: &[Item], parts: &mut Parts, acts: &mut Vec<Act
                         label: a.label,
                         icon: a.icon,
                         menu: &[],
+                        name: None,
                     };
                     self::button(ui, &b, c, acts, true);
                 }
             }
+            Item::IconMenu(b) => self::button(ui, b, c, acts, true),
             Item::Planned(p) if c.planned => planned(ui, p, compact),
             Item::Planned(_) => {}
             Item::Font => (parts.font)(ui),
@@ -1086,6 +1163,7 @@ fn items(ui: &mut egui::Ui, list: &[Item], parts: &mut Parts, acts: &mut Vec<Act
                     label: "Fill and sign",
                     icon: icon::SIGNATURE,
                     menu: &[],
+                    name: None,
                 };
                 button(ui, &sign, acts);
                 if let Some(m) = parts.sign {
@@ -1111,6 +1189,7 @@ fn items(ui: &mut egui::Ui, list: &[Item], parts: &mut Parts, acts: &mut Vec<Act
                     label: "Highlight",
                     icon: icon::HIGHLIGHTER,
                     menu: &[],
+                    name: None,
                 };
                 button(ui, &mark, acts);
                 caret(ui, "Highlight options", |ui| markup::menu(ui, c, acts));
@@ -1121,6 +1200,7 @@ fn items(ui: &mut egui::Ui, list: &[Item], parts: &mut Parts, acts: &mut Vec<Act
                     label: "Spelling",
                     icon: icon::TEXT_AA,
                     menu: &[],
+                    name: None,
                 };
                 button(ui, &spelling, acts);
                 caret(ui, "Spelling options", |ui| spelling_menu(ui, c, acts));
@@ -1184,7 +1264,7 @@ fn button(ui: &mut egui::Ui, b: &Button, c: &Ctx, acts: &mut Vec<Act>, compact: 
     .frame_when_inactive(on)
     .selected(on);
     let r = ui.add_enabled(enabled, button);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, b.label));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, b.name()));
     let tip = actions::tooltip(ui.ctx(), a);
     if r.on_hover_text(&tip)
         .on_disabled_hover_ui(|ui| actions::greyed_tip(ui, a, c))
@@ -1407,14 +1487,14 @@ mod tests {
     }
 
     /// Edit's groups of planned features alone fold before its built commands, then its group
-    /// of icons alone (Alignment), then the rest from the right.
+    /// of icons alone (Paragraph, with its Line spacing menu), then the rest from the right.
     #[test]
     fn planned_groups_fold_first() {
         let groups: Vec<&Group> = Band::Edit.groups().iter().collect();
         let order = fold_order(&groups);
         let names: Vec<&str> = order.iter().map(|&i| groups[i].name).collect();
         let want = [
-            "Alignment",
+            "Paragraph",
             "Arrange",
             "Text flow",
             "Editing",
@@ -1510,7 +1590,7 @@ mod tests {
         let want: [(Band, &[&str]); 6] = [
             (
                 Band::Edit,
-                &["Edit text", "Paragraph", "Select", "Align objects"],
+                &["Edit text", "Edit as paragraph", "Select", "Align objects"],
             ),
             (Band::Insert, &["Text", "Image"]),
             (
@@ -1551,7 +1631,7 @@ mod tests {
 
     /// The openings an action takes in Minimal (ENH-45, stage 1's record): none on its row,
     /// in the status bar beside the zoom or, while text is the target, in the inspector's
-    /// Font and Alignment groups; one for a Tools entry or the page layout's menu, two in a
+    /// Font and Paragraph groups; one for a Tools entry or the page layout's menu, two in a
     /// Tools entry's menu; in the File menu, one for each menu on its way.
     fn minimal_openings(act: Act) -> Option<usize> {
         let row = [
@@ -1568,8 +1648,17 @@ mod tests {
         ];
         let inspector = matches!(
             act,
-            Act::Bold | Act::Italic | Act::Underline | Act::Strikethrough | Act::AlignText(_)
+            Act::Bold
+                | Act::Italic
+                | Act::Underline
+                | Act::Strikethrough
+                | Act::AlignText(_)
+                | Act::Indent(_)
         );
+        // Line spacing's menu, which the inspector's Paragraph group shows too.
+        if matches!(act, Act::LineSpacing(_) | Act::ParagraphOptions) {
+            return Some(1);
+        }
         if row.contains(&act) || inspector {
             return Some(0);
         }
@@ -1616,7 +1705,7 @@ mod tests {
 
     /// D6's common actions (build plan 6.4), as `common_actions_are_two_openings_away_at_most`
     /// counts them in Full.
-    const D6: [Act; 24] = [
+    const D6: [Act; 26] = [
         Act::EditObjectText,
         Act::Tool(Tool::Text),
         Act::Tool(Tool::Image),
@@ -1641,6 +1730,8 @@ mod tests {
         Act::ToggleSnap,
         Act::AlignText(TextAlign::Centre),
         Act::AlignText(TextAlign::Justified),
+        Act::Indent(true),
+        Act::LineSpacing(LinePreset::OneHalf),
     ];
 
     /// D6 (build plan 6.4, ENH-37): the band and menu openings each common action takes
@@ -1657,7 +1748,7 @@ mod tests {
                 for i in band.groups().iter().flat_map(|g| g.items) {
                     let n = match i {
                         Item::Button(b) if b.act == Some(act) => choose,
-                        Item::Button(b) if b.menu.contains(&act) => choose + 1,
+                        Item::Button(b) | Item::IconMenu(b) if b.menu.contains(&act) => choose + 1,
                         Item::Icons(acts) if acts.contains(&act) => choose,
                         Item::Sign if act == Act::Tool(Tool::Sign) => choose,
                         _ => continue,
@@ -1693,6 +1784,8 @@ mod tests {
             (Act::ToggleSnap, 1),
             (Act::AlignText(TextAlign::Centre), 0),
             (Act::AlignText(TextAlign::Justified), 0),
+            (Act::Indent(true), 0),
+            (Act::LineSpacing(LinePreset::OneHalf), 1),
         ];
         for (act, want) in full {
             assert_eq!(openings(act), Some(want), "{act:?}");
@@ -1725,7 +1818,8 @@ mod tests {
         // its field and its arrows (Find next and previous); the status bar's page box (Go
         // to page…, #453); the scan notice's Make text editable (#466); and keys. Each but
         // the notice's is in the File menu's groups too. Turning by 15° is keys alone (Alt and
-        // the arrows, #238).
+        // the arrows, #238); a hanging indent is its keys (Ctrl+T, as Word's), the ruler's
+        // marker and the inspector's Indents and spacing (#241).
         let elsewhere = |a: Act| {
             crate::menu::category(a) == "File"
                 || matches!(
@@ -1775,6 +1869,7 @@ mod tests {
                         | Act::Nudge(..)
                         | Act::Extend(_)
                         | Act::Turn(Turn::StepClockwise | Turn::StepCounterClockwise)
+                        | Act::HangingIndent(_)
                         | Act::MovePages(PageMove::Up | PageMove::Down)
                         | Act::NextPage
                         | Act::PrevPage
