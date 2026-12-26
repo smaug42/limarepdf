@@ -163,7 +163,7 @@ fn a_greyed_commands_tooltip_says_why_on_its_own_line() {
 fn greyed_tooltip_on(os: egui::os::OperatingSystem) {
     let (ctx, _) = new_app();
     ctx.set_os(os);
-    // Wide enough for Edit's Alignment whole.
+    // Wide enough for Edit's Paragraph whole.
     let ty = Typist::at(&ctx, WIDE);
     let mut app = app_with(&ctx, 1);
     app.act(&ctx, Act::Tool(Tool::Text));

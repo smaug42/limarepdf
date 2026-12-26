@@ -31,8 +31,8 @@ use limarepdf_core::disk::{self, OnDisk};
 use limarepdf_core::render::{image_names, Bitmap, ImageFormat};
 use limarepdf_core::{
     parse_page_range, part_file_name, print, short_list, signing_refused, EditableFonts,
-    ImageImport, LanguageFiles, LinkTarget, Ocr, OcrLanguage, OcrResult, OpenPanel, Pdf,
-    PictureFormat, Query, ScanResult, SplitBy, Tilt, TrustEntry, TrustRole,
+    ImageImport, LanguageFiles, LinkTarget, Ocr, OcrLanguage, OcrResult, OpenPanel,
+    ParagraphFormat, Pdf, PictureFormat, Query, ScanResult, SplitBy, Tilt, TrustEntry, TrustRole,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -5301,6 +5301,26 @@ impl App {
                 }
                 t.apply_actions(ctx);
             }
+            // The paragraph being edited's indents and spacing (#241), its typing open.
+            Act::Indent(_) | Act::HangingIndent(_) | Act::LineSpacing(_) => {
+                let ed = &mut self.tabs[self.active].ed;
+                let said = match a {
+                    Act::Indent(more) => ed.step_indent(more),
+                    Act::HangingIndent(more) => ed.step_hanging(more),
+                    Act::LineSpacing(p) => (ed.para_format()).and_then(|f| {
+                        let line = p.spacing();
+                        ed.format_paragraph(ParagraphFormat { line, ..f })
+                    }),
+                    _ => None,
+                };
+                if let Some(said) = said {
+                    self.tabs[self.active].info = Some(said);
+                }
+            }
+            Act::ParagraphOptions => {
+                self.open_inspector();
+                self.tabs[self.active].ed.reveal_paragraph_format();
+            }
             Act::DeleteObject => self.tabs[self.active].ed.delete_selected(),
             Act::DeleteSelection => {
                 if self.tabs[self.active].ed.has_object() {
@@ -10089,12 +10109,19 @@ fn inspector_text_look(ui: &mut egui::Ui, t: &mut Tab, c: &Ctx, acts: &mut Vec<A
     ui.separator();
 }
 
-/// What Minimal's inspector's Font and Alignment groups have, which the docked buttons
+/// What Minimal's inspector's Font and Paragraph groups have, which the docked buttons
 /// beside them then leave out.
 fn in_text_look(act: Act) -> bool {
     matches!(
         act,
-        Act::Bold | Act::Italic | Act::Underline | Act::Strikethrough | Act::AlignText(_)
+        Act::Bold
+            | Act::Italic
+            | Act::Underline
+            | Act::Strikethrough
+            | Act::AlignText(_)
+            | Act::Indent(_)
+            | Act::LineSpacing(_)
+            | Act::ParagraphOptions
     )
 }
 
@@ -11292,7 +11319,7 @@ impl eframe::App for App {
             } else {
                 Vec::new()
             };
-            // Minimal has no band: while text is the target, Edit's Font and Alignment
+            // Minimal has no band: while text is the target, Edit's Font and Paragraph
             // groups head its inspector (ENH-45), and the docked buttons above the panel
             // leave out the styles and Centre they have. The strip keeps them all.
             let text_look = c.minimal && t.ed.text_targeted();
@@ -11746,6 +11773,7 @@ mod tests {
     mod order;
     mod organise;
     mod overflow;
+    mod paragraph_format;
     mod paragraphs;
     mod picture_crop;
     mod polish;
@@ -11778,10 +11806,10 @@ mod tests {
     /// The height of the window the tests draw: room for the commands above the pages.
     const TEST_HEIGHT: f32 = 1000.0;
 
-    /// A window wide enough for Edit's band to show every group whole, its Alignment among
-    /// them: from about 1500 points since Arrange has Rotate ▾ (#238). At the tests' usual
-    /// 1400, Alignment folds to one icon.
-    const WIDE: f32 = 1600.0;
+    /// A window wide enough for Edit's band to show every group whole, its Paragraph among
+    /// them: from about 1620 points since Paragraph has the indents and Line spacing ▾
+    /// (#241). At the tests' usual 1400, Paragraph folds to one icon.
+    const WIDE: f32 = 1700.0;
 
     thread_local! {
         /// The file the save chooser gives next, once (see [`App::save_as`]).
@@ -12329,7 +12357,7 @@ mod tests {
         ctx.enable_accesskit();
         theme::install(&ctx);
         let mut app = app_with(&ctx, 1);
-        // Wide enough for Alignment whole: folded, its name is a stop too.
+        // Wide enough for Paragraph whole: folded, its name is a stop too.
         let mut reached = tab_walk(&mut app, &ctx, WIDE, 46);
         // Not the zoom level, which depends on the window.
         reached.retain(|name| !name.ends_with('%'));
@@ -12361,7 +12389,7 @@ mod tests {
             "Find",
             "Replace",
             "Select",
-            "Paragraph",
+            "Edit as paragraph",
             "Align objects",
             "Page",
             "Show planned features",
@@ -13341,9 +13369,10 @@ mod tests {
 
     /// ENH-38: groups without room fold from the right into a button with the group's
     /// name, which opens them; groups of planned features alone are left out first; a group
-    /// of one command folds to that command's icon, and Edit's Alignment, icons alone, to
-    /// one icon, first (NEW-15); Edit's Arrange, menus alone (Align objects, Order and Rotate,
-    /// #237 and #238), to its first one's icon.
+    /// of one command folds to that command's icon, and Edit's Paragraph, icons alone and
+    /// Line spacing ▾, to one icon, first (NEW-15, #241); Edit's Arrange, menus alone (Align
+    /// objects, Order and Rotate, #237 and #238), to its first one's icon. Text flow's
+    /// Paragraph is Edit as paragraph to screen readers, the group's name being Paragraph.
     #[test]
     fn groups_without_room_fold_into_their_names() {
         let ctx = egui::Context::default();
@@ -13353,19 +13382,23 @@ mod tests {
         let tree = settled_at(&mut app, &ctx, WIDE);
         assert!(node(&tree, "Find").is_some());
         assert!(node(&tree, "Align objects").is_some());
-        assert!(node(&tree, "Centre").is_some(), "no Centre at {WIDE}");
-        assert!(node(&tree, "Alignment").is_none(), "folded at {WIDE}");
-        // At 1400 Alignment folds first, Arrange still whole.
+        for name in ["Centre", "Increase indent", "Line spacing"] {
+            assert!(node(&tree, name).is_some(), "no {name} at {WIDE}");
+        }
+        assert!(node(&tree, "Paragraph").is_none(), "folded at {WIDE}");
+        let flow = node(&tree, "Edit as paragraph");
+        assert!(flow.is_some(), "no Text flow at {WIDE}");
+        // At 1400 Paragraph folds first, Arrange still whole.
         let tree = settled_at(&mut app, &ctx, 1400.0);
         assert!(node(&tree, "Centre").is_none(), "Centre shown at 1400");
-        assert!(node(&tree, "Alignment").is_some(), "not folded at 1400");
+        assert!(node(&tree, "Paragraph").is_some(), "not folded at 1400");
         for name in ["Align objects", "Order", "Rotate"] {
             assert!(node(&tree, name).is_some(), "no {name} at 1400");
         }
         let tree = settled_at(&mut app, &ctx, 1000.0);
         assert!(node(&tree, "Find").is_some(), "Editing folded at 1000");
-        let (at, _) = node(&tree, "Alignment").expect("Alignment open at 1000");
-        assert!(at.width() < 60.0, "Alignment folded to its name: {at:?}");
+        let (at, _) = node(&tree, "Paragraph").expect("Paragraph open at 1000");
+        assert!(at.width() < 60.0, "Paragraph folded to its name: {at:?}");
         assert!(node(&tree, "Centre").is_none(), "Centre shown at 1000");
         let (at, _) = node(&tree, "Arrange").expect("Arrange open at 1000");
         assert!(at.width() < 60.0, "Arrange folded to its name: {at:?}");
@@ -13374,7 +13407,8 @@ mod tests {
         let tree = settled_at(&mut app, &ctx, 900.0);
         assert!(node(&tree, "Editing").is_some(), "not folded at 900");
         assert!(node(&tree, "Text flow").is_none(), "Text flow at 900");
-        assert!(node(&tree, "Paragraph").is_some(), "no Paragraph at 900");
+        let (at, _) = node(&tree, "Edit as paragraph").expect("no Text flow at 900");
+        assert!(at.width() < 40.0, "not its icon: {at:?}");
         // Planned features alone go first: View's Optional assistance (Your AI) before the
         // groups of built commands. Review's Proofing went first while Spelling was planned,
         // and Forms and sign's Authoring while Create fields was (#231); built, they fold as

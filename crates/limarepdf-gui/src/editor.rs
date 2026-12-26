@@ -2294,6 +2294,9 @@ pub struct Editor {
     /// Where the inspector was drawn last, and in which pass: a click there doesn't end a
     /// line being edited ([`drawn_at`]).
     insp_rect: (Rect, u64),
+    /// Where the top ruler was drawn last with a paragraph's indent markers, and in which
+    /// pass: a click there doesn't end the paragraph (#241).
+    ruler_rect: (Rect, u64),
     /// Where the floating bar was drawn last, and in which pass: a click there doesn't end
     /// a line being edited either.
     pub bar_rect: (Rect, u64),
@@ -2561,6 +2564,7 @@ impl Default for Editor {
             text_refused: page_text::Refused::default(),
             words_note: page_text::Refused::default(),
             insp_rect: (Rect::NOTHING, 0),
+            ruler_rect: (Rect::NOTHING, 0),
             bar_rect: (Rect::NOTHING, 0),
             typing_box: None,
             keep_typing: Vec::new(),
@@ -4154,6 +4158,11 @@ impl Editor {
             &[&self.keep_typing[..], &[bar]].concat(),
         );
         let picking = egui::Popup::is_any_open(&ctx);
+        // With the keyboard (back, or never gone, as after Ctrl+E), nothing waits to take it
+        // back: a click on another field later ends the editing, as any click away does.
+        if edit.has_focus() {
+            le.refocus = false;
+        }
         if !edit.has_focus() && (le.refocus || in_inspector || picking) {
             // Not in the click's own frames: a list it opens shows from the next one.
             if settled(&ctx) && !picking && !in_inspector {
@@ -4394,6 +4403,11 @@ impl Editor {
         // box tool's look for a new one, as word processors keep a box open while its pane
         // is used.
         let insp = Some(drawn_at(ui.ctx(), self.insp_rect));
+        // With the keyboard (back, or never gone, as after Ctrl+E), nothing waits to take it
+        // back: losing it later to another field ends a text box, as any click away does.
+        if out.has_focus() {
+            w.refocus = false;
+        }
         if keeping(ui.ctx(), insp, &self.keep_typing) {
             w.refocus = true;
         }

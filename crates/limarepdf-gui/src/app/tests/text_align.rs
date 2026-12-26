@@ -1,4 +1,4 @@
-//! Text alignment (NEW-15, batch 49's stage 1): Edit's Alignment group, Ctrl+L, Ctrl+E,
+//! Text alignment (NEW-15, batch 49's stage 1): Edit's Paragraph group, Ctrl+L, Ctrl+E,
 //! Ctrl+R and Ctrl+J align the paragraph being edited, as Word's Paragraph group does: it
 //! rewraps in its frame at once, its typing open; an alignment pressed again goes back to
 //! left; its own Undo takes each change back, and it goes into the document with the typing
@@ -18,7 +18,7 @@ use crate::editor::TextAlign;
 use egui::accesskit::Toggled;
 
 /// The pressed state of the band's button called `name`, the window drawn [`WIDE`] for
-/// the Alignment group whole.
+/// the Paragraph group whole.
 fn pressed(app: &mut App, ctx: &egui::Context, name: &str) -> Option<Toggled> {
     let tree = settled_at(app, ctx, WIDE);
     (tree.nodes.iter())
@@ -569,6 +569,63 @@ fn a_text_box_is_aligned_while_typed_or_selected() {
     assert_eq!(app.tabs[0].pdf.annotations()[0].contents, text);
 }
 
+/// Search results' field clicked after an alignment's keys, `typing` having the keyboard:
+/// the field has it, and a search typed there and run leaves it there. The tree then.
+fn search_after(app: &mut App, ctx: &egui::Context, typing: &str) -> egui::accesskit::TreeUpdate {
+    click_named(app, ctx, "Search for");
+    let tree = settled_at(app, ctx, 1400.0);
+    let focused = focused_name(ctx, &tree);
+    assert_eq!(focused.as_deref(), Some("Search for"), "{typing}");
+    type_text(app, ctx, "walrus");
+    let enter = key_with(Key::Enter, egui::Modifiers::NONE);
+    window(app, ctx, 1400.0, vec![enter]);
+    let tree = settled_at(app, ctx, 1400.0);
+    let focused = focused_name(ctx, &tree);
+    assert_eq!(focused.as_deref(), Some("Search for"), "{typing}: searched");
+    tree
+}
+
+/// An alignment's keys leave the keyboard in what is typed, so nothing is left waiting to
+/// take it back: Search results' field clicked then has it and keeps it, a line on its own
+/// edited alone kept as a click away keeps it, a text box typed in finished; new text has
+/// nothing waiting either. (The paragraph's: `paragraph_format`.)
+#[test]
+fn the_search_field_keeps_the_keyboard_after_an_alignments_keys() {
+    let (ctx, mut app) = new_app();
+    prose_tab(&mut app, &ctx);
+    // Half a second after, so that the double-click isn't taken with it as a triple.
+    click_band(&mut app, &ctx, "Find");
+    double_click_word(&mut app, &ctx, "Harbour");
+    ctrl(&mut app, &ctx, Key::E);
+    assert!(app.tabs[0].ed.editing_line(), "Ctrl+E ended the line");
+    search_after(&mut app, &ctx, "a line");
+    assert!(!app.tabs[0].ed.editing_line(), "the line still open");
+
+    let (ctx, _) = new_app();
+    let mut app = app_with(&ctx, 1);
+    click_band(&mut app, &ctx, "Find");
+    app.act(&ctx, Act::Tool(Tool::TextBox));
+    settled_at(&mut app, &ctx, 1400.0);
+    click_page(&mut app, &ctx, (100.0, 200.0), false);
+    type_text(&mut app, &ctx, "The walrus and the carpenter");
+    ctrl(&mut app, &ctx, Key::E);
+    assert!(app.tabs[0].ed.writing.is_some(), "Ctrl+E ended it");
+    search_after(&mut app, &ctx, "a text box");
+    assert!(app.tabs[0].ed.writing.is_none(), "the text box still open");
+    let boxes = app.tabs[0].pdf.annotations().len();
+    assert_eq!(boxes, 1, "the text box not kept");
+
+    let (ctx, _) = new_app();
+    let mut app = app_with(&ctx, 1);
+    app.act(&ctx, Act::Tool(Tool::Text));
+    settled_at(&mut app, &ctx, 1400.0);
+    click_page(&mut app, &ctx, (100.0, 200.0), false);
+    type_text(&mut app, &ctx, "The walrus and the carpenter");
+    ctrl(&mut app, &ctx, Key::E);
+    let waiting = app.tabs[0].ed.adding.as_ref().map(|a| a.refocus);
+    assert_eq!(waiting, Some(false), "new text waits for the keyboard");
+}
+
 /// A form field's alignment is its form's: with one typed in, the alignments are greyed,
 /// saying so, none pressed, and their keys change nothing.
 #[test]
@@ -636,7 +693,7 @@ fn paragraphs_split_with_enter_reopen_in_the_frame_and_align() {
     let same = (edges.0 - left).abs() < 0.05 && (edges.1 - right).abs() < 0.05;
     assert!(same, "{edges:?}, was {:?}", (left, right));
     esc(&mut app, &ctx);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     assert!(!app.settings.paragraphs, "paragraph editing still on");
     double_click_word(&mut app, &ctx, "Gulls");
     assert!(app.tabs[0].ed.editing_line() && !open(&app), "not a line");

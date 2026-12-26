@@ -769,7 +769,7 @@ fn tools_lists_the_tasks_by_kind_and_runs_them() {
     }
     for name in [
         "Edit text",
-        "Paragraph",
+        "Edit as paragraph",
         "Select",
         "Align objects",
         "Text",
@@ -915,7 +915,7 @@ fn tools_paragraph_switches_the_line_being_edited() {
     click_in(&mut app, &ctx, WIDE, "Tools");
     let tree = drawn(&mut app, &ctx, WIDE, vec![]);
     assert!(status_says(&tree, "Editing one line"), "Tools ended it");
-    click_in(&mut app, &ctx, WIDE, "Paragraph");
+    click_in(&mut app, &ctx, WIDE, "Edit as paragraph");
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(status_says(&tree, "Editing a paragraph"), "not switched");
     assert!(app.settings.paragraphs, "Text flow's mode");

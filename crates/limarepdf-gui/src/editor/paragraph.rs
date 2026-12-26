@@ -11,8 +11,9 @@
 
 use super::replace_all::follow;
 use super::*;
+use crate::actions::INDENT_STEP;
 use limarepdf_core::{
-    Block, DocWords, Doubt, ParagraphFormat, ParagraphSetting, Pdf, SetParagraph,
+    Block, DocWords, Doubt, LineSpacing, ParagraphFormat, ParagraphSetting, Pdf, SetParagraph,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -21,6 +22,35 @@ use std::sync::Arc;
 /// opens it as a paragraph with paragraph editing off. Off while the check of detection
 /// fails on the answer sets (the paragraph design's 4.5).
 pub(super) const PARAGRAPH_DEFAULT: bool = false;
+
+/// Said when indents would leave a paragraph's widest word no room (#241).
+const NO_ROOM: &str =
+    "No room for that indent: the paragraph's widest word must fit between its indents.";
+
+/// Whether the paragraph being edited, indented as `format` says, holds its widest word
+/// between its indents, in its frame as it is.
+fn holds(pe: &ParaEdit, format: &ParagraphFormat) -> bool {
+    let narrowest = pe.setting.narrowest_in(&pe.text.parts(), pe.align, format);
+    narrowest <= pe.edges.1 - pe.edges.0 + 0.01
+}
+
+/// The left indent of `f` as Word's Paragraph settings and ruler show it: where the lines
+/// after the first start, in from the frame's left edge, the first line starting its
+/// [`ParagraphFormat::first`] from there (left of it, hanging). LimarePDF keeps the indent
+/// to whichever starts first, inside the frame.
+pub(super) fn word_left(f: &ParagraphFormat) -> f32 {
+    f.left + (-f.first).max(0.0)
+}
+
+/// The indent stop after `at` (`more`), or before it, none before the frame's edge: every
+/// [`INDENT_STEP`] in from it, as Word's default tab stops are.
+fn next_stop(at: f32, more: bool) -> f32 {
+    let n = match more {
+        true => ((at + 0.01) / INDENT_STEP).floor() + 1.0,
+        false => ((at - 0.01) / INDENT_STEP).ceil() - 1.0,
+    };
+    (n * INDENT_STEP).max(0.0)
+}
 
 /// A paragraph of page text being edited on the page.
 pub(super) struct ParaEdit {
@@ -70,6 +100,15 @@ pub(super) struct ParaEdit {
     pub align: TextAlign,
     /// Its indents and spacing: its own until changed (#241).
     pub format: ParagraphFormat,
+    /// The inspector's Indents and spacing is to open, its line spacing taking the keyboard
+    /// (Line spacing options…).
+    pub reveal: bool,
+    /// The last indents asked for left its widest word no room, and weren't taken: the
+    /// section says so until the next change.
+    pub no_room: bool,
+    /// A ruler's indent marker being dragged, its indents when the drag started and where
+    /// the pointer was then, across the screen.
+    pub marker: Option<(Marker, ParagraphFormat, f32)>,
     /// An edge being dragged (0 left, 1 right), and the edges when the drag started.
     pub dragging: Option<(usize, (f32, f32))>,
     /// A link or comment is over the paragraph, its old lines or what is typed: the
@@ -540,6 +579,131 @@ impl Editor {
         self.para.is_some()
     }
 
+    /// The indents and spacing of the paragraph being edited, as they are now (#241).
+    pub fn para_format(&self) -> Option<ParagraphFormat> {
+        self.para.as_ref().map(|pe| pe.format)
+    }
+
+    /// Indent and space the paragraph being edited as `format` says, as the band's Paragraph
+    /// group, its keys, the inspector's Indents and spacing and the ruler's markers do
+    /// (#241): it rewraps in its frame at once, its typing open and the keyboard going back
+    /// to it, a step of its own Undo. Indents that leave its widest word no room between
+    /// them aren't taken: returns what to say then.
+    pub fn format_paragraph(&mut self, format: ParagraphFormat) -> Option<String> {
+        let pe = self.para.as_mut()?;
+        pe.refocus = true;
+        if format == pe.format {
+            return None;
+        }
+        pe.no_room = !holds(pe, &format);
+        if pe.no_room {
+            return Some(NO_ROOM.into());
+        }
+        pe.format = format;
+        None
+    }
+
+    /// Word's Increase indent (`more`) or Decrease indent on the paragraph being edited: its
+    /// left indent as Word measures it (where its lines after the first start,
+    /// [`word_left`]) in to the next stop, or back to the one before, its first line with it,
+    /// which stays inside the frame.
+    pub fn step_indent(&mut self, more: bool) -> Option<String> {
+        let f = self.para_format()?;
+        let hang = (-f.first).max(0.0);
+        let left = (next_stop(word_left(&f), more) - hang).max(0.0);
+        self.format_paragraph(ParagraphFormat { left, ..f })
+    }
+
+    /// Word's Ctrl+T (`more`) and Ctrl+Shift+T on the paragraph being edited: its lines after
+    /// the first in to the next stop, a hanging indent, or back to the one before, its first
+    /// line staying where it starts.
+    pub fn step_hanging(&mut self, more: bool) -> Option<String> {
+        let f = self.para_format()?;
+        // Where the first line and the others start, in from the frame's left edge.
+        let first = f.left + f.first.max(0.0);
+        let rest = next_stop(f.left + (-f.first).max(0.0), more);
+        let left = first.min(rest);
+        self.format_paragraph(ParagraphFormat {
+            left,
+            first: first - rest,
+            ..f
+        })
+    }
+
+    /// Open the inspector's Indents and spacing for the paragraph being edited, its line
+    /// spacing taking the keyboard (Line spacing options…).
+    pub fn reveal_paragraph_format(&mut self) {
+        if let Some(pe) = self.para.as_mut() {
+            pe.reveal = true;
+        }
+    }
+
+    /// Word's indent markers ([`Marker`]) on the top ruler, `strip` on the screen, for the
+    /// paragraph being edited, its page among `drawn` (each with where it is on the screen)
+    /// at `k` screen points a point (#241). Each is dragged live, the paragraph rewrapping
+    /// as it goes, to the units' steps (`unit`, the length boxes' own) unless Alt is held;
+    /// the drag is one step of its Undo, and the paragraph stays open, as with its frame's
+    /// handles.
+    pub fn indent_markers(
+        &mut self,
+        ui: &mut egui::Ui,
+        strip: Rect,
+        drawn: &[(usize, Rect)],
+        (k, unit): (f32, crate::units::Unit),
+    ) {
+        let Some(pe) = self.para.as_mut() else {
+            return;
+        };
+        let Some(&(_, page)) = drawn.iter().find(|(i, _)| *i == pe.page) else {
+            return;
+        };
+        self.ruler_rect = (strip, ui.ctx().cumulative_pass_nr());
+        let (x0, width) = (page.min.x + pe.edges.0 * k, pe.edges.1 - pe.edges.0);
+        let f = pe.format;
+        let v = ui.visuals();
+        let (fill, ink) = (v.window_fill, v.text_color());
+        let (lit, lit_ink) = (v.selection.bg_fill, v.selection.stroke.color);
+        let painter = ui.painter().with_clip_rect(strip);
+        let id = self.scope.with("indent-markers");
+        let (mut held, mut started) = (false, None);
+        for m in Marker::ALL {
+            let x = x0 + m.at(&f, width) * k;
+            let (rect, points) = marker_shape(m, x, strip);
+            let r = ui.interact(rect, id.with(m.name()), egui::Sense::drag());
+            let at = f64::from(m.at(&f, width));
+            r.widget_info(|| egui::WidgetInfo::slider(true, at, m.name()));
+            let r = r.on_hover_text(m.name());
+            let on = r.hovered() || r.dragged();
+            let (fill, ink) = if on { (lit, lit_ink) } else { (fill, ink) };
+            let stroke = Stroke::new(1.0, ink);
+            painter.add(egui::Shape::convex_polygon(points, fill, stroke));
+            if r.drag_started() {
+                started = r.interact_pointer_pos().map(|p| (m, f, p.x));
+            }
+            held |= r.dragged();
+        }
+        if started.is_some() {
+            pe.marker = started;
+        }
+        let Some((m, from, x)) = pe.marker.filter(|_| held) else {
+            pe.marker = None;
+            return;
+        };
+        let Some(p) = ui.input(|i| i.pointer.latest_pos()) else {
+            return;
+        };
+        let mut by = (p.x - x) / k;
+        if !ui.input(|i| i.modifiers.alt) {
+            let step = unit.points(crate::units::step(unit) as f32);
+            let was = m.at(&from, width);
+            by = ((was + by) / step).round() * step - was;
+        }
+        let to = m.moved(&from, by);
+        if to != pe.format {
+            self.format_paragraph(to);
+        }
+    }
+
     /// What the alignment commands act on (NEW-15): page text (a paragraph or line being
     /// edited, words selected with the read tool, lines selected with the arrow), new text
     /// being typed, a text box being typed in or selected (not one whose text wasn't read,
@@ -925,6 +1089,9 @@ impl Editor {
             edges,
             align,
             format,
+            reveal: false,
+            no_room: false,
+            marker: None,
             dragging: None,
             marked_over: false,
         });
@@ -1378,7 +1545,7 @@ impl Editor {
         let dragging = pe.dragging.is_some();
         pe.history.observe_edges(pe.edges, now, dragging);
         pe.history.observe_align(pe.align);
-        pe.history.observe_format(pe.format, false);
+        pe.history.observe_format(pe.format, pe.marker.is_some());
         let on_edge = (handles.into_iter().flatten()).any(|e| e.has_focus());
         let over_edge = (handles.into_iter().flatten()).any(|e| e.hovered() || e.dragged());
         let edit = &out.response.response;
@@ -1488,15 +1655,21 @@ impl Editor {
         // The band's Font group, the inspector and the floating bar change the paragraph,
         // which takes the keyboard back once the change is finished.
         let bar = drawn_at(&ctx, self.bar_rect);
+        let ruler = drawn_at(&ctx, self.ruler_rect);
         let in_inspector = keeping(
             &ctx,
             Some(drawn_at(&ctx, self.insp_rect)),
-            &[&self.keep_typing[..], &[bar]].concat(),
+            &[&self.keep_typing[..], &[bar, ruler]].concat(),
         );
         let picking = egui::Popup::is_any_open(&ctx);
         let Some(pe) = self.para.as_mut() else {
             return false;
         };
+        // With the keyboard (back, or never gone, as after Ctrl+L), nothing waits to take it
+        // back: a click on another field later ends the editing, as any click away does.
+        if edit.has_focus() {
+            pe.refocus = false;
+        }
         if !edit.has_focus() && (pe.refocus || in_inspector || picking) {
             if settled(&ctx) && !picking && !in_inspector {
                 page_text::give_back(&ctx, id);
@@ -1632,7 +1805,316 @@ impl Editor {
                 }
             });
         }
+        self.paragraph_format_ui(ui);
     }
+
+    /// The inspector's Indents and spacing for the paragraph being edited (#241), as Word's
+    /// Paragraph settings' Indents and Spacing: the left and right indents in the units set,
+    /// the first line's (None, First line or Hanging, by how much), the space before and
+    /// after in points, and the line spacing (Single, 1.5 lines, Double, Exactly a number of
+    /// points, or a Multiple of single). A change is taken as the band's are
+    /// ([`Editor::format_paragraph`]); indents that leave the widest word no room aren't,
+    /// and the section says why.
+    fn paragraph_format_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(pe) = self.para.as_mut() else {
+            return;
+        };
+        let reveal = std::mem::take(&mut pe.reveal);
+        let (was, no_room) = (pe.format, pe.no_room);
+        let width = pe.edges.1 - pe.edges.0;
+        let single = pe.setting.single();
+        let mut f = was;
+        // The keyboard goes to the line spacing, the paragraph waiting open for it to come
+        // back, as F6 leaves it.
+        if reveal {
+            let id = para_id(self.scope, pe.page);
+            page_text::held(ui.ctx(), id);
+            self.parked = Some(Parked::Typing(id));
+        }
+        // Word's name for the Paragraph settings' first tab: the switch above is Paragraph.
+        let r = section(ui, section_name("Indents and spacing"))
+            .id_salt("paragraph-format")
+            .default_open(true)
+            .open(reveal.then_some(true))
+            .show(ui, |ui| {
+                format_fields(ui, &mut f, (width, single), reveal);
+                if no_room {
+                    note(ui, NO_ROOM);
+                }
+            });
+        if reveal {
+            r.header_response.scroll_to_me(Some(egui::Align::TOP));
+        }
+        if f != was {
+            self.format_paragraph(f);
+        }
+    }
+}
+
+/// One of Word's indent markers on the top ruler (#241).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Marker {
+    /// The first line's start: a triangle pointing down, at the ruler's top.
+    FirstLine,
+    /// Where the lines after the first start: a triangle pointing up, the hanging indent's.
+    Hanging,
+    /// The box under it, which moves both.
+    Left,
+    /// The lines' end: a triangle pointing up at the right.
+    Right,
+}
+
+impl Marker {
+    const ALL: [Marker; 4] = [
+        Marker::FirstLine,
+        Marker::Hanging,
+        Marker::Left,
+        Marker::Right,
+    ];
+
+    /// Its name, for screen readers and on hover, as Word's ruler names them.
+    fn name(self) -> &'static str {
+        match self {
+            Marker::FirstLine => "First line indent",
+            Marker::Hanging => "Hanging indent",
+            Marker::Left => "Left indent",
+            Marker::Right => "Right indent",
+        }
+    }
+
+    /// Where it is, in from the frame's left edge (`width` points wide) for `f`.
+    fn at(self, f: &ParagraphFormat, width: f32) -> f32 {
+        match self {
+            Marker::FirstLine => f.left + f.first.max(0.0),
+            Marker::Hanging | Marker::Left => word_left(f),
+            Marker::Right => width - f.right,
+        }
+    }
+
+    /// `f` with it moved `by` points across, none of the lines starting outside the frame:
+    /// the first line's or the others' start alone, both together, or the lines' end.
+    fn moved(self, f: &ParagraphFormat, by: f32) -> ParagraphFormat {
+        let (first, rest) = (Marker::FirstLine.at(f, 0.0), word_left(f));
+        let (first, rest) = match self {
+            Marker::FirstLine => ((first + by).max(0.0), rest),
+            Marker::Hanging => (first, (rest + by).max(0.0)),
+            Marker::Left => {
+                let by = by.max(-first.min(rest));
+                (first + by, rest + by)
+            }
+            Marker::Right => {
+                let right = (f.right - by).max(0.0);
+                return ParagraphFormat { right, ..*f };
+            }
+        };
+        ParagraphFormat {
+            left: first.min(rest),
+            first: first - rest,
+            ..*f
+        }
+    }
+}
+
+/// Where marker `m` at `x` across the screen is on the ruler `strip`, and its outline:
+/// the first line's a triangle pointing down at the top, the others' and the right indent's
+/// triangles pointing up near the bottom, the left indent's a box under the hanging one.
+fn marker_shape(m: Marker, x: f32, strip: Rect) -> (Rect, Vec<Pos2>) {
+    let (top, bottom, w) = (strip.top(), strip.bottom(), 4.5);
+    let p = Pos2::new;
+    let points = match m {
+        Marker::FirstLine => vec![p(x - w, top + 1.0), p(x + w, top + 1.0), p(x, top + 7.0)],
+        Marker::Hanging => vec![
+            p(x, bottom - 12.0),
+            p(x + w, bottom - 6.0),
+            p(x - w, bottom - 6.0),
+        ],
+        Marker::Left => vec![
+            p(x - w, bottom - 6.0),
+            p(x + w, bottom - 6.0),
+            p(x + w, bottom - 1.0),
+            p(x - w, bottom - 1.0),
+        ],
+        Marker::Right => vec![
+            p(x, bottom - 10.0),
+            p(x + w, bottom - 1.0),
+            p(x - w, bottom - 1.0),
+        ],
+    };
+    let rect = Rect::from_points(&points).expand(1.0);
+    (rect, points)
+}
+
+/// How a paragraph's first line is indented, as Word's Special says it.
+#[derive(Clone, Copy, PartialEq)]
+enum Special {
+    None,
+    FirstLine,
+    Hanging,
+}
+
+/// A line spacing as Word's Paragraph settings list it: by name, or Exactly and Multiple,
+/// with a number At.
+#[derive(Clone, Copy, PartialEq)]
+enum Spacing {
+    Single,
+    OneHalf,
+    Double,
+    Exactly,
+    Multiple,
+}
+
+/// A list for `value` among `items`, called `name`, each shown as `label` says; its response
+/// marked changed when another is chosen.
+fn choice<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut T,
+    items: &[T],
+    label: impl Fn(T) -> &'static str,
+) -> egui::Response {
+    let was = *value;
+    let mut r = egui::ComboBox::from_id_salt(name)
+        .selected_text(label(*value))
+        .show_ui(ui, |ui| {
+            for &item in items {
+                ui.selectable_value(value, item, label(item));
+            }
+        })
+        .response;
+    dialogs::set_name(&r, name);
+    if *value != was {
+        r.mark_changed();
+    }
+    r
+}
+
+/// Indents and spacing's fields for `f`, changed as they are, in a frame `width` points
+/// wide whose single spacing is `single` points; with `focus`, the line spacing takes the
+/// keyboard.
+fn format_fields(
+    ui: &mut egui::Ui,
+    f: &mut ParagraphFormat,
+    (width, single): (f32, f32),
+    focus: bool,
+) {
+    let muted = theme::muted(ui.visuals().dark_mode);
+    let heading = |ui: &mut egui::Ui, text: &str| {
+        ui.label(egui::RichText::new(text).size(12.0).color(muted));
+    };
+    heading(ui, "Indents");
+    let (mut left, mut right) = (word_left(f), f.right);
+    let mut special = match f.first {
+        x if x > 0.0 => Special::FirstLine,
+        x if x < 0.0 => Special::Hanging,
+        _ => Special::None,
+    };
+    let mut by = f.first.abs();
+    let mut indented = false;
+    let grid = egui::Grid::new("paragraph-indents").num_columns(2);
+    grid.show(ui, |ui| {
+        for (label, v) in [("Left", &mut left), ("Right", &mut right)] {
+            ui.label(label);
+            let name = format!("{label} indent");
+            let field = Spin::new(v, 0.0..=width).length();
+            indented |= ui.add(field.name(&name)).changed();
+            ui.end_row();
+        }
+        ui.label("Special");
+        let specials = [Special::None, Special::FirstLine, Special::Hanging];
+        let r = choice(ui, "Special", &mut special, &specials, |s| match s {
+            Special::None => "None",
+            Special::FirstLine => "First line",
+            Special::Hanging => "Hanging",
+        });
+        indented |= r.changed();
+        ui.end_row();
+        if special != Special::None {
+            ui.label("By");
+            let field = Spin::new(&mut by, 0.0..=width).length();
+            indented |= ui.add(field.name("Special indent by")).changed();
+            ui.end_row();
+        }
+    });
+    if indented {
+        // A first line indented anew is indented half an inch, as Word's is.
+        if special != Special::None && by == 0.0 {
+            by = INDENT_STEP;
+        }
+        let first = match special {
+            Special::None => 0.0,
+            Special::FirstLine => by,
+            Special::Hanging => -by,
+        };
+        let hang = (-first).max(0.0);
+        (f.left, f.right, f.first) = ((left - hang).max(0.0), right, first);
+    }
+    ui.add_space(4.0);
+    heading(ui, "Spacing");
+    let mut spacing = match f.line {
+        LineSpacing::Multiple(1.0) => Spacing::Single,
+        LineSpacing::Multiple(1.5) => Spacing::OneHalf,
+        LineSpacing::Multiple(2.0) => Spacing::Double,
+        LineSpacing::Multiple(_) => Spacing::Multiple,
+        LineSpacing::Exactly(_) => Spacing::Exactly,
+    };
+    let grid = egui::Grid::new("paragraph-spacing").num_columns(2);
+    grid.show(ui, |ui| {
+        for (label, v) in [("Before", &mut f.before), ("After", &mut f.after)] {
+            ui.label(label);
+            let name = format!("Space {}", label.to_lowercase());
+            let field = Spin::new(v, 0.0..=1584.0).suffix(" pt").step(6.0);
+            ui.add(field.name(&name));
+            ui.end_row();
+        }
+        ui.label("Line spacing");
+        let all = [
+            Spacing::Single,
+            Spacing::OneHalf,
+            Spacing::Double,
+            Spacing::Exactly,
+            Spacing::Multiple,
+        ];
+        let r = choice(ui, "Line spacing", &mut spacing, &all, |s| match s {
+            Spacing::Single => "Single",
+            Spacing::OneHalf => "1.5 lines",
+            Spacing::Double => "Double",
+            Spacing::Exactly => "Exactly",
+            Spacing::Multiple => "Multiple",
+        });
+        if focus {
+            r.request_focus();
+        }
+        ui.end_row();
+        // Chosen anew, Exactly takes the spacing's pitch as it is, and Multiple its multiple.
+        if r.changed() {
+            let pitch = f.line.pitch(single);
+            f.line = match spacing {
+                Spacing::Single => LineSpacing::Multiple(1.0),
+                Spacing::OneHalf => LineSpacing::Multiple(1.5),
+                Spacing::Double => LineSpacing::Multiple(2.0),
+                Spacing::Exactly => LineSpacing::Exactly((pitch * 10.0).round() / 10.0),
+                // From a spacing by name, Word's 3.
+                Spacing::Multiple => match (pitch / single * 100.0).round() / 100.0 {
+                    m if [1.0, 1.5, 2.0].contains(&m) => LineSpacing::Multiple(3.0),
+                    m => LineSpacing::Multiple(m),
+                },
+            };
+        }
+        let at = match &mut f.line {
+            LineSpacing::Exactly(p) if spacing == Spacing::Exactly => {
+                Some(Spin::new(p, 1.0..=1584.0).suffix(" pt"))
+            }
+            LineSpacing::Multiple(m) if spacing == Spacing::Multiple => {
+                Some(Spin::new(m, 0.5..=10.0).step(0.5))
+            }
+            _ => None,
+        };
+        if let Some(at) = at {
+            ui.label("At");
+            ui.add(at.name("Line spacing at"));
+            ui.end_row();
+        }
+    });
 }
 
 /// The inspector's Editing row for page text: Paragraph and One line, the one in use

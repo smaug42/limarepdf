@@ -196,10 +196,10 @@ fn the_bands_paragraph_switches_the_line_being_edited_to_its_paragraph_and_back(
     prose_tab(&mut app, &ctx);
     double_click_word(&mut app, &ctx, "fishing");
     assert!(app.tabs[0].ed.editing_line() && !app.tabs[0].ed.editing_paragraph());
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(status_says(&tree, "Editing a paragraph"), "not switched");
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(status_says(&tree, "Editing one line"), "not switched back");
 }
@@ -211,7 +211,7 @@ fn the_bands_paragraph_switches_the_line_being_edited_to_its_paragraph_and_back(
 fn the_bands_paragraph_with_nothing_selected_turns_paragraph_editing_on_and_off() {
     let (ctx, mut app) = new_app();
     prose_tab(&mut app, &ctx);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     assert!(app.settings.paragraphs, "not remembered");
     double_click_word(&mut app, &ctx, "fishing");
     let tree = settled_at(&mut app, &ctx, 1400.0);
@@ -221,7 +221,7 @@ fn the_bands_paragraph_with_nothing_selected_turns_paragraph_editing_on_and_off(
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert!(status_says(&tree, "Editing one line"), "a line on its own");
     window(&mut app, &ctx, 1400.0, vec![key(Key::Escape)]);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     assert!(!app.settings.paragraphs);
     // Another word: two more clicks on "fishing" with no time between would be a third.
     double_click_word(&mut app, &ctx, "gulls");
@@ -252,7 +252,7 @@ fn edit_text_pressed_again_goes_back_to_the_read_tool() {
     // A paragraph being edited: the same.
     let text = paragraph_now(&app.tabs[0].pdf);
     double_click_word(&mut app, &ctx, "gulls");
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     assert!(app.tabs[0].ed.editing_paragraph());
     window(&mut app, &ctx, 1400.0, vec![key(Key::End)]);
     type_in(&mut app, &ctx, " again");
@@ -992,7 +992,7 @@ fn the_inspector_says_links_and_comments_over_a_paragraph_stay_in_place() {
 fn replace_types_over_a_match_across_a_paragraphs_lines() {
     let (ctx, mut app) = new_app();
     let lines = prose_tab(&mut app, &ctx);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     let last = lines[0].rsplit(' ').next().unwrap();
     let first = lines[1].split(' ').next().unwrap();
     let query = format!("{last} {first}");
@@ -1023,7 +1023,7 @@ fn replace_types_over_a_match_across_a_paragraphs_lines() {
 fn replace_all_replaces_a_paragraphs_matches_in_it() {
     let (ctx, mut app) = new_app();
     let lines = prose_tab(&mut app, &ctx);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     // The words either side of the first line's end, and a word on a line.
     let last = lines[0].rsplit(' ').next().unwrap();
     let first = lines[1].split(' ').next().unwrap();
@@ -1062,7 +1062,7 @@ fn replace_all_says_a_paragraph_grown_over_the_line_below() {
     let (ctx, mut app) = new_app();
     let below = [("Written down by the harbour master", 2)];
     prose_tab_with(&mut app, &ctx, PROSE, &below);
-    click_band(&mut app, &ctx, "Paragraph");
+    click_band(&mut app, &ctx, "Edit as paragraph");
     let ty = Typist::new(&ctx);
     ty.pause(&mut app);
     app.act(&ctx, Act::Replace);
@@ -1168,7 +1168,7 @@ fn replace_all_judges_a_line_written_again_where_it_starts() {
     ] {
         let (ctx, mut app) = new_app();
         let lines = retried_tab(&mut app, &ctx, em, right);
-        click_band(&mut app, &ctx, "Paragraph");
+        click_band(&mut app, &ctx, "Edit as paragraph");
         let ty = Typist::new(&ctx);
         ty.pause(&mut app);
         app.act(&ctx, Act::Replace);

@@ -2395,6 +2395,11 @@ impl PageText {
             // Nothing selected yet: none of an earlier text's selection held.
             ctx.data_mut(|d| d.remove::<(usize, usize)>(id.with(HELD)));
         }
+        // With the keyboard (back, or never gone, as after Ctrl+E), nothing waits to take it
+        // back from another field later.
+        if edit.has_focus() {
+            self.refocus = false;
+        }
         if self.fresh || (self.refocus && settled && !edit.has_focus()) {
             give_back(&ctx, id);
             let fresh = std::mem::take(&mut self.fresh);
