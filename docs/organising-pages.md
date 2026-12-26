@@ -230,8 +230,41 @@ finish as above) to see the pages cropped.
 The margin fields start with the first page's crop, measured from the full page. **Remove crop** shows the whole
 page again.
 
+**Trim white margins** crops each page in the Pages box to what is drawn on it, with a little room round it, one
+step for Undo; a lone speck, such as a scanner's dust, doesn't count. A blank page is left as it is, and so is a
+page with something on it that LimarePDF couldn't draw, as where it ends isn't known; a message says which.
+
 Cropping hides content; it doesn't delete it. To remove what is outside the crop box for good, use
 [Remove hidden information](redaction.md#removing-hidden-information).
+
+## Resize pages
+
+Resize makes pages another paper size, A4 to Letter for example, as printing them on that paper would: each page
+becomes the paper's size, its content scaled to fit or kept at its size, and centred.
+
+1. Select the pages to resize (or none, for every page), and choose **Pages > Resize** (or ☰ > Pages > Resize
+   pages…, or Resize pages… on the pages' right-click menu). **Resize pages** opens in the inspector. (With pages
+   selected, it is also under **Page properties** there.)
+2. Choose the **Paper**: Letter, Legal, Tabloid, Executive, A3, A4, A5 or B5, starting with your region's, Letter
+   or A4. Or type its **Size**, width × height; a size with no name shows as Custom.
+3. Choose the **Orientation**: **As each page** turns the paper sideways for a page wider than it is tall, while
+   **Portrait** and **Landscape** turn it the same way for every page.
+4. Choose what becomes of the content. **Scale to fit** makes it as large as fits inside the **Margins**, keeping
+   its proportions. **Keep its size** leaves it as large as it was, and the margins are greyed: what passes the
+   paper's edges doesn't show, but stays in the file.
+5. Click **Resize 3 pages** (it names how many). A message says what was done, and on which pages the content
+   passes the paper's edges; Undo brings the pages back in one step.
+
+<img src="images/resize-pages.png" width="330" alt="The inspector's Resize pages, its lengths in millimetres: Pages all, Paper A4, Size 210 mm × 297 mm, Orientation As each page, Scale to fit chosen over Keep its size, Margins 15 mm at the top, bottom, left and right, and the Resize 3 pages button">
+
+A page is resized as it is shown. A cropped page loses its crop: what showed is what is placed on the paper, and
+what the crop hid stays hidden. A turned page keeps its turn, and the paper turns with it, never the content.
+Comments, links and form fields move with the content, their lines and text scaled with it, and so do bookmarks
+and other links to the page, guides, and the paragraphs' indents and spacing. A page already the paper's size,
+with no margins to keep, is left as it is.
+
+To make the content fill the paper, trim its white margins first ([Crop pages](#crop-pages)), then resize the
+pages.
 
 ## Number pages your own way
 
@@ -278,9 +311,9 @@ Redact or Remove hidden information, which write the whole file and break the si
 
 ## From the command line
 
-`limarepdf-cli` has `extract`, `delete`, `rotate`, `reorder`, `insert-blank`, `remove-blank`, `crop`, `merge`,
-`split` and `labels`: see [Pages](cli.md#pages) and [Page labels](cli.md#page-labels) in the command-line
-reference.
+`limarepdf-cli` has `extract`, `delete`, `rotate`, `reorder`, `insert-blank`, `remove-blank`, `crop`,
+`trim-margins`, `resize`, `merge`, `split` and `labels`: see [Pages](cli.md#pages) and [Page
+labels](cli.md#page-labels) in the command-line reference.
 
 ---
 

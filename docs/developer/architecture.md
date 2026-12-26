@@ -2893,6 +2893,49 @@ picture has gone, by an undo say). Esc (`Editor::escape`: a drag first), Enter (
 pages (the canvas's click, as the page crop's) and `set_tool` end it; the status bar says "Cropping a picture:
 click away or press Esc to finish".
 
+**Resizing pages** (#248; core's `resize.rs`, `Pdf::resize_pages`, `limarepdf-cli resize`): a `Resize` is the
+paper (`paper.rs`'s `NAMED_PAPERS`, the ISO ones exact from their millimetres, or any size within `PAPER_SIDES`),
+its `PaperWay` (as each page is shown, or upright or sideways for all) and `ContentFit`, and margins. Each page is
+placed on its paper by `sheets::place`, printing's rule, through a `PageSetup` of that paper alone; the paper
+turns, never the content (`place`'s `turns` is 0). The page's own space keeps its `/Rotate`: its new media box is
+the paper from the origin (turned back for a quarter turn), with no crop box or thumbnail, and its content goes
+through one matrix, `inv(V_old) · scale-and-shift · V_new` (`visual_of`, `overlay.rs`'s rule for `visual_matrix`),
+axis-aligned as the turns cancel, rounded as the content writes it (a millionth for the scale, a thousandth of a
+point for the shift) so that what moves with it lands exactly where it does. `place_content` wraps the page's
+streams in a head (`q`, the `cm`, and a clip to what showed) and a tail of as many `Q`s as the content leaves open
+plus one; content with `Q`s that close nothing (LimarePDF's reading drops them) is written again without them first
+(`depths`, `encoded`), so none can close the head's `q`. The clip is there only when the paper has room round the
+content and something drawn reaches past what showed (`drawn_past`, `PAST` half a point; unreadable content counts
+as reaching past), so room stays free to draw in otherwise. Trim, bleed and art boxes are mapped and kept within the
+paper, or dropped when nothing is left. Annotations move by `move_annotation`'s mapping, factored out as
+`mapped_places` (each once, through `done`, also where pages share an `/Annots` list), with `scaled_sizes` for
+their border widths, `/RD`, leader lines and `/DA` text sizes (0, fitted, stays), and a turned shape's record by
+`scale_shape`; their drawings scale with their boxes and aren't made again. Destinations to a moved page anywhere
+in the file (`move_in`: XYZ, FitH/FitBH, FitV/FitBV, FitR; a null stays null), paragraph frames and formats
+(`scale_frames`, in the page as shown, y down) and guides (`scale_guides`) follow. It all runs in `atomically`
+after `own_direct_annots` and `flatten` (each page its own inherited boxes); a page already the paper's size with
+its content where it would go is left as it is. `Resized` names the pages changed and those cut (`place`'s `cut`).
+Measurement scales (`/Measure`, `/VP`) aren't adjusted (#436).
+
+**Trim white margins** (#248; `blank.rs`'s `Pdf::trim_white_margins`, `limarepdf-cli trim-margins`): each page is
+drawn at 72 dpi, as `blank` draws it (in parallel, `rayon`'s `map_init`, a `Checker` a thread), and
+`Checker::content_box` finds the box of the pixels unlike the page's background (`background`, `greys`, `MARK`),
+counting a pixel only with a marked neighbour among its eight (`marked_box`), so that a lone speck doesn't keep a
+margin. A page that is blank, or whose drawing lost a font or picture (redrawn as `blank` does, then `Unsure`), is
+left as it is; the box, `TRIM_ROOM` (4 points) larger, becomes crop margins added to the page's own
+(`set_crop_margins`, all in `atomically`). `Trimmed` lists the pages cropped, blank and unsure.
+
+**Resize pages in the app** (#248): `Act::Resize` ("Resize pages…", `icon::RESIZE`) is in the Pages band's Page
+setup group after Crop, ☰ > Pages, the pages' right-click menu (`context_items`) and the search; like Crop it
+opens a section (`uses_document` false, `leaves_it` greyed while a task holds the document), `Section::Resize`,
+alone or under Page properties. `ResizeForm` holds its pages (filled from the selection with the other tools'),
+the paper (`None` until first drawn, then `app::local_paper`, `new_document_size`'s Letter or A4), the way, the
+fit and the margins, which `resize()` drops for Keep its size as they are greyed then. `resize_ui` names the paper
+by `paper_name` (the inspector's naming of a page's paper, within two points) or Custom, and its button "Resize N
+pages" by the range parsed; `Apply::Resize` runs `RESIZE_JOB` through `spawn_job`, and Crop's Trim white margins
+(`Apply::TrimMargins`) `TRIM_JOB`. Their results (`resize_summary`, `trim_summary`) are toasts with Undo, not
+dialogs, in the tab in front; changed only when a page did, so a resize to the paper the pages are adds no step.
+
 **A new blank document** (NEW-09's stage 1): `Act::NewBlank` (Ctrl+N; ☰ first, the start
 screen's `empty_state`) runs `App::new_blank`: `Pdf::new` with one page of core's `print::new_document_size` (the
 `paper.rs` part: Letter for CLDR's `LETTER_REGIONS`, else A4, the region read from the locale's first two-letter

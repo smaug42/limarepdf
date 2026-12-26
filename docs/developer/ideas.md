@@ -20,7 +20,7 @@ Small or medium additions that build on what LimarePDF already has:
 
 - Saving pages per sheet or a booklet as a PDF (printing them is built), poster tiling, cutting pages into parts,
   contact-sheet grids (M)
-- Resize or scale to a paper size, make all pages the same size, join everything into one tall page (M)
+- Make all pages one page's size, join everything into one tall page (M)
 - Overlay or underlay one PDF on another (M)
 - Page boxes: view, add and remove the trim, bleed and art boxes (S)
 - Turn pages automatically by text direction (M)

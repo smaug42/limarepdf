@@ -14,8 +14,9 @@
 # removed after): the light theme, LimarePDF's teal, "Pat Example" as the name for comments, and Sam Lee's
 # typed signatures and initials saved. The app's output goes to OUT/app-NAME.log. Only the Digital signatures
 # picture has digital IDs (made-up ones, in OUT/signed-cfg); only the Rulers, grid and guides one shows
-# the rulers and the grid, in millimetres (OUT/rulers-cfg), and only the Indents and spacing one the rulers
-# in inches with Paragraph on (OUT/para-cfg). The window is 1000 x 660 points at scale 2
+# the rulers and the grid, in millimetres (OUT/rulers-cfg), only the Indents and spacing one the rulers
+# in inches with Paragraph on (OUT/para-cfg), and the Resize pages one has its lengths in millimetres
+# whatever the region (OUT/resize-cfg). The window is 1000 x 660 points at scale 2
 # (2000 x 1320 pixels); the guide shows each picture at half its width, so it displays at scale 1's size.
 #
 # Look at each picture before copying it into docs/images: when a control moves, so does its click point
@@ -454,6 +455,18 @@ take() {
       shot "$OUT/raw/redaction.png" "$OUT/fix/plain.pdf" p:1.5 c:1258,126 p:0.5 d:504,665,749,665 p:0.5 \
         c:332,224 p:0.6 c:444,341 p:0.8 c:172,224 p:0.6 d:1212,488,1418,524 p:0.8 h:1000,40 p:4
       crop redaction 1670x780+330+282 ;;
+    # The plain report, Pages > Page setup ▾ (folded at this width) > Resize; A4 chosen from the Paper list,
+    # and 15 mm typed in each margin (in millimetres whatever the region, settings of their own,
+    # OUT/resize-cfg): the inspector's Resize pages.
+    resize-pages)
+      rm -rf "$OUT/resize-cfg"
+      cp -r "$OUT/cfg" "$OUT/resize-cfg"
+      printf 'units = millimetres\n' >> "$OUT/resize-cfg/limarepdf/settings.txt"
+      SETTINGS=$OUT/resize-cfg shot "$OUT/raw/resize-pages.png" "$OUT/fix/plain.pdf" p:2 c:859,119 p:1 \
+        c:1585,216 p:1 c:1680,282 p:1.2 c:1635,449 p:0.8 c:1580,797 p:0.8 c:1555,785 k:ctrl+a t:15 \
+        k:Return p:0.5 c:1555,847 k:ctrl+a t:15 k:Return p:0.5 c:1555,909 k:ctrl+a t:15 k:Return p:0.5 \
+        c:1555,971 k:ctrl+a t:15 k:Return p:0.5 h:1000,40 p:0.6
+      crop resize-pages 660x790+1340+282 ;;
     # The report page with the gauge log pictured in it, the rulers and the grid shown in millimetres
     # (settings of their own, OUT/rulers-cfg); an upright guide dragged from the left ruler to the left
     # margin and a level one from the top ruler to the gauge log's top, the pointer then past the rulers'
@@ -496,7 +509,8 @@ take() {
 ALL="callouts-and-turned-shapes comments editable-text fill-and-sign form-field forms indents-and-spacing inspector
   limarepdf making-forms making-forms-button making-forms-copy-pages making-forms-detect making-forms-order
   making-forms-properties making-forms-several minimal organise picture-crop picture-text polygons-and-clouds
-  recognised-text redaction reduce-file-size rulers-grid-guides several-comments signatures-panel window-tour xfa-answers"
+  recognised-text redaction reduce-file-size resize-pages rulers-grid-guides several-comments signatures-panel window-tour
+  xfa-answers"
 for name in ${@:-$ALL}; do
   take "$name"
   echo "$OUT/$name.png"

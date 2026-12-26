@@ -111,6 +111,16 @@
   paragraph's edges; space after goes between the paragraphs Enter makes, as in Word. The paragraph rewraps at
   once, each change a step of its own undo, and its indents and spacing are kept in the file's note, so it opens
   again the same ([Indents and spacing](docs/content-editing.md#indents-and-spacing)) (#241).
+- Resize pages to another paper size, A4 to Letter for example: **Pages > Resize**, beside Crop (also ☰ > Pages >
+  Resize pages…, the pages' right-click menu and the command search), opens the inspector's **Resize pages**. Choose
+  the paper (Letter, Legal, Tabloid, Executive, A3, A4, A5 or B5, or a size of your own), which way round it goes,
+  and whether the content is scaled to fit inside margins or kept at its size, centred, then **Resize 3 pages**:
+  one undo step, said with Undo beside it. Comments, links, form fields, bookmarks and guides move with the
+  content, and a turned page keeps its turn. Before, a page couldn't be made another paper size
+  ([Resize pages](docs/organising-pages.md#resize-pages)) (#248).
+- Crop's **Trim white margins** crops pages to what is drawn on them, with a little room round it, leaving blank
+  pages as they are ([Crop pages](docs/organising-pages.md#crop-pages)) (#248).
+- `limarepdf-cli resize` and `limarepdf-cli trim-margins` do the same from the command line (#248).
 
 ### Changed
 
