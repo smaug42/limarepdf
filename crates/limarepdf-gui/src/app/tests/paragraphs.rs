@@ -417,6 +417,24 @@ fn font_in_unseen(ctx: &egui::Context) {
     panic!("Liberation Sans never came in");
 }
 
+/// Helvetica, held back with [`crate::typing_fonts::hold`], let in and read while the window
+/// is drawn, frame after frame, as a slow computer draws it while the font loads; then one
+/// frame more, drawn in it.
+fn font_in_drawn(app: &mut App, ctx: &egui::Context) {
+    crate::typing_fonts::let_in(ctx, "Helvetica");
+    let want = egui::FontFamily::Name("Liberation Sans".into());
+    let helvetica = crate::typing_fonts::Wanted::Standard(FontChoice::default());
+    for _ in 0..6000 {
+        window(app, ctx, 1400.0, vec![]);
+        if crate::typing_fonts::family(ctx, helvetica) == want {
+            window(app, ctx, 1400.0, vec![]);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("Liberation Sans never came in");
+}
+
 /// The caret of the line being edited put `n` characters before its end, by the keys: a
 /// double-click while the line's font loads picks its word by the line as drawn in Inter
 /// where the page's words don't match the line's one for one (BUG-45).
@@ -783,6 +801,29 @@ fn the_frames_right_edge_dragged_and_moved_by_a_point_rewraps_the_paragraph() {
     app.act(&ctx, Act::Undo);
     settled_at(&mut app, &ctx, 1400.0);
     assert_eq!(content(&app.tabs[0].pdf), was, "one Undo, byte for byte");
+}
+
+/// #436's Windows flake: the frame's right edge read while the paragraph's font loads (the
+/// text drawn in Inter, wider) and dragged from there once the font is in still drags the
+/// edge, as the handle sits on the frame's own edge, not on the drawn text's: a font coming
+/// in between the frame the handle was seen in and the press moves nothing under the pointer.
+#[test]
+fn the_frames_right_edge_dragged_as_its_font_comes_in_is_still_dragged() {
+    let (ctx, mut app) = new_app();
+    prose_tab(&mut app, &ctx);
+    crate::typing_fonts::hold(&ctx, "Helvetica");
+    let tree = open_prose_paragraph(&mut app, &ctx);
+    let (_, right) = edges(&app);
+    let (handle, _) = node(&tree, "Paragraph's right edge").expect("the right edge");
+    let (_, k) = page_at(&tree);
+    font_in_drawn(&mut app, &ctx);
+    let from = handle.center();
+    drag(&mut app, &ctx, from, from - egui::vec2(100.0 * k, 0.0));
+    settled_at(&mut app, &ctx, 1400.0);
+    let open = app.tabs[0].ed.editing_paragraph();
+    assert!(open, "the drag ended the editing");
+    let (now, want) = (edges(&app).1, right - 100.0);
+    assert!((now - want).abs() < 0.6, "{now}, not {want}");
 }
 
 /// Tab from the paragraph's text reaches the frame's left edge, then its right, the paragraph

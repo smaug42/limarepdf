@@ -1366,10 +1366,10 @@ pub fn edge_id(id: egui::Id, side: usize) -> egui::Id {
 }
 
 /// Draw a paragraph, `text`, for typing (the editor `id`) on the lines it will be written
-/// on ([`ParaStyle::laid`]), outlined round its frame, with a handle on the outline's left
-/// and right edges ([`edge_id`]) to drag or move from the keyboard. `covers`, rectangles on
-/// the screen, are hidden under it first as `hide` says: the lines being edited, so they
-/// don't show twice.
+/// on ([`ParaStyle::laid`]), outlined round its frame and its text, with a handle on the
+/// frame's left and right edges ([`edge_id`]) to drag or move from the keyboard. `covers`,
+/// rectangles on the screen, are hidden under it first as `hide` says: the lines being
+/// edited, so they don't show twice.
 pub fn paragraph_field(
     ctx: &egui::Context,
     id: egui::Id,
@@ -1442,9 +1442,13 @@ pub fn paragraph_field(
             // Its underlines and strike-throughs where they are written.
             let (bands, stretch) = (style.bands)(out.galley.text());
             paint_bands(ui.painter(), &out.galley, out.galley_pos, &bands, &stretch);
-            // After the text, so they are above it where they meet.
+            // After the text, so they are above it where they meet. On the frame's own
+            // edges, where the outline is when the text fits: not on text drawn past them
+            // (in a stand-in while the font loads, #436), so a font coming in can't move a
+            // handle away from the pointer between seeing it and pressing.
             let colour = outline_colour(ui, style.accent, warning);
-            edges = Some([0, 1].map(|side| edge_ui(ui, id, outline, side, colour)));
+            let at = [left - 3.0, right + 3.0];
+            edges = Some([0, 1].map(|side| edge_ui(ui, id, outline, at[side], side, colour)));
             out
         })
         .inner;
@@ -1457,18 +1461,19 @@ pub fn paragraph_field(
     }
 }
 
-/// A paragraph's frame's handle on the outline's `side` edge (0 left, 1 right) for the
-/// editor `id`: a small square in the middle of the edge, as an object's handles are drawn,
-/// filled while it is dragged or has the keyboard; the whole edge drags it, the pointer a
-/// horizontal resize over it. Named for screen readers as a splitter ([`EDGE_NAMES`]).
+/// A paragraph's frame's handle on its `side` edge (0 left, 1 right) for the editor `id`, at
+/// `x` on the screen, the height of the `outline`: a small square in the middle of the edge,
+/// as an object's handles are drawn, filled while it is dragged or has the keyboard; the
+/// whole edge drags it, the pointer a horizontal resize over it. Named for screen readers as
+/// a splitter ([`EDGE_NAMES`]).
 fn edge_ui(
     ui: &mut egui::Ui,
     id: egui::Id,
     outline: Rect,
+    x: f32,
     side: usize,
     colour: Color32,
 ) -> egui::Response {
-    let x = [outline.min.x, outline.max.x][side];
     let strip = Rect::from_x_y_ranges(x - 4.0..=x + 4.0, outline.y_range());
     let handle = Rect::from_center_size(Pos2::new(x, outline.center().y), Vec2::splat(7.0));
     let edge = edge_id(id, side);
