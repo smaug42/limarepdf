@@ -220,6 +220,94 @@ impl Align {
     }
 }
 
+/// A paragraph's indents and spacing (#241), as a word processor's Paragraph settings set
+/// them: what an edit makes its own besides its frame's edges and its alignment. In points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParagraphFormat {
+    /// How far its lines start right of the frame's left edge, and end left of its right
+    /// edge: inside the edges, as a text box's indents.
+    pub left: f32,
+    pub right: f32,
+    /// How far its first line starts right of the others, a first-line indent; below 0, left
+    /// of them, a hanging indent, the others starting that much further in. Left-aligned and
+    /// justified text takes it.
+    pub first: f32,
+    /// How far apart its lines' baselines are.
+    pub line: LineSpacing,
+    /// The space above it, which moves it down, and the space below each paragraph Enter
+    /// makes in it, before the next (each of those taking the space above too).
+    pub before: f32,
+    pub after: f32,
+}
+
+impl Default for ParagraphFormat {
+    /// No indents, single spacing and no space before or after.
+    fn default() -> Self {
+        Self {
+            left: 0.0,
+            right: 0.0,
+            first: 0.0,
+            line: LineSpacing::SINGLE,
+            before: 0.0,
+            after: 0.0,
+        }
+    }
+}
+
+impl ParagraphFormat {
+    /// Where its lines start and end in a frame between `edges`: the lines after the first
+    /// start at the first, the first line taking [`ParagraphFormat::first`] from there.
+    pub fn text_edges(&self, edges: (f32, f32)) -> (f32, f32) {
+        let hanging = (-self.first).max(0.0);
+        (edges.0 + self.left + hanging, edges.1 - self.right)
+    }
+
+    /// The frame's edges for lines starting and ending at `text`
+    /// ([`ParagraphFormat::text_edges`] the other way).
+    pub fn edges_of(&self, text: (f32, f32)) -> (f32, f32) {
+        let hanging = (-self.first).max(0.0);
+        (text.0 - self.left - hanging, text.1 + self.right)
+    }
+}
+
+/// How far apart a paragraph's lines are set ([`ParagraphFormat::line`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineSpacing {
+    /// A multiple of single spacing, its font's own line height as Word sets it: Single is 1,
+    /// Double 2.
+    Multiple(f32),
+    /// Exactly this many points from one baseline to the next.
+    Exactly(f32),
+}
+
+/// How far a paragraph's spacing as read may be from a preset's and read as it: positions
+/// on a page are written to a twentieth of a point or finer, and a producer's single
+/// spacing may round otherwise than LimarePDF's.
+const SPACING_ROUNDING: f32 = 0.2;
+
+impl LineSpacing {
+    pub const SINGLE: LineSpacing = LineSpacing::Multiple(1.0);
+
+    /// The multiples offered by name, Word's: Single, 1.15, 1.5 and Double.
+    pub const PRESETS: [f32; 4] = [1.0, 1.15, 1.5, 2.0];
+
+    /// From one baseline to the next, in points, single spacing being `single` points.
+    pub fn pitch(self, single: f32) -> f32 {
+        match self {
+            LineSpacing::Multiple(m) => m * single,
+            LineSpacing::Exactly(p) => p,
+        }
+    }
+
+    /// The spacing of lines `pitch` points apart, single spacing being `single` points: a
+    /// preset where it is one to within rounding, else exactly that.
+    pub fn read(pitch: f32, single: f32) -> LineSpacing {
+        (Self::PRESETS.iter())
+            .find(|&&m| (m * single - pitch).abs() <= SPACING_ROUNDING)
+            .map_or(LineSpacing::Exactly(pitch), |&m| LineSpacing::Multiple(m))
+    }
+}
+
 /// Why a block isn't edited as a paragraph by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Doubt {

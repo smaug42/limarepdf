@@ -1654,12 +1654,13 @@ impl Tab {
                             words_only.then_some(((p, at), self.revision, self.undo.len(), now));
                     }
                 }
-                Action::EditParagraph(p, setting, parts, decos, (edges, align)) => {
+                Action::EditParagraph(p, setting, parts, decos, (edges, align, format)) => {
                     // The whole paragraph in one change, which one Undo takes back.
                     let mut lost = false;
                     let edit = |pdf: &mut Pdf| {
+                        let how = (edges, align, &format);
                         lost = !pdf
-                            .edit_paragraph_decorated(&setting, &parts, edges, align, &decos)?
+                            .edit_paragraph_decorated(&setting, &parts, how, &decos)?
                             .0
                             .is_empty();
                         Ok(())

@@ -2044,8 +2044,10 @@ fn the_narrowest_frame_takes_the_first_lines_indent_only_where_the_alignment_doe
     let setting = p.paragraph_setting(&para).unwrap();
     let parts = para.parts();
     let justified = setting.narrowest(&parts);
-    assert_eq!(setting.narrowest_in(&parts, Align::Left), justified);
-    let indent = justified - setting.narrowest_in(&parts, Align::Centre);
+    let format = setting.format();
+    let narrowest = |align| setting.narrowest_in(&parts, align, &format);
+    assert_eq!(narrowest(Align::Left), justified);
+    let indent = justified - narrowest(Align::Centre);
     assert!((indent - 18.0).abs() < 0.05, "{indent}");
 }
 
@@ -3096,9 +3098,9 @@ fn a_line_written_again_is_returned_where_it_is_written() {
             let parts = typed(&para, &format!("{} zigzag puzzles amaze", para.text));
             let set = setting.set(&parts);
             let f = &para.frame;
-            let (lost, lines) =
-                (p.edit_paragraph_decorated(&setting, &parts, (f.left, f.right), f.align, &[]))
-                    .unwrap();
+            let format = setting.format();
+            let how = ((f.left, f.right), f.align, &format);
+            let (lost, lines) = (p.edit_paragraph_decorated(&setting, &parts, how, &[])).unwrap();
             assert_eq!(lost, [4], "{case}");
             let moved = set.lines[4].x - lines[4].x;
             if (moved > 0.5) != wider || moved.abs() <= 0.5 {

@@ -1055,19 +1055,24 @@ pub(crate) fn read(
 
 /// A font's underline and strike-out, where LimarePDF draws its own ([`decoration_lines`],
 /// [`crate::LineFont::lines`]): each one's centre above the baseline and its thickness, in
-/// ems.
+/// ems; and how far apart its lines are set at single spacing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontLines {
     pub under: (f32, f32),
     pub strike: (f32, f32),
+    /// Single line spacing in ems, as Word sets it (#241): from its ascender to its
+    /// descender with the gap it asks between lines (`hhea`).
+    pub single: f32,
 }
 
 impl FontLines {
     /// The underline of the standard fonts (each AFM file's: its centre 100 below the
-    /// baseline, 50 thick, per 1,000), and a strike-out for a font that gives none.
+    /// baseline, 50 thick, per 1,000), a strike-out for a font that gives none, and single
+    /// spacing 1.2 ems, what a font saying nothing of it is set at.
     pub const STANDARD: FontLines = FontLines {
         under: (-0.1, 0.05),
         strike: (0.26, 0.05),
+        single: 1.2,
     };
 
     /// The band of `kind`: its centre above the baseline and its thickness, in ems.
@@ -1084,16 +1089,24 @@ const STANDARD: FontLines = FontLines::STANDARD;
 /// A band's centre above the baseline and its thickness, in ems.
 type Band = (f32, f32);
 
+/// What a font program says of its lines ([`program_lines`]).
+#[derive(Clone, Copy, Default)]
+struct Said {
+    under: Option<Band>,
+    strike: Option<Band>,
+    single: Option<f32>,
+}
+
 /// What a font program says of its underline (`post`) and strike-out (`OS/2`), each given
-/// by its top, the OpenType way.
-fn program_lines(data: &[u8]) -> (Option<Band>, Option<Band>) {
+/// by its top, the OpenType way, and of its single spacing (`hhea`).
+fn program_lines(data: &[u8]) -> Said {
     face_lines(data, 0)
 }
 
 /// [`program_lines`] for the face at `index` in font file `data` (a collection's).
-fn face_lines(data: &[u8], index: u32) -> (Option<Band>, Option<Band>) {
+fn face_lines(data: &[u8], index: u32) -> Said {
     let Ok(f) = FontRef::from_index(data, index) else {
-        return (None, None);
+        return Said::default();
     };
     let em = f
         .head()
@@ -1108,7 +1121,18 @@ fn face_lines(data: &[u8], index: u32) -> (Option<Band>, Option<Band>) {
         let (top, thick) = (o.y_strikeout_position() as f32, o.y_strikeout_size() as f32);
         (thick > 0.0 && top > 0.0).then_some(((top - thick / 2.0) / em, thick / em))
     });
-    (under, strike)
+    // Word's single spacing; a program saying nothing sensible of it (0, or a table's
+    // numbers garbled) says nothing.
+    let single = f.hhea().ok().and_then(|h| {
+        let [up, down, gap] = [h.ascender(), h.descender(), h.line_gap()].map(|v| v.to_i16());
+        let s = (up as f32 - down as f32 + gap as f32) / em;
+        (0.5..=3.0).contains(&s).then_some(s)
+    });
+    Said {
+        under,
+        strike,
+        single,
+    }
 }
 
 /// The underline and strike-out of font dictionary `font`: its embedded program's (a
@@ -1146,31 +1170,32 @@ pub(crate) fn lines_of(doc: &Document, font: &Dictionary, program: Option<&[u8]>
             }
         })
     };
-    let (under, strike) = match program {
+    let said = match program {
         Some(data) => program_lines(data),
-        None => read().as_deref().map_or((None, None), program_lines),
+        None => read().as_deref().map_or_else(Said::default, program_lines),
     };
     // The nearest standard font by name, which reads no installed fonts (a line's fonts are
     // read as it is selected).
-    lines_given(under, strike, FontChoice::from_name(&base))
+    lines_given(said, FontChoice::from_name(&base))
 }
 
-/// A font's underline and strike-out from what its program says of them (`under`,
-/// `strike`): the standard fonts' underline where it says none, and the strike-out of its
-/// look-alike `alike`'s Liberation face, else [`FontLines::STANDARD`]'s. What LimarePDF
-/// writes ([`font_lines`]) and what it draws for text to be written ([`SetIn::lines`]) are
-/// both given so.
-fn lines_given(under: Option<Band>, strike: Option<Band>, alike: FontChoice) -> FontLines {
+/// A font's lines from what its program says of them (`said`): the standard fonts'
+/// underline where it says none, and the strike-out and single spacing of its look-alike
+/// `alike`'s Liberation face, else [`FontLines::STANDARD`]'s. What LimarePDF writes
+/// ([`font_lines`]) and what it draws for text to be written ([`SetIn::lines`]) are both
+/// given so.
+fn lines_given(said: Said, alike: FontChoice) -> FontLines {
+    let like = || {
+        let face = crate::embed::liberation(alike);
+        crate::embed::bundled_face(face).map_or_else(Said::default, program_lines)
+    };
+    let strike = said.strike.or_else(|| like().strike);
+    let single = said.single.or_else(|| like().single);
     FontLines {
-        under: under.unwrap_or(STANDARD.under),
-        strike: (strike.or_else(|| alike_strike(alike))).unwrap_or(STANDARD.strike),
+        under: said.under.unwrap_or(STANDARD.under),
+        strike: strike.unwrap_or(STANDARD.strike),
+        single: single.unwrap_or(STANDARD.single),
     }
-}
-
-/// The strike-out of the Liberation look-alike of standard font `f`.
-fn alike_strike(f: FontChoice) -> Option<Band> {
-    let face = crate::embed::liberation(f);
-    (crate::embed::bundled_face(face).map(program_lines)).and_then(|(_, s)| s)
 }
 
 impl SetIn {
@@ -1194,9 +1219,14 @@ impl SetIn {
             Some(face) => {
                 let (data, index) = face.file();
                 let alike = FontChoice::from_name(face.ps());
-                lines_given(face_lines(data, index).0, None, alike)
+                let own = face_lines(data, index);
+                let said = Said {
+                    strike: None,
+                    ..own
+                };
+                lines_given(said, alike)
             }
-            None => lines_given(None, None, self.choice()),
+            None => lines_given(Said::default(), self.choice()),
         };
         read.push((self, lines));
         lines

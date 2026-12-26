@@ -12,8 +12,8 @@ use crate::layout::{Laid, Setter};
 use crate::matrix::{self as mx, apply, M};
 use crate::objects::{PageObject, Parsed, TextData, TextSpan};
 use crate::own_font::{LineFont, PageFonts};
-use crate::para_frames::kept_for;
-use crate::paragraph::{Align, Block, Frame};
+use crate::para_frames::{kept_for, KeptFormat};
+use crate::paragraph::{Align, Block, Frame, LineSpacing, ParagraphFormat};
 use crate::{Pdf, Result};
 use anyhow::{anyhow, bail};
 use rayon::prelude::*;
@@ -57,6 +57,8 @@ pub struct Paragraph {
     /// Its frame is the one LimarePDF wrote it in, read from its page's record
     /// ([`crate::para_frames`]): its indent is its own whatever it is aligned to.
     pub(crate) kept: bool,
+    /// Its indents and spacing as the record keeps them, where they were set (#241).
+    pub(crate) format: Option<KeptFormat>,
 }
 
 /// A hyphen ending a line of a paragraph before a lower-case letter ([`Paragraph::hyphens`]).
@@ -376,6 +378,7 @@ impl Pdf {
                 para.frame.spacing = k.spacing;
             }
             para.kept = true;
+            para.format = k.format;
         }
         Ok(para)
     }
@@ -538,6 +541,7 @@ fn read(
         parts: span_parts.into_iter().map(|p| parts[p].clone()).collect(),
         rows,
         kept: false,
+        format: None,
     };
     para.decorations = decorations_of(&para, &parsed.decorations);
     Ok(para)
@@ -816,7 +820,8 @@ pub(crate) struct LaidParagraph {
     /// Why the words in another font can't be written, when they can't: a character no
     /// font has, or a font that can't be read.
     pub refused: Option<String>,
-    frame: Frame,
+    /// The frame its lines are set in: inside its indents, spaced as set.
+    pub frame: Frame,
     measured: Measured,
 }
 
@@ -909,6 +914,48 @@ impl ParagraphSetting {
         &self.para
     }
 
+    /// The paragraph's indents and spacing as it is (#241): as LimarePDF recorded them where
+    /// it set them ([`crate::para_frames`]); else as its lines give them, no indents inside
+    /// its edges, its first line's indent (none read as centred or right-aligned, but in a
+    /// frame LimarePDF wrote), its line spacing as found (a preset where it is one to within
+    /// rounding; Single for a line on its own) and no space before or after.
+    pub fn format(&self) -> ParagraphFormat {
+        let f = &self.para.frame;
+        let first = match f.align {
+            _ if self.para.kept => f.indent,
+            Align::Left | Align::Justified => f.indent,
+            Align::Right | Align::Centre => 0.0,
+        };
+        let read = match f.spacing {
+            s if s > 0.0 => LineSpacing::read(s, self.single()),
+            _ => LineSpacing::SINGLE,
+        };
+        let kept = self.para.format;
+        ParagraphFormat {
+            left: kept.map_or(0.0, |k| k.left),
+            right: kept.map_or(0.0, |k| k.right),
+            first,
+            line: kept.map_or(read, |k| k.line),
+            before: kept.map_or(0.0, |k| k.before),
+            after: kept.map_or(0.0, |k| k.after),
+        }
+    }
+
+    /// The paragraph's frame's left and right edges as it is, across the page: round its
+    /// lines, a hanging first line too, and its indents ([`ParagraphSetting::format`]).
+    pub fn edges(&self) -> (f32, f32) {
+        let f = &self.para.frame;
+        self.format().edges_of((f.left, f.right))
+    }
+
+    /// The paragraph's single line spacing in points: its first part's font's line height
+    /// as Word sets it ([`crate::FontLines::single`]) at its size.
+    pub fn single(&self) -> f32 {
+        let size = self.para.spans.first().map_or(12.0, |s| s.font_size);
+        let em = self.fonts.first().map_or(1.2, |f| f.0.lines().single);
+        em * size
+    }
+
     /// The font of the paragraph's part `i`, as it takes new text.
     pub(crate) fn font(&self, i: usize) -> &LineFont {
         &self.fonts[i].0
@@ -962,8 +1009,7 @@ impl ParagraphSetting {
     /// before, and a line ends where it did when the words after that would have fitted
     /// before too: the producer's breaks stand where the edit doesn't move them.
     pub fn set(&self, parts: &[TextPart]) -> SetParagraph {
-        let f = &self.para.frame;
-        self.set_between(parts, (f.left, f.right))
+        self.set_between(parts, self.edges())
     }
 
     /// [`ParagraphSetting::set`] with the frame's left and right edges at `edges` (across
@@ -982,18 +1028,71 @@ impl ParagraphSetting {
     /// text takes no first-line indent; left or justified, a paragraph takes its own (none
     /// for one read as centred or right-aligned).
     pub fn set_in(&self, parts: &[TextPart], edges: (f32, f32), align: Align) -> SetParagraph {
-        self.laid_in(parts, edges, align).set
+        self.set_with(parts, edges, align, &self.format())
     }
 
-    /// [`ParagraphSetting::set_in`] with what each line written is written as, measured as
-    /// it is written ([`ParagraphSetting::finalise`]): each line's end found by the words'
-    /// clusters, then the line measured as the writer writes it and its end moved back
-    /// while it doesn't fit.
+    /// [`ParagraphSetting::set_in`] with the paragraph's indents and spacing as `format`
+    /// says (#241). Its lines start and end inside its indents, so a change of indent breaks
+    /// them anew as moving an edge does. A change of line spacing or of the space before it
+    /// places every line again from the first, the paragraph growing or shrinking
+    /// downwards (the space before moving the first line down from where it is); each
+    /// paragraph Enter starts in it has the space after the one before and its own before
+    /// above it. As it was read, its lines stay where they are.
+    pub fn set_with(
+        &self,
+        parts: &[TextPart],
+        edges: (f32, f32),
+        align: Align,
+        format: &ParagraphFormat,
+    ) -> SetParagraph {
+        self.laid_in(parts, edges, align, format).set
+    }
+
+    /// Where a line after `set`'s last (`parts` set by [`ParagraphSetting::set_with`] between
+    /// `edges`, aligned, indented and spaced as given) starts across the page, and its
+    /// baseline, while nothing is typed on it (#436): the line a break typed at the end of
+    /// `parts` starts, as the caret shows it. After a paragraph break, a paragraph's first
+    /// line, taking its indent and the space after and before; after a line break, the next
+    /// line; with no line at all (the text emptied), the paragraph's first.
+    pub fn line_after(
+        &self,
+        parts: &[TextPart],
+        set: &SetParagraph,
+        edges: (f32, f32),
+        align: Align,
+        format: &ParagraphFormat,
+    ) -> (f32, f32) {
+        let frame = self.frame_in(edges, align, format);
+        let ends = parts.iter().flat_map(|p| p.text.chars()).last();
+        let opens = set.lines.is_empty() || ends == Some('\u{2029}');
+        let empty = Placing {
+            opens,
+            width: 0.0,
+            gaps: 0,
+            last: true,
+            space: 0.0,
+        };
+        let x = empty.on(&frame).0;
+        let Some(last) = set.lines.last() else {
+            return (x, frame.baseline);
+        };
+        let between = match opens {
+            true => format.after + format.before,
+            false => 0.0,
+        };
+        (x, last.baseline + frame.spacing + between)
+    }
+
+    /// [`ParagraphSetting::set_with`] with what each line written is written as, measured
+    /// as it is written ([`ParagraphSetting::finalise`]): each line's end found by the
+    /// words' clusters, then the line measured as the writer writes it and its end moved
+    /// back while it doesn't fit.
     pub(crate) fn laid_in(
         &self,
         parts: &[TextPart],
         edges: (f32, f32),
         align: Align,
+        format: &ParagraphFormat,
     ) -> LaidParagraph {
         let plan = self.planned(parts);
         let chars: Vec<char> = parts.iter().flat_map(|p| p.text.chars()).collect();
@@ -1007,10 +1106,17 @@ impl ParagraphSetting {
         };
         let old = &self.old;
         let para = &self.para;
-        let frame = self.frame_in(edges, align);
+        let read = self.format();
+        let frame = self.frame_in(edges, align, format);
+        // Its lines' edges moved, by the frame's or by an indent.
         let moved = (frame.left - para.frame.left).abs() > 1e-3
-            || (frame.right - para.frame.right).abs() > 1e-3;
+            || (frame.right - para.frame.right).abs() > 1e-3
+            || (format.first - read.first).abs() > 1e-3;
         let realigned = align != para.frame.align;
+        // Spaced otherwise than it was read: every line placed again from the first.
+        let spaced = format.line != read.line || (format.before - read.before).abs() > 1e-3;
+        // Between two paragraphs Enter made in it.
+        let between = format.after + format.before;
         let (nl, ol) = (new.chars.len(), old.chars.len());
         let starts: Vec<usize> = para.lines.iter().map(|l| l.0).collect();
         let rows = starts.len();
@@ -1050,14 +1156,14 @@ impl ParagraphSetting {
                 measured: new.clone(),
             }
         };
-        if prefix == nl && nl == ol && !moved && !realigned {
+        if prefix == nl && nl == ol && !moved && !realigned && !spaced {
             let lines: Vec<SetLine> = (0..rows).map(|n| kept(n, 0)).collect();
             let units = vec![Vec::new(); lines.len()];
             return laid(lines, units, Vec::new());
         }
         // The line the first change is in, a space joining two lines in the one before;
-        // with the edges moved, the first.
-        let changed = match moved {
+        // with the edges moved or the lines spaced anew, the first.
+        let changed = match moved || spaced {
             true => 0,
             false => starts.iter().rposition(|&a| a <= prefix).unwrap_or(0),
         };
@@ -1084,18 +1190,26 @@ impl ParagraphSetting {
         let mut push = 0.0f32;
         // The largest text the paragraph's spacing holds as it is.
         let holds = old.sizes.iter().copied().fold(0.0, f32::max);
-        let spacing = self.leading();
+        let spacing = frame.spacing;
+        // Each line's baseline: where it was, the lines below the last following at the
+        // paragraph's spacing; spaced anew, each from the first.
         let baseline = |n: usize| match para.rows.get(n) {
+            _ if spaced => frame.baseline + spacing * n as f32,
             Some(r) => r.baseline,
             None => para.rows[rows - 1].baseline + spacing * (n + 1 - rows) as f32,
         };
         while a < nl {
-            if !moved && n > first && push == 0.0 && n < rows && was(a) == Some(starts[n]) {
+            let opens = starts_paragraph(&new, a);
+            // A paragraph Enter started: the space after the one before, and its own before.
+            if opens && a > 0 {
+                push += between;
+            }
+            let unmoved = !moved && !spaced && push == 0.0;
+            if unmoved && n > first && n < rows && was(a) == Some(starts[n]) {
                 lines.extend((n..rows).map(|m| kept(m, nl as isize - ol as isize)));
                 units.resize(lines.len(), Vec::new());
                 break;
             }
-            let opens = starts_paragraph(&new, a);
             let room = room_in(&frame, opens);
             let mut e = new.line_end(a, room);
             // A line that starts where it did ends where it did when the words the greedy
@@ -1132,9 +1246,11 @@ impl ParagraphSetting {
                 space: new.space_in(a, end),
             };
             let (x, stretch) = line.on(&frame);
-            // With the edges moved or the text realigned, a line that starts and ends as it
-            // did in text that hasn't changed, which the frame moves nowhere, stays as it was.
-            if (moved || realigned) && push == 0.0 && n < rows {
+            // With the edges moved, the text realigned or its lines spaced anew, a line that
+            // starts and ends as it did in text that hasn't changed, which the frame moves
+            // nowhere, across or down the page, stays as it was.
+            let level = n < rows && (baseline(n) + push - para.rows[n].baseline).abs() < 1e-3;
+            if (moved || realigned || spaced) && level {
                 let same = (e <= prefix && a == starts[n] && e == old_end(n))
                     || (was(a) == Some(starts[n]) && was(e) == Some(old_end(n)));
                 let (x0, stretch0) = line.on(&para.frame);
@@ -1381,12 +1497,12 @@ impl ParagraphSetting {
         Ok(())
     }
 
-    /// How far apart its lines' baselines are set: its frame's spacing, else (a line on its
-    /// own, its spacing unknown) 1.2 times its first size.
+    /// How far apart its lines' baselines are as it is: its frame's spacing, else (a line on
+    /// its own, its spacing unknown) single spacing ([`ParagraphSetting::single`]).
     pub(crate) fn leading(&self) -> f32 {
         match self.para.frame.spacing {
             s if s > 0.0 => s,
-            _ => 1.2 * self.para.spans.first().map_or(12.0, |s| s.font_size),
+            _ => self.single(),
         }
     }
 
@@ -1394,12 +1510,13 @@ impl ParagraphSetting {
     /// right: its widest word whole on a line, with the first line's indent where it takes
     /// one.
     pub fn narrowest(&self, parts: &[TextPart]) -> f32 {
-        self.narrowest_in(parts, self.para.frame.align)
+        self.narrowest_in(parts, self.para.frame.align, &self.format())
     }
 
     /// [`ParagraphSetting::narrowest`] with the paragraph aligned as `align` says, which
-    /// says whether its first line takes an indent.
-    pub fn narrowest_in(&self, parts: &[TextPart], align: Align) -> f32 {
+    /// says whether its first line takes an indent, and indented as `format` says: its
+    /// widest word whole on the line with the least room.
+    pub fn narrowest_in(&self, parts: &[TextPart], align: Align, format: &ParagraphFormat) -> f32 {
         let m = self.measure(parts);
         let mut widest = 0.0f32;
         let mut a = 0;
@@ -1407,28 +1524,39 @@ impl ParagraphSetting {
             widest = widest.max(m.width(a, b));
             a = b;
         }
-        let p = &self.para.frame;
-        let f = self.frame_in((p.left, p.right), align);
-        widest + (f.right - f.left - room_in(&f, true)).max(0.0)
+        // A frame wider than any page, its lines' least room what the indents leave.
+        const WIDE: f32 = 10_000.0;
+        let f = self.frame_in((0.0, WIDE), align, format);
+        let least = room_in(&f, true).min(room_in(&f, false));
+        widest + (WIDE - least).max(0.0)
     }
 
-    /// The paragraph's frame with its left and right edges at `edges` and its text aligned
-    /// as `align` says, with the first line's indent the paragraph has: one read as centred
-    /// or right-aligned has none, its first line's place being its width's, unless its frame
-    /// is the one LimarePDF wrote it in, which keeps its own.
-    pub(crate) fn frame_in(&self, edges: (f32, f32), align: Align) -> Frame {
+    /// The paragraph's frame with its left and right edges at `edges`, its text aligned as
+    /// `align` says and indented and spaced as `format` does: its lines' edges inside the
+    /// indents ([`ParagraphFormat::text_edges`]), its first line's indent `format`'s (taken
+    /// by left-aligned and justified text, [`room_in`]), its first baseline moved by the
+    /// change in the space before it, and its lines' spacing, as it was while the line
+    /// spacing is as read.
+    pub(crate) fn frame_in(
+        &self,
+        edges: (f32, f32),
+        align: Align,
+        format: &ParagraphFormat,
+    ) -> Frame {
         let f = &self.para.frame;
-        let indent = match f.align {
-            _ if self.para.kept => f.indent,
-            Align::Left | Align::Justified => f.indent,
-            Align::Right | Align::Centre => 0.0,
+        let read = self.format();
+        let (left, right) = format.text_edges(edges);
+        let spacing = match format.line == read.line {
+            true => self.leading(),
+            false => format.line.pitch(self.single()),
         };
         Frame {
-            left: edges.0,
-            right: edges.1,
+            left,
+            right,
+            baseline: f.baseline - read.before + format.before,
+            spacing,
             align,
-            indent,
-            ..*f
+            indent: format.first,
         }
     }
 

@@ -11,8 +11,9 @@ use crate::fonts::FontChoice;
 use crate::layout::{shown, Laid};
 use crate::matrix::{self as mx, apply, mul, M};
 use crate::objects::{reads_as_space, Obj, Parsed, Show};
+use crate::para_frames::KeptFormat;
 use crate::para_frames::KeptFrame;
-use crate::paragraph::Align;
+use crate::paragraph::{Align, LineSpacing, ParagraphFormat};
 use crate::rewrap::{decorations_of, LaidParagraph, ParagraphSetting, Planned, SetLine, Unit};
 use crate::{Pdf, Result};
 use anyhow::{anyhow, bail};
@@ -38,8 +39,7 @@ impl Pdf {
         setting: &ParagraphSetting,
         parts: &[TextPart],
     ) -> Result<Vec<usize>> {
-        let f = &setting.paragraph().frame;
-        self.edit_paragraph_between(setting, parts, (f.left, f.right))
+        self.edit_paragraph_between(setting, parts, setting.edges())
     }
 
     /// [`Pdf::edit_paragraph`] with the frame's left and right edges moved to `edges`, as
@@ -63,40 +63,52 @@ impl Pdf {
         edges: (f32, f32),
         align: Align,
     ) -> Result<Vec<usize>> {
-        let edit = |p: &mut Pdf| p.paragraph_with(setting, parts, edges, align, None);
+        let format = setting.format();
+        let edit = |p: &mut Pdf| p.paragraph_with(setting, parts, (edges, align, &format), None);
         Ok(self.atomically(edit)?.0)
     }
 
-    /// [`Pdf::edit_paragraph_in`] with the paragraph's underlines and strike-throughs as
-    /// given (over the text of `parts`), in place of its lines' old ones. Returns the lines
-    /// written in another font, as [`Pdf::edit_paragraph`] does, and every line as it is
-    /// written: one written again starts and is as wide as it is then, not as it was set
-    /// (PB-131).
+    /// [`Pdf::edit_paragraph_in`] with the paragraph indented and spaced as `format` says,
+    /// as [`ParagraphSetting::set_with`] sets it (#241), and its underlines and
+    /// strike-throughs as given (over the text of `parts`), in place of its lines' old ones.
+    /// Returns the lines written in another font, as [`Pdf::edit_paragraph`] does, and every
+    /// line as it is written: one written again starts and is as wide as it is then, not as
+    /// it was set (PB-131).
     pub fn edit_paragraph_decorated(
         &mut self,
         setting: &ParagraphSetting,
         parts: &[TextPart],
-        edges: (f32, f32),
-        align: Align,
+        (edges, align, format): ((f32, f32), Align, &ParagraphFormat),
         decorations: &[Decorated],
     ) -> Result<(Vec<usize>, Vec<SetLine>)> {
-        self.atomically(|p| p.paragraph_with(setting, parts, edges, align, Some(decorations)))
+        let set = (edges, align, format);
+        self.atomically(|p| p.paragraph_with(setting, parts, set, Some(decorations)))
     }
 
-    /// A paragraph edited ([`Pdf::edit_paragraph_in`]) between its frame's edges, aligned
-    /// as given, its lines' decorations drawn again for its new text: as `asked`, else
-    /// carried with their characters ([`crate::decorate::carried`]), each line's stretch
-    /// where the line is written. Returns its lines as written, too.
+    /// A paragraph edited ([`Pdf::edit_paragraph_in`]) between its frame's edges, aligned,
+    /// indented and spaced as given, its lines' decorations drawn again for its new text: as
+    /// `asked`, else carried with their characters ([`crate::decorate::carried`]), each
+    /// line's stretch where the line is written. Returns its lines as written, too.
     fn paragraph_with(
         &mut self,
         setting: &ParagraphSetting,
         parts: &[TextPart],
-        edges: (f32, f32),
-        align: Align,
+        (edges, align, format): ((f32, f32), Align, &ParagraphFormat),
         asked: Option<&[Decorated]>,
     ) -> Result<(Vec<usize>, Vec<SetLine>)> {
-        let mut laid = setting.laid_in(parts, edges, align);
+        let mut laid = setting.laid_in(parts, edges, align, format);
         if laid.set.unchanged() && asked.is_none() {
+            // Indents or spacing that move no line yet are kept in the paragraph's record.
+            if *format != setting.format() {
+                let page = self.page_id_at(setting.paragraph().page)?;
+                let chars: Vec<char> = parts.iter().flat_map(|p| p.text.chars()).collect();
+                let lines = Set {
+                    lines: &laid.set.lines,
+                    chars: &chars,
+                    checks: &Vec::new(),
+                };
+                self.keep_set_frame(page, setting, &lines, (edges, align, format))?;
+            }
             return Ok((Vec::new(), laid.set.lines));
         }
         if let Some(why) = &laid.refused {
@@ -146,7 +158,8 @@ impl Pdf {
             // Lines that read as typed are where they were set, or written again (S1-14).
             let misplaced = match misread.is_empty() {
                 true => {
-                    let want = extents(setting, parts, &laid, &chars, &checks, edges.1);
+                    let right = laid.frame.right;
+                    let want = extents(setting, parts, &laid, &chars, &checks, right);
                     self.misplaced(page, &parsed.inline, &ops, &want, 0.5)?
                 }
                 false => Vec::new(),
@@ -160,7 +173,7 @@ impl Pdf {
                 let (ops, depth) =
                     self.paragraph_decorated(page, &parsed, setting, &lines, &want, ops)?;
                 self.commit(page, ops, depth, &parsed.inline)?;
-                self.keep_set_frame(page, setting, &lines, edges, align)?;
+                self.keep_set_frame(page, setting, &lines, (edges, align, format))?;
                 return Ok((lost, laid.set.lines));
             }
             // The try is given up: the fonts it named go with it (PB-46).
@@ -185,38 +198,52 @@ impl Pdf {
     }
 
     /// Record on page `page` the frame paragraph `setting` was written in as `set`, between
-    /// `edges` and aligned as `align` says ([`crate::para_frames`]), where it isn't the one
-    /// its lines give: its edges or alignment set, its frame read from the record, which
-    /// follows its lines as they are written, or Enter typed in it (BUG-47), each paragraph
-    /// it starts taking the frame, as a word processor's new paragraph keeps the one's it
-    /// was typed in.
+    /// `edges`, aligned, indented and spaced as given ([`crate::para_frames`]), where it
+    /// isn't the one its lines give: its edges, alignment, indents or spacing set, its frame
+    /// read from the record, which follows its lines as they are written, or Enter typed in
+    /// it (BUG-47), each paragraph it starts taking the frame, as a word processor's new
+    /// paragraph keeps the one's it was typed in. Its indents and spacing are recorded
+    /// beside it where they aren't what its lines give (#241).
     fn keep_set_frame(
         &mut self,
         page: ObjectId,
         setting: &ParagraphSetting,
         set: &Set,
-        edges: (f32, f32),
-        align: Align,
+        (edges, align, format): ((f32, f32), Align, &ParagraphFormat),
     ) -> Result<()> {
         let para = setting.paragraph();
         let f = &para.frame;
-        let moved = (edges.0 - f.left).abs() > 1e-3 || (edges.1 - f.right).abs() > 1e-3;
+        let frame = setting.frame_in(edges, align, format);
+        let moved = (frame.left - f.left).abs() > 1e-3 || (frame.right - f.right).abs() > 1e-3;
         let opens =
             |l: &SetLine| l.chars.0 == 0 || set.chars.get(l.chars.0 - 1) == Some(&'\u{2029}');
         let paragraphs: Vec<&[SetLine]> = set.lines.chunk_by(|_, l| !opens(l)).collect();
         let (Some(first), Some(last)) = (set.lines.first(), set.lines.last()) else {
             return Ok(());
         };
-        if !(para.kept || moved || align != f.align || paragraphs.len() > 1) {
+        let formatted = *format != setting.format();
+        if !(para.kept || moved || align != f.align || formatted || paragraphs.len() > 1) {
             return Ok(());
         }
-        let frame = setting.frame_in(edges, align);
         let rows = (para.rows.first(), para.rows.last());
         let was = match rows {
             (Some(a), Some(b)) => (a.baseline, b.baseline),
             _ => (first.baseline, last.baseline),
         };
-        let spacing = setting.leading();
+        // What its lines don't say: no indents, its spacing a preset or exactly as found, no
+        // space before or after.
+        let plain = format.left == 0.0
+            && format.right == 0.0
+            && format.before == 0.0
+            && format.after == 0.0
+            && LineSpacing::read(frame.spacing, setting.single()) == format.line;
+        let kept_format = (!plain).then_some(KeptFormat {
+            left: format.left,
+            right: format.right,
+            line: format.line,
+            before: format.before,
+            after: format.after,
+        });
         let kept: Vec<KeptFrame> = (paragraphs.iter())
             .filter_map(|p| {
                 Some(KeptFrame {
@@ -225,7 +252,8 @@ impl Pdf {
                     left: frame.left,
                     right: frame.right,
                     indent: frame.indent,
-                    spacing,
+                    spacing: frame.spacing,
+                    format: kept_format,
                 })
             })
             .collect();
@@ -943,7 +971,7 @@ mod tests {
             .map(|j| (j != k).then_some(from + j))
             .collect();
         let f = &para.frame;
-        let mut laid = setting.laid_in(&parts, (f.left, f.right), f.align);
+        let mut laid = setting.laid_in(&parts, (f.left, f.right), f.align, &setting.format());
         let kept: Vec<Option<usize>> = laid.set.lines.iter().map(|l| l.kept).collect();
         assert_eq!(kept, [Some(0), None, Some(2), Some(3)]);
         let (id, parsed) = p.load_edit(0).unwrap();

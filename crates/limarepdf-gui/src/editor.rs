@@ -19,9 +19,9 @@ use limarepdf_core::page_colours::PageColours;
 use limarepdf_core::{
     words_text, Annot, AnnotKind, AttachIcon, Block, BoxSetting, DecoKind, Decorated, DocWords,
     FieldValue, FontChoice, FontRefusal, LineFont, Link, LinkId, LinkTarget, NewField, ObjectKind,
-    PageObject, PageWord, ParagraphSetting, PartFont, PathStyle, ReviewState, Shape, ShapeLook,
-    SignPlace, StampColor, StampKind, StampPlace, TextEdit, TextPart, TextStyle, Unfollowed,
-    CLOUD_RADIUS, MIN_SIGNATURE_BOX,
+    PageObject, PageWord, ParagraphFormat, ParagraphSetting, PartFont, PathStyle, ReviewState,
+    Shape, ShapeLook, SignPlace, StampColor, StampKind, StampPlace, TextEdit, TextPart, TextStyle,
+    Unfollowed, CLOUD_RADIUS, MIN_SIGNATURE_BOX,
 };
 use paragraph::{para_id, ParaEdit, Then};
 use std::collections::{BTreeMap, HashMap};
@@ -693,14 +693,14 @@ pub enum Action {
     /// line.
     EditText(usize, usize, TextEdit, Vec<Decorated>, bool),
     /// A paragraph of a page edited to these parts, with its underlines and strike-throughs
-    /// over them, as its setting sets them between its frame's left and right edges, aligned
-    /// as given ([`limarepdf_core::Pdf::edit_paragraph_decorated`]).
+    /// over them, as its setting sets them between its frame's left and right edges, aligned,
+    /// indented and spaced as given ([`limarepdf_core::Pdf::edit_paragraph_decorated`]).
     EditParagraph(
         usize,
         Arc<ParagraphSetting>,
         Vec<TextPart>,
         Vec<Decorated>,
-        ((f32, f32), TextAlign),
+        ((f32, f32), TextAlign, ParagraphFormat),
     ),
     /// Each page's paragraphs, as its blocks were read, aligned as given
     /// ([`align_paragraphs`]), and what was left as it was before. The words or lines
@@ -10638,7 +10638,7 @@ mod tests {
             ed.end_paragraph(true);
             let again = match ed.actions.as_slice() {
                 [] => None,
-                [Action::EditParagraph(.., (_, align))] => Some(*align),
+                [Action::EditParagraph(.., (_, align, _))] => Some(*align),
                 a => panic!("{case}: {} changes", a.len()),
             };
             assert_eq!(again, tried.then_some(Centre), "{case}");

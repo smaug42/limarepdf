@@ -11,12 +11,16 @@
 //!
 //! Positions are in points on the displayed page (y down), as [`crate::Block`]'s.
 
-use crate::paragraph::{Align, Block, Doubt, Frame, VisualLine};
+use crate::paragraph::{Align, Block, Doubt, Frame, LineSpacing, VisualLine};
 use crate::{Pdf, Result};
 use lopdf::{Document, Object, ObjectId};
 
 /// The frames' key in the page's private data for LimarePDF.
 const KEY: &[u8] = b"Frames";
+
+/// The key of the paragraphs' indents and spacing beside their frames (#241): a list of its
+/// own, as a frame of other than five or six numbers isn't read by the versions before.
+const FORMATS: &[u8] = b"Formats";
 
 /// The most frames a page keeps, the oldest dropped first.
 const MOST: usize = 500;
@@ -30,10 +34,11 @@ const NEAR: f32 = 0.5;
 /// its glyphs.
 const PLACED: f32 = 0.15;
 
-/// A paragraph's frame as LimarePDF wrote it: its first and last lines' baselines, its left
-/// and right edges, its first line's indent (the paragraph's own, kept while it is centred
-/// or right-aligned), and the spacing of its lines (BUG-47: a paragraph of one line, as
-/// Enter makes, shows none; 0 where a record doesn't say).
+/// A paragraph's frame as LimarePDF wrote it: its first and last lines' baselines, its
+/// lines' left and right edges (inside its indents), its first line's indent (the
+/// paragraph's own, kept while it is centred or right-aligned), and the spacing of its lines
+/// (BUG-47: a paragraph of one line, as Enter makes, shows none; 0 where a record doesn't
+/// say); and its indents and spacing where they were set (#241).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct KeptFrame {
     pub top: f32,
@@ -42,9 +47,79 @@ pub(crate) struct KeptFrame {
     pub right: f32,
     pub indent: f32,
     pub spacing: f32,
+    pub format: Option<KeptFormat>,
+}
+
+/// What LimarePDF recorded of a paragraph's indents and spacing beside its frame (#241),
+/// besides its first line's indent, which the frame keeps: its left and right indents, its
+/// line spacing as set, and the space before and after it. Its frame's edges are its lines',
+/// so a version before reads the paragraph between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct KeptFormat {
+    pub left: f32,
+    pub right: f32,
+    pub line: LineSpacing,
+    pub before: f32,
+    pub after: f32,
+}
+
+impl KeptFormat {
+    /// An entry of the formats' list ([`FORMATS`]): its frame's top, bottom, left and right,
+    /// then its left and right indents, its line spacing as a name and a number
+    /// (`/Multiple 1.5`, `/Exactly 14`), and the space before and after it; with what frame
+    /// it is for.
+    fn of(entry: &[Object]) -> Option<([f32; 4], Self)> {
+        let num = |i: usize| entry.get(i)?.as_float().ok().filter(|v| v.is_finite());
+        let [top, bottom, left, right] = [0, 1, 2, 3].map(num);
+        let frame = [top?, bottom?, left?, right?];
+        let [li, ri, at, before, after] = [4, 5, 7, 8, 9].map(num);
+        let (li, ri, at, before, after) = (li?, ri?, at?, before?, after?);
+        let line = match entry.get(6)?.as_name().ok()? {
+            b"Multiple" if at > 0.0 => LineSpacing::Multiple(at),
+            b"Exactly" if at > 0.0 => LineSpacing::Exactly(at),
+            _ => return None,
+        };
+        let sound = li >= 0.0 && ri >= 0.0 && before >= 0.0 && after >= 0.0;
+        (sound && entry.len() == 10).then_some((
+            frame,
+            Self {
+                left: li,
+                right: ri,
+                line,
+                before,
+                after,
+            },
+        ))
+    }
+
+    /// Its entry in the formats' list, for `frame`.
+    fn object(&self, frame: &KeptFrame) -> Object {
+        let (name, at) = match self.line {
+            LineSpacing::Multiple(m) => ("Multiple", m),
+            LineSpacing::Exactly(p) => ("Exactly", p),
+        };
+        let n = |v: f32| Object::from(round(v));
+        Object::Array(vec![
+            n(frame.top),
+            n(frame.bottom),
+            n(frame.left),
+            n(frame.right),
+            n(self.left),
+            n(self.right),
+            Object::Name(name.as_bytes().to_vec()),
+            Object::from((at * 1000.0).round() / 1000.0),
+            n(self.before),
+            n(self.after),
+        ])
+    }
 }
 
 impl KeptFrame {
+    /// Its top, bottom, left and right as written, which its format's entry names.
+    fn place(&self) -> [f32; 4] {
+        [self.top, self.bottom, self.left, self.right].map(round)
+    }
+
     fn of(nums: &[Object]) -> Option<Self> {
         let n: Vec<f32> = nums.iter().filter_map(|o| o.as_float().ok()).collect();
         let (top, bottom, left, right, indent, spacing) = match n[..] {
@@ -63,6 +138,7 @@ impl KeptFrame {
             right,
             indent,
             spacing,
+            format: None,
         })
     }
 
@@ -234,13 +310,24 @@ fn frame_of(k: &KeptFrame, lines: &[VisualLine], read: Align) -> Frame {
 }
 
 impl Pdf {
-    /// The frames recorded on page `page` ([`KeptFrame`]), oldest first; none where the
-    /// record is missing or not as LimarePDF writes it.
+    /// The frames recorded on page `page` ([`KeptFrame`]), oldest first, each with its
+    /// indents and spacing where they are recorded for it; none where the record is missing
+    /// or not as LimarePDF writes it.
     pub(crate) fn kept_frames(&self, page: ObjectId) -> Vec<KeptFrame> {
         let doc = &self.doc;
-        let frames = self.page_data(page, KEY).and_then(|o| o.as_array().ok());
-        (frames.into_iter().flatten())
-            .filter_map(|o| KeptFrame::of(array(doc, o)?))
+        let list = |key: &[u8]| {
+            let all = self.page_data(page, key).and_then(|o| o.as_array().ok());
+            all.into_iter().flatten().filter_map(|o| array(doc, o))
+        };
+        let formats: Vec<([f32; 4], KeptFormat)> =
+            list(FORMATS).filter_map(|a| KeptFormat::of(a)).collect();
+        (list(KEY).filter_map(|a| KeptFrame::of(a)))
+            .map(|mut k| {
+                let at = k.place();
+                let own = formats.iter().rev().find(|(f, _)| *f == at);
+                k.format = own.map(|(_, f)| *f);
+                k
+            })
             .collect()
     }
 
@@ -268,7 +355,15 @@ impl Pdf {
         let extra = frames.len().saturating_sub(MOST);
         frames.drain(..extra);
         let kept = frames.iter().map(KeptFrame::object).collect::<Vec<_>>();
-        self.set_page_data(page, KEY, Some(Object::Array(kept)))
+        self.set_page_data(page, KEY, Some(Object::Array(kept)))?;
+        let formats: Vec<Object> = (frames.iter())
+            .filter_map(|k| Some(k.format?.object(k)))
+            .collect();
+        let formats = (!formats.is_empty()).then_some(Object::Array(formats));
+        if formats.is_some() || self.page_data(page, FORMATS).is_some() {
+            self.set_page_data(page, FORMATS, formats)?;
+        }
+        Ok(())
     }
 }
 
@@ -319,6 +414,7 @@ mod tests {
             right: 512.0,
             indent: 0.0,
             spacing: 12.0,
+            format: None,
         };
         let c = |y: f32, w: f32| line(y, 292.0 - w / 2.0, 292.0 + w / 2.0);
         let top = block(vec![c(100.0, 400.0), c(112.0, 380.0)], Align::Centre, None);
@@ -352,6 +448,7 @@ mod tests {
             right: 512.0,
             indent: 18.0,
             spacing: 16.0,
+            format: None,
         };
         let one = Some(Doubt::OneLine);
         let alone = |y: f32| block(vec![line(y, 90.0, 160.0)], Align::Left, one);

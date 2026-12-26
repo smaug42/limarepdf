@@ -501,10 +501,9 @@ fn paragraph(
             .map(|p| (starts[p.part] + p.chars.0, starts[p.part] + p.chars.1))
             .collect();
         other_font = into_other_font(&put_at, &away);
-        let f = &setting.paragraph().frame;
-        let (edges, decos) = ((f.left, f.right), text.decorations());
-        let align = f.align;
-        let (gone, lines) = pdf.edit_paragraph_decorated(setting, &parts, edges, align, &decos)?;
+        let (align, format) = (setting.paragraph().frame.align, setting.format());
+        let (how, decos) = ((setting.edges(), align, &format), text.decorations());
+        let (gone, lines) = pdf.edit_paragraph_decorated(setting, &parts, how, &decos)?;
         lost = !gone.is_empty();
         // Each line where it is written: one written again may start elsewhere (PB-131).
         set.lines = lines;

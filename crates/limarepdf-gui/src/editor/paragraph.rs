@@ -11,7 +11,9 @@
 
 use super::replace_all::follow;
 use super::*;
-use limarepdf_core::{Block, DocWords, Doubt, ParagraphSetting, Pdf, SetParagraph};
+use limarepdf_core::{
+    Block, DocWords, Doubt, ParagraphFormat, ParagraphSetting, Pdf, SetParagraph,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -66,6 +68,8 @@ pub(super) struct ParaEdit {
     pub edges: (f32, f32),
     /// How its text is aligned in the frame: its own until changed (NEW-15).
     pub align: TextAlign,
+    /// Its indents and spacing: its own until changed (#241).
+    pub format: ParagraphFormat,
     /// An edge being dragged (0 left, 1 right), and the edges when the drag started.
     pub dragging: Option<(usize, (f32, f32))>,
     /// A link or comment is over the paragraph, its old lines or what is typed: the
@@ -383,12 +387,14 @@ fn para_source(setting: &ParagraphSetting, text: &Styled) -> &'static str {
 }
 
 /// Ctrl+Z or Ctrl+Y as taken (`t`) in paragraph `pe` (the editor `id`): its typing, its
-/// frame's edges and its alignment a step back or forward in its own history.
+/// frame's edges, its alignment, indents and spacing a step back or forward in its own
+/// history.
 fn para_undo_redo(ctx: &egui::Context, id: egui::Id, t: &page_text::Taken, pe: &mut ParaEdit) {
     page_text::undo_redo(ctx, id, t, &mut pe.history, &mut pe.text);
     if t.undo || t.redo {
         pe.edges = pe.history.edges().unwrap_or(pe.edges);
         pe.align = pe.history.align().unwrap_or(pe.align);
+        pe.format = pe.history.format().unwrap_or(pe.format);
     }
 }
 
@@ -887,14 +893,14 @@ impl Editor {
             .entry(page)
             .or_insert_with(|| pdf.page_links(page).unwrap_or_default());
         let text = Styled::of_paragraph(&para, font_of);
-        let (edges, align) = ((para.frame.left, para.frame.right), para.frame.align);
+        let (edges, align, format) = (setting.edges(), para.frame.align, setting.format());
         self.para = Some(ParaEdit {
             page,
             line: id,
             block,
             setting: Arc::new(setting),
             orig: text.clone(),
-            history: History::with_frame(&text, edges, align),
+            history: History::with_frame(&text, edges, align, format),
             text,
             pick,
             fresh: true,
@@ -911,6 +917,7 @@ impl Editor {
             sel: (0, 0),
             edges,
             align,
+            format,
             dragging: None,
             marked_over: false,
         });
@@ -938,16 +945,20 @@ impl Editor {
     /// it: none when it is as it was.
     pub(super) fn para_change(&self) -> Option<Action> {
         let pe = self.para.as_ref()?;
-        let f = &pe.setting.paragraph().frame;
-        let frame_as_it_was = pe.edges == (f.left, f.right) && pe.align == f.align;
+        let s = &pe.setting;
+        let frame_as_it_was = pe.edges == s.edges()
+            && pe.align == s.paragraph().frame.align
+            && pe.format == s.format();
         if pe.text.same_as(&pe.orig) && frame_as_it_was {
             return None;
         }
         let parts = pe.text.parts();
         // A change of underlines or strike-throughs alone sets no line anew.
         let decos = pe.text.decorations();
-        let set = pe.setting.set_in(&parts, pe.edges, pe.align);
-        if set.unchanged() && decos == pe.orig.decorations() {
+        let set = s.set_with(&parts, pe.edges, pe.align, &pe.format);
+        // Indents or spacing that move no line yet (the space after a paragraph Enter
+        // hasn't split) are still kept, with the paragraph's record.
+        if set.unchanged() && decos == pe.orig.decorations() && pe.format == s.format() {
             return None;
         }
         Some(Action::EditParagraph(
@@ -955,7 +966,7 @@ impl Editor {
             pe.setting.clone(),
             parts,
             decos,
-            (pe.edges, pe.align),
+            (pe.edges, pe.align, pe.format),
         ))
     }
 
@@ -1273,19 +1284,19 @@ impl Editor {
                 step
             });
             if step != 0.0 {
-                let narrowest = pe.setting.narrowest_in(&pe.text.parts(), pe.align);
+                let narrowest = (pe.setting).narrowest_in(&pe.text.parts(), pe.align, &pe.format);
                 let x = [pe.edges.0, pe.edges.1][side] + step;
                 pe.edges = edge_to(pe.edges, side, x, narrowest, page_w);
             }
         }
         // The text as egui has it this frame, set on its lines in the faces it is written
-        // in, between the frame's edges, aligned as it is.
+        // in, between the frame's edges, aligned, indented and spaced as it is.
         let (styled, setting, edges) = (pe.text.clone(), pe.setting.clone(), pe.edges);
-        let align = pe.align;
+        let (align, format) = (pe.align, pe.format);
         let laid = |t: &str| {
             let text = styled.preview(t);
             let parts = text.parts();
-            let set = setting.set_in(&parts, edges, align);
+            let set = setting.set_with(&parts, edges, align, &format);
             let pieces = para_pieces(&setting, &text, &parts);
             let colour = |c| page_text::shown(mode, c);
             let runs = page_text::runs(&ctx, &pieces, k, colour, lang.as_deref());
@@ -1294,7 +1305,7 @@ impl Editor {
         let bands = |t: &str| {
             let text = styled.preview(t);
             let parts = text.parts();
-            let set = setting.set_in(&parts, edges, align);
+            let set = setting.set_with(&parts, edges, align, &format);
             let pieces = para_pieces(&setting, &text, &parts);
             let colour = |c| page_text::shown(mode, c);
             let runs = page_text::runs(&ctx, &pieces, k, colour, lang.as_deref());
@@ -1340,7 +1351,7 @@ impl Editor {
         if let (Some((side, start)), Some((a, b))) = (pe.dragging, pointer) {
             let e = handles.map(|h| &h[side]);
             if e.is_some_and(|e| e.dragged()) {
-                let narrowest = pe.setting.narrowest_in(&pe.text.parts(), pe.align);
+                let narrowest = (pe.setting).narrowest_in(&pe.text.parts(), pe.align, &pe.format);
                 let x = [start.0, start.1][side] + (b.x - a.x) / k;
                 let now = edge_to(start, side, x, narrowest, page_w);
                 if now != pe.edges {
@@ -1352,12 +1363,13 @@ impl Editor {
                 pe.dragging = None;
             }
         }
-        pe.set = setting.set_in(&pe.text.parts(), pe.edges, pe.align);
+        pe.set = setting.set_with(&pe.text.parts(), pe.edges, pe.align, &pe.format);
         let now = ctx.input(|i| i.time);
         pe.history.observe(&pe.text, sel, now, settled(&ctx));
         let dragging = pe.dragging.is_some();
         pe.history.observe_edges(pe.edges, now, dragging);
         pe.history.observe_align(pe.align);
+        pe.history.observe_format(pe.format, false);
         let on_edge = (handles.into_iter().flatten()).any(|e| e.has_focus());
         let over_edge = (handles.into_iter().flatten()).any(|e| e.hovered() || e.dragged());
         let edit = &out.response.response;

@@ -217,7 +217,7 @@ pub use overlay::{
 pub use own_font::{CharRefusal, FontRefusal, LineFont};
 pub use pagerange::{format_page_range, parse_page_range};
 pub use paper::{units_for, Unit};
-pub use paragraph::{Align, Block, Detect, Doubt, Frame, VisualLine};
+pub use paragraph::{Align, Block, Detect, Doubt, Frame, LineSpacing, ParagraphFormat, VisualLine};
 pub use pictures::{png_file, PictureFormat, SavedPictures};
 #[cfg(all(windows, any(test, feature = "test-seams")))]
 pub use print_win::papers_seam;
