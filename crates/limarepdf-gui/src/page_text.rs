@@ -1116,12 +1116,15 @@ pub fn set_in_box(
 /// justified line's are written, a soft hyphen shown only at the end of a line that ends
 /// with it, drawn in `runs` ([`runs`], `k` screen points a page point). egui wraps nothing:
 /// the rows are core's lines, so the caret, the selection and an input method go by the
-/// breaks that are written. Also returns where the galley's top left is on the screen.
+/// breaks that are written. The empty row egui lays out after a break typed at the end, or
+/// for text emptied, which core sets no line for, is put at `after` (page points: where it
+/// starts across the page and its baseline, [`limarepdf_core::ParagraphSetting::line_after`],
+/// #436). Also returns where the galley's top left is on the screen.
 pub fn paragraph_galley(
     ctx: &egui::Context,
     text: &str,
     runs: &[Run],
-    lines: &[SetLine],
+    (lines, after): (&[SetLine], (f32, f32)),
     k: f32,
     at: &dyn Fn(f32, f32) -> Pos2,
 ) -> (Arc<Galley>, Pos2) {
@@ -1239,7 +1242,11 @@ pub fn paragraph_galley(
         f.layout_job(job)
     });
     let mut g = (*laid).clone();
-    if g.rows.len() != lines.len() {
+    // Each row's place: its line's, and an empty row after them where a line would go.
+    let spots: Vec<(f32, f32)> = (lines.iter().map(|l| (l.x, l.baseline)))
+        .chain([after])
+        .collect();
+    if g.rows.len() > spots.len() || g.rows.len() < lines.len() {
         return (laid, at(0.0, 0.0));
     }
     // The breaks put in take no character; the job's text is the text as typed, what the
@@ -1287,13 +1294,13 @@ pub fn paragraph_galley(
     };
     // Each row's first character laid out: a glyph a character, and the break ending it.
     let mut start = 0;
-    let mut places = Vec::with_capacity(lines.len());
-    for (row, l) in g.rows.iter().zip(lines) {
+    let mut places = Vec::with_capacity(spots.len());
+    for (row, &(x, baseline)) in g.rows.iter().zip(&spots) {
         let base = match row.row.glyphs.first() {
             Some(gl) => gl.pos.y + rise(start),
             None => row.row.size.y * 0.8,
         };
-        places.push(at(l.x, l.baseline) - Vec2::new(0.0, base));
+        places.push(at(x, baseline) - Vec2::new(0.0, base));
         start += row.row.glyphs.len() + 1;
     }
     let min = (places.iter()).fold(Pos2::new(f32::MAX, f32::MAX), |m, p| m.min(*p));
@@ -2458,7 +2465,8 @@ mod tests {
             place: Place::Own(FontLines::STANDARD),
         };
         let at = |x: f32, y: f32| Pos2::new(10.0 + x * k, 20.0 + y * k);
-        let (g, origin) = paragraph_galley(&ctx, text, &[run], &lines, k, &at);
+        let after = (72.0, 100.0 + 14.0 * lines.len() as f32);
+        let (g, origin) = paragraph_galley(&ctx, text, &[run], (&lines, after), k, &at);
         assert_eq!(g.rows.len(), lines.len());
         assert_eq!(g.job.text, text);
         for (row, l) in g.rows.iter().zip(&lines) {

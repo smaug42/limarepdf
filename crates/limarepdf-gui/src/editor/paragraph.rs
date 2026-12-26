@@ -832,6 +832,13 @@ impl Editor {
         Some(self.para.as_ref()?.edges)
     }
 
+    /// Where the caret of the paragraph being edited was drawn last frame: page points, the
+    /// middle of its line.
+    #[cfg(test)]
+    pub fn para_caret(&self) -> Option<Pos2> {
+        self.para.as_ref()?.caret_at.map(|(at, _)| at)
+    }
+
     /// The text of the paragraph being edited, as typed, and what is selected in it.
     #[cfg(test)]
     pub fn para_text(&self) -> Option<(String, (usize, usize))> {
@@ -1297,10 +1304,12 @@ impl Editor {
             let text = styled.preview(t);
             let parts = text.parts();
             let set = setting.set_with(&parts, edges, align, &format);
+            let after = setting.line_after(&parts, &set, edges, align, &format);
             let pieces = para_pieces(&setting, &text, &parts);
             let colour = |c| page_text::shown(mode, c);
             let runs = page_text::runs(&ctx, &pieces, k, colour, lang.as_deref());
-            page_text::paragraph_galley(&ctx, t, &runs, &set.lines, k, &to_screen)
+            let lines = (&set.lines[..], after);
+            page_text::paragraph_galley(&ctx, t, &runs, lines, k, &to_screen)
         };
         let bands = |t: &str| {
             let text = styled.preview(t);

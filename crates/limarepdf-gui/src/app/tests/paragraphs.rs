@@ -380,6 +380,39 @@ fn enter_starts_a_new_paragraph_and_shift_enter_a_new_line() {
     assert_eq!(now[n - 3], lines[lines.len() - 1], "{now:?}");
 }
 
+/// #436: a line break typed at the very end of a paragraph shows its new, empty line where
+/// it will be written before anything is typed on it, below the last line at the
+/// paragraph's left, a line's spacing down for Enter (no space after it) and for
+/// Shift+Enter; and a paragraph emptied shows its caret where its first line was. Not at
+/// the page's top left, where egui's own layout of the text was put.
+#[test]
+fn a_line_break_at_a_paragraphs_end_shows_its_new_line_where_it_goes() {
+    let (ctx, mut app) = new_app();
+    let lines = prose_tab(&mut app, &ctx);
+    let last = 100.0 + 15.0 * (lines.len() - 1) as f32;
+    let caret = |app: &App| app.tabs[0].ed.para_caret().expect("a caret");
+    // The middle of a 12-point line, a few points above its baseline.
+    let on = |p: egui::Pos2, y: f32| (p.x - 72.0).abs() < 1.5 && p.y < y && p.y > y - 12.0;
+    double_click_word(&mut app, &ctx, "allowed.");
+    app.act(&ctx, Act::EditParagraph);
+    settled_at(&mut app, &ctx, 1400.0);
+    window(&mut app, &ctx, 1400.0, vec![key(Key::End)]);
+    for held in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        window(&mut app, &ctx, 1400.0, vec![key_with(Key::Enter, held)]);
+        settled_at(&mut app, &ctx, 1400.0);
+        let at = caret(&app);
+        assert!(on(at, last + 15.0), "{held:?}: {at:?}, not below {last}");
+        window(&mut app, &ctx, 1400.0, vec![key(Key::Backspace)]);
+    }
+    // Emptied: where its first line was.
+    let all = vec![key_with(Key::A, CTRL), key(Key::Delete)];
+    window(&mut app, &ctx, 1400.0, all);
+    settled_at(&mut app, &ctx, 1400.0);
+    assert!(app.tabs[0].ed.editing_paragraph(), "emptying it ended it");
+    let at = caret(&app);
+    assert!(on(at, 100.0), "emptied: {at:?}");
+}
+
 /// CI's finding on Windows after 3a: a line switched to its paragraph, or back, while its
 /// font is still loading (drawn in Inter, wider, its caret past the line's end) is edited
 /// as switched to, not left with nothing being edited.
