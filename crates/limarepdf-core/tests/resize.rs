@@ -24,8 +24,10 @@ const BLUE: &str = "0 0 1 rg 100 500 100 50 re f\n";
 /// Where [`BLUE`] is on an upright Letter page as shown (y down).
 const BLUE_BOX: [f32; 4] = [100.0, 242.0, 200.0, 292.0];
 
-/// `n` Letter pages, the first drawing `content`.
+/// `n` Letter pages, the first drawing `content`, kept as a seed for the `content` fuzz
+/// target, which resizes its page too.
 fn pages(n: usize, content: &str) -> Pdf {
+    common::seeds::seed("content", content.as_bytes());
     let mut p = Pdf::new();
     for i in 0..n {
         p.insert_blank(i, LETTER.0, LETTER.1).unwrap();
@@ -358,6 +360,8 @@ fn guides_and_a_turned_rectangle_stay_with_the_content() {
         },
     );
     p.set_guides(0, &[up, level]).unwrap();
+    // With its guides kept as private data.
+    common::seeds::content(&p);
     let look = ShapeLook {
         width: 2.0,
         ..ShapeLook::default()
