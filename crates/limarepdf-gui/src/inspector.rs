@@ -1580,9 +1580,10 @@ fn resize_ui(ui: &mut Ui, s: &mut ResizeForm, count: usize, busy: bool) -> bool 
     };
     grid(ui, "resize", |ui| {
         let named = paper_name(*paper);
-        // A size typed that has no name is shown as Custom.
+        // A size typed that has no name is shown as Custom; every paper listed at once.
         row(ui, "Paper", |ui| {
             egui::ComboBox::from_id_salt("resize-paper")
+                .height(400.0)
                 .selected_text(named.unwrap_or("Custom"))
                 .show_ui(ui, |ui| {
                     for (name, size) in NAMED_PAPERS {
