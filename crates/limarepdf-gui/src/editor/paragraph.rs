@@ -1963,17 +1963,18 @@ enum Spacing {
     Multiple,
 }
 
-/// A list for `value` among `items`, called `name`, each shown as `label` says; its response
-/// marked changed when another is chosen.
+/// A list `width` wide for `value` among `items`, called `name`, each shown as `label` says;
+/// its response marked changed when another is chosen.
 fn choice<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
-    name: &str,
+    (name, width): (&str, f32),
     value: &mut T,
     items: &[T],
     label: impl Fn(T) -> &'static str,
 ) -> egui::Response {
     let was = *value;
     let mut r = egui::ComboBox::from_id_salt(name)
+        .width(width)
         .selected_text(label(*value))
         .show_ui(ui, |ui| {
             for &item in items {
@@ -2010,18 +2011,25 @@ fn format_fields(
     };
     let mut by = f.first.abs();
     let mut indented = false;
-    let grid = egui::Grid::new("paragraph-indents").num_columns(2);
+    // Every box beside its name, one column of names for all, the boxes lined up; Line
+    // spacing's list under its name, as in Word's settings: beside so long a name, the list
+    // is wider than the room.
+    let names = ["Left", "Right", "Special", "By", "Before", "After", "At"];
+    let (col, w) = boxes_width(ui, &names);
+    let grid = egui::Grid::new("paragraph-indents")
+        .num_columns(2)
+        .min_col_width(col);
     grid.show(ui, |ui| {
         for (label, v) in [("Left", &mut left), ("Right", &mut right)] {
             ui.label(label);
             let name = format!("{label} indent");
-            let field = Spin::new(v, 0.0..=width).length();
+            let field = Spin::new(v, 0.0..=width).length().width(w);
             indented |= ui.add(field.name(&name)).changed();
             ui.end_row();
         }
         ui.label("Special");
         let specials = [Special::None, Special::FirstLine, Special::Hanging];
-        let r = choice(ui, "Special", &mut special, &specials, |s| match s {
+        let r = choice(ui, ("Special", w), &mut special, &specials, |s| match s {
             Special::None => "None",
             Special::FirstLine => "First line",
             Special::Hanging => "Hanging",
@@ -2030,7 +2038,7 @@ fn format_fields(
         ui.end_row();
         if special != Special::None {
             ui.label("By");
-            let field = Spin::new(&mut by, 0.0..=width).length();
+            let field = Spin::new(&mut by, 0.0..=width).length().width(w);
             indented |= ui.add(field.name("Special indent by")).changed();
             ui.end_row();
         }
@@ -2057,64 +2065,87 @@ fn format_fields(
         LineSpacing::Multiple(_) => Spacing::Multiple,
         LineSpacing::Exactly(_) => Spacing::Exactly,
     };
-    let grid = egui::Grid::new("paragraph-spacing").num_columns(2);
+    let grid = egui::Grid::new("paragraph-spacing")
+        .num_columns(2)
+        .min_col_width(col);
     grid.show(ui, |ui| {
         for (label, v) in [("Before", &mut f.before), ("After", &mut f.after)] {
             ui.label(label);
             let name = format!("Space {}", label.to_lowercase());
             let field = Spin::new(v, 0.0..=1584.0).suffix(" pt").step(6.0);
-            ui.add(field.name(&name));
-            ui.end_row();
-        }
-        ui.label("Line spacing");
-        let all = [
-            Spacing::Single,
-            Spacing::OneHalf,
-            Spacing::Double,
-            Spacing::Exactly,
-            Spacing::Multiple,
-        ];
-        let r = choice(ui, "Line spacing", &mut spacing, &all, |s| match s {
-            Spacing::Single => "Single",
-            Spacing::OneHalf => "1.5 lines",
-            Spacing::Double => "Double",
-            Spacing::Exactly => "Exactly",
-            Spacing::Multiple => "Multiple",
-        });
-        if focus {
-            r.request_focus();
-        }
-        ui.end_row();
-        // Chosen anew, Exactly takes the spacing's pitch as it is, and Multiple its multiple.
-        if r.changed() {
-            let pitch = f.line.pitch(single);
-            f.line = match spacing {
-                Spacing::Single => LineSpacing::Multiple(1.0),
-                Spacing::OneHalf => LineSpacing::Multiple(1.5),
-                Spacing::Double => LineSpacing::Multiple(2.0),
-                Spacing::Exactly => LineSpacing::Exactly((pitch * 10.0).round() / 10.0),
-                // From a spacing by name, Word's 3.
-                Spacing::Multiple => match (pitch / single * 100.0).round() / 100.0 {
-                    m if [1.0, 1.5, 2.0].contains(&m) => LineSpacing::Multiple(3.0),
-                    m => LineSpacing::Multiple(m),
-                },
-            };
-        }
-        let at = match &mut f.line {
-            LineSpacing::Exactly(p) if spacing == Spacing::Exactly => {
-                Some(Spin::new(p, 1.0..=1584.0).suffix(" pt"))
-            }
-            LineSpacing::Multiple(m) if spacing == Spacing::Multiple => {
-                Some(Spin::new(m, 0.5..=10.0).step(0.5))
-            }
-            _ => None,
-        };
-        if let Some(at) = at {
-            ui.label("At");
-            ui.add(at.name("Line spacing at"));
+            ui.add(field.name(&name).width(w));
             ui.end_row();
         }
     });
+    ui.label("Line spacing");
+    let all = [
+        Spacing::Single,
+        Spacing::OneHalf,
+        Spacing::Double,
+        Spacing::Exactly,
+        Spacing::Multiple,
+    ];
+    // As wide as a row of the grid above, ending where its boxes do.
+    let list = (col + ui.spacing().item_spacing.x + w).min(ui.available_width());
+    let named = |s: Spacing| match s {
+        Spacing::Single => "Single",
+        Spacing::OneHalf => "1.5 lines",
+        Spacing::Double => "Double",
+        Spacing::Exactly => "Exactly",
+        Spacing::Multiple => "Multiple",
+    };
+    let r = choice(ui, ("Line spacing", list), &mut spacing, &all, named);
+    if focus {
+        r.request_focus();
+    }
+    // Chosen anew, Exactly takes the spacing's pitch as it is, and Multiple its multiple.
+    if r.changed() {
+        let pitch = f.line.pitch(single);
+        f.line = match spacing {
+            Spacing::Single => LineSpacing::Multiple(1.0),
+            Spacing::OneHalf => LineSpacing::Multiple(1.5),
+            Spacing::Double => LineSpacing::Multiple(2.0),
+            Spacing::Exactly => LineSpacing::Exactly((pitch * 10.0).round() / 10.0),
+            // From a spacing by name, Word's 3.
+            Spacing::Multiple => match (pitch / single * 100.0).round() / 100.0 {
+                m if [1.0, 1.5, 2.0].contains(&m) => LineSpacing::Multiple(3.0),
+                m => LineSpacing::Multiple(m),
+            },
+        };
+    }
+    let at = match &mut f.line {
+        LineSpacing::Exactly(p) if spacing == Spacing::Exactly => {
+            Some(Spin::new(p, 1.0..=1584.0).suffix(" pt"))
+        }
+        LineSpacing::Multiple(m) if spacing == Spacing::Multiple => {
+            Some(Spin::new(m, 0.5..=10.0).step(0.5))
+        }
+        _ => None,
+    };
+    if let Some(at) = at {
+        let grid = egui::Grid::new("paragraph-spacing-at")
+            .num_columns(2)
+            .min_col_width(col);
+        grid.show(ui, |ui| {
+            ui.label("At");
+            ui.add(at.name("Line spacing at").width(w));
+            ui.end_row();
+        });
+    }
+}
+
+/// The names' column and the boxes' width of a grid of `labels` and boxes in `ui`: its
+/// widest label, and the room that leaves, at most 110 points. A row wider than the
+/// inspector would widen it, and the page beside it would zoom out under the pointer as a
+/// paragraph opened.
+fn boxes_width(ui: &egui::Ui, labels: &[&str]) -> (f32, f32) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let widest = (labels.iter())
+        .map(|&t| (ui.painter()).layout_no_wrap(t.into(), font.clone(), Color32::PLACEHOLDER))
+        .map(|g| g.size().x)
+        .fold(0.0, f32::max);
+    let room = ui.available_width() - widest - ui.spacing().item_spacing.x - 1.0;
+    (widest, room.clamp(48.0, 110.0))
 }
 
 /// The inspector's Editing row for page text: Paragraph and One line, the one in use
@@ -2130,6 +2161,9 @@ pub(super) fn editing_switch(ui: &mut egui::Ui, state: ParaState) -> Option<bool
         ui.label(egui::RichText::new("Editing").size(12.0).color(muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            // Narrow enough for both beside the row's name: with the usual 8, Paragraph's
+            // fill, pressed, hid the name's last letter.
+            ui.spacing_mut().button_padding.x = 4.0;
             // Right to left: One line, then Paragraph before it.
             let small = |s: &str| egui::RichText::new(s).size(12.0);
             let one = ui.selectable_label(!state.on, small("One line"));

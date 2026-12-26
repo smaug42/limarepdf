@@ -331,3 +331,56 @@ fn the_search_box_takes_the_keyboard_after_a_paragraphs_keys() {
         assert!(!open(&app), "{key:?}: the paragraph opened again");
     }
 }
+
+/// Opening a paragraph keeps the inspector's width, with every row its Indents and spacing
+/// can show (By for a hanging indent, At for a multiple or a spacing in points): no row is
+/// wider than the panel, which would widen it and zoom the page under the pointer, the page
+/// drawn without the paragraph's old lines then drawn again at the new scale (the
+/// `backdrop` test caught it on Windows ARM, where that drawing came in time).
+#[test]
+fn opening_a_paragraph_keeps_the_inspectors_width() {
+    let (ctx, mut app) = new_app();
+    prose_tab(&mut app, &ctx);
+    let edge = |app: &mut App| {
+        let tree = window(app, &ctx, 1400.0, vec![]);
+        let (at, _) = node(&tree, "Inspector width").expect("the inspector's edge");
+        at.center().x
+    };
+    let start = edge(&mut app);
+    open_prose_paragraph(&mut app, &ctx);
+    let hanging = ParagraphFormat {
+        left: 0.0,
+        first: -36.0,
+        line: LineSpacing::Multiple(1.15),
+        before: 12.0,
+        after: 12.0,
+        ..format(&app)
+    };
+    let exactly = ParagraphFormat {
+        line: LineSpacing::Exactly(20.0),
+        ..hanging
+    };
+    for f in [None, Some(hanging), Some(exactly)] {
+        if let Some(f) = f {
+            assert_eq!(app.tabs[0].ed.format_paragraph(f), None, "{f:?} refused");
+        }
+        for _ in 0..3 {
+            let wider = start - edge(&mut app);
+            assert!(wider.abs() < 1.0, "{f:?}: widened by {wider}");
+        }
+    }
+    assert!(open(&app), "the paragraph's editing ended");
+    // At that width the Editing row's Paragraph, pressed, is clear of the row's name: its
+    // fill had hidden the name's last letter.
+    let tree = window(&mut app, &ctx, 1400.0, vec![]);
+    let bounds = |said: &str| {
+        let nodes = tree.nodes.iter().map(|(_, n)| n);
+        let nodes = nodes.filter(|n| n.label() == Some(said) || n.value() == Some(said));
+        nodes.filter_map(|n| n.bounds()).collect::<Vec<_>>()
+    };
+    let name = *bounds("Editing").first().expect("the Editing row");
+    let on_row = |b: &&egui::accesskit::Rect| b.y0 < name.y1 && b.y1 > name.y0;
+    let buttons = bounds("Paragraph");
+    let pressed = *buttons.iter().find(on_row).expect("the row's Paragraph");
+    assert!(pressed.x0 >= name.x1, "{pressed:?} over {name:?}");
+}

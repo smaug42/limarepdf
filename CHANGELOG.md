@@ -154,6 +154,8 @@
 - Enter or Shift+Enter typed at the very end of a paragraph being edited, or the paragraph emptied, shows the new
   line where it goes, with the first line's indent for Enter; before, the paragraph was drawn at the page's top
   left until a letter was typed (#436).
+- The inspector's Editing row shows its name whole with Paragraph pressed; before, Paragraph's shading covered the
+  name's last letter (#241).
 - A rectangle or ellipse comment is called a Rectangle or an Ellipse, as the tools name them, in the inspector, the
   Comments view and its filter; before, it was a Square or a Circle, its PDF type's name (#247).
 - A screen reader hears which of the floating toolbar's alignment buttons is pressed; before, it heard each as a

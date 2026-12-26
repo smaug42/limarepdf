@@ -3954,7 +3954,8 @@ form XObject, and per inline image.
   bar; `step_indent` and `step_hanging` move Word's Left (`word_left`, where the lines after the first start) to
   the next or previous half-inch stop (`INDENT_STEP`, `next_stop`). The inspector's section
   (`paragraph_format_ui`, `format_fields`) is named Indents and spacing, Word's tab, as the Editing row's switch
-  is Paragraph; `Act::ParagraphOptions` opens the inspector and sets `ParaEdit::reveal`, which opens the section,
+  is Paragraph; its boxes are lined up and sized to the inspector (`boxes_width`), Line spacing's list under its
+  name, so that no row widens the panel, which zoomed the page as a paragraph opened; `Act::ParagraphOptions` opens the inspector and sets `ParaEdit::reveal`, which opens the section,
   gives Line spacing the keyboard and parks the typing (`Parked::Typing`) so that the keyboard leaving doesn't end
   it. The ruler's markers (`Editor::indent_markers`, after `rulers.show` in `Tab::rulers_ui`, so they take the
   press before the ruler's guide drag): `Marker::{FirstLine, Hanging, Left, Right}` drawn by `marker_shape` at

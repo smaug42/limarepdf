@@ -321,7 +321,7 @@ take() {
       printf 'text_editing = paragraphs\nrulers = shown\nunits = inches\n' >> "$OUT/para-cfg/limarepdf/settings.txt"
       SETTINGS=$OUT/para-cfg shot "$OUT/raw/indents-and-spacing.png" "$OUT/fix/plain.pdf" p:1.5 2:745,806 \
         p:1.2 k:ctrl+m p:0.8 k:ctrl+shift+p p:0.8 "t:1.5 lines" p:0.8 k:Return p:1 k:End p:0.5 h:598,850 p:0.5
-      crop indents-and-spacing 1680x870+320+282 ;;
+      crop indents-and-spacing 1680x912+320+282 ;;
     # The report's "Peak after the August storms" text box selected, its options in the inspector.
     inspector)
       shot "$OUT/raw/inspector.png" "$OUT/fix/field-report.pdf" p:1.5 c:1232,976 p:0.5
