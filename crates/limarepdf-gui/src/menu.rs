@@ -293,6 +293,7 @@ static PAGES: &[Entry] = &[
     Cmd(Act::Organise),
     Sep,
     Cmd(Act::Crop),
+    Cmd(Act::Resize),
     Cmd(Act::PageLabels),
     Sep,
     Cmd(Act::Ocr),

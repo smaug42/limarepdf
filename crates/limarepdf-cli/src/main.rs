@@ -296,6 +296,38 @@ enum Cmd {
         #[arg(long)]
         rect: String,
     },
+    /// Crop pages to what is drawn on them, with a little room round it: their white margins
+    /// trimmed. Blank pages, and pages with something that can't be drawn, are left as they are
+    TrimMargins {
+        #[command(flatten)]
+        io: Io,
+        #[arg(long, default_value = "all")]
+        pages: String,
+    },
+    /// Resize pages to a paper size, their content scaled to fit it (keeping its proportions)
+    /// or kept at its size, centred. Comments, links and form fields move with the content
+    Resize {
+        #[command(flatten)]
+        io: Io,
+        #[arg(long, default_value = "all")]
+        pages: String,
+        /// The paper: A4, Letter, Legal, Tabloid, Executive, A3, A5 or B5, or its width and
+        /// height with their unit (in, mm or pt), such as 8.5x11in or 210x297mm
+        #[arg(long, value_parser = parse_paper)]
+        paper: (f32, f32),
+        /// Which way round the paper goes: auto (the default: as each page is shown),
+        /// portrait or landscape
+        #[arg(long, value_enum, default_value = "auto")]
+        orientation: OrientationArg,
+        /// Keep the content at its size, centred, instead of scaling it to fit; what passes the
+        /// paper's edges no longer shows
+        #[arg(long)]
+        keep_size: bool,
+        /// How far the content keeps from the paper's edges, in points: one number for every
+        /// side, or top,right,bottom,left
+        #[arg(long, default_value = "0", value_parser = parse_margins)]
+        margins: [f32; 4],
+    },
     /// Reorder all pages: a permutation such as 3,1,2
     Reorder {
         #[command(flatten)]
@@ -995,6 +1027,33 @@ enum BookletSidesArg {
     Fronts,
     /// The backs alone, on the sheets whose fronts are printed
     Backs,
+}
+
+/// A paper to resize pages to, by name or by its size ([`limarepdf_core::paper_size`]).
+fn parse_paper(s: &str) -> std::result::Result<(f32, f32), String> {
+    limarepdf_core::paper_size(s).ok_or_else(|| {
+        let names: Vec<&str> = limarepdf_core::NAMED_PAPERS
+            .iter()
+            .map(|(n, _)| *n)
+            .collect();
+        format!(
+            "expected {} or a width and height with their unit, such as 8.5x11in or 210x297mm",
+            names.join(", ")
+        )
+    })
+}
+
+/// Margins in points: one number for every side, or four, top,right,bottom,left.
+fn parse_margins(s: &str) -> std::result::Result<[f32; 4], String> {
+    let bad = || "expected one number of points, or four: top,right,bottom,left".to_string();
+    let v: Vec<f32> = (s.split(',').map(|x| x.trim().parse::<f32>()))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| bad())?;
+    match v[..] {
+        [m] => Ok([m; 4]),
+        [t, r, b, l] => Ok([t, r, b, l]),
+        _ => Err(bad()),
+    }
 }
 
 fn parse_pages_per_sheet(s: &str) -> std::result::Result<u8, String> {
@@ -3989,6 +4048,63 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::Rotate { io, pages, degrees } => run_edit(&io, |p| {
             let idx = parse_page_range(&pages, p.page_count())?;
             p.rotate_pages(&idx, degrees)
+        })?,
+        Cmd::Resize {
+            io,
+            pages,
+            paper,
+            orientation,
+            keep_size,
+            margins,
+        } => run_edit(&io, |p| {
+            let idx = parse_page_range(&pages, p.page_count())?;
+            let r = limarepdf_core::Resize {
+                paper,
+                way: match orientation {
+                    OrientationArg::Auto => limarepdf_core::PaperWay::AsEachPage,
+                    OrientationArg::Portrait => limarepdf_core::PaperWay::Portrait,
+                    OrientationArg::Landscape => limarepdf_core::PaperWay::Landscape,
+                },
+                fit: if keep_size {
+                    limarepdf_core::ContentFit::KeepSize
+                } else {
+                    limarepdf_core::ContentFit::ScaleToFit
+                },
+                margins,
+            };
+            let done = p.resize_pages(&idx, &r)?;
+            match done.resized.len() {
+                0 => out!("the pages are already that size: nothing changed"),
+                n => out!("resized {n} page(s)"),
+            }
+            if !done.cut.is_empty() {
+                out!(
+                    "content passes the paper's edges on page(s) {}: that part no longer shows (it stays in the file)",
+                    format_page_range(&done.cut)
+                );
+            }
+            Ok(())
+        })?,
+        Cmd::TrimMargins { io, pages } => run_edit(&io, |p| {
+            let idx = parse_page_range(&pages, p.page_count())?;
+            let t = p.trim_white_margins(&idx)?;
+            match t.cropped.len() {
+                0 => out!("no white margins to trim"),
+                n => out!("trimmed {n} page(s): {}", format_page_range(&t.cropped)),
+            }
+            if !t.blank.is_empty() {
+                out!(
+                    "left blank page(s) {} as they were",
+                    format_page_range(&t.blank)
+                );
+            }
+            if !t.unsure.is_empty() {
+                out!(
+                    "left page(s) {} as they were: something on them can't be drawn, so where it ends isn't known",
+                    format_page_range(&t.unsure)
+                );
+            }
+            Ok(())
         })?,
         Cmd::InsertBlank {
             io,

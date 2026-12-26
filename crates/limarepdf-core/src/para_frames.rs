@@ -354,6 +354,49 @@ impl Pdf {
         frames.extend_from_slice(written);
         let extra = frames.len().saturating_sub(MOST);
         frames.drain(..extra);
+        self.write_frames(page, &frames)
+    }
+
+    /// Page `page`'s frames, with their indents and spacing, moved as its content is when it
+    /// is resized (#248): `scale` times as large on the page as shown, then shifted by
+    /// `shift` (points across and down), so that they are still where their lines are.
+    /// Nothing is written where the page has none.
+    pub(crate) fn scale_frames(
+        &mut self,
+        page: ObjectId,
+        scale: f32,
+        shift: (f32, f32),
+    ) -> Result<()> {
+        if self.page_data(page, KEY).is_none() && self.page_data(page, FORMATS).is_none() {
+            return Ok(());
+        }
+        let (dx, dy) = shift;
+        let frames: Vec<KeptFrame> = (self.kept_frames(page).into_iter())
+            .map(|k| KeptFrame {
+                top: k.top * scale + dy,
+                bottom: k.bottom * scale + dy,
+                left: k.left * scale + dx,
+                right: k.right * scale + dx,
+                indent: k.indent * scale,
+                spacing: k.spacing * scale,
+                format: k.format.map(|f| KeptFormat {
+                    left: f.left * scale,
+                    right: f.right * scale,
+                    line: match f.line {
+                        LineSpacing::Exactly(p) => LineSpacing::Exactly(p * scale),
+                        multiple => multiple,
+                    },
+                    before: f.before * scale,
+                    after: f.after * scale,
+                }),
+            })
+            .collect();
+        self.write_frames(page, &frames)
+    }
+
+    /// Make `frames` page `page`'s, each one's format beside it where it has one, and date
+    /// the page's change.
+    fn write_frames(&mut self, page: ObjectId, frames: &[KeptFrame]) -> Result<()> {
         let kept = frames.iter().map(KeptFrame::object).collect::<Vec<_>>();
         self.set_page_data(page, KEY, Some(Object::Array(kept)))?;
         let formats: Vec<Object> = (frames.iter())
@@ -534,5 +577,63 @@ mod tests {
         let written = want.object(&k);
         let back = KeptFormat::of(written.as_array().unwrap());
         assert_eq!(back, Some((k.place(), want)));
+    }
+
+    /// A resized page's frames move with its content (#248): their places scaled and
+    /// shifted, their indents, spacing and space before and after scaled, a spacing of
+    /// so many lines left as it is, each still read with its format. A page with none gets
+    /// none.
+    #[test]
+    fn frames_move_with_a_resized_pages_content() {
+        let mut pdf = Pdf::new();
+        pdf.insert_blank(0, 612.0, 792.0).unwrap();
+        pdf.insert_blank(1, 612.0, 792.0).unwrap();
+        let page = pdf.page_ids()[0];
+        let format = |line| KeptFormat {
+            left: 36.0,
+            right: 18.0,
+            line,
+            before: 6.0,
+            after: 12.0,
+        };
+        let frame = |top: f32, format| KeptFrame {
+            top,
+            bottom: top + 60.0,
+            left: 72.0,
+            right: 512.0,
+            indent: 18.0,
+            spacing: 14.0,
+            format: Some(format),
+        };
+        let kept = [
+            frame(100.0, format(LineSpacing::Multiple(1.5))),
+            frame(300.0, format(LineSpacing::Exactly(14.0))),
+        ];
+        pdf.keep_frames(page, &kept, (100.0, 360.0)).unwrap();
+        pdf.scale_frames(page, 0.5, (10.0, 20.0)).unwrap();
+        let got = pdf.kept_frames(page);
+        let want = |top: f32, line| KeptFrame {
+            top: top * 0.5 + 20.0,
+            bottom: (top + 60.0) * 0.5 + 20.0,
+            left: 46.0,
+            right: 266.0,
+            indent: 9.0,
+            spacing: 7.0,
+            format: Some(KeptFormat {
+                left: 18.0,
+                right: 9.0,
+                line,
+                before: 3.0,
+                after: 6.0,
+            }),
+        };
+        let wanted = [
+            want(100.0, LineSpacing::Multiple(1.5)),
+            want(300.0, LineSpacing::Exactly(7.0)),
+        ];
+        assert_eq!(got, wanted);
+        let other = pdf.page_ids()[1];
+        pdf.scale_frames(other, 0.5, (10.0, 20.0)).unwrap();
+        assert!(pdf.page_data(other, KEY).is_none(), "none written");
     }
 }

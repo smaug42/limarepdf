@@ -558,6 +558,7 @@ static PAGES: &[Group] = &[
         "Page setup",
         &[
             b(Act::Crop, "Crop", icon::CROP),
+            b(Act::Resize, "Resize", icon::RESIZE),
             b(Act::PageLabels, "Page labels", icon::TAG),
         ],
     ),

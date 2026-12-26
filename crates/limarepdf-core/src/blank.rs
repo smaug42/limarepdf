@@ -1,14 +1,43 @@
-//! Finding blank pages: pages that are drawn as one even colour, give or take a few specks.
+//! Finding blank pages: pages that are drawn as one even colour, give or take a few specks; and
+//! what is drawn on a page, to trim its white margins (#248). Both go by the page as it is
+//! drawn, its comments too, against its background, its commonest colour.
 
 use crate::render::{self, Bitmap, InstalledFonts, Missing, Renderer};
 use crate::{Pdf, Result};
 use anyhow::bail;
 use rayon::prelude::*;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The share of a page, in percent, that may differ from its background for the page to count as blank: enough
 /// for scanner specks or a lone page number, not for a line of text.
 pub const BLANK_TOLERANCE: f32 = 0.05;
+
+/// How much room, in points, Trim white margins leaves round what is drawn on a page.
+pub const TRIM_ROOM: f32 = 4.0;
+
+/// What [`Pdf::trim_white_margins`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trimmed {
+    /// The pages cropped (0-based, in order).
+    pub cropped: Vec<usize>,
+    /// The pages left as they were: nothing on them stands out from their paper.
+    pub blank: Vec<usize>,
+    /// The pages left as they were: something on them was lost in drawing them (a picture
+    /// that can't be decoded, or text in a font no installed font can draw), so where what
+    /// they show ends isn't known.
+    pub unsure: Vec<usize>,
+}
+
+/// What is drawn on a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Found {
+    /// Within this box on the page as shown, in points from its top-left: left, top, right,
+    /// bottom.
+    Within([f32; 4]),
+    Blank,
+    Unsure,
+}
 
 /// How far a pixel's grey level (0 to 255) must be from the background's to count as a mark. Faint show-through
 /// from the other side of a scanned sheet stays below it.
@@ -58,6 +87,52 @@ impl Pdf {
         }
         Ok(blank)
     }
+
+    /// Crop the pages at `pages` (0-based) to what is drawn on them, with [`TRIM_ROOM`] round
+    /// it: their white margins (the paper's colour, give or take faint show-through) trimmed.
+    /// A mark counts only beside another, so that a lone speck doesn't keep a margin. A page
+    /// with nothing drawn on it, or something lost in drawing it, is left as it is, and so
+    /// is one with no margin to trim. All or nothing.
+    pub fn trim_white_margins(&mut self, pages: &[usize]) -> Result<Trimmed> {
+        self.check_indices(pages)?;
+        let pages: BTreeSet<usize> = pages.iter().copied().collect();
+        let pages: Vec<usize> = pages.into_iter().collect();
+        let hp = render::load(self.render_snapshot()?, None)?;
+        let found: Vec<Found> = pages
+            .par_iter()
+            .map_init(
+                || Checker::new(Renderer::new(&hp)),
+                |c, &i| c.content_box(i, || Renderer::new(&hp)),
+            )
+            .collect();
+        let mut out = Trimmed::default();
+        let mut crops = Vec::new();
+        for (&i, f) in pages.iter().zip(found) {
+            let [x0, y0, x1, y1] = match f {
+                Found::Within(b) => b,
+                Found::Blank => {
+                    out.blank.push(i);
+                    continue;
+                }
+                Found::Unsure => {
+                    out.unsure.push(i);
+                    continue;
+                }
+            };
+            let (w, h) = self.page_size(i)?;
+            let trim = [y0, w - x1, h - y1, x0].map(|v| (v - TRIM_ROOM).max(0.0));
+            if trim.iter().all(|&v| v < 0.01) {
+                continue;
+            }
+            let was = self.crop_margins(i)?;
+            crops.push((i, [0, 1, 2, 3].map(|k| was[k] + trim[k])));
+            out.cropped.push(i);
+        }
+        self.atomically(|p| {
+            (crops.iter()).try_for_each(|&(i, margins)| p.set_crop_margins(i, margins))
+        })?;
+        Ok(out)
+    }
 }
 
 /// One thread's renderer, kept from page to page for the fonts it has read.
@@ -86,6 +161,93 @@ impl<'a> Checker<'a> {
         // drawn again with a new renderer, which reads every font afresh.
         looks && !lost && (!lost_before || drawn(&renderer(), i, scale, tolerance) == (true, false))
     }
+
+    /// What is drawn on page `i`, as [`Checker::blank`] draws it: unsure when something on it
+    /// was lost. `renderer` makes a new renderer.
+    fn content_box(&mut self, i: usize, renderer: impl Fn() -> Renderer<'a>) -> Found {
+        let Ok((w, h)) = self.r.page_size(i) else {
+            return Found::Unsure;
+        };
+        let scale = (MAX_SIDE / w.max(h).max(1.0)).min(1.0);
+        let (found, lost) = marks(&self.r, i, scale, (w, h));
+        let lost_before = self.lost;
+        self.lost |= lost;
+        match (lost, lost_before) {
+            (true, _) => Found::Unsure,
+            (false, false) => found,
+            (false, true) => match marks(&renderer(), i, scale, (w, h)) {
+                (found, false) => found,
+                _ => Found::Unsure,
+            },
+        }
+    }
+}
+
+/// What page `i`, `size` points as shown, drawn by `r` at `scale`, has drawn on it, and
+/// whether `r` reported something lost in drawing it.
+fn marks(r: &Renderer, i: usize, scale: f32, size: (f32, f32)) -> (Found, bool) {
+    r.take_missing();
+    let found = match r.render(i, scale) {
+        Ok(b) => match marked_box(&b) {
+            Some([x0, y0, x1, y1]) => {
+                let (kx, ky) = (
+                    size.0 / b.width.max(1) as f32,
+                    size.1 / b.height.max(1) as f32,
+                );
+                let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(|v| v as f32);
+                Found::Within([x0 * kx, y0 * ky, x1 * kx, y1 * ky])
+            }
+            None => Found::Blank,
+        },
+        Err(_) => Found::Unsure,
+    };
+    (found, r.take_missing().iter().any(Missing::lost))
+}
+
+/// The box of the pixels of `b` that stand out from its background, each beside another
+/// that does (a lone speck doesn't count): left, top, right and bottom, the last two past
+/// them; `None` where there are none.
+fn marked_box(b: &Bitmap) -> Option<[usize; 4]> {
+    let greys = greys(b);
+    let bg = background(&greys);
+    let (w, h) = (b.width, b.height);
+    let marked = |x: usize, y: usize| (greys[y * w + x] as i32 - bg).abs() > MARK;
+    let mut found: Option<[usize; 4]> = None;
+    for y in 0..h {
+        for x in 0..w {
+            if !marked(x, y) {
+                continue;
+            }
+            let (ys, xs) = (
+                y.saturating_sub(1)..=(y + 1).min(h - 1),
+                x.saturating_sub(1)..=(x + 1).min(w - 1),
+            );
+            let beside = ys
+                .flat_map(|ny| xs.clone().map(move |nx| (nx, ny)))
+                .any(|(nx, ny)| (nx, ny) != (x, y) && marked(nx, ny));
+            if beside {
+                let f = found.get_or_insert([x, y, x + 1, y + 1]);
+                *f = [f[0].min(x), f[1].min(y), f[2].max(x + 1), f[3].max(y + 1)];
+            }
+        }
+    }
+    found
+}
+
+/// Each pixel's grey level, 0 to 255.
+fn greys(b: &Bitmap) -> Vec<u8> {
+    (b.rgba.as_chunks::<4>().0.iter())
+        .map(|p| ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8)
+        .collect()
+}
+
+/// The background's grey level: the commonest of `greys`.
+fn background(greys: &[u8]) -> i32 {
+    let mut hist = [0usize; 256];
+    for &l in greys {
+        hist[l as usize] += 1;
+    }
+    (0..256).max_by_key(|&l| hist[l]).unwrap_or(255) as i32
 }
 
 /// Whether page `i`, drawn by `r` at `scale`, looks blank, and whether `r` reported something lost in drawing it.
@@ -99,21 +261,15 @@ fn drawn(r: &Renderer, i: usize, scale: f32, tolerance: f32) -> (bool, bool) {
 
 /// The share of pixels that stand out from the background, the commonest grey level.
 fn marked_share(b: &Bitmap) -> f32 {
-    let mut hist = [0usize; 256];
-    for p in b.rgba.as_chunks::<4>().0 {
-        let l = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
-        hist[l as usize] += 1;
-    }
-    let total: usize = hist.iter().sum();
-    if total == 0 {
+    let greys = greys(b);
+    if greys.is_empty() {
         return 0.0;
     }
-    let bg = (0..256).max_by_key(|&l| hist[l]).unwrap_or(255) as i32;
-    let marks: usize = (0..256)
-        .filter(|&l| (l as i32 - bg).abs() > MARK)
-        .map(|l| hist[l])
-        .sum();
-    marks as f32 / total as f32
+    let bg = background(&greys);
+    let marks = (greys.iter())
+        .filter(|&&l| (l as i32 - bg).abs() > MARK)
+        .count();
+    marks as f32 / greys.len() as f32
 }
 
 #[cfg(test)]

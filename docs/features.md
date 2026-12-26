@@ -33,8 +33,9 @@ source.
 - **Comment and mark up:** highlights, notes, text boxes and callouts, shapes turned to any angle, polygons and
   clouds, arrows, freehand drawing, attached files and replies; set a comment's status (Accepted, Rejected and the like) or tick it, as Acrobat does.
 - **Organise pages:** see every page at once, as in a slide sorter, and drag or cut and paste pages into a new
-  order, or copy and paste them into another document; rotate, insert, delete and extract them; merge files into one,
-  keeping their bookmarks and their form fields fillable, or split one into several.
+  order, or copy and paste them into another document; rotate, insert, delete and extract them; crop them, trim
+  their white margins, or resize them to another paper size, A4 to Letter say; merge files into one, keeping
+  their bookmarks and their form fields fillable, or split one into several.
 - **Fill in forms:** text fields, checkboxes, radio buttons and lists, ready to save, print or send; import and
   export the values as form data (FDF, XFDF) to fill in another copy, here or in another PDF app. Amounts, dates,
   phone numbers and other fields show in the form's formats and check what you type, and totals and other fields

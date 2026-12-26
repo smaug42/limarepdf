@@ -168,6 +168,16 @@ fn scale(m: M) -> f32 {
     (m[0] * m[3] - m[1] * m[2]).abs().sqrt()
 }
 
+/// LimarePDF's record of what a polygon with outline `o` is ([`KEY`]).
+fn record_of(o: &Outline) -> Dictionary {
+    let is = if o.ellipse { "Ellipse" } else { "Rectangle" };
+    dictionary! {
+        "Is" => is,
+        "Size" => nums(&[o.w, o.h]),
+        "Turn" => nums(&[o.angle])[0].clone(),
+    }
+}
+
 impl Pdf {
     /// What rectangle or ellipse annotation `d` is: a `/Square`'s or `/Circle`'s outline,
     /// inside its `/RD` and half its line (and a cloudy border's bumps where `/RD` leaves no
@@ -389,12 +399,7 @@ impl Pdf {
                 if cloud.is_some() {
                     d.set("IT", "PolygonCloud");
                 }
-                let is = if o.ellipse { "Ellipse" } else { "Rectangle" };
-                Some(dictionary! {
-                    "Is" => is,
-                    "Size" => nums(&[o.w, o.h]),
-                    "Turn" => nums(&[o.angle])[0].clone(),
-                })
+                Some(record_of(&o))
             }
         };
         self.set_piece_data(id, KEY, record.map(Object::Dictionary))?;
@@ -414,6 +419,25 @@ impl Pdf {
     ) -> Result<Option<[f32; 4]>> {
         let o = self.recorded(d, &mut annot_ap::work())?;
         Ok(o.map(|o| o.room(width, cloud)))
+    }
+
+    /// Recorded shape `id`, whose outline was `o` before its page was resized (#248), moved
+    /// with the page's content: `m` is a scale and a shift in the page's own space. Its points
+    /// are written again from the outline moved (an ellipse's count goes by its size) and its
+    /// record with it, so that the record still fits them; its box and drawing move as every
+    /// annotation's do.
+    pub(crate) fn scale_shape(&mut self, id: ObjectId, o: Outline, m: M) -> Result<()> {
+        let s = m[0];
+        let o = Outline {
+            middle: mx::apply(m, o.middle.0, o.middle.1),
+            w: o.w * s,
+            h: o.h * s,
+            ..o
+        };
+        let v: Vec<f32> = o.points().into_iter().flat_map(|(x, y)| [x, y]).collect();
+        self.doc.get_dictionary_mut(id)?.set("Vertices", nums(&v));
+        let record = Object::Dictionary(record_of(&o));
+        self.set_piece_data(id, KEY, Some(record)).map(drop)
     }
 
     /// Take LimarePDF's record of what polygon `id` is away: its points no longer make the

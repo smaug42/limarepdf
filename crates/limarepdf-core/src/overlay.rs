@@ -90,6 +90,19 @@ impl ImageWatermark {
     }
 }
 
+/// [`Pdf::visual_matrix`] of a page whose visible box is `b` in its own space, turned
+/// `rotation` degrees (0, 90, 180 or 270).
+pub(crate) fn visual_of(b: [f32; 4], rotation: i64) -> ([f32; 6], f32, f32) {
+    let [x0, y0, x1, y1] = b;
+    let (w, h) = (x1 - x0, y1 - y0);
+    match rotation {
+        90 => ([0.0, 1.0, -1.0, 0.0, x0 + w, y0], h, w),
+        180 => ([-1.0, 0.0, 0.0, -1.0, x0 + w, y0 + h], w, h),
+        270 => ([0.0, -1.0, 1.0, 0.0, x0, y0 + h], h, w),
+        _ => ([1.0, 0.0, 0.0, 1.0, x0, y0], w, h),
+    }
+}
+
 fn matrix(m: [f32; 6]) -> String {
     format!(
         "{:.5} {:.5} {:.5} {:.5} {:.3} {:.3} cm",
@@ -232,17 +245,10 @@ impl Pdf {
     /// Matrix mapping a bottom-left, y-up "visual page" space to page user space,
     /// plus the visual width and height.
     pub(crate) fn visual_matrix(&self, page: ObjectId) -> ([f32; 6], f32, f32) {
-        let [x0, y0, x1, y1] = self.page_box(page);
-        let (w, h) = (x1 - x0, y1 - y0);
-        match self.page_rotation(page) {
-            90 => ([0.0, 1.0, -1.0, 0.0, x0 + w, y0], h, w),
-            180 => ([-1.0, 0.0, 0.0, -1.0, x0 + w, y0 + h], w, h),
-            270 => ([0.0, -1.0, 1.0, 0.0, x0, y0 + h], h, w),
-            _ => ([1.0, 0.0, 0.0, 1.0, x0, y0], w, h),
-        }
+        visual_of(self.page_box(page), self.page_rotation(page))
     }
 
-    fn page_content_refs(&self, page: ObjectId) -> Vec<Object> {
+    pub(crate) fn page_content_refs(&self, page: ObjectId) -> Vec<Object> {
         let Ok(d) = self.doc.get_dictionary(page) else {
             return vec![];
         };

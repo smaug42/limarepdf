@@ -348,6 +348,8 @@ pub enum Act {
     RotR,
     RotL,
     Crop,
+    /// Resize the pages to a paper size (#248): the inspector's Resize pages.
+    Resize,
     Delete,
     RemoveBlank,
     Extract,
@@ -587,6 +589,7 @@ impl Act {
             | Act::PrevRegion
             | Act::Tool(_)
             | Act::Crop
+            | Act::Resize
             | Act::Split
             | Act::PageLabels
             | Act::HeaderFooter
@@ -2832,6 +2835,14 @@ pub static ACTIONS: &[Action] = &[
         ..BASE
     },
     Action {
+        act: Act::Resize,
+        label: "Resize pages…",
+        icon: icon::RESIZE,
+        hint: "Make the selected pages, or all pages, a paper size such as A4 or Letter, \
+               their content scaled to fit or kept at its size.",
+        ..BASE
+    },
+    Action {
         act: Act::Delete,
         label: "Delete pages",
         icon: icon::TRASH,
@@ -3406,7 +3417,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         ],
         Selection::None | Selection::Pages(_) => &[
             &[Act::Cut, Act::Copy, Act::Paste],
-            &[Act::RotR, Act::RotL, Act::Crop],
+            &[Act::RotR, Act::RotL, Act::Crop, Act::Resize],
             &MOVES,
             &[
                 Act::Blank,
@@ -4324,6 +4335,7 @@ mod tests {
                 | Act::ReportProblem
                 // They open the inspector's sections, greyed while the task runs.
                 | Act::Crop
+                | Act::Resize
                 | Act::PageLabels
                 | Act::HeaderFooter
                 | Act::Watermark

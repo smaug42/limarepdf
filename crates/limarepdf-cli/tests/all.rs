@@ -22,6 +22,7 @@ mod print;
 mod redact;
 mod reduce;
 mod render;
+mod resize;
 mod resolutions;
 mod sanitise;
 mod save_images;
