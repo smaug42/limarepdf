@@ -73,6 +73,17 @@ pub struct Resize {
     pub margins: [f32; 4],
 }
 
+/// What [`Pdf::resize_pages`] did, by page (0-based, in order).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Resized {
+    /// The pages changed: all asked for but those already the paper's size, their content
+    /// where it would go.
+    pub resized: Vec<usize>,
+    /// The pages whose content passes the paper's edges, so that some of it no longer shows
+    /// (it stays in the file).
+    pub cut: Vec<usize>,
+}
+
 impl Resize {
     /// The paper's width and height for a page `size` points as shown, turned as asked.
     fn paper_for(&self, (w, h): (f32, f32)) -> (f32, f32) {
@@ -93,12 +104,11 @@ impl Resize {
 
 impl Pdf {
     /// Make the pages at `pages` (0-based) the paper `r` says, their content placed on it as
-    /// it says (see the module's notes). Returns the pages whose content passes the paper's
-    /// edges, so that some of it no longer shows (it stays in the file). A page already the
-    /// paper's size, its content where it would go, is left as it is. Refused, with nothing
-    /// changed, for a paper outside [`PAPER_SIDES`], margins that leave no room, or when a
-    /// page can't be read.
-    pub fn resize_pages(&mut self, pages: &[usize], r: &Resize) -> Result<Vec<usize>> {
+    /// it says (see the module's notes). Returns the pages changed and those whose content
+    /// passes the paper's edges. A page already the paper's size, its content where it would
+    /// go, is left as it is. Refused, with nothing changed, for a paper outside
+    /// [`PAPER_SIDES`], margins that leave no room, or when a page can't be read.
+    pub fn resize_pages(&mut self, pages: &[usize], r: &Resize) -> Result<Resized> {
         self.check_indices(pages)?;
         let sides = [r.paper.0, r.paper.1];
         ensure!(
@@ -117,20 +127,21 @@ impl Pdf {
             p.flatten()?;
             let ids = p.page_ids();
             let mut moved = HashMap::new();
-            let mut cut = Vec::new();
+            let mut done = Resized::default();
             // Each annotation moves once, also where pages share a list of them.
-            let mut done = HashSet::new();
+            let mut annots = HashSet::new();
             for &i in &pages {
-                let (m, passes) = p.resize_page(ids[i], i, r, &mut done)?;
+                let (m, passes) = p.resize_page(ids[i], i, r, &mut annots)?;
                 if let Some(m) = m {
                     moved.insert(ids[i], m);
+                    done.resized.push(i);
                 }
                 if passes {
-                    cut.push(i);
+                    done.cut.push(i);
                 }
             }
             p.move_destinations(&moved);
-            Ok(cut)
+            Ok(done)
         })
     }
 

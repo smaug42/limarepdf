@@ -8,7 +8,7 @@ use crate::common;
 use common::saved::{tools, Saved};
 use limarepdf_core::{
     render, AnnotKind, ContentFit, FieldValue, Guide, LinkTarget, NewField, PaperWay, Pdf, Resize,
-    Shape, ShapeLook, TextStyle,
+    Resized, Shape, ShapeLook, TextStyle,
 };
 use lopdf::content::Content;
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
@@ -93,11 +93,12 @@ fn px(b: &render::Bitmap, (x, y): (f32, f32)) -> [u8; 3] {
 #[test]
 fn a_letter_page_scaled_onto_a4_fits_it_keeping_its_proportions() {
     let mut p = pages(1, BLUE);
-    let cut = p
+    let done = p
         .resize_pages(&[0], &to(A4, ContentFit::ScaleToFit))
         .unwrap();
+    assert_eq!(done.resized, [0]);
     assert!(
-        cut.is_empty(),
+        done.cut.is_empty(),
         "nothing passes the edges when scaled to fit"
     );
     let s = A4.0 / LETTER.0;
@@ -114,8 +115,8 @@ fn a_letter_page_scaled_onto_a4_fits_it_keeping_its_proportions() {
 #[test]
 fn kept_at_its_size_the_content_is_centred_and_what_passes_the_edges_is_said() {
     let mut p = pages(1, BLUE);
-    let cut = p.resize_pages(&[0], &to(A4, ContentFit::KeepSize)).unwrap();
-    assert_eq!(cut, [0]);
+    let done = p.resize_pages(&[0], &to(A4, ContentFit::KeepSize)).unwrap();
+    assert_eq!(done.cut, [0]);
     let shift = ((A4.0 - LETTER.0) / 2.0, (A4.1 - LETTER.1) / 2.0);
     let p = again(&mut p);
     assert_eq!(p.page_size(0).unwrap(), A4);
@@ -410,8 +411,10 @@ fn content_that_closes_more_than_it_opens_is_placed_whole() {
 fn a_page_already_that_size_is_left_and_a_refused_resize_changes_nothing() {
     let mut p = pages(1, BLUE);
     let was = p.doc.get_dictionary(p.page_ids()[0]).unwrap().clone();
-    p.resize_pages(&[0], &to(LETTER, ContentFit::ScaleToFit))
+    let done = p
+        .resize_pages(&[0], &to(LETTER, ContentFit::ScaleToFit))
         .unwrap();
+    assert_eq!(done, Resized::default(), "none changed");
     assert_eq!(p.doc.get_dictionary(p.page_ids()[0]).unwrap(), &was);
     assert!(p
         .resize_pages(&[0], &to((2.0, 842.0), ContentFit::ScaleToFit))

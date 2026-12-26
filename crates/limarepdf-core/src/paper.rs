@@ -74,17 +74,23 @@ impl Unit {
 }
 
 /// Paper sizes by the names word processors give them, upright, in points: what Resize pages
-/// offers (#248), and what a page's paper is called.
+/// offers (#248), and what a page's paper is called. The ISO sizes are exact, as
+/// [`Unit::Mm`] makes them, not rounded to the point (A4's 595 × 842 is 209.9 mm wide).
 pub const NAMED_PAPERS: [(&str, (f32, f32)); 8] = [
     ("Letter", (612.0, 792.0)),
     ("Legal", (612.0, 1008.0)),
     ("Tabloid", (792.0, 1224.0)),
     ("Executive", (522.0, 756.0)),
-    ("A3", (842.0, 1191.0)),
-    ("A4", (595.0, 842.0)),
-    ("A5", (420.0, 595.0)),
-    ("B5", (499.0, 709.0)),
+    ("A3", (mm(297.0), mm(420.0))),
+    ("A4", (mm(210.0), mm(297.0))),
+    ("A5", (mm(148.0), mm(210.0))),
+    ("B5", (mm(176.0), mm(250.0))),
 ];
+
+/// `v` millimetres in points, as [`Unit::points`] has them.
+const fn mm(v: f32) -> f32 {
+    v * (72.0 / 25.4)
+}
 
 /// A paper size as written: one of [`NAMED_PAPERS`] by its name (in any case), or a width
 /// and a height with their unit, `8.5x11in`, `210 × 297 mm`, `612x792pt` (points when none
@@ -886,11 +892,12 @@ mod tests {
     /// unit, points when none is given; anything else is no paper.
     #[test]
     fn a_paper_is_read_by_its_name_or_its_size() {
-        assert_eq!(paper_size("a4"), Some((595.0, 842.0)));
+        // A4 as its millimetres make it, the same by name and by size.
+        let a4 = paper_size("210 × 297 mm").unwrap();
+        assert!((a4.0 - 595.28).abs() < 0.01 && (a4.1 - 841.89).abs() < 0.01);
+        assert_eq!(paper_size("a4"), Some(a4));
         assert_eq!(paper_size(" Letter "), Some((612.0, 792.0)));
         assert_eq!(paper_size("8.5x11in"), Some((612.0, 792.0)));
-        let (w, h) = paper_size("210 × 297 mm").unwrap();
-        assert!((w - 595.28).abs() < 0.01 && (h - 841.89).abs() < 0.01);
         assert_eq!(paper_size("300x400"), Some((300.0, 400.0)));
         assert_eq!(paper_size("300x400pt"), Some((300.0, 400.0)));
         for bad in ["", "A9", "x11in", "8.5x", "-1x5", "8.5x11cm", "nanxinf"] {

@@ -4072,12 +4072,15 @@ fn run(cmd: Cmd) -> Result<()> {
                 },
                 margins,
             };
-            let cut = p.resize_pages(&idx, &r)?;
-            out!("resized {} page(s)", idx.len());
-            if !cut.is_empty() {
+            let done = p.resize_pages(&idx, &r)?;
+            match done.resized.len() {
+                0 => out!("the pages are already that size: nothing changed"),
+                n => out!("resized {n} page(s)"),
+            }
+            if !done.cut.is_empty() {
                 out!(
                     "content passes the paper's edges on page(s) {}: that part no longer shows (it stays in the file)",
-                    format_page_range(&cut)
+                    format_page_range(&done.cut)
                 );
             }
             Ok(())

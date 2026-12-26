@@ -67,8 +67,11 @@ fn pages_are_resized_to_a_paper_by_name_or_size() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("resized 1 page(s)"));
-    let p = read(&dir.join("a4.pdf"));
-    assert_eq!(p.page_sizes(), [(595.0, 842.0), (200.0, 200.0)]);
+    let sizes = read(&dir.join("a4.pdf")).page_sizes();
+    let a4 = limarepdf_core::paper_size("A4").unwrap();
+    let near = |(w, h): (f32, f32)| (w - a4.0).abs() < 0.01 && (h - a4.1).abs() < 0.01;
+    assert!(near(sizes[0]), "{sizes:?}");
+    assert_eq!(sizes[1], (200.0, 200.0));
     let args = [
         "resize",
         "in.pdf",
