@@ -10,11 +10,11 @@
 
 use crate::common;
 
-use common::saved::tools;
+use common::saved::{tools, Saved};
 use limarepdf_core::{
     add_font_files, text_width, typeface, Align, Block, Detect, Doubt, Family, FontChoice, Hidden,
-    Hyphen, ObjectKind, PageObject, Paragraph, ParagraphSetting, PartFont, Pdf, SetLine,
-    SetParagraph, TextEdit, TextPart,
+    Hyphen, LineSpacing, ObjectKind, PageObject, Paragraph, ParagraphFormat, ParagraphSetting,
+    PartFont, Pdf, SetLine, SetParagraph, TextEdit, TextPart,
 };
 use lopdf::{dictionary, Dictionary, Object, Stream};
 use std::sync::OnceLock;
@@ -2400,6 +2400,25 @@ fn written_paragraphs() -> Vec<(&'static str, Pdf, String)> {
         ("justified from left", from_left(Align::Justified)),
         ("left from justified", to_left(indented_justified())),
         ("left from right", to_left(aligned_page(right_aligned))),
+        ("indented", {
+            let indents = |f| ParagraphFormat {
+                left: 36.0,
+                right: 24.0,
+                ..f
+            };
+            formatted(indented_justified(), indents)
+        }),
+        ("a hanging indent", {
+            formatted(ragged(300.0).0, |f| ParagraphFormat { first: -18.0, ..f })
+        }),
+        ("1.5 lines apart", {
+            let line = LineSpacing::Multiple(1.5);
+            formatted(indented_justified(), |f| ParagraphFormat { line, ..f })
+        }),
+        ("spaced, Enter typed", {
+            let (p, new, ..) = split_spaced(indented_justified());
+            (p, new)
+        }),
     ]
     .into_iter()
     .map(|(what, (p, new))| (what, p, new))
@@ -2420,6 +2439,308 @@ fn cross_check_written_paragraphs_with_pdftotext() {
         let got = plain(&tools::pdftotext(&p.to_bytes().unwrap()));
         assert!(got.contains(&plain(&new)), "{what}: {got:?}");
     }
+}
+
+// ---- A paragraph's indents and spacing (`ParagraphFormat`, #241).
+
+/// Page 0's only paragraph's frame's edges, and its indents and spacing as read: what the
+/// paragraph editor opens it with.
+fn format_of(p: &Pdf) -> ((f32, f32), ParagraphFormat) {
+    let para = only_paragraph(p);
+    let setting = p.paragraph_setting(&para).unwrap();
+    (setting.edges(), setting.format())
+}
+
+/// Page 0's only paragraph written in its frame and alignment, with the indents and spacing
+/// `format` makes of those it is read with; and its text.
+fn formatted(mut p: Pdf, format: impl Fn(ParagraphFormat) -> ParagraphFormat) -> (Pdf, String) {
+    let para = only_paragraph(&p);
+    let setting = p.paragraph_setting(&para).unwrap();
+    let format = format(setting.format());
+    let how = (setting.edges(), para.frame.align, &format);
+    (p.edit_paragraph_decorated(&setting, &para.parts(), how, &[])).unwrap();
+    (p, para.text.clone())
+}
+
+/// `p` (an [`indented_justified`] page) with space after and before its paragraph, two
+/// paragraphs typed after it with Enter: the document, its text as typed, the indents and
+/// spacing, and how it was set.
+fn split_spaced(mut p: Pdf) -> (Pdf, String, ParagraphFormat, SetParagraph) {
+    let para = only_paragraph(&p);
+    let setting = p.paragraph_setting(&para).unwrap();
+    let format = ParagraphFormat {
+        before: 4.0,
+        after: 10.0,
+        ..setting.format()
+    };
+    let new = format!("{}\u{2029}Gulls cried.\u{2029}Boats came in.", para.text);
+    let parts = typed(&para, &new);
+    let how = (setting.edges(), para.frame.align, &format);
+    let set = setting.set_with(&parts, how.0, how.1, &format);
+    (p.edit_paragraph_decorated(&setting, &parts, how, &[])).unwrap();
+    (p, new, format, set)
+}
+
+/// Page 0's only paragraph set with the indents and spacing it is read with, as the
+/// paragraph editor finds it changed or not, and edited so: whether every line was kept,
+/// and the document.
+fn as_read(mut p: Pdf) -> (bool, Pdf) {
+    let para = only_paragraph(&p);
+    let setting = p.paragraph_setting(&para).unwrap();
+    let (edges, align, parts) = (setting.edges(), para.frame.align, para.parts());
+    let set = setting.set_with(&parts, edges, align, &setting.format());
+    p.edit_paragraph_in(&setting, &parts, edges, align).unwrap();
+    (set.unchanged(), p)
+}
+
+/// `p` saved, the file checked as saved ([`Saved`]), and opened again.
+fn reopened(p: &mut Pdf) -> Pdf {
+    let saved = Saved::of(p);
+    Pdf::from_bytes(&saved.bytes, None).unwrap()
+}
+
+/// Whether `a` and `b` are the same indents and spacing, to the hundredth of a point the
+/// record keeps.
+fn same_format(a: &ParagraphFormat, b: &ParagraphFormat) -> bool {
+    let close = |x: f32, y: f32| (x - y).abs() < 0.01;
+    let line = match (a.line, b.line) {
+        (LineSpacing::Multiple(x), LineSpacing::Multiple(y)) => close(x, y),
+        (LineSpacing::Exactly(x), LineSpacing::Exactly(y)) => close(x, y),
+        _ => false,
+    };
+    let ends = [(a.left, b.left), (a.right, b.right), (a.first, b.first)];
+    let space = [(a.before, b.before), (a.after, b.after)];
+    line && (ends.iter().chain(&space)).all(|&(x, y)| close(x, y))
+}
+
+/// Page 0's text lines' baselines, down the page, in content order.
+fn baselines(p: &Pdf) -> Vec<f32> {
+    lines_of(p).iter().map(|o| o.baseline.unwrap().1).collect()
+}
+
+/// Whether `a` and `b` are the same baselines to within 0.05 points.
+fn same_heights(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05)
+}
+
+/// Page 0's LimarePDF private data (`/PieceInfo /LimarePDF /Private`), if it has any.
+fn private_data(p: &Pdf) -> Option<Dictionary> {
+    let doc = &p.doc;
+    let dict = |o: &Object| doc.dereference(o).ok()?.1.as_dict().ok().cloned();
+    let page = doc.get_dictionary(p.page_ids()[0]).ok()?;
+    let pieces = dict(page.get(b"PieceInfo").ok()?)?;
+    let ours = dict(pieces.get(b"LimarePDF").ok()?)?;
+    dict(ours.get(b"Private").ok()?)
+}
+
+/// The entries of page 0's private data's list `key`, each as its items.
+fn kept_list(p: &Pdf, key: &[u8]) -> Vec<Vec<Object>> {
+    let Some(data) = private_data(p) else {
+        return Vec::new();
+    };
+    let doc = &p.doc;
+    let array = |o: &Object| doc.dereference(o).ok()?.1.as_array().ok().cloned();
+    let list = data.get(key).ok().and_then(array).unwrap_or_default();
+    list.iter().filter_map(array).collect()
+}
+
+/// Indents move a paragraph's lines inside its frame's edges, which stay where they are, as
+/// a text box's do: justified, its lines run from the left indent (the first line its own
+/// indent further in) to the right one, broken anew for the room left. Saved and opened
+/// again, it is read with those edges and indents; written as read then, nothing changes.
+#[test]
+fn indents_move_a_paragraphs_lines_inside_its_edges_and_are_read_again() {
+    let (_, was) = format_of(&indented_justified());
+    let indents = |f| ParagraphFormat {
+        left: 36.0,
+        right: 24.0,
+        ..f
+    };
+    let (mut p, text) = formatted(indented_justified(), indents);
+    let lines = lines_of(&p);
+    let last = lines.len() - 1;
+    for (k, o) in lines.iter().enumerate() {
+        let start = if k == 0 { 126.0 } else { 108.0 };
+        let x = o.baseline.unwrap().0;
+        assert!((x - start).abs() < 0.05, "line {k}: {o:?}");
+        let end = o.bbox[2];
+        let fits = match k < last {
+            true => (end - 488.0).abs() < 0.6,
+            false => end < 488.6,
+        };
+        assert!(fits, "line {k}: {o:?}");
+    }
+    let q = reopened(&mut p);
+    assert_eq!(only_paragraph(&q).text, text);
+    let (edges, read) = format_of(&q);
+    assert!(near(edges, (72.0, 512.0)), "{edges:?}");
+    assert!(same_format(&read, &indents(was)), "{read:?}");
+    let before = saved(&q);
+    let (kept, q) = as_read(q);
+    assert!(kept && saved(&q) == before, "set as read, the page changed");
+}
+
+/// A hanging indent starts a paragraph's first line at its left indent and the others that
+/// much further in, left-aligned or justified; read again, it is that hanging indent, the
+/// frame's left edge where the first line starts.
+#[test]
+fn a_hanging_indent_starts_the_lines_after_the_first_further_in() {
+    for p in [ragged(300.0).0, indented_justified()] {
+        let f0 = only_paragraph(&p).frame;
+        let hanging = |f| ParagraphFormat { first: -18.0, ..f };
+        let (mut p, text) = formatted(p, hanging);
+        for (k, o) in lines_of(&p).iter().enumerate() {
+            let start = if k == 0 { 72.0 } else { 90.0 };
+            let x = o.baseline.unwrap().0;
+            assert!((x - start).abs() < 0.05, "{:?}, line {k}: {o:?}", f0.align);
+        }
+        let q = reopened(&mut p);
+        let para = only_paragraph(&q);
+        assert_eq!((para.text.as_str(), para.frame.align), (&*text, f0.align));
+        let (edges, read) = format_of(&q);
+        assert!(near(edges, (72.0, f0.right)), "{:?}: {edges:?}", f0.align);
+        assert!((read.first + 18.0).abs() < 0.01, "{:?}: {read:?}", f0.align);
+    }
+}
+
+/// Line spacing places every line from the first again at its pitch, each broken where it
+/// was (the producer's breaks, narrower than the frame's room): Single, 1.5 and Double
+/// are multiples of the font's own line height as Word sets it (Helvetica's look-alike's,
+/// Liberation Sans', 2355/2048 of its size), Exactly a pitch in points. Lines 13.2 points
+/// apart in 11-point text read as exactly that, no multiple; each spacing set is read again
+/// as set.
+#[test]
+fn line_spacing_places_every_line_at_its_pitch_and_is_read_again() {
+    let p = indented_justified();
+    let single = 11.0 * 2355.0 / 2048.0;
+    let para = only_paragraph(&p);
+    let got = p.paragraph_setting(&para).unwrap().single();
+    assert!((got - single).abs() < 0.01, "{got}");
+    let (_, was) = format_of(&p);
+    let exact = matches!(was.line, LineSpacing::Exactly(s) if (s - 13.2).abs() < 0.01);
+    assert!(exact, "{was:?}");
+    for (line, pitch) in [
+        (LineSpacing::SINGLE, single),
+        (LineSpacing::Multiple(1.5), 1.5 * single),
+        (LineSpacing::Multiple(2.0), 2.0 * single),
+        (LineSpacing::Exactly(20.0), 20.0),
+    ] {
+        let spaced = |f| ParagraphFormat { line, ..f };
+        let (mut q, text) = formatted(p.clone(), spaced);
+        assert_eq!(line_texts(&q), line_texts(&p), "{line:?}: broken anew");
+        let want: Vec<f32> = (0..lines_of(&q).len())
+            .map(|k| 92.0 + pitch * k as f32)
+            .collect();
+        let got = baselines(&q);
+        assert!(same_heights(&got, &want), "{line:?}: {got:?}, not {want:?}");
+        let q = reopened(&mut q);
+        assert_eq!(only_paragraph(&q).text, text);
+        let (_, read) = format_of(&q);
+        assert!(same_format(&read, &spaced(was)), "{line:?}: {read:?}");
+    }
+}
+
+/// Space before moves a paragraph down from where it is, its lines as far apart as they
+/// were; read again it is that space, and taken away the paragraph goes back up.
+#[test]
+fn space_before_moves_a_paragraph_down_and_taken_away_back_up() {
+    let was = baselines(&indented_justified());
+    let (mut p, _) = formatted(indented_justified(), |f| ParagraphFormat {
+        before: 12.0,
+        ..f
+    });
+    let down: Vec<f32> = was.iter().map(|y| y + 12.0).collect();
+    assert!(same_heights(&baselines(&p), &down), "{:?}", baselines(&p));
+    let q = reopened(&mut p);
+    let (_, read) = format_of(&q);
+    assert!((read.before - 12.0).abs() < 0.01, "{read:?}");
+    let (q, _) = formatted(q, |f| ParagraphFormat { before: 0.0, ..f });
+    assert!(same_heights(&baselines(&q), &was), "{:?}", baselines(&q));
+    assert_eq!(kept_list(&q, b"Formats"), Vec::<Vec<Object>>::new());
+}
+
+/// The paragraphs Enter makes in a paragraph with space after and before are that much
+/// further apart than its lines, the space after one and the space before the next as Word
+/// adds them, the first moved down by its space before only; written where they were set.
+/// A paragraph break typed at the end opens its line as far down. Each paragraph is read
+/// again with the indents and spacing, saved and opened again too.
+#[test]
+fn paragraphs_enter_makes_are_apart_by_the_space_after_and_before() {
+    let (mut p, _, format, set) = split_spaced(indented_justified());
+    let n = set.lines.len();
+    for (k, l) in set.lines.iter().enumerate() {
+        let opened = (k + 3).saturating_sub(n) as f32;
+        let want = 96.0 + 13.2 * k as f32 + 14.0 * opened;
+        assert!((l.baseline - want).abs() < 0.05, "line {k}: {l:?}");
+    }
+    for (o, l) in lines_of(&p).iter().zip(&set.lines) {
+        let at = o.baseline.unwrap();
+        assert!(near(at, (l.x, l.baseline)), "{o:?} against {l:?}");
+    }
+    let q = reopened(&mut p);
+    for p in [&p, &q] {
+        for start in ["The harbour", "Gulls", "Boats"] {
+            let para = paragraph_from(p, start);
+            let setting = p.paragraph_setting(&para).unwrap();
+            let read = setting.format();
+            assert!(same_format(&read, &format), "{start}: {read:?}");
+            assert!(near(setting.edges(), (72.0, 512.0)), "{start}");
+        }
+    }
+    // A paragraph break typed at the end: its line shown where it goes.
+    let p = indented_justified();
+    let para = only_paragraph(&p);
+    let setting = p.paragraph_setting(&para).unwrap();
+    let parts = typed(&para, &format!("{}\u{2029}", para.text));
+    let (edges, align) = (setting.edges(), para.frame.align);
+    let set = setting.set_with(&parts, edges, align, &format);
+    let (x, y) = setting.line_after(&parts, &set, edges, align, &format);
+    let last = set.lines.last().unwrap().baseline;
+    assert!(near((x, y), (90.0, last + 13.2 + 14.0)), "{:?}", (x, y));
+}
+
+/// Indents and spacing as a paragraph is read with write nothing. Set only as its lines say
+/// them anyway (single spacing, its first line's indent), its frame is kept alone, as
+/// LimarePDF kept it before they could be set; set otherwise, they are kept beside it, each
+/// frame kept as older versions read it, six numbers; space after a paragraph Enter hasn't
+/// split moves no line, and is kept so too. One Undo takes them back; Remove hidden data's
+/// private data takes them away, none left in the file saved.
+#[test]
+fn indents_and_spacing_are_kept_beside_the_frame_only_where_its_lines_dont_say_them() {
+    let p = indented_justified();
+    let was = saved(&p);
+    let (kept, q) = as_read(p.clone());
+    assert!(kept && saved(&q) == was, "set as read, the page changed");
+    assert_eq!(frames_kept(&q), (false, false));
+    let (mut q, _) = formatted(p.clone(), |f| ParagraphFormat { after: 6.0, ..f });
+    assert_eq!(baselines(&q), baselines(&p));
+    let (_, read) = format_of(&reopened(&mut q));
+    assert!((read.after - 6.0).abs() < 0.01, "{read:?}");
+    let single = |f| ParagraphFormat {
+        line: LineSpacing::SINGLE,
+        ..f
+    };
+    let q = formatted(p.clone(), single).0;
+    assert_eq!(frames_kept(&q), (true, true));
+    assert_eq!(kept_list(&q, b"Formats"), Vec::<Vec<Object>>::new());
+    assert_eq!(format_of(&q).1.line, LineSpacing::SINGLE);
+    let mut p = indented_justified();
+    let before = p.before();
+    p = split_spaced(p).0;
+    let frames = kept_list(&p, b"Frames");
+    assert_eq!(frames.len(), 3, "{frames:?}");
+    for f in &frames {
+        let numbers = f.iter().all(|o| o.as_float().is_ok());
+        assert!(f.len() == 6 && numbers, "{f:?}");
+    }
+    let formats = kept_list(&p, b"Formats");
+    assert_eq!(formats.len(), 3, "{formats:?}");
+    let mut q = p.clone();
+    q.restore(before.undo(&q));
+    assert!(saved(&q) == was, "Undo didn't put the page back");
+    p.remove_hidden(&[Hidden::PrivateData]).unwrap();
+    assert_eq!(frames_kept(&p), (false, false));
+    Saved::of(&mut p).assert_gone(&["Formats", "Frames"]);
 }
 
 // ---- Lines as wide as they were set, inside their frame (S1-14: M-12, V-06, PB-75).

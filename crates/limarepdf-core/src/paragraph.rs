@@ -306,6 +306,15 @@ impl LineSpacing {
             .find(|&&m| (m * single - pitch).abs() <= SPACING_ROUNDING)
             .map_or(LineSpacing::Exactly(pitch), |&m| LineSpacing::Multiple(m))
     }
+
+    /// Whether it is `other` as a paragraph's record keeps spacing, to a thousandth.
+    pub(crate) fn kept_as(self, other: LineSpacing) -> bool {
+        match (self, other) {
+            (LineSpacing::Multiple(a), LineSpacing::Multiple(b))
+            | (LineSpacing::Exactly(a), LineSpacing::Exactly(b)) => (a - b).abs() < 5e-3,
+            _ => false,
+        }
+    }
 }
 
 /// Why a block isn't edited as a paragraph by default.

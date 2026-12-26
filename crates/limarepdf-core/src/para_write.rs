@@ -98,17 +98,6 @@ impl Pdf {
     ) -> Result<(Vec<usize>, Vec<SetLine>)> {
         let mut laid = setting.laid_in(parts, edges, align, format);
         if laid.set.unchanged() && asked.is_none() {
-            // Indents or spacing that move no line yet are kept in the paragraph's record.
-            if *format != setting.format() {
-                let page = self.page_id_at(setting.paragraph().page)?;
-                let chars: Vec<char> = parts.iter().flat_map(|p| p.text.chars()).collect();
-                let lines = Set {
-                    lines: &laid.set.lines,
-                    chars: &chars,
-                    checks: &Vec::new(),
-                };
-                self.keep_set_frame(page, setting, &lines, (edges, align, format))?;
-            }
             return Ok((Vec::new(), laid.set.lines));
         }
         if let Some(why) = &laid.refused {
@@ -236,7 +225,7 @@ impl Pdf {
             && format.right == 0.0
             && format.before == 0.0
             && format.after == 0.0
-            && LineSpacing::read(frame.spacing, setting.single()) == format.line;
+            && LineSpacing::read(frame.spacing, setting.single()).kept_as(format.line);
         let kept_format = (!plain).then_some(KeptFormat {
             left: format.left,
             right: format.right,

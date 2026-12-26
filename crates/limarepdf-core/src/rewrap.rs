@@ -1212,6 +1212,21 @@ impl ParagraphSetting {
             }
             let room = room_in(&frame, opens);
             let mut e = new.line_end(a, room);
+            // Spaced anew in the frame it had, a line whose text hasn't changed breaks where
+            // it did, before the next line's start: only its place down the page moves.
+            if spaced && !moved && n + 1 < rows {
+                let now = |k: usize| match k {
+                    _ if k <= prefix => Some(k),
+                    _ if k >= ol - suffix => Some(k + nl - ol),
+                    _ => None,
+                };
+                let (s, t) = (starts[n], old_end(n));
+                let whole = t <= prefix || s >= ol - suffix;
+                match now(t) {
+                    Some(t) if whole && now(s) == Some(a) => e = t,
+                    _ => {}
+                }
+            }
             // A line that starts where it did ends where it did when the words the greedy
             // end adds would have fitted on it before too (the producer measured them so),
             // while the frame is as it was.

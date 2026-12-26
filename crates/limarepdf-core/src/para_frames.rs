@@ -479,4 +479,60 @@ mod tests {
         let less = [r(100.0), r(160.0), r(72.0), r(512.0), r(0.0), r(-1.0)];
         assert!(KeptFrame::of(&less).is_none(), "spacing below none");
     }
+
+    /// An entry of the formats' list is read only as LimarePDF writes it, ten items; one
+    /// otherwise is not read, its frame kept alone. Written, an entry is read back as it was.
+    #[test]
+    fn a_format_is_read_only_as_written() {
+        let r = |v: f32| Object::from(v);
+        let name = |n: &str| Object::Name(n.as_bytes().to_vec());
+        let frame = [r(100.0), r(160.0), r(72.0), r(512.0)];
+        let entry = |items: [Object; 6]| frame.iter().cloned().chain(items).collect::<Vec<_>>();
+        let good = entry([r(36.0), r(0.0), name("Multiple"), r(1.5), r(6.0), r(12.0)]);
+        let (at, f) = KeptFormat::of(&good).expect("a format");
+        assert_eq!(at, [100.0, 160.0, 72.0, 512.0]);
+        let want = KeptFormat {
+            left: 36.0,
+            right: 0.0,
+            line: LineSpacing::Multiple(1.5),
+            before: 6.0,
+            after: 12.0,
+        };
+        assert_eq!(f, want);
+        let exactly = entry([r(0.0), r(0.0), name("Exactly"), r(14.0), r(0.0), r(0.0)]);
+        let line = KeptFormat::of(&exactly).map(|(_, f)| f.line);
+        assert_eq!(line, Some(LineSpacing::Exactly(14.0)));
+        assert!(KeptFormat::of(&good[..9]).is_none(), "nine items");
+        let more = good.iter().cloned().chain([r(0.0)]).collect::<Vec<_>>();
+        assert!(KeptFormat::of(&more).is_none(), "eleven items");
+        // A left indent, a spacing and the space after.
+        let of = |li: f32, line: &str, at: f32, after: f32| {
+            entry([r(li), r(0.0), name(line), r(at), r(0.0), r(after)])
+        };
+        let wrong = [
+            ("an unknown spacing", of(0.0, "Least", 14.0, 0.0)),
+            ("no spacing", of(0.0, "Multiple", 0.0, 0.0)),
+            ("an indent below none", of(-1.0, "Multiple", 1.0, 0.0)),
+            ("space below none", of(0.0, "Multiple", 1.0, -6.0)),
+            ("not finite", of(f32::NAN, "Multiple", 1.0, 0.0)),
+        ];
+        for (what, e) in wrong {
+            assert!(KeptFormat::of(&e).is_none(), "{what}");
+        }
+        let mut named = of(0.0, "Multiple", 1.0, 0.0);
+        named[5] = name("x");
+        assert!(KeptFormat::of(&named).is_none(), "not a number");
+        let k = KeptFrame {
+            top: 100.0,
+            bottom: 160.0,
+            left: 72.0,
+            right: 512.0,
+            indent: 18.0,
+            spacing: 13.2,
+            format: Some(want),
+        };
+        let written = want.object(&k);
+        let back = KeptFormat::of(written.as_array().unwrap());
+        assert_eq!(back, Some((k.place(), want)));
+    }
 }
