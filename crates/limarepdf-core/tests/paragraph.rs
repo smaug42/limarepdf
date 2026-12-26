@@ -2557,6 +2557,7 @@ fn indents_move_a_paragraphs_lines_inside_its_edges_and_are_read_again() {
         ..f
     };
     let (mut p, text) = formatted(indented_justified(), indents);
+    common::seeds::content(&p);
     let lines = lines_of(&p);
     let last = lines.len() - 1;
     for (k, o) in lines.iter().enumerate() {
@@ -2589,6 +2590,7 @@ fn a_hanging_indent_starts_the_lines_after_the_first_further_in() {
         let f0 = only_paragraph(&p).frame;
         let hanging = |f| ParagraphFormat { first: -18.0, ..f };
         let (mut p, text) = formatted(p, hanging);
+        common::seeds::content(&p);
         for (k, o) in lines_of(&p).iter().enumerate() {
             let start = if k == 0 { 72.0 } else { 90.0 };
             let x = o.baseline.unwrap().0;
@@ -2627,6 +2629,7 @@ fn line_spacing_places_every_line_at_its_pitch_and_is_read_again() {
     ] {
         let spaced = |f| ParagraphFormat { line, ..f };
         let (mut q, text) = formatted(p.clone(), spaced);
+        common::seeds::content(&q);
         assert_eq!(line_texts(&q), line_texts(&p), "{line:?}: broken anew");
         let want: Vec<f32> = (0..lines_of(&q).len())
             .map(|k| 92.0 + pitch * k as f32)
@@ -2667,6 +2670,7 @@ fn space_before_moves_a_paragraph_down_and_taken_away_back_up() {
 #[test]
 fn paragraphs_enter_makes_are_apart_by_the_space_after_and_before() {
     let (mut p, _, format, set) = split_spaced(indented_justified());
+    common::seeds::content(&p);
     let n = set.lines.len();
     for (k, l) in set.lines.iter().enumerate() {
         let opened = (k + 3).saturating_sub(n) as f32;

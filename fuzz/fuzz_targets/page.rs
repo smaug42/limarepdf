@@ -1,14 +1,38 @@
 //! A one-page PDF around fuzzed content, shared by the `content` and `draw` targets: the page
-//! is 200 × 200 points, so drawing it stays small whatever the content says, and its resources
-//! name a standard font (`/F1`) and a small picture (`/Im1`) for the content to use.
+//! is 200 × 200 points, so drawing it stays small whatever the content says (US Letter with
+//! private data, which is never drawn), and its resources name a standard font (`/F1`) and a
+//! small picture (`/Im1`) for the content to use.
 
+// `draw` calls this; `content` calls [`around_with`] alone, and each target builds this file.
+#[allow(dead_code)]
 pub fn around(content: &[u8]) -> Vec<u8> {
+    around_with(content, None)
+}
+
+/// [`around`], the page keeping `private` as LimarePDF's private data
+/// (`/PieceInfo /LimarePDF /Private`, a dictionary as a PDF writes one) when there is some
+/// (#241's `content` target); the page is US Letter then, as the core tests that seed it
+/// make theirs, so that the places the data keeps are the page's. Never drawn.
+pub fn around_with(content: &[u8], private: Option<&[u8]>) -> Vec<u8> {
+    let (size, piece) = match private {
+        None => (&b"200 200"[..], Vec::new()),
+        Some(p) => (
+            &b"612 792"[..],
+            [&b" /PieceInfo << /LimarePDF << /Private "[..], p, b" >> >>"].concat(),
+        ),
+    };
     let objects: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
-           /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> >>"
-            .to_vec(),
+        [
+            &b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "[..],
+            size,
+            b"] /Contents 4 0 R \
+              /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >>",
+            &piece,
+            b" >>",
+        ]
+        .concat(),
         [
             format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(),
             content,

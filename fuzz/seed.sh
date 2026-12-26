@@ -171,7 +171,7 @@ if ! (cd .. && LIMAREPDF_FUZZ_SEEDS="$corpus" cargo test -q --locked -p limarepd
     redact:: sanitise:: compact:: form_fill:: form_data:: form_sheet:: form_buttons:: \
     form_button_make:: form_calc:: form_settings:: form_detect:: xfa:: many_annotations:: blank:: \
     import:: pictures:: render_region:: attachments:: review:: polygons:: turned_shapes:: \
-    callouts::)
+    callouts:: paragraph::)
 then
     warning="the regression tests that build seeds failed, so some of their seeds may be missing"
     if [ "${GITHUB_ACTIONS:-}" = true ]; then
