@@ -858,6 +858,59 @@ fn email_with_folder(ctx: &egui::Context, url: &str, file: &Path) {
     let _ = crate::launch::show_in_folder(file);
 }
 
+/// What Resize pages did to the `asked` pages (#248), and whether it changed any: those
+/// resized to `paper` (its name, or its size), those already that size, and those whose
+/// content passes the paper's edges.
+fn resize_summary(done: &limarepdf_core::Resized, asked: usize, paper: &str) -> (bool, String) {
+    let range = limarepdf_core::format_page_range;
+    let mut text = match done.resized.len() {
+        0 if asked == 1 => format!("The page is already {paper}: nothing changed."),
+        0 => format!("The pages are already {paper}: nothing changed."),
+        1 => format!("Resized 1 page to {paper}. Undo brings it back."),
+        n => format!("Resized {n} pages to {paper}. Undo brings them back."),
+    };
+    let same = asked.saturating_sub(done.resized.len());
+    if same > 0 && !done.resized.is_empty() {
+        let were = plural(same, "1 page was", "{n} pages were");
+        text.push_str(&format!(" {were} already {paper}."));
+    }
+    if !done.cut.is_empty() {
+        let pages = plural(done.cut.len(), "page", "pages");
+        text.push_str(&format!(
+            " On {pages} {}, the content passes the paper's edges: that part doesn't show, \
+             but stays in the file.",
+            range(&done.cut)
+        ));
+    }
+    (!done.resized.is_empty(), text)
+}
+
+/// What Trim white margins did (#248), and whether it changed any page: those cropped to
+/// what is drawn on them, and those left as they were, blank or with something on them that
+/// can't be drawn.
+fn trim_summary(t: &limarepdf_core::Trimmed) -> (bool, String) {
+    let mut text = match t.cropped.len() {
+        0 => "No white margins to trim.".to_string(),
+        1 => "Trimmed the white margins of 1 page. Undo brings it back.".to_string(),
+        n => format!("Trimmed the white margins of {n} pages. Undo brings them back."),
+    };
+    let left = |pages: &[usize], one: &str, many: &str| match pages.len() {
+        0 => String::new(),
+        1 => format!(" Left page {} as it was: {one}.", pages[0] + 1),
+        _ => format!(
+            " Left pages {} as they were: {many}.",
+            limarepdf_core::format_page_range(pages)
+        ),
+    };
+    text.push_str(&left(&t.blank, "it is blank", "they are blank"));
+    text.push_str(&left(
+        &t.unsure,
+        "something on it can't be drawn, so where it ends isn't known",
+        "something on them can't be drawn, so where it ends isn't known",
+    ));
+    (!t.cropped.is_empty(), text)
+}
+
 /// Summary of a scan optimisation for the user, and whether any page changed.
 fn scan_summary(report: &[(usize, ScanResult)]) -> (bool, String) {
     let (mut n, mut before, mut after) = (0, 0, 0);
@@ -1336,6 +1389,10 @@ const REDUCE_JOB: &str = "Reduce file size";
 /// Title of Detect fields' background job (#234): the arrow and the Form fields view after
 /// it, its progress and Cancel in the status bar ([`Detecting`]).
 const DETECT_JOB: &str = "Detect fields";
+/// Title of Resize pages' job (#248), said in a toast with Undo.
+const RESIZE_JOB: &str = "Resize pages";
+/// Title of Trim white margins' job (#248), said in a toast with Undo.
+const TRIM_JOB: &str = "Trim white margins";
 
 /// Detect fields' job under way (#234): how many of its pages are done, and its Cancel;
 /// first, how many of the `scans` among them are recognised (`read`).
@@ -2905,7 +2962,9 @@ impl App {
                         self.show_view(Side::FormFields);
                     }
                     let edited = title == OCR_EDIT_JOB || title == OCR_AREA_EDIT_JOB;
-                    let toast = (changed && title == OCR_AREA_JOB) || edited;
+                    // Pages resized or trimmed are seen at once, Undo beside what is said.
+                    let paged = title == RESIZE_JOB || title == TRIM_JOB;
+                    let toast = (changed && title == OCR_AREA_JOB) || edited || paged;
                     if toast && i == Some(self.active) {
                         let then = read.filter(|_| changed);
                         self.notify_then(ctx, self.active, text, changed, then);
@@ -5722,6 +5781,7 @@ impl App {
             // Crop again while the crop is being set ends it, as in Word.
             Act::Crop if self.tabs[self.active].crop_view() => self.tabs[self.active].end_crop(),
             Act::Crop => self.reveal(Section::Crop),
+            Act::Resize => self.reveal(Section::Resize),
             Act::Props => self.reveal(Section::Properties),
             Act::Security => self.reveal(Section::Security),
             // The selected line, on the page; with none, the text tool, to click a line. On
@@ -7142,6 +7202,25 @@ impl App {
                         t.crop(ctx, &idx, m, joins);
                     }
                     Err(e) => t.error = Some(e.to_string()),
+                }
+            }
+            Apply::TrimMargins => match parse_page_range(&self.tabs[active].forms.crop.pages, n) {
+                Ok(idx) => self.spawn_job(ctx, TRIM_JOB, Vec::new(), move |p| {
+                    Ok(trim_summary(&p.trim_white_margins(&idx)?))
+                }),
+                Err(e) => self.tabs[active].error = Some(e.to_string()),
+            },
+            Apply::Resize => {
+                let f = &self.tabs[active].forms.resize;
+                let r = f.resize();
+                // Named as the inspector names a page's paper.
+                let paper = inspector::paper(r.paper, crate::units::get(ctx));
+                match parse_page_range(&f.pages, n) {
+                    Ok(idx) => self.spawn_job(ctx, RESIZE_JOB, Vec::new(), move |p| {
+                        let done = p.resize_pages(&idx, &r)?;
+                        Ok(resize_summary(&done, idx.len(), &paper))
+                    }),
+                    Err(e) => self.tabs[active].error = Some(e.to_string()),
                 }
             }
             Apply::Stamp { kind, update } => {
@@ -10433,6 +10512,12 @@ fn region_units() -> crate::units::Unit {
     crate::units::Unit::Pt
 }
 
+/// The paper of the system's region, Letter or A4, as a new document takes it (NEW-09): what
+/// Resize pages offers first (#248).
+pub(crate) fn local_paper() -> (f32, f32) {
+    limarepdf_core::print::new_document_size(paper_locale().as_deref())
+}
+
 fn paper_locale() -> Option<String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     for name in ["LC_ALL", "LC_PAPER", "LANG"] {
@@ -11781,6 +11866,7 @@ mod tests {
     mod redact_marks;
     mod reduce;
     mod replace;
+    mod resize_pages;
     mod review;
     mod review_status;
     mod rulers;
@@ -12064,6 +12150,7 @@ mod tests {
             Section::Properties,
             Section::Security,
             Section::Crop,
+            Section::Resize,
             Section::HeaderFooter,
             Section::Watermark,
             Section::Ocr,
@@ -15481,6 +15568,7 @@ mod tests {
             (Act::Watermark, "Watermark"),
             (Act::HeaderFooter, "Headers, footers, Bates"),
             (Act::Crop, "Crop"),
+            (Act::Resize, "Resize pages"),
             (Act::Ocr, "Recognise text (OCR)"),
             (Act::Scans, "Optimise scanned pages"),
             (Act::ExportImages, "Export pages as images"),

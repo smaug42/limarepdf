@@ -121,6 +121,7 @@ pub const PRINTER: &str = "\u{E3DC}";
 pub const PUSH_PIN: &str = "\u{E3E2}";
 pub const QUESTION: &str = "\u{E3E8}";
 pub const RADIO_BUTTON: &str = "\u{EB08}";
+pub const RESIZE: &str = "\u{ED6E}";
 pub const ROWS: &str = "\u{E5A2}";
 pub const RULER: &str = "\u{E6B8}";
 pub const SCAN: &str = "\u{EBB6}";

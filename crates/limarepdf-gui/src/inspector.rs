@@ -31,10 +31,10 @@ use crate::units::Unit;
 use eframe::egui::{self, Ui};
 use limarepdf_core::render::{ImageFormat, MAX_DPI, MIN_DPI};
 use limarepdf_core::{
-    display_line, parse_page_range, quoted_list, Bates, CalcKind, Calculation, Cipher,
+    display_line, parse_page_range, quoted_list, Bates, CalcKind, Calculation, Cipher, ContentFit,
     EditableFonts, Encryption, FieldKind, HeaderFooter, Info, LabelRange, LabelStyle, NotDone,
-    OcrLanguage, OpenLayout, OpenPanel, Restrictions, ScanMode, ScanOptions, Trigger, ViewPrefs,
-    Watermark,
+    OcrLanguage, OpenLayout, OpenPanel, PaperWay, Resize, Restrictions, ScanMode, ScanOptions,
+    Trigger, ViewPrefs, Watermark, NAMED_PAPERS,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -46,6 +46,8 @@ pub enum Section {
     Properties,
     Security,
     Crop,
+    /// Resize pages to a paper size (#248).
+    Resize,
     HeaderFooter,
     Watermark,
     Ocr,
@@ -69,6 +71,7 @@ impl Section {
             Section::Properties => "Properties",
             Section::Security => "Password security",
             Section::Crop => "Crop",
+            Section::Resize => "Resize pages",
             Section::HeaderFooter => "Headers, footers, Bates",
             Section::Watermark => "Watermark",
             Section::Ocr => "Recognise text (OCR)",
@@ -88,6 +91,10 @@ pub enum Apply {
     Props,
     Security,
     Crop(Option<&'static str>),
+    /// Crop the Crop form's pages to what is drawn on them (#248).
+    TrimMargins,
+    /// Resize the Resize pages form's pages as it says (#248).
+    Resize,
     /// `update`: put the form's settings in place of the stamp just added (see
     /// [`Tab::linked`]) instead of adding one.
     Stamp {
@@ -126,7 +133,8 @@ impl Apply {
             Apply::Act(a) => crate::actions::name(*a),
             Apply::Props => "Properties",
             Apply::Security => "Password security",
-            Apply::Crop(_) => "Crop",
+            Apply::Crop(_) | Apply::TrimMargins => "Crop",
+            Apply::Resize => "Resize pages",
             Apply::Stamp {
                 kind: Stamp::HeaderFooter,
                 ..
@@ -310,6 +318,36 @@ pub struct Crop {
     pub margins: [f32; 4],
 }
 
+/// The Resize pages form (#248).
+#[derive(Default)]
+pub struct ResizeForm {
+    pub pages: String,
+    /// The paper's width and height in points, upright: the local paper (Letter or A4)
+    /// until another is chosen.
+    pub paper: Option<(f32, f32)>,
+    pub way: PaperWay,
+    pub fit: ContentFit,
+    /// How far the content keeps from the paper's edges, in points: top, right, bottom,
+    /// left. Scaled to fit only.
+    pub margins: [f32; 4],
+}
+
+impl ResizeForm {
+    /// The resize the form describes: no margins with the content kept at its size, as
+    /// they are greyed then.
+    pub fn resize(&self) -> Resize {
+        Resize {
+            paper: self.paper.unwrap_or_else(crate::app::local_paper),
+            way: self.way,
+            fit: self.fit,
+            margins: match self.fit {
+                ContentFit::ScaleToFit => self.margins,
+                ContentFit::KeepSize => [0.0; 4],
+            },
+        }
+    }
+}
+
 pub struct Export {
     pub pages: String,
     pub jpeg: bool,
@@ -409,6 +447,7 @@ pub struct Forms {
     pub meta: Info,
     pub sec: Sec,
     pub crop: Crop,
+    pub resize: ResizeForm,
     pub wm: Wm,
     pub hf: Hf,
     pub ocr: String,
@@ -554,6 +593,7 @@ impl Tab {
         let f = &mut self.forms;
         for r in [
             &mut f.crop.pages,
+            &mut f.resize.pages,
             &mut f.wm.range,
             &mut f.hf.range,
             &mut f.ocr,
@@ -840,15 +880,15 @@ pub fn show(ui: &mut Ui, t: &mut Tab, c: &Ctx) -> Option<Apply> {
                     apply = Some(Apply::Blank(last));
                 }
             });
-            // Crop and page labels, each a section of its own: the pages are shown whole
-            // with the crop box on them only while Crop is open.
+            // Crop, Resize pages and page labels, each a section of its own: the pages are
+            // shown whole with the crop box on them only while Crop is open.
             let mut inner = Sections {
                 reveal: None,
                 close,
                 open: Vec::new(),
             };
             sections.show(ui, None, "Page properties", |ui| {
-                for s in [Section::Crop, Section::Labels] {
+                for s in [Section::Crop, Section::Resize, Section::Labels] {
                     inner.show(ui, Some(s), s.title(), |ui| {
                         if let Some(a) = tool_ui(ui, s, f, &parts) {
                             apply = Some(a);
@@ -899,7 +939,10 @@ fn tool_ui(ui: &mut Ui, s: Section, f: &mut Forms, p: &Parts) -> Option<Apply> {
     match s {
         Section::Properties => meta_ui(ui, &mut f.meta, &mut f.typing).then_some(Apply::Props),
         Section::Security => security_ui(ui, &mut f.sec).then_some(Apply::Security),
-        Section::Crop => crop_ui(ui, &mut f.crop).map(Apply::Crop),
+        Section::Crop => crop_ui(ui, &mut f.crop, p.busy),
+        Section::Resize => {
+            resize_ui(ui, &mut f.resize, p.here.pages, p.busy).then_some(Apply::Resize)
+        }
         Section::Watermark => {
             let before = f.wm.clone();
             let press = watermark_ui(ui, p.scope, &mut f.wm, p.wm_link);
@@ -1094,26 +1137,21 @@ fn paper_of(mut sizes: impl Iterator<Item = (f32, f32)>, unit: Unit) -> String {
 
 /// The paper a page `size` points (as shown) is, either way round, by the name word
 /// processors give it, to within two points; else its size in `unit` (#242).
-fn paper(size: (f32, f32), unit: Unit) -> String {
-    const PAPERS: [(&str, f32, f32); 8] = [
-        ("Letter", 612.0, 792.0),
-        ("Legal", 612.0, 1008.0),
-        ("Tabloid", 792.0, 1224.0),
-        ("Executive", 522.0, 756.0),
-        ("A3", 842.0, 1191.0),
-        ("A4", 595.0, 842.0),
-        ("A5", 420.0, 595.0),
-        ("B5", 499.0, 709.0),
-    ];
-    let (short, long) = (size.0.min(size.1), size.0.max(size.1));
-    let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
-    let named = PAPERS
-        .iter()
-        .find(|(_, w, h)| near(short, *w) && near(long, *h));
-    match named {
-        Some((name, ..)) => (*name).into(),
+pub(crate) fn paper(size: (f32, f32), unit: Unit) -> String {
+    match paper_name(size) {
+        Some(name) => name.into(),
         None => crate::rulers::size(unit, size),
     }
+}
+
+/// The name of the paper `size` points is, either way round, to within two points.
+fn paper_name(size: (f32, f32)) -> Option<&'static str> {
+    let (short, long) = (size.0.min(size.1), size.0.max(size.1));
+    let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
+    let named = NAMED_PAPERS
+        .iter()
+        .find(|(_, (w, h))| near(short, *w) && near(long, *h));
+    named.map(|(name, _)| *name)
 }
 
 /// Which way round a page `size` points (as shown) is.
@@ -1489,9 +1527,10 @@ fn label_ui(
 }
 
 /// The margins trimmed from the pages, as they are; a change crops at once (see
-/// [`Tab::crop`]), and Remove crop sets them to zero. While the section is open the pages
-/// are shown whole with the crop box on them.
-fn crop_ui(ui: &mut Ui, s: &mut Crop) -> Option<Option<&'static str>> {
+/// [`Tab::crop`]), Remove crop sets them to zero, and Trim white margins crops each page to
+/// what is drawn on it (#248), a task: while another runs, it waits. While the section is
+/// open the pages are shown whole with the crop box on them.
+fn crop_ui(ui: &mut Ui, s: &mut Crop, busy: bool) -> Option<Apply> {
     range_row(ui, &mut s.pages);
     let mut apply = None;
     grid(ui, "crop", |ui| {
@@ -1504,15 +1543,107 @@ fn crop_ui(ui: &mut Ui, s: &mut Crop) -> Option<Option<&'static str>> {
             let v = &mut s.margins[i];
             let field = Spin::new(v, 0.0..=14400.0).length().name(name);
             if row(ui, name, |ui| ui.add(field)).changed() {
-                apply = Some(Some(key));
+                apply = Some(Apply::Crop(Some(key)));
             }
         }
     });
-    if ui.button("Remove crop").clicked() {
-        s.margins = [0.0; 4];
-        apply = Some(None);
-    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Remove crop").clicked() {
+            s.margins = [0.0; 4];
+            apply = Some(Apply::Crop(None));
+        }
+        let trim = ui.add_enabled(!busy, egui::Button::new("Trim white margins"));
+        let hint = "Crop each page to what is drawn on it, with a little room round it";
+        if trim.on_hover_text(hint).clicked() {
+            apply = Some(Apply::TrimMargins);
+        }
+    });
     apply
+}
+
+/// Resizing pages to a paper size (#248): the paper by its name or its size, which way
+/// round it goes, and the content scaled to fit inside the margins, keeping its proportions,
+/// or kept at its size, centred. Returns true when Resize is pressed, which names how many
+/// of the document's `count` pages it resizes; while a task runs, it waits.
+fn resize_ui(ui: &mut Ui, s: &mut ResizeForm, count: usize, busy: bool) -> bool {
+    range_row(ui, &mut s.pages);
+    let paper = s.paper.get_or_insert_with(crate::app::local_paper);
+    let ways = [
+        PaperWay::AsEachPage,
+        PaperWay::Portrait,
+        PaperWay::Landscape,
+    ];
+    let way_name = |w: PaperWay| match w {
+        PaperWay::AsEachPage => "As each page",
+        PaperWay::Portrait => "Portrait",
+        PaperWay::Landscape => "Landscape",
+    };
+    grid(ui, "resize", |ui| {
+        let named = paper_name(*paper);
+        // A size typed that has no name is shown as Custom.
+        row(ui, "Paper", |ui| {
+            egui::ComboBox::from_id_salt("resize-paper")
+                .selected_text(named.unwrap_or("Custom"))
+                .show_ui(ui, |ui| {
+                    for (name, size) in NAMED_PAPERS {
+                        if ui.selectable_label(named == Some(name), name).clicked() {
+                            *paper = size;
+                        }
+                    }
+                })
+                .response
+        });
+        ui.label("Size");
+        ui.horizontal(|ui| {
+            ui.add(points(&mut paper.0, "Width"));
+            ui.label("×");
+            ui.add(points(&mut paper.1, "Height"));
+        });
+        ui.end_row();
+        row(ui, "Orientation", |ui| {
+            egui::ComboBox::from_id_salt("resize-way")
+                .selected_text(way_name(s.way))
+                .show_ui(ui, |ui| {
+                    for w in ways {
+                        ui.selectable_value(&mut s.way, w, way_name(w));
+                    }
+                })
+                .response
+        });
+    });
+    ui.radio_value(&mut s.fit, ContentFit::ScaleToFit, "Scale to fit");
+    ui.radio_value(&mut s.fit, ContentFit::KeepSize, "Keep its size");
+    // The room the content keeps from the paper's edges, when it is fitted inside it.
+    ui.add_enabled_ui(s.fit == ContentFit::ScaleToFit, |ui| {
+        ui.label("Margins");
+        grid(ui, "resize-margins", |ui| {
+            for (name, said, i) in [
+                ("Top", "Top margin", 0),
+                ("Bottom", "Bottom margin", 2),
+                ("Left", "Left margin", 3),
+                ("Right", "Right margin", 1),
+            ] {
+                ui.label(name);
+                let field = Spin::new(&mut s.margins[i], 0.0..=7200.0).length();
+                ui.add(field.name(said));
+                ui.end_row();
+            }
+        });
+    });
+    if s.fit == ContentFit::KeepSize {
+        note(
+            ui,
+            "What passes the paper's edges doesn't show, but stays in the file.",
+        );
+    }
+    let n = parse_page_range(&s.pages, count).map_or(0, |p| p.len());
+    let label = match n {
+        0 => "Resize pages".to_string(),
+        1 => "Resize 1 page".to_string(),
+        n => format!("Resize {n} pages"),
+    };
+    ui.add_enabled(!busy && n > 0, egui::Button::new(label))
+        .clicked()
 }
 
 /// The document's properties; a field is kept when Enter is pressed or it is left, so
