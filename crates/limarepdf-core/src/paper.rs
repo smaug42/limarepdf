@@ -73,6 +73,41 @@ impl Unit {
     }
 }
 
+/// Paper sizes by the names word processors give them, upright, in points: what Resize pages
+/// offers (#248), and what a page's paper is called.
+pub const NAMED_PAPERS: [(&str, (f32, f32)); 8] = [
+    ("Letter", (612.0, 792.0)),
+    ("Legal", (612.0, 1008.0)),
+    ("Tabloid", (792.0, 1224.0)),
+    ("Executive", (522.0, 756.0)),
+    ("A3", (842.0, 1191.0)),
+    ("A4", (595.0, 842.0)),
+    ("A5", (420.0, 595.0)),
+    ("B5", (499.0, 709.0)),
+];
+
+/// A paper size as written: one of [`NAMED_PAPERS`] by its name (in any case), or a width
+/// and a height with their unit, `8.5x11in`, `210 × 297 mm`, `612x792pt` (points when none
+/// is given), in points, as written; `None` for anything else.
+pub fn paper_size(s: &str) -> Option<(f32, f32)> {
+    let s = s.trim();
+    if let Some((_, size)) = NAMED_PAPERS.iter().find(|(n, _)| n.eq_ignore_ascii_case(s)) {
+        return Some(*size);
+    }
+    let lower = s.to_ascii_lowercase();
+    let (unit, rest) = (Unit::ALL.iter())
+        .find_map(|u| lower.strip_suffix(u.name()).map(|r| (*u, r)))
+        .unwrap_or((Unit::Pt, &lower));
+    let (w, h) = rest.split_once(['x', '×'])?;
+    let num = |v: &str| {
+        v.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+    };
+    Some((unit.points(num(w)?), unit.points(num(h)?)))
+}
+
 /// The regions that measure in inches (CLDR's measurement systems: the United States,
 /// Liberia and Myanmar); everywhere else measures in millimetres.
 const INCH_REGIONS: [&str; 3] = ["US", "LR", "MM"];
@@ -845,5 +880,21 @@ mod tests {
         assert_eq!(Unit::Pt.hundredths(72.0), 2540);
         let names: Vec<&str> = Unit::ALL.iter().map(|u| u.name()).collect();
         assert_eq!(names, ["in", "mm", "pt"]);
+    }
+
+    /// A paper is written by its name in any case, or as a width and a height with their
+    /// unit, points when none is given; anything else is no paper.
+    #[test]
+    fn a_paper_is_read_by_its_name_or_its_size() {
+        assert_eq!(paper_size("a4"), Some((595.0, 842.0)));
+        assert_eq!(paper_size(" Letter "), Some((612.0, 792.0)));
+        assert_eq!(paper_size("8.5x11in"), Some((612.0, 792.0)));
+        let (w, h) = paper_size("210 × 297 mm").unwrap();
+        assert!((w - 595.28).abs() < 0.01 && (h - 841.89).abs() < 0.01);
+        assert_eq!(paper_size("300x400"), Some((300.0, 400.0)));
+        assert_eq!(paper_size("300x400pt"), Some((300.0, 400.0)));
+        for bad in ["", "A9", "x11in", "8.5x", "-1x5", "8.5x11cm", "nanxinf"] {
+            assert_eq!(paper_size(bad), None, "{bad}");
+        }
     }
 }

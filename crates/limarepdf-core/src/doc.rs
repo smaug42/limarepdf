@@ -919,7 +919,7 @@ impl Pdf {
         }
     }
 
-    fn check_indices(&self, idx: &[usize]) -> Result<()> {
+    pub(crate) fn check_indices(&self, idx: &[usize]) -> Result<()> {
         let n = self.page_count();
         if let Some(&bad) = idx.iter().find(|&&i| i >= n) {
             bail!("page {} does not exist (document has {n})", bad + 1);

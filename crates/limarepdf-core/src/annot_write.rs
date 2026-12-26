@@ -662,13 +662,46 @@ impl Pdf {
             self.check_box_drawable(id)?;
         }
         let d = self.doc.get_dictionary(id)?;
+        let changed = self.mapped_places(d, map, new, resized)?;
+        // A turned rectangle or ellipse stretched across its sides is a plain polygon (#247).
+        let stretched = resized && by_vertices(d) == Some(true);
+        self.atomically(|p| {
+            let d = p.doc.get_dictionary_mut(id)?;
+            for (k, v) in changed {
+                d.set(k, v);
+            }
+            d.set("M", Object::string_literal(pdf_now()));
+            if stretched {
+                p.forget_shape(id)?;
+            }
+            if drawn && resized {
+                p.draw_annotations(&[id])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The entries of annotation `d` that say where it is, mapped by `map` (a stretch along
+    /// the page's own sides and a shift) for its box to become `new`: its `/Rect` first, then
+    /// its lines, points and marked areas and a drawing's strokes, each within the points it
+    /// is drawn with. Stretched (`resized`), a redaction mark's one area stays `PAD` inside its
+    /// box, a polygon's or polyline's box keeps the room it had for its width, a cloud's bumps
+    /// and its endings, and a callout's box inside its `/Rect` (`/RD`) is stretched with its
+    /// line. Moving an annotation ([`Pdf::move_annotation`]) and resizing its page
+    /// (`resize.rs`) place it by this.
+    pub(crate) fn mapped_places(
+        &self,
+        d: &Dictionary,
+        map: mx::M,
+        new: [f32; 4],
+        resized: bool,
+    ) -> Result<Vec<(&'static [u8], Object)>> {
         let mark = d
             .get(b"Subtype")
             .and_then(|o| o.as_name())
             .is_ok_and(|s| s == b"Redact");
-        let mut changed: Vec<(&[u8], Object)> = vec![(b"Rect", nums(&new).into())];
+        let mut changed: Vec<(&'static [u8], Object)> = vec![(b"Rect", nums(&new).into())];
         for key in [&b"L"[..], b"Vertices", b"QuadPoints", b"CL"] {
-            // Each within the points it is drawn with.
             let mut left = MAX_POINTS;
             if let Some(v) = self.numbers_within(d.get(key).ok(), &mut left)? {
                 let mut v = map_points(map, &v);
@@ -696,25 +729,11 @@ impl Pdf {
         // A callout's box is stretched with its line: `/RD` places it inside `/Rect` (#243).
         if resized && self.callout_points(d).is_some() {
             if let Some(&[l, b, r, t, ..]) = self.numbers(d.get(b"RD").ok()).as_deref() {
+                let (sx, sy) = (map[0], map[3]);
                 changed.push((b"RD", nums(&[l * sx, b * sy, r * sx, t * sy]).into()));
             }
         }
-        // A turned rectangle or ellipse stretched across its sides is a plain polygon (#247).
-        let stretched = resized && by_vertices(d) == Some(true);
-        self.atomically(|p| {
-            let d = p.doc.get_dictionary_mut(id)?;
-            for (k, v) in changed {
-                d.set(k, v);
-            }
-            d.set("M", Object::string_literal(pdf_now()));
-            if stretched {
-                p.forget_shape(id)?;
-            }
-            if drawn && resized {
-                p.draw_annotations(&[id])?;
-            }
-            Ok(())
-        })
+        Ok(changed)
     }
 
     /// Make a text box tall enough for its text, as it is set inside the box's `/RD` margins

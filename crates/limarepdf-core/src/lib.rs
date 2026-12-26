@@ -100,6 +100,7 @@ mod redact_img;
 mod reduce;
 pub mod render;
 mod repair;
+mod resize;
 mod retained;
 mod review;
 mod rewrap;
@@ -136,7 +137,7 @@ pub use annots::{Annot, AnnotKind, Callout, Flattened, ShapeLook, TextStyle, MAX
 pub use atomic::{commit_seam, sync_seam};
 pub use atomic::{ChangedOnDisk, NotConfirmed};
 pub use attach::{safe_file_name, AttachIcon, AttachedFile, MAX_ATTACHED};
-pub use blank::BLANK_TOLERANCE;
+pub use blank::{Trimmed, BLANK_TOLERANCE, TRIM_ROOM};
 #[cfg(any(test, feature = "test-seams"))]
 pub use budget::budget_seam;
 pub use budget::TooComplex;
@@ -216,7 +217,7 @@ pub use overlay::{
 };
 pub use own_font::{CharRefusal, FontRefusal, LineFont};
 pub use pagerange::{format_page_range, parse_page_range};
-pub use paper::{units_for, Unit};
+pub use paper::{paper_size, units_for, Unit, NAMED_PAPERS};
 pub use paragraph::{Align, Block, Detect, Doubt, Frame, LineSpacing, ParagraphFormat, VisualLine};
 pub use pictures::{png_file, PictureFormat, SavedPictures};
 #[cfg(all(windows, any(test, feature = "test-seams")))]
@@ -225,6 +226,7 @@ pub use redact::{Leftovers, PageRedaction, RedactReport};
 pub use reduce::{
     KeptWhy, Most, PictureQuality, ReduceOptions, ReducePreview, Reduced, PREVIEW_SIDE,
 };
+pub use resize::{ContentFit, PaperWay, Resize, PAPER_SIDES};
 pub use review::{ReviewState, Status};
 pub use rewrap::{
     DocWords, Hyphen, LineEndHyphen, Paragraph, ParagraphPiece, ParagraphSetting, SetLine,

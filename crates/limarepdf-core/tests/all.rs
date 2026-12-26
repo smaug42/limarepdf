@@ -71,6 +71,7 @@ mod render_compare;
 mod render_coverage;
 mod render_region;
 mod repair;
+mod resize;
 mod review;
 mod right_to_left;
 mod sanitise;

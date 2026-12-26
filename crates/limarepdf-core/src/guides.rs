@@ -149,6 +149,30 @@ impl Pdf {
         if lines == was {
             return Ok(());
         }
+        self.write_lines(page, &lines)
+    }
+
+    /// Page `page`'s guides moved with its content when it is resized (#248): each line across
+    /// its paper taken where `m` (a scale and a shift in the page's own space) takes it.
+    /// Nothing is written where the page has none.
+    pub(crate) fn scale_guides(&mut self, page: ObjectId, m: M) -> Result<()> {
+        let lines = self.guide_lines(page);
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let [a, _, _, d, e, f] = m;
+        let moved: Vec<Line> = (lines.into_iter())
+            .map(|l| Line {
+                x: l.x,
+                v: round(if l.x { a * l.v + e } else { d * l.v + f }),
+            })
+            .collect();
+        self.write_lines(page, &moved)
+    }
+
+    /// Make `lines` page `page`'s guides, and date the page's change; none takes the entry
+    /// away.
+    fn write_lines(&mut self, page: ObjectId, lines: &[Line]) -> Result<()> {
         if lines.is_empty() {
             return self.set_page_data(page, KEY, None);
         }
