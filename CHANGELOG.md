@@ -197,6 +197,11 @@
 
 ### Fixed
 
+- Saving over a document keeps its group and its extended attributes as well as its permissions (Linux and
+  macOS). Before, the saved file got the group new files get, so with permissions that let the group read, a
+  document shared with one group became readable by another; on Linux its access control list was dropped, and
+  on macOS its tags and its download record. Where the group or the access control list can't be kept, the
+  saved file gives its group no access. An access control list on macOS still isn't kept.
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
