@@ -84,7 +84,10 @@ whole document when nothing is. Tools such as Watermark and Crop open in it on t
 selected. It outlines the page's links: drag a box to add one, or click one to move, resize, edit or delete it.
 See [Links](reading-and-finding.md#add-a-link).
 
-**Metadata.** Information about the document stored in it, such as its title, author and the program that made it.
+**Metadata.** Information about the document stored in it, such as its title, author, the program that made it,
+when it was created and modified, and custom properties of your own. A PDF keeps it twice: in its document
+information, and as XMP metadata, an XML description that can hold more, such as the copyright; LimarePDF keeps the
+two in step. See [Document properties](gui.md#document-properties).
 
 **Minimal interface.** The same editor with one quiet row of commands in place of the commands row and the
 command band; Tools, the floating toolbar, the inspector and ☰ hold the rest. The button at the right end of the
