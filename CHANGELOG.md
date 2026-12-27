@@ -197,6 +197,11 @@
 
 ### Fixed
 
+- Remove hidden information now removes a script or other action that runs by itself when the file stores the
+  action's kind apart from the action, which PDF readers follow, and an action holding a script whatever kind it
+  says it is. Before, such scripts, and actions that launch programs, send form data, import data or open
+  attached files written so, stayed in the file, though LimarePDF said scripts were removed
+  ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).

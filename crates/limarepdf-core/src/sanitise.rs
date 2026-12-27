@@ -1033,13 +1033,26 @@ impl Pdf {
     }
 
     fn drop_scripts(&mut self) -> usize {
-        let bad: HashSet<ObjectId> = self
-            .doc
-            .objects
-            .iter()
-            .filter(|(_, o)| o.as_dict().is_ok_and(is_active))
+        // An action's kind may be a name stored as an object of its own (`/S 9 0 R`), and
+        // an action an object that only refers to another: readers follow both.
+        let through = |o| self.doc.dereference(o).ok().map(|(_, o)| o);
+        let kinds: HashSet<ObjectId> = (self.doc.objects.iter())
+            .filter(|(_, o)| {
+                through(o)
+                    .and_then(|o| o.as_name().ok())
+                    .is_some_and(|s| ACTIVE.contains(&s))
+            })
             .map(|(id, _)| *id)
             .collect();
+        let actions: HashSet<ObjectId> = (self.doc.objects.iter())
+            .filter(|(_, o)| {
+                through(o)
+                    .and_then(|o| o.as_dict().ok())
+                    .is_some_and(|d| is_active(d, &kinds))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let bad = Active { kinds, actions };
         // Lists of next actions stored as objects of their own (`/Next 12 0 R`).
         fn next_lists(o: &Object, out: &mut Vec<ObjectId>) {
             let d = match o {
@@ -2024,29 +2037,42 @@ fn refuse_left(what: &str, retained: Retained) -> Result<()> {
     ))
 }
 
-/// Whether an action dictionary runs something by itself.
-fn is_active(d: &Dictionary) -> bool {
-    d.get(b"S")
-        .and_then(|o| o.as_name())
-        .is_ok_and(|s| ACTIVE.contains(&s))
+/// The objects of a file that tell an action that runs something by itself.
+struct Active {
+    /// Those that are the name of such a kind of action ([`ACTIVE`]), for `/S 9 0 R`.
+    kinds: HashSet<ObjectId>,
+    /// Those that are such actions.
+    actions: HashSet<ObjectId>,
 }
 
-/// Whether `o` is an action that runs something by itself: one of `bad` (the objects that
-/// are such actions), or one written in place.
-fn is_script(o: &Object, bad: &HashSet<ObjectId>) -> bool {
+/// Whether an action dictionary runs something by itself: by its kind, written in place or
+/// one of `kinds` (the objects that are the name of such a kind), or by holding a script
+/// (`/JS`), whatever kind it says it is.
+fn is_active(d: &Dictionary, kinds: &HashSet<ObjectId>) -> bool {
+    let kind = match d.get(b"S") {
+        Ok(Object::Name(s)) => ACTIVE.contains(&s.as_slice()),
+        Ok(Object::Reference(id)) => kinds.contains(id),
+        _ => false,
+    };
+    kind || d.has(b"JS")
+}
+
+/// Whether `o` is an action that runs something by itself: one of `bad`'s objects, or one
+/// written in place.
+fn is_script(o: &Object, bad: &Active) -> bool {
     match o {
-        Object::Reference(id) => bad.contains(id),
-        Object::Dictionary(d) => is_active(d),
+        Object::Reference(id) => bad.actions.contains(id),
+        Object::Dictionary(d) => is_active(d, &bad.kinds),
         _ => false,
     }
 }
 
 /// Take the actions that run something out of `o` and out of every dictionary written
 /// directly inside it (an ordinary link's action whose `/Next` holds JavaScript, an
-/// annotation written into a page's list), where `bad` are the objects that are such
-/// actions. Ordinary actions stay. Returns how many were removed. Direct objects can't loop,
-/// and lopdf's parser bounds how deeply they nest.
-fn without_scripts(o: &mut Object, bad: &HashSet<ObjectId>, xfa_only: bool) -> usize {
+/// annotation written into a page's list), where `bad` tells such actions. Ordinary actions
+/// stay. Returns how many were removed. Direct objects can't loop, and lopdf's parser bounds
+/// how deeply they nest.
+fn without_scripts(o: &mut Object, bad: &Active, xfa_only: bool) -> usize {
     let d = match o {
         Object::Dictionary(d) => d,
         Object::Stream(s) => &mut s.dict,

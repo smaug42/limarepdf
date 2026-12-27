@@ -1720,6 +1720,227 @@ fn scripts_in_stored_lists_of_next_actions_are_removed() {
     assert_eq!(q.outline()[0].page, Some(0));
 }
 
+/// Actions whose kind is a name stored as an object of its own (`/S 9 0 R`, which readers
+/// follow), one of each kind that runs something by itself, in every place an action can be:
+/// the opening action, the document's, a page's, a comment's and a field's additional
+/// actions, a link's and a button's own, a bookmark's, the document's named scripts, and
+/// following ordinary actions, written in place, in a list and in a list stored apart. With
+/// them, scripts in actions that say they are of an ordinary kind or of none, a kind and an
+/// action each reached through two references, and ordinary actions whose kind is stored
+/// apart, which stay.
+fn stored_action_kinds() -> Pdf {
+    let mut p = make(
+        "BT /F1 12 Tf 10 180 Td (Page text) Tj ET",
+        Dictionary::new(),
+    );
+    let page = p.page_ids()[0];
+    let fit = || vec![Object::Reference(page), "Fit".into()];
+    let kind = |p: &mut Pdf, name: &str| Object::Reference(p.doc.add_object(Object::from(name)));
+    let js = |p: &mut Pdf, what: &str| {
+        let k = kind(p, "JavaScript");
+        dictionary! { "S" => k, "JS" => s(&format!("app.alert('{what}')")) }
+    };
+    let (uri, goto) = (kind(&mut p, "URI"), kind(&mut p, "GoTo"));
+    let link = |p: &mut Pdf, x: i64, a: Object| {
+        let id = p.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "Rect" => rect([x, 0, x + 20, 20]), "A" => a,
+        });
+        add_annot(p, id);
+    };
+    // The opening action, stored apart, and the document's and the page's additional actions.
+    let open = js(&mut p, "WALRUS-OPEN");
+    let open = p.doc.add_object(open);
+    catalog_set(&mut p, "OpenAction", Object::Reference(open));
+    let closing = js(&mut p, "WALRUS-CATALOG-AA");
+    catalog_set(&mut p, "AA", dictionary! { "WC" => closing }.into());
+    let opened = js(&mut p, "WALRUS-PAGE-AA");
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    d.set("AA", dictionary! { "O" => opened });
+    // The document's named scripts.
+    let named = js(&mut p, "WALRUS-NAMED");
+    let named = p.doc.add_object(named);
+    let tree = dictionary! { "Names" => vec![s("x"), Object::Reference(named)] };
+    catalog_set(&mut p, "Names", dictionary! { "JavaScript" => tree }.into());
+    // Links: a script written in place; a program to start, the action stored apart; a
+    // web address followed by a list stored apart; a page followed by a list in place.
+    let a = js(&mut p, "WALRUS-LINK");
+    link(&mut p, 0, a.into());
+    let k = kind(&mut p, "Launch");
+    let launch = p
+        .doc
+        .add_object(dictionary! { "S" => k, "F" => s("WALRUS-LAUNCH.exe") });
+    link(&mut p, 20, launch.into());
+    let k = kind(&mut p, "ImportData");
+    let import = p
+        .doc
+        .add_object(dictionary! { "S" => k, "F" => s("WALRUS-IMPORT.fdf") });
+    let k = kind(&mut p, "GoToE");
+    let embedded = dictionary! { "S" => k, "D" => s("WALRUS-GOTOE"), "T" => dictionary! { "R" => "C", "N" => s("x") } };
+    let stored = p.doc.add_object(Object::Array(vec![
+        import.into(),
+        embedded.into(),
+        dictionary! { "S" => uri.clone(), "URI" => s("https://example.org/listed") }.into(),
+    ]));
+    link(
+        &mut p,
+        40,
+        dictionary! { "S" => uri.clone(), "URI" => s("https://example.org/link"), "Next" => stored }
+            .into(),
+    );
+    let k = kind(&mut p, "Rendition");
+    let rendition = dictionary! { "S" => k, "JS" => s("WALRUS-RENDITION") };
+    let k = kind(&mut p, "SubmitForm");
+    let submit = dictionary! { "S" => k, "F" => s("https://example.org/WALRUS-SUBMIT") };
+    link(
+        &mut p,
+        60,
+        dictionary! {
+            "S" => goto.clone(), "D" => fit(),
+            "Next" => vec![Object::from(rendition), submit.into()],
+        }
+        .into(),
+    );
+    // Scripts in actions that say they are a web address, a kind that isn't one, or nothing.
+    link(
+        &mut p,
+        80,
+        dictionary! { "S" => "URI", "URI" => s("https://example.org/WALRUS-URI"), "JS" => s("WALRUS-SAYS-URI") }
+            .into(),
+    );
+    link(
+        &mut p,
+        100,
+        dictionary! { "S" => "Walrus", "JS" => s("WALRUS-SAYS-OTHER") }.into(),
+    );
+    link(
+        &mut p,
+        120,
+        dictionary! {
+            "S" => "URI", "URI" => s("https://example.org/before"),
+            "Next" => dictionary! { "JS" => s("WALRUS-SAYS-NOTHING") },
+        }
+        .into(),
+    );
+    // A kind and an action each reached through two references.
+    let k = kind(&mut p, "JavaScript");
+    let k = p.doc.add_object(k);
+    let twice = p
+        .doc
+        .add_object(dictionary! { "S" => k, "JS" => s("WALRUS-TWICE") });
+    let twice = p.doc.add_object(Object::Reference(twice));
+    link(&mut p, 140, twice.into());
+    // An ordinary link whose kind is stored apart.
+    link(
+        &mut p,
+        160,
+        dictionary! { "S" => uri.clone(), "URI" => s("https://example.org/kept") }.into(),
+    );
+    // A comment written into the page's list, with additional actions.
+    let entered = js(&mut p, "WALRUS-ANNOT-AA");
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    if let Ok(Object::Array(a)) = d.get_mut(b"Annots") {
+        a.push(
+            dictionary! {
+                "Type" => "Annot", "Subtype" => "Square", "Rect" => rect([0, 30, 20, 50]),
+                "AA" => dictionary! { "E" => entered },
+            }
+            .into(),
+        );
+    }
+    // A bookmark, a script following its page.
+    let after = js(&mut p, "WALRUS-OUTLINE");
+    let item = p.doc.add_object(dictionary! {
+        "Title" => s("Chapter"),
+        "A" => dictionary! { "S" => goto, "D" => fit(), "Next" => after },
+    });
+    let root = p.doc.add_object(
+        dictionary! { "Type" => "Outlines", "First" => item, "Last" => item, "Count" => 1 },
+    );
+    p.doc.get_dictionary_mut(item).unwrap().set("Parent", root);
+    catalog_set(&mut p, "Outlines", Object::Reference(root));
+    // A button: its own action and its additional actions.
+    let (pressed, down) = (js(&mut p, "WALRUS-BUTTON"), js(&mut p, "WALRUS-BUTTON-AA"));
+    let button = widget(
+        &mut p,
+        dictionary! {
+            "FT" => "Btn", "Ff" => 1 << 16, "T" => s("go"), "Rect" => rect([180, 30, 230, 50]),
+            "A" => pressed, "AA" => dictionary! { "D" => down },
+        },
+    );
+    catalog_set(
+        &mut p,
+        "AcroForm",
+        dictionary! { "Fields" => vec![Object::Reference(button)] }.into(),
+    );
+    common::seeds::pdf(&p);
+    p
+}
+
+const STORED_KINDS: [&str; 18] = [
+    "WALRUS-OPEN",
+    "WALRUS-CATALOG-AA",
+    "WALRUS-PAGE-AA",
+    "WALRUS-NAMED",
+    "WALRUS-LINK",
+    "WALRUS-LAUNCH",
+    "WALRUS-IMPORT",
+    "WALRUS-GOTOE",
+    "WALRUS-RENDITION",
+    "WALRUS-SUBMIT",
+    "WALRUS-SAYS-URI",
+    "WALRUS-SAYS-OTHER",
+    "WALRUS-SAYS-NOTHING",
+    "WALRUS-TWICE",
+    "WALRUS-ANNOT-AA",
+    "WALRUS-OUTLINE",
+    "WALRUS-BUTTON",
+    "WALRUS-BUTTON-AA",
+];
+
+#[test]
+fn scripts_in_actions_whose_kind_is_stored_apart_are_removed() {
+    let mut p = stored_action_kinds();
+    let before = Saved::of(&mut p);
+    before.assert_kept(&STORED_KINDS);
+    // The checker follows a stored kind too: the program to start has no `/JS` to go by.
+    let launch = before.actions().iter().any(|a| a.ends_with("/S /Launch"));
+    assert!(launch, "{:?}", before.actions());
+    // The named scripts, four sets of additional actions, and the 13 other actions.
+    let found = p.find_hidden().unwrap();
+    assert_eq!(found.count(Hidden::Scripts), 18, "{found:?}");
+    let rep = p.remove_hidden(&[Hidden::Scripts]).unwrap();
+    assert_eq!(rep.count(Hidden::Scripts), 18, "{rep:?}");
+    let saved = Saved::of(&mut p);
+    let left = saved.actions();
+    assert!(left.is_empty(), "{left:?}");
+    saved.assert_gone(&STORED_KINDS);
+    // Kept: the ordinary actions, also those a removed one followed, and one whose kind is
+    // stored apart.
+    saved.assert_kept(&[
+        "https://example.org/link",
+        "https://example.org/listed",
+        "https://example.org/before",
+        "https://example.org/kept",
+    ]);
+    let q = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    assert_eq!(q.outline().len(), 1);
+}
+
+/// Poppler follows a kind stored apart (`/S 9 0 R`): it finds the opening action's script,
+/// a link's and a button's so, and none once scripts are removed.
+#[test]
+#[ignore]
+fn cross_check_scripts_whose_kind_is_stored_apart_with_poppler() {
+    let mut p = stored_action_kinds();
+    let js = tools::pdfinfo_js(&p.to_bytes().unwrap());
+    for found in ["WALRUS-OPEN", "WALRUS-LINK", "WALRUS-BUTTON'"] {
+        assert!(js.contains(found), "{found} not in {js}");
+    }
+    p.remove_hidden(&[Hidden::Scripts]).unwrap();
+    let js = tools::pdfinfo_js(&p.to_bytes().unwrap());
+    assert!(!js.contains("WALRUS"), "{js}");
+}
+
 /// Two layers in the layer list, `LAYER-A`, shown, and `LAYER-B`, switched off when
 /// `b_off`; as references.
 fn two_layers(p: &mut Pdf, b_off: bool) -> (Object, Object) {
