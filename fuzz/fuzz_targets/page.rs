@@ -1,9 +1,10 @@
-//! A one-page PDF around fuzzed content, shared by the `content` and `draw` targets: the page
-//! is 200 × 200 points, so drawing it stays small whatever the content says (US Letter with
-//! private data, which is never drawn), and its resources name a standard font (`/F1`) and a
-//! small picture (`/Im1`) for the content to use.
+//! A one-page PDF around fuzzed content, shared by the `content`, `draw` and `redact`
+//! targets: the page is 200 × 200 points, so drawing it stays small whatever the content says
+//! (US Letter with private data, which is never drawn), and its resources name a standard
+//! font (`/F1`) and a small picture (`/Im1`) for the content to use.
 
-// `draw` calls this; `content` calls [`around_with`] alone, and each target builds this file.
+// `draw` and `redact` call this; `content` calls [`around_with`] alone, and each target builds
+// this file.
 #[allow(dead_code)]
 pub fn around(content: &[u8]) -> Vec<u8> {
     around_with(content, None)

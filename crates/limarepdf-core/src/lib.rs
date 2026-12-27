@@ -85,6 +85,7 @@ mod para_frames;
 mod para_write;
 mod paragraph;
 mod passes;
+pub mod patterns;
 mod pictures;
 mod pkcs12;
 mod preview_font;
@@ -97,6 +98,7 @@ mod reading;
 mod recognised;
 mod redact;
 mod redact_img;
+mod redact_look;
 mod reduce;
 pub mod render;
 mod repair;
@@ -219,10 +221,12 @@ pub use own_font::{CharRefusal, FontRefusal, LineFont};
 pub use pagerange::{format_page_range, parse_page_range};
 pub use paper::{paper_size, units_for, Unit, NAMED_PAPERS};
 pub use paragraph::{Align, Block, Detect, Doubt, Frame, LineSpacing, ParagraphFormat, VisualLine};
+pub use patterns::{Pattern, PatternKind};
 pub use pictures::{png_file, PictureFormat, SavedPictures};
 #[cfg(all(windows, any(test, feature = "test-seams")))]
 pub use print_win::papers_seam;
 pub use redact::{Leftovers, PageRedaction, RedactReport};
+pub use redact_look::{OverlayLine, RedactLook, Redaction, MAX_OVERLAY, OVERLAY_SIZES};
 pub use reduce::{
     KeptWhy, Most, PictureQuality, ReduceOptions, ReducePreview, Reduced, PREVIEW_SIDE,
 };

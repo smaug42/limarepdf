@@ -458,6 +458,8 @@ const MARK_REDACTION: Item = split(
         Act::Tool(Tool::Redact),
         Act::MarkRedact,
         Act::MarkResultsRedact,
+        Act::MarkPatternsRedact,
+        Act::RedactionCodes,
     ],
 );
 const APPLY_REDACTIONS: Item = b(Act::ApplyRedactions, "Apply redactions…", icon::ERASER);
@@ -1816,7 +1818,8 @@ mod tests {
         // and tick, and an attached file's Open and Save, in its inspector and card too, #244,
         // #245; a polygon's or polyline's Add point and Delete point in its right-click menu
         // alone, #243); Search results' Replace beside
-        // its field and its arrows (Find next and previous); the status bar's page box (Go
+        // its field and its arrows (Find next and previous), and Add a pattern… beside its
+        // patterns' kinds (#254); the status bar's page box (Go
         // to page…, #453); the scan notice's Make text editable (#466); and keys. Each but
         // the notice's is in the File menu's groups too. Turning by 15° is keys alone (Alt and
         // the arrows, #238); a hanging indent is its keys (Ctrl+T, as Word's), the ruler's
@@ -1864,6 +1867,7 @@ mod tests {
                         | Act::SaveImage
                         | Act::ReplaceMatch
                         | Act::ReplaceAll
+                        | Act::AddPattern
                         | Act::FindNext
                         | Act::FindPrevious
                         | Act::Escape

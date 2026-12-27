@@ -11,6 +11,7 @@ use super::*;
 use crate::dialogs::ReplaceReview;
 use crate::editor::{AllJob, NotReplaced, Pass, Prepared};
 use crate::page_text;
+use limarepdf_core::Query;
 
 /// The most pages Replace all's review names where replacements don't fit.
 const PAGES_NAMED: usize = 8;
@@ -60,7 +61,9 @@ impl Tab {
     /// its options as they are, on the document as it is now, and its current match has
     /// come.
     pub fn match_ready(&self) -> bool {
-        self.search.shows(&self.query, self.search_options)
+        // Words alone are replaced, not patterns (#254).
+        !self.find_patterns
+            && self.search.shows(&self.sought())
             && self.to_hit.is_none()
             && self.hit_idx < self.hits.len()
     }
@@ -68,21 +71,23 @@ impl Tab {
     /// Whether the search for the query as it is waits to be run or to come back for the
     /// document as it is now, or its current match to come.
     pub fn search_waits(&self) -> bool {
-        !Query::new(&self.query).is_empty()
-            && (!self.search.shows(&self.query, self.search_options) || self.to_hit.is_some())
+        let sought = self.sought();
+        !sought.is_empty()
+            && (!self.search.shows(&sought) || self.to_hit.is_some())
             && self.search.failed.is_none()
     }
 
     /// Whether the search shown is still looking through the pages.
     pub fn search_running(&self) -> bool {
-        let (q, o) = (&self.query, self.search_options);
-        self.search.shows(q, o) && !self.search.complete(q, o)
+        let sought = self.sought();
+        self.search.shows(&sought) && !self.search.complete(&sought)
     }
 
     /// Replace all's work: every match of the search shown, which has looked through every
-    /// page, replaced with Replace's text on one line. `None` while it isn't so.
+    /// page, replaced with Replace's text on one line. `None` while it isn't so, or while
+    /// patterns are sought (#254).
     pub fn replace_all_job(&self) -> Option<AllJob> {
-        let done = self.search.complete(&self.query, self.search_options);
+        let done = !self.find_patterns && self.search.complete(&self.sought());
         (done && !self.hits.is_empty()).then(|| AllJob {
             pdf: self.pdf.clone(),
             matches: self.hits.iter().map(|h| h.parts.clone()).collect(),

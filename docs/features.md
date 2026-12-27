@@ -62,8 +62,9 @@ source.
   searchable and copyable with built-in text recognition: languages written in Latin letters, accents included,
   Chinese and Japanese, and Korean, Cyrillic, Greek and Arabic with a language file you download. Then make the
   text editable, written in the font it matches.
-- **Redact for good:** remove text, pictures and drawings for real, not just cover them up, and strip hidden
-  information such as metadata, scripts and attachments before you share a document.
+- **Redact for good:** remove text, pictures and drawings for real, not just cover them up, every phone number,
+  email address or card number at once if you like, with a redaction code such as (b)(6) written in its place,
+  and strip hidden information such as metadata, scripts and attachments before you share a document.
 - **Protect documents:** add a password and choose what others may do with a document, or open a protected one.
 - **Print and export:** print, save pages as pictures, save the pictures in a document, or save its text.
 - **Keep your work safe:** undo and redo your changes, and recovery copies bring back your recent unsaved work

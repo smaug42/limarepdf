@@ -99,10 +99,13 @@ own, and they aren't remembered between runs. Changing one searches again at onc
   line or page is one word, so "infor" isn't found in "infor-" + "mation". In writing without spaces between
   words, such as Chinese and Japanese, a match is found only where spaces or punctuation set it apart.
 
-Scanned pages have no text until you [recognise it](scanning-and-ocr.md#recognising-text-ocr). To remove every
-match from the document for good, press **Mark all for redaction** in Search results, then apply the marks (see
-[Redaction](redaction.md)). It marks every match the search finds, with Match case and Whole words only as you
-set them, even if the search is still running.
+Scanned pages have no text until you [recognise it](scanning-and-ocr.md#recognising-text-ocr). To remove matches
+from the document for good, press **Mark 12 for redaction** in Search results, then apply the marks (see
+[Redaction](redaction.md)). Each match has a tick beside it, all ticked to start, and the button marks the ticked
+ones, counting them; **Untick all** and **Tick all** beside it do as they say. It marks the matches the search
+finds, with Match case and Whole words only as you set them, even if the search is still running. **Find:
+Patterns** at the top looks for text by its form instead, such as phone numbers, email addresses and dates
+([Finding text by its form](redaction.md#finding-text-by-its-form)).
 
 The headings in Search results, like the page thumbnails, use the document's own page numbering when it has one
 (such as iii or A-1; see [Number pages your own way](organising-pages.md#number-pages-your-own-way)). To number the pages 1, 2, 3 from the first

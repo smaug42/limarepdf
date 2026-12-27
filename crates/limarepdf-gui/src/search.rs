@@ -4,7 +4,7 @@
 //! for an older query, or an older state of the document, are never shown.
 
 use eframe::egui;
-use limarepdf_core::{Pdf, Query, SearchHit, SearchOptions, TextIndex};
+use limarepdf_core::{Pattern, Pdf, Query, SearchHit, SearchOptions, TextIndex};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -16,6 +16,46 @@ pub const PAUSE: f64 = 0.2;
 const GROUP: usize = 16;
 /// The most memory every tab's search text may hold together, in bytes.
 const BUDGET: usize = 256 << 20;
+
+/// What a search looks for: words, compared as its options say, or text of the forms its
+/// patterns describe (#254).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sought {
+    Words(String, SearchOptions),
+    Patterns(Vec<Pattern>),
+}
+
+impl Default for Sought {
+    fn default() -> Self {
+        Sought::Words(String::new(), SearchOptions::default())
+    }
+}
+
+impl Sought {
+    /// The query core searches with.
+    pub fn query(&self) -> Query {
+        match self {
+            Sought::Words(q, o) => Query::with(q, *o),
+            Sought::Patterns(p) => Query::patterns(p.clone()),
+        }
+    }
+
+    /// Nothing to look for: no words but spaces, or no patterns.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Sought::Words(q, _) => Query::new(q).is_empty(),
+            Sought::Patterns(p) => p.is_empty(),
+        }
+    }
+
+    /// How long it is, for timing: its characters, or its patterns.
+    pub fn size(&self) -> String {
+        match self {
+            Sought::Words(q, _) => format!("{} characters", q.chars().count()),
+            Sought::Patterns(p) => format!("{} patterns", p.len()),
+        }
+    }
+}
 
 /// A search for the thread: its number, the query, and the document when its text changed
 /// since the thread last had it, with the pages that changed (`None`: any).
@@ -63,14 +103,14 @@ pub struct Search {
     ctx: egui::Context,
     thread: Option<Thread>,
     next: u64,
-    /// The query and its options as the last frame had them, to notice typing.
-    pub seen: (String, SearchOptions),
+    /// What was sought as the last frame had it, to notice typing.
+    pub seen: Sought,
     /// The page being read when the query was begun: typing goes to the first match from it.
     pub anchor: usize,
     /// When the query last changed without being searched yet (`egui` time).
     pub typed: Option<f64>,
-    /// The search shown: its number, query and options.
-    pub asked: Option<(u64, String, SearchOptions)>,
+    /// The search shown: its number, and what it seeks.
+    pub asked: Option<(u64, Sought)>,
     /// The document's text changed since the thread last had it: the pages that did, or
     /// `None` for any.
     changed: Option<Option<BTreeSet<usize>>>,
@@ -118,31 +158,29 @@ impl Search {
         }
     }
 
-    /// Whether the search shown is for `query` with `options` on the document as it is
-    /// now, finished or still running, with no typing waiting to search.
-    pub fn shows(&self, query: &str, options: SearchOptions) -> bool {
-        self.asked
-            .as_ref()
-            .is_some_and(|(_, q, o)| q == query && *o == options)
+    /// Whether the search shown is for `sought` on the document as it is now, finished or
+    /// still running, with no typing waiting to search.
+    pub fn shows(&self, sought: &Sought) -> bool {
+        self.asked.as_ref().is_some_and(|(_, s)| s == sought)
             && self.failed.is_none()
             && self.typed.is_none()
             && self.changed.is_none()
     }
 
-    /// Whether the search shown is the finished search for `query` with `options` on the
-    /// document as it is now.
-    pub fn complete(&self, query: &str, options: SearchOptions) -> bool {
-        self.shows(query, options) && self.progress.is_none()
+    /// Whether the search shown is the finished search for `sought` on the document as it
+    /// is now.
+    pub fn complete(&self, sought: &Sought) -> bool {
+        self.shows(sought) && self.progress.is_none()
     }
 
-    /// Start searching `pdf` for `query` with `options`, in place of any search running.
-    /// The document goes to the thread when its text changed since the thread last had it.
-    pub fn start(&mut self, pdf: &Pdf, query: &str, options: SearchOptions) {
+    /// Start searching `pdf` for `sought`, in place of any search running. The document goes
+    /// to the thread when its text changed since the thread last had it.
+    pub fn start(&mut self, pdf: &Pdf, sought: &Sought) {
         self.next += 1;
         let n = self.next;
         let job = Job {
             n,
-            query: Query::with(query, options),
+            query: sought.query(),
             doc: self
                 .changed
                 .take()
@@ -160,7 +198,7 @@ impl Search {
             thread.latest.store(n, Ordering::Relaxed);
             let _ = thread.tx.send(job);
         }
-        self.asked = Some((n, query.to_owned(), options));
+        self.asked = Some((n, sought.clone()));
         self.progress = Some((0, pdf.page_count()));
         self.failed = None;
         self.unread.clear();
@@ -426,18 +464,40 @@ mod tests {
     fn a_newer_search_replaces_an_older_one() {
         let pdf = animals(300);
         let mut s = Search::new(&egui::Context::default());
-        s.start(&pdf, "walrus", ANY);
-        s.start(&pdf, "otter", ANY);
+        s.start(&pdf, &words("walrus", ANY));
+        s.start(&pdf, &words("otter", ANY));
         let hits = all_found(&mut s);
         assert_eq!(hits.len(), 300);
         assert!(hits.iter().all(|h| h.snippet.found == "otter"));
-        assert!(s.complete("otter", ANY));
+        assert!(s.complete(&words("otter", ANY)));
     }
 
     const ANY: SearchOptions = SearchOptions {
         match_case: false,
         whole_words: false,
     };
+
+    fn words(q: &str, o: SearchOptions) -> Sought {
+        Sought::Words(q.into(), o)
+    }
+
+    /// #254: patterns are searched for as words are, and a search shown is for its patterns
+    /// alone.
+    #[test]
+    fn a_search_for_patterns_finds_their_forms() {
+        use limarepdf_core::PatternKind;
+        let pdf = Pdf::from_text("call 613-555-0123 or 613-555-0199", (400.0, 65.0)).unwrap();
+        let mut s = Search::new(&egui::Context::default());
+        let phones = Sought::Patterns(vec![Pattern::Kind(PatternKind::Phone)]);
+        s.start(&pdf, &phones);
+        let hits = all_found(&mut s);
+        let found: Vec<&str> = hits.iter().map(|h| h.snippet.found.as_str()).collect();
+        assert_eq!(found, ["613-555-0123", "613-555-0199"]);
+        assert!(s.complete(&phones));
+        assert!(!s.complete(&Sought::Patterns(vec![Pattern::Kind(PatternKind::Email)])));
+        assert!(!s.complete(&words("613", ANY)));
+        assert!(Sought::Patterns(Vec::new()).is_empty() && words("  ", ANY).is_empty());
+    }
 
     /// NEW-04a: the thread searches with the options asked, and a search shown is for its
     /// query with its options alone.
@@ -449,18 +509,18 @@ mod tests {
             match_case: true,
             ..ANY
         };
-        s.start(&pdf, "Otter", case);
+        s.start(&pdf, &words("Otter", case));
         assert_eq!(all_found(&mut s).len(), 1);
-        assert!(s.complete("Otter", case) && !s.complete("Otter", ANY));
+        assert!(s.complete(&words("Otter", case)) && !s.complete(&words("Otter", ANY)));
         let whole = SearchOptions {
             whole_words: true,
             ..ANY
         };
-        s.start(&pdf, "otter", whole);
+        s.start(&pdf, &words("otter", whole));
         let hits = all_found(&mut s);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].snippet.found, "Otter");
-        s.start(&pdf, "otter", ANY);
+        s.start(&pdf, &words("otter", ANY));
         assert_eq!(all_found(&mut s).len(), 2);
     }
 
@@ -502,15 +562,15 @@ mod tests {
     fn what_an_older_search_found_is_never_shown() {
         let pdf = animals(3);
         let mut s = Search::new(&egui::Context::default());
-        s.start(&pdf, "walrus", ANY);
+        s.start(&pdf, &words("walrus", ANY));
         // It is done by now, its matches waiting to be taken.
         std::thread::sleep(std::time::Duration::from_millis(300));
-        s.start(&pdf, "otter", ANY);
+        s.start(&pdf, &words("otter", ANY));
         let hits = all_found(&mut s);
         assert_eq!(hits.len(), 3);
         assert!(hits.iter().all(|h| h.snippet.found == "otter"));
         // A search stopped shows nothing more.
-        s.start(&pdf, "fish", ANY);
+        s.start(&pdf, &words("fish", ANY));
         s.stop();
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(s.take().is_empty() && s.asked.is_none());

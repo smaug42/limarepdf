@@ -11,7 +11,7 @@ use crate::embed::check_writable;
 use crate::form_ap::{lines_height, nums, Metrics};
 use crate::matrix as mx;
 use crate::overlay::utc_now;
-use crate::{AnnotKind, FontChoice, Pdf, Result, Shape, ShapeLook, TextStyle};
+use crate::{AnnotKind, FontChoice, Pdf, RedactLook, Result, Shape, ShapeLook, TextStyle};
 use anyhow::{anyhow, bail};
 use lopdf::{dictionary, Dictionary, Object, ObjectId, StringFormat};
 
@@ -90,12 +90,25 @@ impl Pdf {
     }
 
     /// Mark areas of page `page_index` (zero-based) for redaction: one redaction mark
-    /// (`/Redact`) covering `areas`, in displayed-page points (y down). Nothing is removed
-    /// until the marks are applied ([`Pdf::apply_redactions`]). Returns the mark's id.
+    /// (`/Redact`) covering `areas`, in displayed-page points (y down), black once applied
+    /// ([`RedactLook::default`]; [`Pdf::add_redaction_mark_looking`] gives it a look). Nothing
+    /// is removed until the marks are applied ([`Pdf::apply_redactions`]). Returns the mark's
+    /// id.
     pub fn add_redaction_mark(
         &mut self,
         page_index: usize,
         areas: &[[f32; 4]],
+        author: &str,
+    ) -> Result<(u32, u16)> {
+        self.add_redaction_mark_looking(page_index, areas, &RedactLook::default(), author)
+    }
+
+    /// [`Pdf::add_redaction_mark`] looking as `look` says, which is checked already.
+    pub(crate) fn new_redaction_mark(
+        &mut self,
+        page_index: usize,
+        areas: &[[f32; 4]],
+        look: &RedactLook,
         author: &str,
     ) -> Result<(u32, u16)> {
         let areas: Vec<[f32; 4]> = areas
@@ -125,14 +138,15 @@ impl Pdf {
                 (r[2], r[3]) = (r[2].max(u), r[3].max(v));
             }
         }
-        // `/IC` is the colour the area is painted when applied. Not printed while a mark.
-        let d = dictionary! {
+        // Its look once applied is in its own entries (`redact_look`): `/IC` the colour the
+        // area is painted. Not printed while a mark.
+        let mut d = dictionary! {
             "Subtype" => "Redact",
             "Rect" => nums(&[r[0] - PAD, r[1] - PAD, r[2] + PAD, r[3] + PAD]),
             "QuadPoints" => nums(&quads),
             "C" => nums(&crate::annot_ap::REDACT_COLOR),
-            "IC" => nums(&[0.0, 0.0, 0.0]),
         };
+        crate::redact_look::write_look(&mut d, look);
         self.insert_annot(page, d, author)
     }
 

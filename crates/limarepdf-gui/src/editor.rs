@@ -7,6 +7,7 @@ use crate::fields::FormUi;
 use crate::icon;
 use crate::inspector::{facts, note, section, section_name};
 use crate::page_text::{self, selection, PageText};
+use crate::redact_codes::CodeList;
 use crate::selection::{ObjKind, Selected, Selection, Toward, WordAt};
 use crate::signing::{SignKit, SignPane, SignPick};
 use crate::spin::Spin;
@@ -19,9 +20,9 @@ use limarepdf_core::page_colours::PageColours;
 use limarepdf_core::{
     words_text, Annot, AnnotKind, AttachIcon, Block, BoxSetting, DecoKind, Decorated, DocWords,
     FieldValue, FontChoice, FontRefusal, LineFont, Link, LinkId, LinkTarget, NewField, ObjectKind,
-    PageObject, PageWord, ParagraphFormat, ParagraphSetting, PartFont, PathStyle, ReviewState,
-    Shape, ShapeLook, SignPlace, StampColor, StampKind, StampPlace, TextEdit, TextPart, TextStyle,
-    Unfollowed, CLOUD_RADIUS, MIN_SIGNATURE_BOX,
+    PageObject, PageWord, ParagraphFormat, ParagraphSetting, PartFont, PathStyle, RedactLook,
+    ReviewState, Shape, ShapeLook, SignPlace, StampColor, StampKind, StampPlace, TextEdit,
+    TextPart, TextStyle, Unfollowed, CLOUD_RADIUS, MIN_SIGNATURE_BOX,
 };
 use paragraph::{para_id, ParaEdit, Then};
 use std::collections::{BTreeMap, HashMap};
@@ -32,6 +33,7 @@ use unicode_segmentation::UnicodeSegmentation;
 mod arrange;
 mod making;
 mod paragraph;
+mod redaction;
 mod replace;
 mod replace_all;
 pub use arrange::{Align, Axis, Extent, Turn};
@@ -727,6 +729,8 @@ pub enum Action {
     /// Give annotations of a page a colour and an opacity (`None` keeps each one's), their
     /// comments kept, in one step: several selected changed together (#246's Q4 B).
     SetAnnotLooks(usize, Vec<(u32, u16)>, Option<[f32; 3]>, Option<f32>),
+    /// Redaction marks on a page given one look once applied (#253).
+    SetRedactLooks(usize, Vec<(u32, u16)>, RedactLook),
     /// Move a line's ends (x1, y1, x2, y2 in displayed-page points).
     LineEnds(usize, (u32, u16), [f32; 4]),
     /// Turn an annotation by this many degrees, clockwise as shown (#247).
@@ -851,6 +855,8 @@ pub struct AnnotEdit {
     pub icon: Option<AttachIcon>,
     /// Whether a callout has an arrowhead at its point (#243).
     pub arrow: Option<bool>,
+    /// A redaction mark's look once applied (#253).
+    pub redaction: Option<RedactLook>,
 }
 
 impl AnnotEdit {
@@ -864,6 +870,7 @@ impl AnnotEdit {
             shape: a.shape,
             icon: (a.kind == AnnotKind::Attachment).then(|| AttachIcon::of(&a.name)),
             arrow: a.callout.as_ref().map(|c| c.arrow),
+            redaction: a.redaction.clone(),
         }
     }
 
@@ -888,6 +895,10 @@ impl AnnotEdit {
             }
             (a, b) => a.is_none() && b.is_none(),
         };
+        let redaction = match (&self.redaction, &was.redaction) {
+            (Some(a), Some(b)) => same_look(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
         col(self.color, was.color)
             && self.opacity == was.opacity
             && self.contents == was.contents
@@ -895,7 +906,20 @@ impl AnnotEdit {
             && shape
             && self.icon == was.icon
             && self.arrow == was.arrow
+            && redaction
     }
+}
+
+/// Whether redaction looks `a` and `b` are the same, colours compared as [`same_color`]
+/// does, as a look read back from the file has its colours rounded.
+fn same_look(a: &RedactLook, b: &RedactLook) -> bool {
+    let fill = match (a.fill, b.fill) {
+        (Some(x), Some(y)) => same_color(x, y),
+        (x, y) => x.is_none() && y.is_none(),
+    };
+    let size = a.fit || (a.size - b.size).abs() < 0.01;
+    let rest = |l: &RedactLook| (l.text.clone(), l.font, l.fit, l.align, l.repeat);
+    fill && size && same_color(a.color, b.color) && rest(a) == rest(b)
 }
 
 /// Whether the annotation can be moved: not locked, and not text markup, which stays on
@@ -2472,6 +2496,18 @@ pub struct Editor {
     pub redact_marks: usize,
     /// The Redact tool's Apply button was pressed; the tab runs the command.
     pub apply_redactions: bool,
+    /// The look new redaction marks are given once applied (#253), and the lists of
+    /// redaction codes of your own: the settings', lent to the inspector and saved when it
+    /// changes them.
+    pub redact_look: RedactLook,
+    pub redact_codes: Vec<CodeList>,
+    /// Edit codes… was pressed: the app opens the code lists.
+    pub edit_codes: bool,
+    /// Several selected redaction marks' shared look in the inspector, until it is applied.
+    redact_many: Option<(Vec<(u32, u16)>, RedactLook)>,
+    /// The look shown on the mark the pointer is over: the mark, its look, its areas, and
+    /// their lines as written, kept while they stay the same.
+    look_shown: Option<redaction::Shown>,
     /// Pixels per page point, as the pages are drawn now.
     zoom: f32,
     /// The shape tools draw into the page's content instead of adding annotations.
@@ -2646,6 +2682,11 @@ impl Default for Editor {
             author: String::new(),
             redact_marks: 0,
             apply_redactions: false,
+            redact_look: RedactLook::default(),
+            redact_codes: Vec::new(),
+            edit_codes: false,
+            redact_many: None,
+            look_shown: None,
             zoom: 1.0,
             draw_permanent: false,
             arrow: false,
@@ -5929,6 +5970,9 @@ impl Editor {
         // current selection box on this page: an object's, or an annotation's that the
         // arrow can move
         self.annots(pdf, page);
+        // A redaction mark the pointer is over shows its look once applied (#253).
+        let pointing = hover_pt.filter(|_| !resp.dragged());
+        self.show_look(pdf, page, &painter, (r.min, k), pointing);
         let sel_here = self.sel().filter(|s| s.0 == page);
         // The objects selected here, as shown, and the box round them all.
         let held_here = self.held(page);
@@ -9413,6 +9457,18 @@ impl Editor {
             if let Some(on) = e.arrow.as_mut() {
                 ui.checkbox(on, "Arrowhead");
             }
+            // A redaction mark's look once applied (#253), which new marks can take.
+            if let Some(look) = e.redaction.as_mut() {
+                ui.separator();
+                ui.strong("Once applied");
+                let asked = redaction::look_ui(ui, look, &self.redact_codes);
+                self.edit_codes |= asked.edit_codes;
+                let same = same_look(look, &self.redact_look);
+                let r = ui.add_enabled(!same, egui::Button::new("Use this look for new marks"));
+                if r.clicked() {
+                    self.redact_look = look.clone();
+                }
+            }
             // A file attachment's icon, as Acrobat offers them (#245).
             if let Some(icon) = e.icon.as_mut() {
                 ui.horizontal(|ui| {
@@ -9641,6 +9697,31 @@ impl Editor {
                 }
             });
         });
+        // Redaction marks share their look once applied (#253), shown as the first's and
+        // given to them all once a change settles.
+        if !read.is_empty() && read.iter().all(|a| a.kind == AnnotKind::Redact) {
+            let first = read[0].redaction.clone().unwrap_or_default();
+            if (self.redact_many.as_ref()).is_none_or(|(i, _)| *i != read_ids) {
+                self.redact_many = Some((read_ids.clone(), first.clone()));
+            }
+            if let Some((_, shared)) = self.redact_many.as_mut() {
+                ui.separator();
+                ui.strong("Once applied");
+                let asked = redaction::look_ui(ui, shared, &self.redact_codes);
+                self.edit_codes |= asked.edit_codes;
+                let same = same_look(shared, &self.redact_look);
+                let r = ui.add_enabled(!same, egui::Button::new("Use this look for new marks"));
+                if r.clicked() {
+                    self.redact_look = shared.clone();
+                }
+                if !same_look(shared, &first) && settled(ui.ctx()) {
+                    let ids = read_ids.clone();
+                    let change = Action::SetRedactLooks(page, ids, shared.clone());
+                    self.actions.push(change);
+                    self.redact_many = None;
+                }
+            }
+        }
         // Each change made once it settles, as one comment's is.
         let new_colour = match (look.colour, colour_now) {
             (Some(c), Some(was)) if !same_color(c, was) => Some(c),
@@ -10080,6 +10161,11 @@ impl Editor {
                 {
                     self.apply_redactions = true;
                 }
+                // How new marks look once applied (#253), kept in the settings.
+                ui.separator();
+                ui.strong("New marks, once applied");
+                let asked = redaction::look_ui(ui, &mut self.redact_look, &self.redact_codes);
+                self.edit_codes |= asked.edit_codes;
                 return;
             }
             Tool::OcrArea => {

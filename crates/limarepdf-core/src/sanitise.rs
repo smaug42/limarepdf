@@ -1118,7 +1118,7 @@ impl Pdf {
                     ),
                     None => e,
                 })?,
-            false => self.redact_unchecked(&marks)?,
+            false => self.redact_unchecked(&crate::redact::plain(&marks))?,
         };
         for (page, crop) in &cut {
             let d = self.doc.get_dictionary_mut(*page)?;

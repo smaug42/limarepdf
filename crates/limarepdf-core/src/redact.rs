@@ -39,7 +39,7 @@ use crate::reach::{self, Decoded, Reach, Uses};
 use crate::redact_img::{black_out, inline_stream, is_clear};
 use crate::retained::{alt_refs, references_in, unread_said, Removed};
 use crate::trees::{self, Lookup};
-use crate::{Annot, Pdf, Result};
+use crate::{Annot, Pdf, RedactLook, Redaction, Result};
 use anyhow::{anyhow, bail};
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Object, ObjectId, Stream};
@@ -245,8 +245,9 @@ fn nums(op: &Operation) -> Vec<f32> {
         .collect()
 }
 
-/// The areas the redaction marks among `all` cover ([`Pdf::redaction_marks`]).
-fn marks_of(all: Vec<Annot>) -> Vec<(usize, [f32; 4])> {
+/// The areas the redaction marks among `all` cover, each with its mark's look
+/// ([`Pdf::redaction_areas`]).
+fn marks_of(all: Vec<Annot>) -> Vec<Redaction> {
     all.into_iter()
         .filter(|a| a.kind == crate::AnnotKind::Redact)
         .flat_map(|a| {
@@ -255,7 +256,23 @@ fn marks_of(all: Vec<Annot>) -> Vec<(usize, [f32; 4])> {
             } else {
                 a.quads
             };
-            boxes.into_iter().map(move |b| (a.page, b))
+            let look = a.redaction.unwrap_or_default();
+            boxes.into_iter().map(move |area| Redaction {
+                page: a.page,
+                area,
+                look: look.clone(),
+            })
+        })
+        .collect()
+}
+
+/// `marks` (page, box) as areas to redact black, with no text ([`RedactLook::default`]).
+pub(crate) fn plain(marks: &[(usize, [f32; 4])]) -> Vec<Redaction> {
+    (marks.iter())
+        .map(|&(page, area)| Redaction {
+            page,
+            area,
+            look: RedactLook::default(),
         })
         .collect()
 }
@@ -1181,6 +1198,12 @@ impl Pdf {
     /// give one elsewhere than it is shown; [`Pdf::redaction_mark_count`] counts them
     /// still.
     pub fn redaction_marks(&self) -> Result<Vec<(usize, [f32; 4])>> {
+        let areas = self.redaction_areas()?;
+        Ok(areas.into_iter().map(|r| (r.page, r.area)).collect())
+    }
+
+    /// [`Pdf::redaction_marks`], each area with its mark's look once applied (#253).
+    pub fn redaction_areas(&self) -> Result<Vec<Redaction>> {
         let mut place = Place::drawn().stopping();
         let marks = marks_of(self.every_mark(&mut place));
         place.whole()?;
@@ -1198,17 +1221,18 @@ impl Pdf {
     }
 
     /// Apply the document's redaction marks: remove everything under them as
-    /// [`Pdf::redact`] does, then remove the marks. Refused, with nothing changed, as
-    /// [`Pdf::redact`] is, and when placing the marks is too complex
-    /// ([`crate::TooComplex`]), rather than apply one elsewhere than it is shown.
+    /// [`Pdf::redact_with`] does, each area then looking as its mark says, then remove the
+    /// marks. Refused, with nothing changed, as [`Pdf::redact_with`] is, and when placing the
+    /// marks is too complex ([`crate::TooComplex`]), rather than apply one elsewhere than it
+    /// is shown.
     pub fn apply_redactions(&mut self) -> Result<RedactReport> {
         self.atomically(|p| {
             p.own_direct_annots()?;
-            let marks = p.redaction_marks()?;
+            let marks = p.redaction_areas()?;
             if marks.is_empty() {
                 bail!("the document has no redaction marks");
             }
-            let report = p.redact(&marks)?;
+            let report = p.redact_as_marked(&marks)?;
             let ids = p.annotations_of_kind(|k| *k == crate::AnnotKind::Redact);
             p.drop_annotations(ids)?;
             Ok(report)
@@ -1220,52 +1244,85 @@ impl Pdf {
     /// Letters with text attached to read in their place are found both as read and as
     /// drawn: what they show is on the page too.
     pub fn find_redaction_marks(&self, query: &str) -> Result<Vec<(usize, [f32; 4])>> {
-        let q = crate::Query::new(query);
+        self.find_redaction_marks_of(&crate::Query::new(query))
+    }
+
+    /// [`Pdf::find_redaction_marks`] for `q`: words, or patterns ([`crate::Query::patterns`],
+    /// #254).
+    pub fn find_redaction_marks_of(&self, q: &crate::Query) -> Result<Vec<(usize, [f32; 4])>> {
         if q.is_empty() {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
         for (p, page) in self.page_ids().into_iter().enumerate() {
-            for m in self.text_matches_of(p, page, &q, true)? {
+            for m in self.text_matches_of(p, page, q, true)? {
                 out.extend(m.into_iter().map(|b| (p, b)));
             }
         }
         Ok(out)
     }
 
-    /// Remove everything under the marks: (page, box in displayed-page points, y down).
-    /// Text, drawings and pictures are taken out of the page content (not covered), as
-    /// are annotations touching a mark; then each mark is painted black. Afterwards the
-    /// pages are read again to check that nothing readable is left under the marks, and
-    /// the removed text is looked for elsewhere in the document. The old content is gone
-    /// from the file once it is saved. Refused, with nothing changed, when it fails or the
-    /// check finds something left ([`Leftovers`]).
+    /// Remove everything under the marks: (page, box in displayed-page points, y down), as
+    /// [`Pdf::redact_with`] does, each area then painted black.
     pub fn redact(&mut self, marks: &[(usize, [f32; 4])]) -> Result<RedactReport> {
+        self.redact_with(&plain(marks))
+    }
+
+    /// Remove everything under the marks. Text, drawings and pictures are taken out of the
+    /// page content (not covered), as are annotations touching a mark; then each area is
+    /// filled as its look says ([`RedactLook`]). Afterwards the pages are read again to
+    /// check that nothing readable is left under the marks, and the removed text is looked
+    /// for elsewhere in the document; only then is each area's overlay text written over it
+    /// (so the check never takes it for text left). The old content is gone from the file
+    /// once it is saved. Refused, with nothing changed, when a look can't be written (as
+    /// [`Pdf::add_redaction_mark_looking`] refuses it), when it fails, or when the check
+    /// finds something left ([`Leftovers`]).
+    pub fn redact_with(&mut self, marks: &[Redaction]) -> Result<RedactReport> {
+        // Each look once: the marks of a search share one.
+        let mut checked: Vec<&RedactLook> = Vec::new();
+        for m in marks {
+            if !checked.contains(&&m.look) {
+                crate::redact_look::check_look(&m.look)?;
+                checked.push(&m.look);
+            }
+        }
+        self.redact_as_marked(marks)
+    }
+
+    /// [`Pdf::redact_with`] for marks read from the document, whose looks another app may
+    /// have written beyond what LimarePDF writes (a size past [`crate::OVERLAY_SIZES`], text
+    /// its font lacks): each area's text is written as far as it can be.
+    fn redact_as_marked(&mut self, marks: &[Redaction]) -> Result<RedactReport> {
         self.atomically(|p| {
             let report = p.redact_unchecked(marks)?;
-            match report.left.is_empty() {
-                true => Ok(report),
-                false => Err(Leftovers { report }.into()),
+            if !report.left.is_empty() {
+                return Err(Leftovers { report }.into());
             }
+            p.write_overlays(marks)?;
+            Ok(report)
         })
     }
 
-    /// [`Pdf::redact`] whatever its check finds ([`RedactReport::left`]), and leaving the
-    /// document half changed when it fails: for finding what redacting would do, on a copy.
-    pub(crate) fn redact_unchecked(&mut self, marks: &[(usize, [f32; 4])]) -> Result<RedactReport> {
+    /// [`Pdf::redact_with`] without the overlay text and whatever its check finds
+    /// ([`RedactReport::left`]), and leaving the document half changed when it fails: for
+    /// finding what redacting would do, on a copy.
+    pub(crate) fn redact_unchecked(&mut self, marks: &[Redaction]) -> Result<RedactReport> {
         // Found once: redacting adds and removes no page.
         let ids = self.page_ids();
         let n = ids.len();
         let mut by_page: BTreeMap<usize, Vec<[f32; 4]>> = BTreeMap::new();
-        for &(p, b) in marks {
+        // Each area's fill, in the same order.
+        let mut fills: BTreeMap<usize, Vec<Option<[f32; 3]>>> = BTreeMap::new();
+        for m in marks {
+            let (p, b) = (m.page, norm(m.area));
             if p >= n {
                 bail!("there is no page {}", p + 1);
             }
-            let b = norm(b);
             if !b.iter().all(|x| x.is_finite()) || b[2] - b[0] < EPS || b[3] - b[1] < EPS {
                 bail!("a mark on page {} has no size", p + 1);
             }
             by_page.entry(p).or_default().push(b);
+            fills.entry(p).or_default().push(m.look.fill);
         }
         // Looked up before anything changes, as a structure tree that can't be followed is
         // refused, and so is a page too complex to read.
@@ -1336,20 +1393,25 @@ impl Pdf {
                 self.doc.objects.insert(id, obj);
             }
             self.doc.max_id = self.doc.max_id.max(next_id - 1);
-            // The old content in q/Q, so none of its state reaches the black boxes.
+            // The old content in q/Q, so none of its state reaches the filled areas.
             let mut ops = Vec::with_capacity(done.ops.len() + 8);
             ops.push(op("q", vec![]));
             // An uncertain word's tag (#353) goes with the word.
             ops.extend(crate::uncertain::without_empty(done.ops));
             ops.extend((0..=done.depth).map(|_| op("Q", vec![])));
-            ops.extend([op("q", vec![]), op("g", vec![r(0.0)])]);
-            for a in &areas {
+            // Each area in its fill; one without stays clear.
+            let fill = fills.remove(&p).unwrap_or_default();
+            for (a, c) in areas.iter().zip(&fill) {
+                let Some(c) = c else {
+                    continue;
+                };
+                ops.extend([op("q", vec![]), op("rg", c.iter().map(|&x| r(x)).collect())]);
                 ops.push(op(
                     "re",
                     vec![r(a[0]), r(a[1]), r(a[2] - a[0]), r(a[3] - a[1])],
                 ));
+                ops.extend([op("f", vec![]), op("Q", vec![])]);
             }
-            ops.extend([op("f", vec![]), op("Q", vec![])]);
             removed.pages.extend(self.content_ids(page));
             self.commit(page, ops, 0, &done.inline)?;
             let pd = self.doc.get_dictionary_mut(page)?;

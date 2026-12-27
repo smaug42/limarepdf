@@ -124,8 +124,15 @@ pub enum Act {
     RemoveLink,
     /// Mark the selected words for redaction.
     MarkRedact,
-    /// Mark every result of the last search for redaction.
+    /// Mark the results of the last search ticked in Search results for redaction.
     MarkResultsRedact,
+    /// Find phone numbers, email addresses and other text by its form to mark for redaction:
+    /// Search results with Find's Patterns (#254).
+    MarkPatternsRedact,
+    /// Add a pattern of your own for Search to find, in the Add a pattern window (#254).
+    AddPattern,
+    /// Make lists of redaction codes of your own, in the Redaction codes window (#253).
+    RedactionCodes,
     /// Remove everything under the redaction marks, after asking.
     ApplyRedactions,
     /// Draw the fill-and-sign items into the pages, after asking.
@@ -520,6 +527,9 @@ impl Act {
             | Act::SelectAllPages
             | Act::MarkColor { .. }
             | Act::CommentName
+            | Act::RedactionCodes
+            | Act::MarkPatternsRedact
+            | Act::AddPattern
             | Act::CopyObjectText
             | Act::EditObjectText
             | Act::EditParagraph
@@ -1542,10 +1552,37 @@ pub static ACTIONS: &[Action] = &[
     },
     Action {
         act: Act::MarkResultsRedact,
-        label: "Mark all search results for redaction",
+        label: "Mark search results for redaction",
         icon: icon::EYE_SLASH,
         enabled: editable,
-        hint: "Mark every match of the last search to be removed when the marks are applied.",
+        hint: "Mark the matches of the last search ticked in Search results, all of them \
+               unless some are unticked, to be removed when the marks are applied.",
+        ..BASE
+    },
+    Action {
+        act: Act::MarkPatternsRedact,
+        label: "Mark patterns for redaction…",
+        icon: icon::LIST_MAGNIFYING_GLASS,
+        hint: "Find phone numbers, email addresses, card numbers, dates, identity numbers \
+               and patterns of your own in Search results, to mark them for redaction.",
+        ..BASE
+    },
+    Action {
+        act: Act::AddPattern,
+        label: "Add a pattern…",
+        icon: icon::LIST_PLUS,
+        enabled: always,
+        hint: "Add a pattern of your own for Search to find, as a shape such as @@-#### or \
+               as a regular expression.",
+        ..BASE
+    },
+    Action {
+        act: Act::RedactionCodes,
+        label: "Redaction codes…",
+        icon: icon::TAG,
+        enabled: always,
+        hint: "Make lists of redaction codes of your own, which a mark's Codes menu offers \
+               to write over its area once applied.",
         ..BASE
     },
     Action {
@@ -3161,7 +3198,7 @@ pub static ACTIONS: &[Action] = &[
         icon: icon::EYE_SLASH,
         enabled: marked,
         hint: "Remove the text, pictures and drawings under the redaction marks for good, \
-               and paint the areas black.",
+               and fill the areas and write their overlay text as each mark's look says.",
         ..BASE
     },
     Action {
@@ -4272,6 +4309,9 @@ mod tests {
                 | Act::MoveText
                 | Act::UseFieldLook
                 | Act::CommentName
+                | Act::RedactionCodes
+                | Act::MarkPatternsRedact
+                | Act::AddPattern
                 | Act::Find
                 | Act::FindNext
                 | Act::FindPrevious

@@ -65,6 +65,9 @@ harfrust = "0.16"
 unicode-linebreak = "0.1.5"
 # Each character's script, so text is given fonts and shaped by script (layout.rs).
 unicode-script = "0.5.8"
+# Patterns to redact (patterns.rs, #254): dates, a shape's and a regular expression of the
+# user's, found in linear time, each compiled within a size limit.
+regex = { version = "1.13.2", default-features = false, features = ["std", "unicode", "perf"] }
 # The addresses new links are written with (links.rs): a web address typed in other alphabets
 # put in the ASCII form a link holds (IDNA, percent-encoding). Already in the tree through
 # other crates.

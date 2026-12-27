@@ -306,7 +306,7 @@ fn content_below<R>(ui: &mut Ui, top: f32, body: impl FnOnce(&mut Ui) -> R) -> R
 }
 
 /// Space between the groups of a dialog's content.
-const GAP: f32 = 20.0;
+pub(crate) const GAP: f32 = 20.0;
 
 /// Space between the fields of a group, one under the other.
 pub const FIELD_GAP: f32 = 12.0;
@@ -711,7 +711,7 @@ pub fn footer(ui: &mut Ui, note: Option<RichText>, buttons: &[Btn]) -> Option<us
 
 /// A dialog with `action`, and Cancel unless `action` is the only answer (OK for a
 /// message); Esc cancels. `body` returns true to apply, as Enter in its field does.
-fn modal(
+pub(crate) fn modal(
     ctx: &Context,
     shell: Shell,
     action: Btn,

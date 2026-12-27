@@ -116,7 +116,12 @@ shapes, or several comments). Words it selects can be made a link with Link (Ctr
 back if the app stops unexpectedly. It never changes your own file.
 
 **Redaction.** Removing content for good: the text, pictures and drawings under a marked area are taken out of the
-file, and the area is painted black. Unlike covering something with a black box, nothing can bring it back.
+file, and the area is filled, black unless you choose otherwise, with a redaction code written over it if you want.
+Unlike covering something with a black box, nothing can bring it back.
+
+**Redaction code.** Text written over a redacted area to say why it was removed, usually the part of a law that
+allows it, such as (b)(6) under the U.S. Freedom of Information Act or 19(1) under Canada's Access to Information
+Act.
 
 **Signed version.** The document exactly as it was when a signature was made. Changes saved after signing are
 added on top of it, so the signed version can always be taken out again.

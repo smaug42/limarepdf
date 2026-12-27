@@ -245,6 +245,9 @@ pub struct Annot {
     /// For a callout (a text box with a line to what it points at, #243), its line; `None`
     /// for anything else.
     pub callout: Option<Callout>,
+    /// For a redaction mark, how its area looks once applied (#253); `None` for anything
+    /// else.
+    pub redaction: Option<crate::RedactLook>,
     /// Listed past the budget for reading the annotations ([`crate::TooComplex`]): its
     /// text, points and text style weren't read, and are empty (`None` for the style). It
     /// is shown, and can be selected, moved and deleted, but its text can't be changed.
@@ -1010,6 +1013,7 @@ impl Pdf {
             arrow: open && self.line_ends(d).iter().any(|e| e.as_slice() != b"None"),
             cloudy: closed && self.cloud_radius(d).is_some(),
         });
+        let redaction = (kind == AnnotKind::Redact).then(|| self.redact_look_of(Some(id), d));
         Some(Annot {
             id,
             page,
@@ -1046,6 +1050,7 @@ impl Pdf {
             frame,
             turn,
             callout: (read.callout).map(|(line, arrow)| Callout { line, arrow }),
+            redaction,
             unread,
         })
     }
@@ -1233,7 +1238,7 @@ fn flat_annot(pdf: &Pdf, d: &Dictionary) -> Flat {
 const MAX_DEPTH: usize = 64;
 
 /// A colour as RGB: grey and CMYK are converted simply.
-fn rgb(c: &[f32]) -> [f32; 3] {
+pub(crate) fn rgb(c: &[f32]) -> [f32; 3] {
     match *c {
         [g] => [g; 3],
         [c, m, y, k] => [

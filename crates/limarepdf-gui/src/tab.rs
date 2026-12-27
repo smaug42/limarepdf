@@ -8,10 +8,11 @@ use crate::editor::{
 use crate::icon;
 use crate::inspector::{Forms, Hf, Sec, Wm};
 use crate::markup::Mark;
+use crate::own_patterns::OwnPattern;
 use crate::recovery::schedule::Schedule;
 use crate::recovery::TabId;
 use crate::regions::Region;
-use crate::search::{Found, Search, PAUSE};
+use crate::search::{Found, Search, Sought, PAUSE};
 use crate::selection::{ObjKind, Selection};
 use crate::settings::Layout;
 use crate::signatures::{self, Check, PanelAct, SigState};
@@ -23,8 +24,9 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, TextureHandle, TextureOptio
 use limarepdf_core::disk;
 use limarepdf_core::render::{Missing, MAX_REGION_SCALE};
 use limarepdf_core::{
-    Annot, AttachIcon, DocWords, Encryption, ImageWatermark, LinkId, LinkTarget, PathStyle, Pdf,
-    Query, Restore, SearchHit, SearchOptions, Shape, ShapeLook, StampPlace, MAX_ATTACHED,
+    Annot, AttachIcon, DocWords, Encryption, ImageWatermark, LinkId, LinkTarget, PathStyle,
+    Pattern, PatternKind, Pdf, Restore, SearchHit, SearchOptions, Shape, ShapeLook, StampPlace,
+    MAX_ATTACHED,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -479,6 +481,18 @@ pub struct Tab {
     pub query: String,
     /// How the query matches: Search results' Match case and Whole words only.
     pub search_options: SearchOptions,
+    /// Search results finds text by its form rather than words: Find's Patterns (#254).
+    pub find_patterns: bool,
+    /// The built-in kinds of pattern ticked, and the names of your own patterns ticked.
+    pub kinds_ticked: Vec<PatternKind>,
+    pub own_ticked: BTreeSet<String>,
+    /// Patterns of your own, lent by the app from the settings; one to take out of them,
+    /// for the app to.
+    pub own_patterns: Vec<OwnPattern>,
+    pub remove_pattern: Option<String>,
+    /// The matches unticked in Search results (#254's Q4): marking them for redaction
+    /// passes them over. Indexes into [`Tab::hits`], cleared with them.
+    pub unticked: BTreeSet<usize>,
     /// Put the keyboard in Search results' field when next drawn (Find, Ctrl+F).
     pub focus_query: bool,
     /// Search results' Replace (Edit > Replace, Ctrl+H).
@@ -709,6 +723,13 @@ impl Tab {
             side: Side::Pages,
             query: String::new(),
             search_options: SearchOptions::default(),
+            find_patterns: false,
+            // All the built-in kinds, to start with: what is found is ticked off one by one.
+            kinds_ticked: PatternKind::ALL.to_vec(),
+            own_ticked: BTreeSet::new(),
+            own_patterns: Vec::new(),
+            remove_pattern: None,
+            unticked: BTreeSet::new(),
             focus_query: false,
             replace: Replace::default(),
             hits: Vec::new(),
@@ -1750,6 +1771,12 @@ impl Tab {
                         if let Some(s) = &e.text {
                             pdf.set_text_style(id, s)?;
                         }
+                        // A redaction mark's look once applied (#253).
+                        let had = pdf.annotation(id)?.redaction;
+                        let look = e.redaction.as_ref().filter(|&l| Some(l) != had.as_ref());
+                        if let Some(look) = look {
+                            pdf.set_redaction_look(&[id], look)?;
+                        }
                         // A callout's arrowhead (#243).
                         let had = pdf.annotation(id)?.callout.map(|c| c.arrow);
                         match e.arrow.filter(|&on| Some(on) != had) {
@@ -1775,6 +1802,9 @@ impl Tab {
                     self.edit_pages(ctx, &[p], |pdf| {
                         (to.iter()).try_for_each(|&(id, b)| pdf.move_annotation(p, id, b))
                     });
+                }
+                Action::SetRedactLooks(p, ids, look) => {
+                    self.edit_pages(ctx, &[p], |pdf| pdf.set_redaction_look(&ids, &look));
                 }
                 Action::SetAnnotLooks(p, ids, color, opacity) => {
                     self.edit_pages(ctx, &[p], |pdf| {
@@ -1960,10 +1990,10 @@ impl Tab {
                 }
                 Action::AddRedactMark(p, rect) => {
                     // Pinned, the tool stays, so several areas can be marked in a row.
-                    let author = self.ed.author.clone();
+                    let (author, look) = (self.ed.author.clone(), self.ed.redact_look.clone());
                     let mut new = None;
                     let add = |pdf: &mut Pdf| {
-                        new = Some(pdf.add_redaction_mark(p, &[rect], &author)?);
+                        new = Some(pdf.add_redaction_mark_looking(p, &[rect], &look, &author)?);
                         Ok(())
                     };
                     if self.edit_pages(ctx, &[p], add) {
@@ -2410,9 +2440,10 @@ impl Tab {
             return;
         }
         let pages: Vec<usize> = lines.iter().map(|(p, _)| *p).collect();
+        let look = self.ed.redact_look.clone();
         let add = |pdf: &mut Pdf| {
             for (p, boxes) in &lines {
-                pdf.add_redaction_mark(*p, boxes, author)?;
+                pdf.add_redaction_mark_looking(*p, boxes, &look, author)?;
             }
             Ok(())
         };
@@ -2422,18 +2453,20 @@ impl Tab {
         }
     }
 
-    /// Mark every match of the search for redaction: one mark per page. Every match counts,
-    /// so a search not finished, or for an older state of the document, is finished here
-    /// first.
+    /// Mark the search's matches ticked in Search results for redaction (#254's Q4: all of
+    /// them unless some are unticked): one mark per page. Every match counts, so a search not
+    /// finished, or for an older state of the document, is finished here first; the matches
+    /// it finds are in the same order, so the unticked ones are passed over.
     pub fn mark_results_for_redaction(&mut self, ctx: &egui::Context, author: &str) {
-        if Query::new(&self.query).is_empty() {
+        let sought = self.sought();
+        if sought.is_empty() {
             self.info = Some("Search first: there are no results to mark".into());
             return;
         }
-        let hits = if self.search.complete(&self.query, self.search_options) {
+        let hits = if self.search.complete(&sought) {
             self.hits.clone()
         } else {
-            match crate::guard(|| self.pdf.search_with(&self.query, self.search_options)) {
+            match crate::guard(|| self.pdf.search_query(&sought.query())) {
                 Ok(h) => h,
                 Err(e) => {
                     self.error = Some(format!("{e:#}"));
@@ -2441,20 +2474,25 @@ impl Tab {
                 }
             }
         };
+        let ticked = (hits.iter().enumerate()).filter(|(i, _)| !self.unticked.contains(i));
         let mut by_page: BTreeMap<usize, Vec<[f32; 4]>> = BTreeMap::new();
-        for (p, b) in hits.iter().flat_map(|h| &h.boxes) {
+        for (p, b) in ticked.flat_map(|(_, h)| &h.boxes) {
             by_page.entry(*p).or_default().push(*b);
         }
         let marks: Vec<(usize, Vec<[f32; 4]>)> = by_page.into_iter().collect();
         if marks.is_empty() {
-            self.info = Some("Nothing to mark: the search found no matches".into());
+            self.info = Some(match hits.is_empty() {
+                true => "Nothing to mark: the search found no matches".into(),
+                false => "Nothing to mark: no match is ticked".into(),
+            });
             return;
         }
         let pages: Vec<usize> = marks.iter().map(|(p, _)| *p).collect();
         let n: usize = marks.iter().map(|(_, b)| b.len()).sum();
+        let look = self.ed.redact_look.clone();
         let add = |pdf: &mut Pdf| {
             for (p, boxes) in &marks {
-                pdf.add_redaction_mark(*p, boxes, author)?;
+                pdf.add_redaction_mark_looking(*p, boxes, &look, author)?;
             }
             Ok(())
         };
@@ -3089,7 +3127,7 @@ impl Tab {
     /// results.
     pub fn run_search(&mut self) {
         self.note_query();
-        if Query::new(&self.query).is_empty() {
+        if self.sought().is_empty() {
             self.clear_search();
             return;
         }
@@ -3105,7 +3143,7 @@ impl Tab {
         // The matches shown are only ever the query's: a changed query's go at once.
         if self.note_query() {
             self.clear_search();
-            if !Query::new(&self.query).is_empty() {
+            if !self.sought().is_empty() {
                 self.search.typed = Some(now);
             }
         }
@@ -3123,38 +3161,56 @@ impl Tab {
         self.take_search(ctx);
     }
 
-    /// Notice a change to the query or its options since the last look: a query begun from
-    /// an empty one starts from the page being read. Whether it changed.
+    /// What Search results looks for: the query with its options, or the patterns ticked,
+    /// the built-in kinds first (#254).
+    pub fn sought(&self) -> Sought {
+        if !self.find_patterns {
+            return Sought::Words(self.query.clone(), self.search_options);
+        }
+        let kinds = (PatternKind::ALL.into_iter())
+            .filter(|k| self.kinds_ticked.contains(k))
+            .map(Pattern::Kind);
+        let own = (self.own_patterns.iter())
+            .filter(|o| self.own_ticked.contains(&o.name))
+            .map(|o| o.pattern.clone());
+        Sought::Patterns(kinds.chain(own).collect())
+    }
+
+    /// Notice a change to what is sought since the last look: a query begun from an empty
+    /// one starts from the page being read. Whether it changed.
     fn note_query(&mut self) -> bool {
-        let (seen, options) = &self.search.seen;
-        if self.query == *seen && self.search_options == *options {
+        let now = self.sought();
+        if now == self.search.seen {
             return false;
         }
-        if Query::new(seen).is_empty() {
+        if self.search.seen.is_empty() {
             self.search.anchor = self.current;
         }
-        self.search.seen = (self.query.clone(), self.search_options);
+        self.search.seen = now;
         true
     }
 
-    /// Search the document as it is now for the query, from the start, in place of any
+    /// Search the document as it is now for what is sought, from the start, in place of any
     /// search running.
     fn start_search(&mut self) {
-        let n = self.query.chars().count();
-        timing::mark("search start", || format!("{n} characters"));
+        let sought = self.sought();
+        timing::mark("search start", || sought.size());
+        self.clear_hits();
+        self.search.start(&self.pdf, &sought);
+    }
+
+    /// The matches go, and their ticks.
+    fn clear_hits(&mut self) {
         self.hits.clear();
         self.matches.clear();
+        self.unticked.clear();
         self.hit_idx = 0;
-        self.search
-            .start(&self.pdf, &self.query, self.search_options);
     }
 
     /// No search: the field was emptied.
     fn clear_search(&mut self) {
         self.search.stop();
-        self.hits.clear();
-        self.matches.clear();
-        self.hit_idx = 0;
+        self.clear_hits();
         self.to_hit = None;
     }
 
@@ -3167,9 +3223,8 @@ impl Tab {
             let nth = self.after_replacing(page, nth);
             self.to_hit = Some(ToHit::Keep { page, nth });
         }
-        self.hits.clear();
-        self.matches.clear();
-        self.hit_idx = 0;
+        // The matches found again may not be the same: all are ticked again.
+        self.clear_hits();
     }
 
     /// Take in the matches the search thread found for the search shown; a Replace waiting
@@ -3316,8 +3371,7 @@ impl Tab {
     /// instead, going to its first match from the page it was begun on.
     pub fn find_step(&mut self, delta: isize) {
         let searched = self.search.typed.is_none()
-            && (self.search.asked.as_ref())
-                .is_some_and(|(_, q, o)| *q == self.query && *o == self.search_options);
+            && (self.search.asked.as_ref()).is_some_and(|(_, s)| *s == self.sought());
         if searched {
             self.step_hit(delta);
         } else {
@@ -3331,11 +3385,12 @@ impl Tab {
         if let Some(why) = &self.search.failed {
             return format!("The search stopped: {why}");
         }
-        if Query::new(&self.query).is_empty() {
+        let sought = self.sought();
+        if sought.is_empty() {
             return String::new();
         }
         let n = self.hits.len();
-        match (self.search.complete(&self.query, self.search_options), n) {
+        match (self.search.complete(&sought), n) {
             (true, n) => limarepdf_core::match_count(n),
             (false, 0) => "Searching…".into(),
             (false, n) => format!("Searching… {} so far", limarepdf_core::match_count(n)),
@@ -3346,7 +3401,7 @@ impl Tab {
     /// each one's reason, for its tooltip.
     fn unread_said(&self) -> Option<(String, String)> {
         let unread = &self.search.unread;
-        if unread.is_empty() || !self.search.shows(&self.query, self.search_options) {
+        if unread.is_empty() || !self.search.shows(&self.sought()) {
             return None;
         }
         const LISTED: usize = 20;
@@ -3366,28 +3421,45 @@ impl Tab {
     /// The Search results view: the search field and its options, Replace's field and
     /// button while it is shown, the steps between matches and their count, then the
     /// matches under their pages' headings, the match in bold. Only the rows in view are
-    /// drawn, so a long list costs no more than a short one. The command pressed (Mark all
-    /// for redaction, Replace), for the app to run, `c` saying which can be.
+    /// drawn, so a long list costs no more than a short one, each match with its tick for
+    /// redaction. The command pressed (Mark … for redaction, Replace, Add a pattern…), for
+    /// the app to run, `c` saying which can be.
     pub fn show_results(&mut self, ui: &mut egui::Ui, c: &Ctx) -> Option<Act> {
         use egui::text::{LayoutJob, TextFormat, TextWrapping};
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Search")
-                .desired_width(f32::INFINITY)
-                .return_key(None),
-        );
-        crate::dialogs::set_name(&r, "Search for");
-        if std::mem::take(&mut self.focus_query) {
-            r.request_focus();
-        }
-        self.search_keys(ui, &r);
-        let options = ui.horizontal_wrapped(|ui| {
-            let case = ui.checkbox(&mut self.search_options.match_case, "Match case");
-            let whole = ui.checkbox(&mut self.search_options.whole_words, "Whole words only");
-            case.has_focus() || whole.has_focus()
+        // Words, or text found by its form (#254).
+        ui.horizontal(|ui| {
+            ui.label("Find:");
+            for (patterns, name) in [(false, "Words"), (true, "Patterns")] {
+                let r = ui.selectable_label(self.find_patterns == patterns, name);
+                if r.clicked() {
+                    self.find_patterns = patterns;
+                }
+            }
         });
-        let held = r.has_focus() || options.inner;
-        let mut act = self.replace_ui(ui, c, held);
+        let mut act = match self.find_patterns {
+            false => {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("Search")
+                        .desired_width(f32::INFINITY)
+                        .return_key(None),
+                );
+                crate::dialogs::set_name(&r, "Search for");
+                if std::mem::take(&mut self.focus_query) {
+                    r.request_focus();
+                }
+                self.search_keys(ui, &r);
+                let options = ui.horizontal_wrapped(|ui| {
+                    let case = ui.checkbox(&mut self.search_options.match_case, "Match case");
+                    let whole =
+                        ui.checkbox(&mut self.search_options.whole_words, "Whole words only");
+                    case.has_focus() || whole.has_focus()
+                });
+                let held = r.has_focus() || options.inner;
+                self.replace_ui(ui, c, held)
+            }
+            true => self.patterns_ui(ui),
+        };
         // A query just typed, here or in the top bar, or an option changed, takes the old
         // matches away before they are drawn.
         self.poll_search(ui.ctx());
@@ -3410,14 +3482,26 @@ impl Tab {
             ui.label(said).on_hover_text(why);
         }
         if !self.hits.is_empty() {
+            // The ticked matches (#254's Q4), all of them to start with.
+            let n = self.hits.len().saturating_sub(self.unticked.len());
             let a = actions::get(Act::MarkResultsRedact);
-            let label = "Mark all for redaction";
-            if theme::glyph_button(ui, a.icon, label)
-                .on_hover_text(a.hint)
-                .clicked()
-            {
-                act = Some(Act::MarkResultsRedact);
-            }
+            ui.horizontal_wrapped(|ui| {
+                let label = format!("Mark {n} for redaction");
+                let r = ui.add_enabled_ui(n > 0, |ui| theme::glyph_button(ui, a.icon, &label));
+                if r.inner.on_hover_text(a.hint).clicked() {
+                    act = Some(Act::MarkResultsRedact);
+                }
+                let (name, all) = match self.unticked.is_empty() {
+                    true => ("Untick all", false),
+                    false => ("Tick all", true),
+                };
+                if ui.button(name).clicked() {
+                    self.unticked = match all {
+                        true => BTreeSet::new(),
+                        false => (0..self.hits.len()).collect(),
+                    };
+                }
+            });
         }
 
         // The rows: each page's heading, then its matches.
@@ -3444,8 +3528,9 @@ impl Tab {
             };
         }
         let total = y;
+        // Each tab's list keeps its own place (#436).
         let mut area = egui::ScrollArea::vertical()
-            .id_salt("search results")
+            .id_salt(("search results", self.id))
             .auto_shrink([false, false]);
         if std::mem::take(&mut self.search.reveal) {
             let at = rows
@@ -3458,7 +3543,9 @@ impl Tab {
         }
         let body = egui::TextStyle::Body.resolve(ui.style());
         let bold = egui::FontId::new(body.size, theme::semibold());
-        let mut chosen = None;
+        let (mut chosen, mut toggled) = (None, None);
+        // Each match's tick, before its snippet.
+        let tick_w = line + 8.0;
         area.show_viewport(ui, |ui, view| {
             ui.set_min_height(total);
             let (origin, w) = (ui.min_rect().min, ui.available_width());
@@ -3530,14 +3617,14 @@ impl Tab {
                             format(&body),
                         );
                         job.wrap = TextWrapping {
-                            max_width: (w - 8.0).max(1.0),
+                            max_width: (w - 8.0 - tick_w).max(1.0),
                             max_rows: 2,
                             break_anywhere: false,
                             overflow_character: Some('…'),
                         };
                         let galley = ui.painter().layout_job(job);
-                        ui.painter()
-                            .galley(rect.min + Vec2::new(4.0, 4.0), galley, colour);
+                        let at = rect.min + Vec2::new(4.0 + tick_w, 4.0);
+                        ui.painter().galley(at, galley, colour);
                         let name = format!("Page {}: {}", self.page_name(hit.page), hit.snippet);
                         resp.widget_info(|| {
                             egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name)
@@ -3545,14 +3632,66 @@ impl Tab {
                         if resp.clicked() {
                             chosen = Some(i);
                         }
+                        // Over the row, so it takes its own clicks.
+                        let mut on = !self.unticked.contains(&i);
+                        let tick = Rect::from_min_size(
+                            rect.min + Vec2::new(4.0, 4.0),
+                            Vec2::new(tick_w - 4.0, line),
+                        );
+                        let r = ui.put(tick, egui::Checkbox::without_text(&mut on));
+                        crate::dialogs::set_name(&r, "Mark for redaction");
+                        if r.changed() {
+                            toggled = Some(i);
+                        }
                     }
                 }
             }
         });
-        if let Some(i) = chosen {
+        if let Some(i) = toggled {
+            if !self.unticked.remove(&i) {
+                self.unticked.insert(i);
+            }
+        } else if let Some(i) = chosen {
             self.choose_hit(i);
         }
         act
+    }
+
+    /// Find's Patterns (#254): the built-in kinds and your own patterns, each ticked to be
+    /// looked for; a pattern of your own can be removed from its menu. Add a pattern…,
+    /// pressed, for the app to run.
+    fn patterns_ui(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        for k in PatternKind::ALL {
+            let mut on = self.kinds_ticked.contains(&k);
+            if ui.checkbox(&mut on, k.label()).changed() {
+                self.kinds_ticked.retain(|x| *x != k);
+                if on {
+                    self.kinds_ticked.push(k);
+                }
+            }
+        }
+        let (ticked, remove) = (&mut self.own_ticked, &mut self.remove_pattern);
+        for o in &self.own_patterns {
+            let mut on = ticked.contains(&o.name);
+            let r = ui.checkbox(&mut on, &o.name);
+            if r.changed() && !ticked.remove(&o.name) {
+                ticked.insert(o.name.clone());
+            }
+            let kind = match o.pattern {
+                limarepdf_core::Pattern::Regex(_) => "Regular expression",
+                _ => "Shape",
+            };
+            let r = r.on_hover_text(format!("{kind}: {}", o.pattern.source()));
+            r.context_menu(|ui| {
+                if ui.button("Remove this pattern").clicked() {
+                    *remove = Some(o.name.clone());
+                    ui.close();
+                }
+            });
+        }
+        let a = actions::get(Act::AddPattern);
+        let r = theme::glyph_button(ui, a.icon, a.label).on_hover_text(a.hint);
+        r.clicked().then_some(Act::AddPattern)
     }
 
     // ------------------------------------------------------------ drawing
@@ -5096,6 +5235,7 @@ mod tests {
             paths: Vec::new(),
             callout: None,
             unread: false,
+            redaction: None,
         };
         // 3 answers 1, 4 answers 3, 5 answers a comment on another page, 6 and 7 answer
         // each other.

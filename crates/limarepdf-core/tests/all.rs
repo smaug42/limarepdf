@@ -66,6 +66,8 @@ mod pictures;
 mod polygons;
 mod print;
 mod redact;
+mod redact_look;
+mod redact_patterns;
 mod reduce;
 mod render_compare;
 mod render_coverage;
