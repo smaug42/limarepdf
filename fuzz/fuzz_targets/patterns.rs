@@ -69,7 +69,10 @@ fuzz_target!(|data: &[u8]| {
     let mut end = from;
     for &(start, stop) in &found {
         let fits = end <= start && start < stop && start < until && stop <= n;
-        assert!(fits, "{found:?} in {n} characters from {from} until {until}");
+        assert!(
+            fits,
+            "{found:?} in {n} characters from {from} until {until}"
+        );
         end = stop;
     }
 });
