@@ -1030,6 +1030,47 @@ impl<'a> Redactor<'a> {
         });
         let known = font.is_some_and(|f| f.codes_known) && drawn.is_none();
 
+        // Writing downwards: each character moves along its column, not along the line.
+        // Which is where isn't worked out (a font's `/W2` may place each its own way), so if
+        // any of the show may be under a mark, all of it goes, keeping its advance. The box
+        // reaches as far as the farthest-moving character would take the show, a size more
+        // at each end, and a size to each side of the column.
+        if let Some(f) = font.filter(|f| f.vertical) {
+            let (mut down, mut reach) = (0.0f32, 0.0f32);
+            let mut texts: Vec<String> = Vec::new();
+            for it in &items {
+                match it {
+                    Object::String(s, _) => {
+                        for (code, space, raw) in f.codes(s) {
+                            let extra = g.tc + if space { g.tw } else { 0.0 };
+                            down += f.down / 1000.0 * tfs + extra;
+                            reach += f.down_most / 1000.0 * tfs.abs() + extra.abs();
+                            texts.push(f.decode_code(code, raw));
+                        }
+                    }
+                    x => {
+                        let n = x.as_float().unwrap_or(0.0) / 1000.0 * tfs;
+                        down -= n;
+                        reach += n.abs();
+                    }
+                }
+            }
+            *tm = mul(mx::translate(0.0, down), start);
+            let pad = tfs.abs();
+            let side = pad * th.abs().max(1.0);
+            let b = norm([-side, -reach - pad, side, reach + pad]);
+            if texts.is_empty() || !self.hit(mx::transform_rect(m, b)) {
+                return None;
+            }
+            for t in &texts {
+                self.removed_char(t);
+            }
+            if tfs.abs() > 1e-6 {
+                lead.push(op("TJ", vec![Object::Array(vec![r(-down / tfs * 1000.0)])]));
+            }
+            return Some(lead);
+        }
+
         // Each character code: its bytes, its text, where it starts and how far it moves.
         struct Code {
             bytes: Vec<u8>,

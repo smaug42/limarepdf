@@ -182,6 +182,10 @@
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
   same way and passed, and the text stayed in the file under the fill; marks found by searching refused instead
   ("a mark has no size"). Reading, searching and the text command now find such text where it is drawn, too.
+- Redaction removes text set in vertical writing: an area over any of a column takes the whole piece of text it
+  belongs to, keeping the place of what follows. Before, such text was measured as if it ran across from where
+  its column starts, so an area over the column removed little or nothing of it and the check afterwards passed,
+  while an area beside it could take letters that weren't there.
 - After an alignment's keys (Ctrl+L, Ctrl+E, Ctrl+R or Ctrl+J) in a paragraph, a line, a text box or new text
   being typed, a click on another box, such as Search results' search box, finishes the paragraph, line or text
   box as any click away does. Before, it stayed open and took the keyboard back from that box once you left it
