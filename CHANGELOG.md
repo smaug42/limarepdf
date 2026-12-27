@@ -4,6 +4,9 @@
 
 ### Added
 
+- `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
+  first line of a file. `--password` puts it on the command line, where other users of the computer can see it
+  while the command runs and where the shell's history keeps it.
 - Put objects in front of others or behind them: **Edit > Order ▾**, beside Align objects, has **Bring to front**,
   **Bring forward**, **Send backward** and **Send to back**, as in Word and PowerPoint, also in ☰ > Edit > Order,
   the right-click menu of selected objects, the command search and PowerPoint's keys (Ctrl+Shift+], Ctrl+], Ctrl+[
