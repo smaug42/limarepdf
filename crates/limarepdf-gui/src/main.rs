@@ -22,6 +22,7 @@ mod launch;
 mod macos;
 mod markup;
 mod menu;
+mod more_metadata;
 mod opened;
 mod own_patterns;
 mod page_text;
