@@ -121,8 +121,31 @@
 - Crop's **Trim white margins** crops pages to what is drawn on them, with a little room round it, leaving blank
   pages as they are ([Crop pages](docs/organising-pages.md#crop-pages)) (#248).
 - `limarepdf-cli resize` and `limarepdf-cli trim-margins` do the same from the command line (#248).
+- Choose how redacted areas look: a fill of any colour or none, and text written over the area, such as a
+  redaction code or REDACTED, with its font, size or fit, colour and alignment, once or repeated to fill it. New
+  marks take the look set in the Redact tool's pane, which the app keeps; selected marks change theirs in the
+  inspector's **Once applied**, several at once in one undo step. With the pointer over a mark, the page shows its
+  area as it will look. **Codes ▾** picks codes from the U.S. FOIA and Privacy Act and Canada's Access to
+  Information Act and Privacy Act, checked against the laws, and from lists of your own made in **Redaction
+  codes…**. The look is kept in the mark as other apps keep theirs, so marks keep their look between apps; the
+  text is written once the check after applying passes, upright on turned pages too. Before, every area was
+  painted black ([How the areas look](docs/redaction.md#how-the-areas-look)) (#253).
+- Redact by pattern: **Protect > Mark redaction ▾ > Mark patterns for redaction…**, or **Find: Patterns** in
+  Search results, finds phone numbers (of Canada and the U.S., the U.K., France, Germany and Australia, and any
+  with a country code), email addresses, card numbers, dates (in figures and in English, French or German words)
+  and identity numbers (Canada's SIN, the U.S. SSN, the U.K. NI number, France's NIR, Germany's tax ID and
+  Australia's TFN, each checked as its issuer checks it), and patterns of your own: a shape such as `@@-####`, or a
+  regular expression, added with **Add a pattern…** and kept ([Finding text by its form](docs/redaction.md#finding-text-by-its-form))
+  (#254).
+- Each match in Search results has a tick for redaction, all ticked to start, with **Untick all** and **Tick
+  all**; **Mark 12 for redaction** marks the ticked ones, for words and patterns alike (#254).
+- `limarepdf-cli redact` takes `--pattern`, `--shape` and `--regex`, and a look: `--fill`, `--overlay`, `--font`,
+  `--bold`, `--italic`, `--size`, `--text-colour`, `--align` and `--repeat`, which `--mark-only` keeps in the
+  marks ([Redaction](docs/cli.md#redaction)) (#253, #254).
 
 ### Changed
+
+- Mark all for redaction is now **Mark search results for redaction**, as it marks the ticked matches (#254).
 
 - What you copied last, in LimarePDF or another app, is what Paste pastes, as in a word processor: text or a
   picture copied in another app after pages, form fields or objects in LimarePDF is pasted as it would be, and
@@ -166,6 +189,10 @@
   left until a letter was typed (#436).
 - The inspector's Editing row shows its name whole with Paragraph pressed; before, Paragraph's shading covered the
   name's last letter (#241).
+- Each tab's Search results keep their own scroll place; before, all tabs shared one, so a tab's list could open
+  scrolled where another's was (#436).
+- Enter in the font list's search box with nothing typed leaves the font as it is and closes the list; before, it
+  changed the font to Helvetica, the first in the list (#436).
 - A rectangle or ellipse comment is called a Rectangle or an Ellipse, as the tools name them, in the inspector, the
   Comments view and its filter; before, it was a Square or a Circle, its PDF type's name (#247).
 - A screen reader hears which of the floating toolbar's alignment buttons is pressed; before, it heard each as a

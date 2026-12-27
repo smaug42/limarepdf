@@ -820,11 +820,29 @@ calls `Tab::search_changed`: the matches go, the pages it changed are noted (`Se
 frame searches again, the document cloned for the thread only then and only with a query in the field, the current
 match kept by its page and place there (`ToHit::Keep`). The results view (`Tab::show_results`) checks the query
 again after its own field, before drawing, so a query typed in that frame shows no old rows; its rows are of fixed
-height (a page heading, a two-line match) and only those in view are drawn. Mark all for redaction uses the
-matches when the search for the query, its options and the document as they are is complete (`Search::complete`),
-and otherwise runs `Pdf::search_with` itself first. The threads' indexes count against one budget (`fit_within`,
-256 MB), letting go of the tab searched longest ago, then the pages already searched of the tab searching. The
-options are the tab's (`Tab::search_options`), beside its query, noticed with it (`Search::seen`).
+height (a page heading, a two-line match) and only those in view are drawn, a tick at each match's left
+(`Tab::unticked` holds the matches unticked, by their place in the results, cleared with them), the scroll area
+named by the tab so each tab keeps its own place (#436). Mark … for redaction (`mark_results_for_redaction`) uses
+the matches when the search for what is sought and the document as they are is complete (`Search::complete`),
+and otherwise runs `Pdf::search_query` itself first; it marks the ticked ones. The threads' indexes count against
+one budget (`fit_within`, 256 MB), letting go of the tab searched longest ago, then the pages already searched of
+the tab searching. What a tab seeks is a `Sought` (`search.rs`): its words and options (`Tab::search_options`), or
+the patterns ticked (`Tab::find_patterns`, `kinds_ticked`, `own_ticked`), made by `Tab::sought`, and noticed as
+a whole (`Search::seen`), so ticking a kind searches again as typing does. Replace and Replace all take words only.
+
+Patterns (#254, core's `patterns.rs`) are found in a page's text as search reads it, by `find_patterns`, on the
+original text rather than the folded one, soft hyphens passed over (`View`). Phone numbers, card numbers and email
+addresses are found by a scan of the characters (each country's phone number groups, an issuer's prefix and length
+with the Luhn check, an address's parts); dates and identity numbers by regular expressions (the `regex` crate,
+without its default features but Unicode's and its speed-ups), each candidate then checked (a date's day and
+month, an identity number's check digits and issued ranges). Where matches overlap, the one starting first is
+kept, of two starting together the longer. A shape becomes a regular expression bounded by non-letters and
+non-digits, and an expression of your own is
+compiled as written. Every expression is compiled under a 4 MiB limit, refusing a larger one rather than letting
+it grow. `Query::patterns` takes them in place of words: `TextIndex::find_on` looks 64 characters into the next
+page (`PATTERN_REACH`) for a match running on to it, and the boxes and snippets are made as for words. The app's
+patterns of your own (`own_patterns.rs`) are kept in the settings as lines (`search_pattern = shape|regex<TAB>name
+<TAB>source`), read back through the same `Pattern::shape` and `Pattern::regex`.
 
 Replace (NEW-04a, `tab/replace.rs`, `editor/replace.rs`) types over a match the way typing over selected words
 does, never substituting bytes. `Act::Replace` (Ctrl+H, `CT` so a Mac's Cmd+H stays the system's) shows Search
@@ -1552,6 +1570,22 @@ is read (`crate::MAX_FORM_NESTING`, 8; WP-03, 7 before); a deeper form under a m
 blacked out and saved again in `redact_img.rs`. Afterwards the pages are parsed again to check that nothing readable
 is left under the marks. Hidden information (metadata, scripts, attachments, hidden layers) is removed by
 `sanitise.rs`. See [Redaction](../redaction.md).
+
+Each area is redacted with a look (#253, `redact_look.rs`): `Redaction { page, area, look }`, the `RedactLook`
+being its fill (`/IC`, none for a clear area), overlay text (`/OverlayText`), font, size and colour (`/DA`, size 0
+for fit), alignment (`/Q`) and `/Repeat`, the mark's own entries, which other apps read and write too; an
+installed family is named in the mark's LimarePDF piece data as well, since `/DA` names only a font resource. A
+look written to a mark (`write_look`) drops `/RO`, another app's drawing of the old one, and draws the mark's
+`/AP /R` (hover) as the look applied (`annot_ap.rs`, `redact_over`), its `/AP /N` staying the red outline. One
+layout rule sets the text everywhere, `overlay_lines`: in the PDF, in the hover drawing and in the app's preview
+(`Pdf::overlay_layout`, which `editor/redaction.rs` paints with egui's fonts while the pointer is over a mark). The
+fills go in with the redaction pass (`redact_unchecked`); the text is written only after the check passes
+(`write_overlays`), so the check never takes it for text left, in the page's displayed space (`visual_matrix`) so
+it reads upright on turned pages, clipped to its area, through the same text setter as typed text
+(`Setter`), which embeds a fallback font for characters the standard fonts lack. `Pdf::redact_with` checks each
+look first (`check_look`: the text's length, its size, and that its characters can be written) and refuses with
+nothing changed; `apply_redactions` doesn't, applying another app's marks as they are, a character no font can
+write shown as `?`.
 
 Recognised text is taken off a page (`recognised.rs`; #224, #327) for Remove recognised text, reading again and
 areas, through the parser's objects, not a pass of its own: the chosen lines go (`Pdf::without_objects`), and a form
@@ -3643,7 +3677,8 @@ then flushed), `page drawn` (`Tab::show_pages`, the first time a page is painted
 wants rather than a stand-in at another), `render start` and `end` (the worker, per page and tile; a stamp
 preview's worker too, ENH-23), `stamp preview failed` (its copy couldn't be made, with why), `open start`
 and `end` (the read thread), `search start`, `search first hit` and `search end` (`Tab::start_search` and
-`take_search`, the query by its length, the matches by their count) and `search index` (the search thread, the
+`take_search`, the query by its length in characters, or by its number of patterns, `Sought::size`, the matches
+by their count) and `search index` (the search thread, the
 text kept in bytes), `save start`
 and `end` (the save's thread, since batch 37) and `save shown` (the status bar drawing a save's busy sign, once per
 save, by its number), `print dialog` (Print's `act`), `printers found` (`poll_loads`) and `exit`

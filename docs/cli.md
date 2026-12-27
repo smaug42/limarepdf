@@ -246,11 +246,26 @@ are refused, with nothing written.
 
 | Command | What it does |
 | --- | --- |
-| `limarepdf-cli redact in.pdf -o out.pdf --text "Sam Lee" --text 555-0142` | Remove every place the text occurs (case is ignored) and paint it black |
+| `limarepdf-cli redact in.pdf -o out.pdf --text "Sam Lee" --text 555-0142` | Remove every place the text occurs (case is ignored) and fill it black |
 | `limarepdf-cli redact in.pdf -o out.pdf --area 2:72,100,200,30` | Remove everything in an area of page 2: 72 points from the left, 100 from the top, 200 wide and 30 high; repeat `--area` for more |
 | `limarepdf-cli redact in.pdf -o out.pdf --text "Sam Lee" --json` | The same, printing what was removed as JSON |
-| `limarepdf-cli redact in.pdf -o marked.pdf --text "Sam Lee" --mark-only` | Only mark the places for redaction (red outlines), so they can be checked in LimarePDF or another app; nothing is removed |
-| `limarepdf-cli redact marked.pdf -o out.pdf --apply` | Apply the redaction marks in the file (from LimarePDF or another app), and any `--text` or `--area` given too |
+| `limarepdf-cli redact in.pdf -o out.pdf --pattern phone --pattern email` | Remove every phone number and email address; the kinds are `phone`, `email`, `card` (payment card numbers), `date` and `id` (identity numbers), as [Finding text by its form](redaction.md#finding-text-by-its-form) describes them |
+| `limarepdf-cli redact in.pdf -o out.pdf --shape "@@-####" --regex "(?i)case \d{4}"` | Remove text of a shape (`#` a digit, `@` a letter, `?` either) or matching a regular expression; repeat either for more |
+| `limarepdf-cli redact in.pdf -o out.pdf --text "Sam Lee" --overlay "(b)(6)"` | Write a redaction code (or other text) over each area once its content is removed |
+| `limarepdf-cli redact in.pdf -o marked.pdf --text "Sam Lee" --mark-only` | Only mark the places for redaction (red outlines), so they can be checked in LimarePDF or another app; nothing is removed. The marks keep the look asked for |
+| `limarepdf-cli redact marked.pdf -o out.pdf --apply` | Apply the redaction marks in the file (from LimarePDF or another app), each with its look, and any `--text`, `--area` or pattern given too |
+
+How the areas look once applied ([How the areas look](redaction.md#how-the-areas-look)):
+
+| Option | What it sets |
+| --- | --- |
+| `--fill COLOUR` | The fill: `black` (the default), `white`, `grey`, `red`, `green`, `blue`, `yellow` or `#RRGGBB`; `none` leaves the areas clear |
+| `--overlay TEXT` | Text written over each area, up to 200 characters on one line. The options below need it |
+| `--font NAME`, `--bold`, `--italic` | Its font: `Helvetica` (the default), `Times`, `Courier` or an installed family, in capitals or not; a family without the face asked for uses its nearest |
+| `--size N` | Its size in points, 1 to 144, or `fit` (the default) to make it as large as fits each area |
+| `--text-colour COLOUR` | Its colour, as for `--fill`; white to start |
+| `--align left\|centre\|right` | Where it sits across each area (centre to start; `center` is taken too) |
+| `--repeat` | Write it again and again until each area is full |
 
 The command prints what it removed from each page, then the result of its check: it writes the file only when
 nothing readable is left under the areas and nothing removed is still kept another way in the file (the tag tree,

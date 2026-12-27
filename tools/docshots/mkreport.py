@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The made-up "Quarterly Field Report" the user guide's screenshots show (docs/images).
 
-    python3 -I tools/docshots/mkreport.py OUT [--plain | --review | --form | --flat | --xfa | --picture SCAN]
+    python3 -I tools/docshots/mkreport.py OUT [--plain | --review | --form | --flat | --xfa | --contacts |
+                                               --picture SCAN]
 
 Three pages, each a heading, a paragraph or two and a bar chart. By default page 1 carries Pat Example's
 highlight, note, pen tick and text box with an arrow. --plain leaves them out. --review adds Alex Kim's
@@ -12,6 +13,8 @@ request" instead, empty: text fields, a drop-down, three checkboxes and a multi-
 --xfa writes the site visit request as a form made for Adobe Reader alone (an XFA form), filled in: a
 placeholder page, and the XFA part's template, data and saved state (its `form` packet), as Adobe's
 designer and Reader write them, its answers under sections, the visitors a table of three rows.
+--contacts writes the survey's one-page "Contacts" instead, without comments: who to call, with their phone
+numbers and email addresses, and the dates of the next visits, for Redaction's Finding text by its form.
 --picture writes page 1 alone, without comments, a picture of text in its chart's place under a caption:
 SCAN, 1350 x 600 grey samples of a byte each (4.5 x 2 inches at 300 dpi), as ImageMagick's gray: writes.
 
@@ -127,6 +130,16 @@ PAGES = [
       "Review the sampling schedule before the winter floods."],
      [100, 130, 110, 155, 120, 145]),
 ]
+# --contacts' page. The phone numbers are of the ranges kept for drama and examples (555-01xx in
+# North America, 020 7946 0xxx in London).
+CONTACTS = ("Contacts", "Who to call about the survey",
+            ["Pat Example, field lead: (613) 555-0123, pat@example.org",
+             "Sam Lee, station data: 613.555.0199, sam.lee@example.org",
+             "Alex Kim, regional office: +44 20 7946 0958",
+             "",
+             "The next site visits are on 12 January 2027 and",
+             "2027-02-09. Please call a day ahead to confirm."],
+            [])
 
 
 def page_content(n, title, sub, body, bars):
@@ -383,6 +396,8 @@ def build(mode, scan=None):
         contents, notes = [form_page()[0]], {}
     elif mode == "xfa":
         contents, notes = [xfa_page()], {}
+    elif mode == "contacts":
+        contents, notes = [page_content(1, *CONTACTS)], {}
     else:
         contents = [page_content(i + 1, *page) for i, page in enumerate(PAGES)]
         notes = comments(mode)
@@ -438,8 +453,8 @@ def main(args):
     paths = [a for a in args if not a.startswith("--")]
     picture = flags == ["--picture"]
     if len(paths) != 1 + picture or len(flags) > 1 or not set(flags) <= {"--plain", "--review", "--form", "--flat",
-                                                                         "--xfa", "--picture"}:
-        sys.exit(__doc__.strip().splitlines()[2].strip())
+                                                                         "--xfa", "--contacts", "--picture"}:
+        sys.exit("\n".join(line.strip() for line in __doc__.strip().splitlines()[2:4]))
     mode = flags[0][2:] if flags else "comments"
     scan = pathlib.Path(paths[1]).read_bytes() if picture else None
     pathlib.Path(paths[0]).write_bytes(build(mode, scan))

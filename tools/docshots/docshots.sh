@@ -7,7 +7,8 @@
 # Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb,
 # xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
 # Liberation Serif and Liberation Sans fonts. The made-up report and form (mkreport.py; the form also as
-# printed, without fields, for Detect fields, and as made for Adobe Reader alone, filled in), the field notes
+# printed, without fields, for Detect fields, and as made for Adobe Reader alone, filled in; the survey's
+# contacts, with phone numbers, email addresses and dates, for Redaction by pattern), the field notes
 # scanned for the Recognised text and Editable text pictures, the report page with a gauge log pictured in
 # it for the Picture text and Picture crop ones, and two photos for Reduce file size go into OUT/fix.
 # Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
@@ -52,6 +53,7 @@ python3 -I "$HERE/mkreport.py" "$OUT/fix/review.pdf" --review
 python3 -I "$HERE/mkreport.py" "$OUT/fix/form.pdf" --form
 python3 -I "$HERE/mkreport.py" "$OUT/fix/form-flat.pdf" --flat
 python3 -I "$HERE/mkreport.py" "$OUT/fix/form-xfa.pdf" --xfa
+python3 -I "$HERE/mkreport.py" "$OUT/fix/contacts.pdf" --contacts
 # organise.pdf: 12 pages, the plain report, the one with comments, then the plain one twice. form-filled.pdf:
 # the site visit request filled in but for Notes. form-pages.pdf: the site visit request with a blank page after
 # it, for Copy fields to other pages.
@@ -453,8 +455,16 @@ take() {
     # left to go.
     redaction)
       shot "$OUT/raw/redaction.png" "$OUT/fix/plain.pdf" p:1.5 c:1258,126 p:0.5 d:504,665,749,665 p:0.5 \
-        c:332,224 p:0.6 c:444,341 p:0.8 c:172,224 p:0.6 d:1212,488,1418,524 p:0.8 h:1000,40 p:4
+        c:332,224 p:0.6 c:444,341 p:0.8 c:172,224 p:0.6 d:1122,505,1302,538 p:0.8 h:1000,40 p:4
       crop redaction 1670x780+330+282 ;;
+    # The survey's contacts, in a taller window so all 7 matches show; Mark patterns for redaction from the
+    # command search: Search results with Find: Patterns and the kinds ticked, the phone numbers, addresses
+    # and dates found, ticked; the two dates unticked, to be kept, so the button marks 5.
+    redaction-patterns)
+      H=1680 SCREEN=2400x1800 shot "$OUT/raw/redaction-patterns.png" "$OUT/fix/contacts.pdf" p:1.5 \
+        k:ctrl+shift+p p:0.8 t:"mark patterns" p:0.8 k:Return p:2 c:101,1410 p:0.5 c:101,1493 p:0.6 \
+        h:1000,40 p:0.6
+      crop redaction-patterns 1590x1270+0+282 ;;
     # The plain report, Pages > Page setup ▾ (folded at this width) > Resize; A4 chosen from the Paper list,
     # and 15 mm typed in each margin (in millimetres whatever the region, settings of their own,
     # OUT/resize-cfg): the inspector's Resize pages.
@@ -509,7 +519,8 @@ take() {
 ALL="callouts-and-turned-shapes comments editable-text fill-and-sign form-field forms indents-and-spacing inspector
   limarepdf making-forms making-forms-button making-forms-copy-pages making-forms-detect making-forms-order
   making-forms-properties making-forms-several minimal organise picture-crop picture-text polygons-and-clouds
-  recognised-text redaction reduce-file-size resize-pages rulers-grid-guides several-comments signatures-panel window-tour
+  recognised-text redaction redaction-patterns reduce-file-size resize-pages rulers-grid-guides several-comments
+  signatures-panel window-tour
   xfa-answers"
 for name in ${@:-$ALL}; do
   take "$name"

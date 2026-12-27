@@ -3,8 +3,9 @@
 # Redaction
 
 Redaction removes content from a document for good. It doesn't just cover it: the text, pictures and drawings under
-a redacted area are taken out of the file, and the area is painted black. Copying, searching, moving the black box
-or reading the file's bytes can't bring them back.
+a redacted area are taken out of the file, and the area is filled, black unless you choose another colour or none,
+with a redaction code or other text written over it if you want ([How the areas look](#how-the-areas-look)).
+Copying, searching, moving the black box or reading the file's bytes can't bring them back.
 
 It is done in two steps: mark what to remove, then apply the marks. Marks are outlined in red and remove nothing by
 themselves, so they can be checked first, by you or by someone else in another app.
@@ -16,11 +17,16 @@ themselves, so they can be checked first, by you or by someone else in another a
      box over anything: text, pictures, drawings.
    - **Text:** select it with the read tool, then choose **Protect > Mark redaction ▾ > Mark for redaction** or
      right-click > Mark for redaction (or ☰ > Protect > Mark for redaction).
-   - **Every match of a search:** search (Ctrl+F, or **Edit > Find**), then press **Mark all for redaction** in
-     Search results (or choose **Protect > Mark redaction ▾ > Mark all search results for redaction**, or ☰ >
-     Protect > Mark all search results for redaction).
+   - **Matches of a search:** search (Ctrl+F, or **Edit > Find**). Each match in Search results has a tick, all
+     ticked to start: untick those to keep, or press **Untick all** and tick the few to remove. Then press
+     **Mark 12 for redaction** (it counts the ticked matches), or choose **Protect > Mark redaction ▾ > Mark search
+     results for redaction** (or ☰ > Protect > Mark search results for redaction).
+   - **Text of a form,** such as phone numbers or email addresses: choose **Protect > Mark redaction ▾ > Mark
+     patterns for redaction…** (or ☰ > Protect > Mark patterns for redaction…), tick the kinds to find, and mark
+     the matches as for a search ([Finding text by its form](#finding-text-by-its-form)).
 2. Check the marks. They are listed in the Comments view as "Redaction mark". A mark that isn't quite where it
-   should be can be moved or resized (below).
+   should be can be moved or resized (below). With the pointer over a mark, the page shows how its area will look
+   once applied.
 3. Choose **Apply redactions…** in the notice above the pages, or **Protect > Apply redactions…** (or ☰ > Protect >
    Apply redactions…), and confirm. The status bar says **Applying redactions…** while it works.
 4. Read the report, then save. Save As (Ctrl+Shift+S) keeps the original as it was.
@@ -28,7 +34,7 @@ themselves, so they can be checked first, by you or by someone else in another a
 After marking one area, the Redact tool gives way to the read tool; pin it to mark several areas in a row (see
 [Keep tool active](gui.md#keep-tool-active)).
 
-<img src="images/redaction.png" width="835" alt="Two marks for redaction outlined in red: the words “twelve monitoring stations” and a box drawn over the heading's “Northern Water Survey”, which is selected with its handles and a small toolbar; the notice above the page says “2 marks for redaction (outlined in red) aren't applied yet: nothing under them has been removed.”, with an Apply redactions… button, and the inspector shows the redaction mark's options">
+<img src="images/redaction.png" width="835" alt="Two marks for redaction outlined in red: the words “twelve monitoring stations” and a box drawn over the heading's “Northern Water Survey”, which is selected with its handles and a small toolbar; the notice above the page says “2 marks for redaction (outlined in red) aren't applied yet: nothing under them has been removed.”, with an Apply redactions… button, and the inspector shows the redaction mark's options, with Once applied: a black fill, Codes and the overlay text, its font, Fit to the area, Centre and Repeat">
 
 **Changing marks:** select a mark (click it with the read tool, Ctrl+click it with another tool, or click it in the
 Comments view), then:
@@ -49,9 +55,10 @@ button with the count. With no marks, Apply
 redactions… is greyed and says why. Saving a document that still has marks asks first, since nothing under them
 has been removed.
 
-**Applying** asks first, then removes everything under the marks, paints the areas black and removes the marks. It
-then checks that nothing readable is left under them, nor kept another way in the file; if anything is, nothing is
-changed and an error says what was found ([the check afterwards](#the-check-afterwards)). A report lists what was
+**Applying** asks first, then removes everything under the marks, fills each area as its mark says and removes the
+marks. It then checks that nothing readable is left under them, nor kept another way in the file; if anything is,
+nothing is changed and an error says what was found ([the check afterwards](#the-check-afterwards)). Only then is
+each mark's overlay text written over its area. A report lists what was
 removed from each page, where the removed text can still be found elsewhere in the document (other pages,
 bookmarks, comments, form fields, document properties), and the pages where a picture redaction changed is still
 drawn as it was outside the marks. Undo brings it all back until
@@ -59,11 +66,87 @@ the document is closed, also after saving; the file you saved doesn't hold the r
 again after the Undo.
 
 Marks are standard PDF redaction marks, so marks made in other apps can be applied in LimarePDF, and the other way
-round. From the command line, `limarepdf-cli redact` marks, applies, or does both (see
-[Redaction](cli.md#redaction)).
+round, each with the look it was given. From the command line, `limarepdf-cli redact` marks, applies, or does both
+(see [Redaction](cli.md#redaction)).
 
 To remove information that isn't on any page, such as the author's name or hidden layers, see
 [Removing hidden information](#removing-hidden-information).
+
+## How the areas look
+
+Each mark keeps how its area looks once applied: its fill, and text written over it, such as the exemption a law
+allows the removal under. With the pointer over a mark, the page shows that look in the mark's outline, as it will
+be written.
+
+- **New marks** take the look set in the Redact tool's pane, under **New marks, once applied** (click **Protect >
+  Mark redaction**). The app keeps it for next time.
+- **Marks already made:** select one or several (Ctrl+click, or a box dragged with the read tool), and change
+  their look in the inspector, under **Once applied**. Several selected marks get one look, as one step for Undo.
+  **Use this look for new marks** makes it the Redact tool's too.
+
+The parts of a look:
+
+- **Fill** and its colour. Untick it to leave the area clear (white, or whatever is behind the removed content).
+- **Overlay text**, up to 200 characters on one line. Type it, or pick codes from **Codes ▾**: each list's codes
+  can be ticked on and off, and the pointer on one says what it covers. Several codes are written one after the
+  other with a comma between.
+- The text's **font** (the standard ones or an installed family), **Bold**, **Italic** and colour (white to
+  start).
+- Its **size**, from 1 to 144 points, or **Fit to the area**, which makes it as large as fits across each area and
+  no taller than it. Text at a size too large for an area is cut off at its edges.
+- **Left**, **Centre** or **Right** in the area, centred up and down, and **Repeat**, which writes it again and
+  again, line after line, until the area is full, at its size.
+
+Text across several lines is marked a line at a time, and each line's area gets the text. A character the font
+can't write is written in a font LimarePDF ships that can, embedded in the file.
+
+The code lists built in are those of the U.S. Freedom of Information Act (5 U.S.C. § 552(b)), the U.S. Privacy
+Act (5 U.S.C. § 552a), and Canada's Access to Information Act and Privacy Act, checked against the laws as they
+stand. **Codes ▾ > Edit codes…** (or **Protect > Mark redaction ▾ > Redaction codes…**, or ☰ > Protect >
+Redaction codes…) opens **Redaction codes**, where you make lists of your own: **New list**, or
+**Copy a built-in list ▾** to start from one; a **Name**, and **Codes, one a line**, each written as you type it.
+**Delete list** removes the list shown. The built-in lists can't be changed, and your own are kept with the app's
+settings.
+
+Other apps read the look from the mark: its fill, its overlay text with its font, size, colour and alignment, and
+whether it repeats. LimarePDF writes it as they do, and reads theirs. Once a mark's look is changed in LimarePDF,
+the picture another app may have kept of the old look goes, so no app shows the old one.
+
+## Finding text by its form
+
+Search can look for text by its form instead of its words. Choose **Protect > Mark redaction ▾ > Mark patterns for
+redaction…**, or press **Patterns** next to **Find:** at the top of Search results. Tick what to look for:
+
+- **Phone numbers:** those of Canada and the U.S., the U.K., France, Germany and Australia, written as people
+  write them, in groups with spaces, dots, dashes or brackets ((613) 555-0123, 613.555.0123), and any number
+  written with + or 00 and a country code (+16135550123). Ten digits written together without a + aren't taken
+  for one, as many other numbers look so.
+- **Email addresses.**
+- **Card numbers:** payment card numbers of the major issuers, with their lengths, passing the check digit test
+  card numbers have; a long number that fails it isn't taken for one.
+- **Dates:** in figures (26/12/2026, 12/26/26, 2026-12-26, 26.12.2026; not 26.12.26, which looks like a version
+  number) and in English, French or German words (December 26, 2026; 26th December; 1er janvier 2026;
+  26. Dezember 2026; December 2026).
+- **Identity numbers:** Canada's social insurance number, the U.S. social security number, the U.K. National
+  Insurance number, France's social security number, Germany's tax ID and Australia's tax file number, each
+  checked as its issuer checks it where it can be.
+
+Search results list the matches in order, as for words, a number broken across two pages included. Mark them as
+for a search: each has its tick, and **Mark 12 for redaction** marks the ticked ones.
+
+<img src="images/redaction-patterns.png" width="795" alt="Search results with Find set to Patterns and Phone numbers, Email addresses, Card numbers, Dates and Identity numbers ticked, above Add a pattern…, 7 matches and a Mark 5 for redaction button; the list's three phone numbers and two email addresses are ticked and its two dates unticked, and the contacts page beside it shows the seven matches highlighted">
+
+**Patterns of your own:** press the button with a plus under the kinds, **Add a pattern…** (also in ☰ > Protect
+and the command palette). Give it a **Name** and a **Shape**, where `#` is a digit, `@` a letter and `?` either:
+`@@-####` finds AB-1234 and cd-5678, as letters match in capitals or not; a space is one or more spaces, and `\`
+before one of these characters is that character itself. Or tick **Regular expression** and write one (the
+[Rust regex](https://docs.rs/regex/latest/regex/#syntax) kind), where case matters unless it starts with `(?i)`.
+The window says what is wrong as you type, and **Add** adds the pattern, ticked. It is kept with the app's
+settings; right-click it > **Remove this pattern** to remove it.
+
+Patterns find text as search reads it, so text in a picture is found only once it has been recognised (see
+[Scanning and OCR](scanning-and-ocr.md)), and text that isn't written in the order it reads may be missed.
+Check what was found before applying.
 
 ## What is removed
 
@@ -256,6 +339,11 @@ of the file aren't kept in it.
 - Saving a JPEG picture again loses a little quality across the whole picture.
 - The removed text can still be in bookmarks, comments, file attachments or metadata; the check warns about the
   places it can search.
+- Patterns find text of a form, not of a meaning: a number of a card number's form that passes its check is found
+  whether it is one or not, and a phone number or date written in a way the kinds don't know is missed.
+- A mark made in another app is applied with the look it has, even one LimarePDF wouldn't set (text larger than
+  144 points, say); a character that no font can write is written as `?`, and LimarePDF refuses such characters in
+  looks it sets.
 - Removing hidden layers: any drawing whose compressed (Flate) data is cut off or damaged part way stops the
   command, even where other readers would show what comes before the damage, since what follows it can't be
   checked. A file with such damage can have its other kinds of hidden information removed with hidden layers left
@@ -273,7 +361,11 @@ Redaction and removing hidden information are tested on made-up files for each c
 scanned page. The saved file itself is searched for anything removed, and other readers (poppler and Ghostscript)
 are used to confirm it's gone. The Redact tool was used by hand on Linux; the Remove hidden information dialog
 wasn't clicked through. Marks made by LimarePDF haven't yet been opened in Acrobat or other apps, nor marks made
-by them applied in LimarePDF. The full record is in
+by them applied in LimarePDF. The looks are tested on made-up files: the fill and text drawn in each area (also on
+turned and cropped pages, and in an embedded font), the look kept in the mark as other apps' marks hold it, and
+marks of another app read. Each kind of pattern is tested on examples it must find and look-alikes it mustn't, and
+the patterns and the looks are fuzzed. The looks' controls, the code lists, the patterns and Search results' ticks
+are tested in the app's tests, not yet used by hand. The full record is in
 [Testing](developer/testing.md#redaction-and-hidden-information).
 
 ---
