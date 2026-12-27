@@ -306,6 +306,16 @@ fn more_metadata_changes_the_other_fields_as_one_undo_step() {
         .expect("dc:source's field");
     let b = n.bounds().unwrap();
     assert!(b.x1 - b.x0 > 200.0, "dc:source's field is narrow: {b:?}");
+    // Its name level with it.
+    let mid_y = |b: egui::accesskit::Rect| (b.y0 + b.y1) / 2.0;
+    let (_, name) = (tree.nodes.iter())
+        .find(|(_, n)| n.role() == egui::accesskit::Role::Label && n.value() == Some("dc:source"))
+        .expect("dc:source's name");
+    let off = mid_y(name.bounds().unwrap()) - mid_y(b);
+    assert!(
+        off.abs() < 1.0,
+        "dc:source's name is {off} points off its field's middle"
+    );
     // Changed as typed: the copyright's web page, shown first.
     window(
         &mut app,

@@ -302,7 +302,11 @@ fn others_ui(ui: &mut egui::Ui, e: &mut MetaEdit) {
                     }
                     let label = f.label();
                     ui.label(display_line(&label, 80));
-                    ui.horizontal(|ui| {
+                    // As tall as a field from the start, so the field's middle is the row's,
+                    // where its name is: a row as tall as `interact_size` grew down from there.
+                    let size = egui::vec2(ui.available_width(), theme::DIALOG_CONTROL);
+                    let layout = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(size, layout, |ui| {
                         // What the × leaves, a point short so rounding never widens the row.
                         let gap = ui.spacing().item_spacing.x;
                         let x_room = theme::icon_button_width(ui, crate::icon::X);
