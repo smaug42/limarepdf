@@ -22,6 +22,7 @@ use limarepdf_core::{
 };
 use limarepdf_core::{short_list, EditableFonts, LanguageFiles, OcrLanguage};
 use limarepdf_core::{sign_label, InkColor, SignArt, SignRole, SignStyle};
+use limarepdf_core::{Align, Pattern, PatternKind, Query, RedactLook, Redaction};
 use limarepdf_core::{
     CertInfo, ChangeKind, FieldLock, LockAction, Permissions, Refusal, SigKind, SigStatus,
     SignatureReport, TimeSource, Trust, TrustList, TrustRole,
@@ -360,18 +361,38 @@ enum Cmd {
         #[arg(long)]
         background: bool,
     },
-    /// Remove text, pictures and drawings under areas or wherever some text occurs, for
-    /// good (not just covered), and paint the areas black
+    /// Remove text, pictures and drawings under areas, wherever some text occurs or text of a
+    /// form is, for good (not just covered), and fill the areas (black unless asked
+    /// otherwise), with a redaction code or other text if asked
     Redact {
         #[command(flatten)]
         io: Io,
         /// An area as PAGE:X,Y,W,H, in points from the page's top left as shown; repeat
         /// for more
-        #[arg(long = "area", required_unless_present_any = ["texts", "apply"])]
+        #[arg(
+            long = "area",
+            required_unless_present_any = ["texts", "patterns", "shapes", "regexes", "apply"]
+        )]
         areas: Vec<String>,
         /// Text to remove wherever it occurs (case is ignored); repeat for more
         #[arg(long = "text")]
         texts: Vec<String>,
+        /// Text of a kind to remove wherever it is: phone (numbers), email (addresses), card
+        /// (payment card numbers), date, or id (identity numbers: Canada's SIN, the US SSN,
+        /// the UK NI number, France's NIR, Germany's tax ID, Australia's TFN); repeat for
+        /// more
+        #[arg(long = "pattern")]
+        patterns: Vec<String>,
+        /// A shape of text to remove wherever it fits: # a digit, @ a letter, ? either, so
+        /// @@-#### takes AB-1234; repeat for more
+        #[arg(long = "shape")]
+        shapes: Vec<String>,
+        /// A regular expression for text to remove wherever it matches (case matters unless
+        /// it starts with (?i)); repeat for more
+        #[arg(long = "regex")]
+        regexes: Vec<String>,
+        #[command(flatten)]
+        look: LookArgs,
         /// Only mark the areas for redaction, to be checked (in LimarePDF or another app) and
         /// applied later; nothing is removed
         #[arg(long, conflicts_with = "apply")]
@@ -760,6 +781,48 @@ enum Cmd {
         #[arg(long)]
         password: Option<String>,
     },
+}
+
+/// How `redact`'s areas look once applied (#253).
+#[derive(Args)]
+struct LookArgs {
+    /// The areas' fill: black, white, grey, red, green, blue or yellow, #RRGGBB, or none to
+    /// leave them clear; default black
+    #[arg(long)]
+    fill: Option<String>,
+    /// Text written in each area once applied, such as a redaction code
+    #[arg(long)]
+    overlay: Option<String>,
+    /// The overlay text's font: Helvetica, Times, Courier or an installed family; default
+    /// Helvetica
+    #[arg(long, requires = "overlay")]
+    font: Option<String>,
+    /// Overlay text in bold
+    #[arg(long, requires = "overlay")]
+    bold: bool,
+    /// Overlay text in italic
+    #[arg(long, requires = "overlay")]
+    italic: bool,
+    /// The overlay text's size in points, or fit to fit it to each area; default fit
+    #[arg(long, requires = "overlay")]
+    size: Option<String>,
+    /// The overlay text's colour, as for --fill; default white
+    #[arg(long = "text-colour", alias = "text-color", requires = "overlay")]
+    text_colour: Option<String>,
+    /// Where the overlay text sits in each area; default centre
+    #[arg(long, value_enum, requires = "overlay")]
+    align: Option<AlignArg>,
+    /// Write the overlay text again and again until each area is full
+    #[arg(long, requires = "overlay")]
+    repeat: bool,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum AlignArg {
+    Left,
+    #[value(alias = "center")]
+    Centre,
+    Right,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -2417,32 +2480,161 @@ fn parse_area(a: &str) -> Result<(usize, [f32; 4])> {
 
 /// `limarepdf-cli redact`: the file is written only when the check afterwards finds nothing left
 /// under the marks.
+/// What `redact` takes out: its `--area`s, its `--text`s, and what fits the patterns of its
+/// `--pattern`, `--shape` and `--regex`.
+struct Found<'a> {
+    areas: &'a [String],
+    texts: &'a [String],
+    forms: Vec<Pattern>,
+}
+
+/// The look `redact`'s options ask for (#253). The core checks what it can only check
+/// against the text (its length, and whether the font has its characters).
+fn redact_look(a: &LookArgs) -> Result<RedactLook> {
+    let mut look = RedactLook::default();
+    if let Some(fill) = &a.fill {
+        look.fill = match fill.trim().eq_ignore_ascii_case("none") {
+            true => None,
+            false => Some(parse_rgb(fill)?),
+        };
+    }
+    let Some(text) = &a.overlay else {
+        return Ok(look);
+    };
+    look.text = text.clone();
+    if let Some(font) = &a.font {
+        look.font.family = font_family(font)?;
+    }
+    // An installed family without the face asked for is written in its nearest.
+    (look.font.bold, look.font.italic) = match look.font.typeface() {
+        Some(t) => t.nearest(a.bold, a.italic),
+        None => (a.bold, a.italic),
+    };
+    match a.size.as_deref().map(str::trim) {
+        None => {}
+        Some(s) if s.eq_ignore_ascii_case("fit") => look.fit = true,
+        Some(s) => {
+            let size = s.parse::<f32>().ok().filter(|v| v.is_finite());
+            let why = || format!("--size takes a number of points or fit, not {s:?}");
+            (look.size, look.fit) = (size.with_context(why)?, false);
+        }
+    }
+    if let Some(c) = &a.text_colour {
+        look.color = parse_rgb(c)?;
+    }
+    look.align = match a.align {
+        None => look.align,
+        Some(AlignArg::Left) => Align::Left,
+        Some(AlignArg::Centre) => Align::Centre,
+        Some(AlignArg::Right) => Align::Right,
+    };
+    look.repeat = a.repeat;
+    Ok(look)
+}
+
+/// A colour named or given as #RRGGBB.
+fn parse_rgb(s: &str) -> Result<[f32; 3]> {
+    let s = s.trim();
+    let named = match s.to_ascii_lowercase().as_str() {
+        "black" => Some([0.0; 3]),
+        "white" => Some([1.0; 3]),
+        "grey" | "gray" => Some([0.5; 3]),
+        "red" => Some([1.0, 0.0, 0.0]),
+        "green" => Some([0.0, 0.5, 0.0]),
+        "blue" => Some([0.0, 0.0, 1.0]),
+        "yellow" => Some([1.0, 1.0, 0.0]),
+        _ => None,
+    };
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    let rgb = (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| [byte(0), byte(2), byte(4)])
+        .and_then(|[r, g, b]| Some([r?, g?, b?].map(|v| f32::from(v) / 255.0)));
+    let names = "black, white, grey, red, green, blue, yellow or #RRGGBB";
+    named
+        .or(rgb)
+        .with_context(|| format!("no colour called {s:?}: give {names}"))
+}
+
+/// The family `name` names, in capitals or not: Helvetica, Times, Courier, or an installed
+/// family (whose fonts are read only then).
+fn font_family(name: &str) -> Result<limarepdf_core::Family> {
+    use limarepdf_core::Family;
+    let name = name.trim();
+    let standard = [Family::Helvetica, Family::Times, Family::Courier];
+    let named = |&family: &Family| {
+        let f = limarepdf_core::FontChoice {
+            family,
+            ..Default::default()
+        };
+        f.family_name().eq_ignore_ascii_case(name)
+    };
+    if let Some(f) = standard.into_iter().find(named) {
+        return Ok(f);
+    }
+    let mut installed = limarepdf_core::typefaces().into_iter();
+    let found = installed.find(|(_, t)| t.name.eq_ignore_ascii_case(name));
+    found.map(|(n, _)| Family::Installed(n)).with_context(|| {
+        format!("no font called {name:?}: give Helvetica, Times, Courier or an installed family")
+    })
+}
+
+/// The patterns of `redact`'s `--pattern`, `--shape` and `--regex` (#254), each checked.
+fn redact_patterns(
+    kinds: &[String],
+    shapes: &[String],
+    regexes: &[String],
+) -> Result<Vec<Pattern>> {
+    let mut out = Vec::new();
+    for k in kinds {
+        let [first @ .., last] = PatternKind::ALL.map(PatternKind::key);
+        let keys = format!("{} or {last}", first.join(", "));
+        let kind = PatternKind::from_key(k);
+        out.push(Pattern::Kind(kind.with_context(|| {
+            format!("no pattern called {k:?}: give {keys}")
+        })?));
+    }
+    for s in shapes {
+        out.push(Pattern::shape(s).with_context(|| format!("--shape {s:?}"))?);
+    }
+    for r in regexes {
+        out.push(Pattern::regex(r).with_context(|| format!("--regex {r:?}"))?);
+    }
+    Ok(out)
+}
+
 fn redact(
     io: &Io,
-    areas: &[String],
-    texts: &[String],
+    found: Found,
+    look: &RedactLook,
     mark_only: bool,
     apply: bool,
     json: bool,
 ) -> Result<()> {
     let (mut pdf, original) = open_io(io)?;
-    let mut marks = areas
-        .iter()
+    let mut marks = (found.areas.iter())
         .map(|a| parse_area(a))
         .collect::<Result<Vec<_>>>()?;
-    for t in texts {
+    for t in found.texts {
         let found = pdf.find_redaction_marks(t)?;
         if found.is_empty() {
             eprintln!("not found: {t:?}");
         }
         marks.extend(found);
     }
+    if !found.forms.is_empty() {
+        let fits = pdf.find_redaction_marks_of(&Query::patterns(found.forms))?;
+        if fits.is_empty() {
+            eprintln!("not found: no text fits the patterns");
+        }
+        marks.extend(fits);
+    }
     if mark_only {
         if marks.is_empty() {
             bail!("nothing to mark; the file was not written");
         }
         for (p, boxes) in by_page(&marks) {
-            pdf.add_redaction_mark(p, &boxes, "")?;
+            pdf.add_redaction_mark_looking(p, &boxes, look, "")?;
             out!("page {}: marked {} areas", p + 1, boxes.len());
         }
         save_edited(io, &mut pdf, &original, false)?;
@@ -2451,15 +2643,21 @@ fn redact(
         return Ok(());
     }
     let done = if apply {
-        // The new areas become marks too, and applying takes every mark away.
+        // The new areas become marks too, and applying takes every mark away, each area
+        // filled and written as its mark says.
         for (p, boxes) in by_page(&marks) {
-            pdf.add_redaction_mark(p, &boxes, "")?;
+            pdf.add_redaction_mark_looking(p, &boxes, look, "")?;
         }
         pdf.apply_redactions()
     } else if marks.is_empty() {
         bail!("nothing to redact; the file was not written");
     } else {
-        pdf.redact(&marks)
+        let with = |&(page, area): &(usize, [f32; 4])| Redaction {
+            page,
+            area,
+            look: look.clone(),
+        };
+        pdf.redact_with(&marks.iter().map(with).collect::<Vec<_>>())
     };
     let rep = match done.map_err(|e| e.downcast::<Leftovers>()) {
         Ok(rep) => rep,
@@ -4373,10 +4571,23 @@ fn run(cmd: Cmd) -> Result<()> {
             io,
             areas,
             texts,
+            patterns,
+            shapes,
+            regexes,
+            look,
             mark_only,
             apply,
             json,
-        } => redact(&io, &areas, &texts, mark_only, apply, json)?,
+        } => {
+            let look = redact_look(&look)?;
+            let forms = redact_patterns(&patterns, &shapes, &regexes)?;
+            let found = Found {
+                areas: &areas,
+                texts: &texts,
+                forms,
+            };
+            redact(&io, found, &look, mark_only, apply, json)?
+        }
         Cmd::Sanitise {
             input,
             output,

@@ -1,9 +1,10 @@
 //! `limarepdf-cli redact`: what is under an area, or every occurrence of a text, is taken
 //! out of the output for good and the rest kept; areas marked with `--mark-only` are
-//! applied later with `--apply`. The input is never written over, and nothing is written
-//! when there is nothing to redact.
+//! applied later with `--apply`. The areas get the look asked for, and text can be found by
+//! its form. The input is never written over, and nothing is written when there is nothing
+//! to redact.
 
-use limarepdf_core::Pdf;
+use limarepdf_core::{Align, AnnotKind, Family, FontChoice, Pdf, RedactLook};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -12,6 +13,12 @@ use std::process::Output;
 fn make_pdf(dir: &Path) -> PathBuf {
     let content = "BT /F1 20 Tf 30 150 Td (Name: Zebra here) Tj ET\n\
                    BT /F1 20 Tf 30 100 Td (Second Quokka line) Tj ET";
+    make_pdf_with(dir, content)
+}
+
+/// A one-page PDF at `dir/in.pdf`, 300 by 200 points, drawing `content` with `/F1`
+/// (Helvetica, no widths in the file), not compressed.
+fn make_pdf_with(dir: &Path, content: &str) -> PathBuf {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -282,4 +289,153 @@ fn redact_warns_where_an_original_picture_is_still_drawn() {
     assert!(res.status.success(), "{err}");
     let json: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
     assert_eq!(json["pictures_elsewhere"], serde_json::json!([1]), "{json}");
+}
+
+/// Runs the command, which must fail without writing `bad.pdf`; returns its error.
+fn refused_unwritten(dir: &Path, args: &[&str]) -> String {
+    let res = run(dir, args);
+    let err = String::from_utf8_lossy(&res.stderr).into_owned();
+    assert!(!res.status.success(), "{args:?}: {err}");
+    assert!(!dir.join("bad.pdf").exists(), "{args:?}: written anyway");
+    err
+}
+
+/// The areas' look once applied (#253): `--fill`, and `--overlay` with its font, size,
+/// colour and alignment. `--mark-only` keeps it in the marks, as other apps read it, and
+/// `--apply` fills each area and writes the text as its mark says; without either, the
+/// areas get it at once. Text options without `--overlay`, and looks that can't be written,
+/// are refused.
+#[test]
+fn the_areas_get_the_look_asked_for() {
+    let dir = folder("look");
+    make_pdf(&dir);
+    let look = [
+        "--fill",
+        "#FF0000",
+        "--overlay",
+        "(b)(6)",
+        "--font",
+        "times",
+        "--bold",
+        "--size",
+        "10",
+        "--text-colour",
+        "white",
+        "--align",
+        "left",
+    ];
+    let mark = ["redact", "in.pdf", "-o", "marked.pdf", "--text", "zebra"];
+    ok(&dir, &[&mark[..], &look, &["--mark-only"]].concat());
+    let marked = Pdf::open(dir.join("marked.pdf"), None).unwrap();
+    let a = (marked.annotations().into_iter())
+        .find(|a| a.kind == AnnotKind::Redact)
+        .unwrap();
+    let want = RedactLook {
+        fill: Some([1.0, 0.0, 0.0]),
+        text: "(b)(6)".into(),
+        font: FontChoice {
+            family: Family::Times,
+            bold: true,
+            italic: false,
+        },
+        size: 10.0,
+        fit: false,
+        color: [1.0; 3],
+        align: Align::Left,
+        repeat: false,
+    };
+    assert_eq!(a.redaction, Some(want));
+    let apply = ["redact", "marked.pdf", "-o", "applied.pdf", "--apply"];
+    ok(&dir, &apply);
+    let text = text_of(&dir.join("applied.pdf"));
+    let written = text.contains("(b)(6)") && !text.contains("Zebra");
+    assert!(written, "{text:?}");
+    // At once: no fill, and small blue Courier repeated across the area.
+    let now = [
+        "redact",
+        "in.pdf",
+        "-o",
+        "now.pdf",
+        "--text",
+        "quokka",
+        "--fill",
+        "none",
+        "--overlay",
+        "Q",
+        "--font",
+        "Courier",
+        "--size",
+        "4",
+        "--repeat",
+        "--text-colour",
+        "#0000ff",
+    ];
+    ok(&dir, &now);
+    let text = text_of(&dir.join("now.pdf"));
+    let repeated = text.matches('Q').count() >= 4 && !text.contains("Quokka");
+    assert!(repeated, "{text:?}");
+    let long = "x".repeat(limarepdf_core::MAX_OVERLAY + 1);
+    let bad: [&[&str]; 6] = [
+        &["--font", "times"],
+        &["--overlay", "X", "--size", "999"],
+        &["--overlay", "X", "--size", "big"],
+        &["--fill", "mauve"],
+        &["--overlay", "X", "--font", "No Such Family"],
+        &["--overlay", &long],
+    ];
+    let why = [
+        "--overlay",
+        "from 1 to 144 points",
+        "--size takes",
+        "no colour called",
+        "no font called",
+        "at most 200 characters",
+    ];
+    for (bad, why) in bad.into_iter().zip(why) {
+        let to = ["redact", "in.pdf", "-o", "bad.pdf", "--text", "zebra"];
+        let err = refused_unwritten(&dir, &[&to[..], bad].concat());
+        assert!(err.contains(why), "{bad:?}: {err}");
+    }
+}
+
+/// Text found by its form (#254): `--pattern` for a kind LimarePDF knows, `--shape` and
+/// `--regex` for your own. What fits is removed and the rest kept; what fits nothing is
+/// nothing to redact. A kind there isn't, a shape with nothing wild in it and an expression
+/// that can't be read are refused.
+#[test]
+fn patterns_take_out_the_text_of_their_form() {
+    let dir = folder("patterns");
+    let content = "BT /F1 14 Tf 20 150 Td (Call 613-555-0123 now) Tj ET\n\
+                   BT /F1 14 Tf 20 100 Td (Plate AB-1234, mail sam@example.com) Tj ET";
+    make_pdf_with(&dir, content);
+    let to = ["redact", "in.pdf", "-o", "out.pdf"];
+    let forms = ["--pattern", "phone", "--shape", "@@-####"];
+    ok(&dir, &[&to[..], &forms].concat());
+    let out = dir.join("out.pdf");
+    let text = text_of(&out);
+    let gone = !text.contains("613-555") && !text.contains("AB-1234");
+    assert!(gone, "{text:?}");
+    for kept in ["Call", "now", "Plate", "sam@example.com"] {
+        assert!(text.contains(kept), "{kept} went: {text:?}");
+    }
+    assert!(!holds(&out, "0123"), "the number is still in the file");
+    let to = ["redact", "in.pdf", "-o", "mail.pdf"];
+    let mail = ["--regex", r"[a-z]+@example\.com"];
+    ok(&dir, &[&to[..], &mail].concat());
+    let text = text_of(&dir.join("mail.pdf"));
+    let only = !text.contains("sam@") && text.contains("613-555-0123");
+    assert!(only, "{text:?}");
+    let none = ["redact", "in.pdf", "-o", "bad.pdf", "--pattern", "card"];
+    let err = refused_unwritten(&dir, &none);
+    assert!(err.contains("nothing to redact"), "{err}");
+    let bad: [(&[&str], &str); 3] = [
+        (&["--pattern", "walrus"], "no pattern called"),
+        (&["--shape", "abc"], "at least one #, @ or ?"),
+        (&["--regex", "(abc"], "can't be read"),
+    ];
+    for (bad, why) in bad {
+        let to = ["redact", "in.pdf", "-o", "bad.pdf"];
+        let err = refused_unwritten(&dir, &[&to[..], bad].concat());
+        assert!(err.contains(why), "{bad:?}: {err}");
+    }
 }
