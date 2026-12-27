@@ -4209,3 +4209,132 @@ fn cross_check_text_written_downwards_with_poppler() {
     let after = letters(&p.to_bytes().unwrap());
     assert_eq!(after, "OK");
 }
+
+/// Page 1's path-building operators with their numbers, as written.
+fn shapes(p: &Pdf) -> Vec<String> {
+    (Content::decode(content(p, 0).as_bytes())
+        .unwrap()
+        .operations
+        .iter())
+    .filter(|o| matches!(o.operator.as_str(), "m" | "l" | "re"))
+    .map(|o| {
+        let n: Vec<String> = (o.operands.iter())
+            .map(|x| x.as_float().unwrap().to_string())
+            .collect();
+        format!("{} {}", n.join(" "), o.operator)
+    })
+    .collect()
+}
+
+/// A mark over user space x 100 to 200, y 50 to 90, and a little round it.
+const OVER_THE_SHAPE: (usize, [f32; 4]) = (0, [90.0, 100.0, 210.0, 160.0]);
+
+/// A shape that is painted and made the clip in one go (`W f`, `W* S`) is painted all the
+/// same: under a mark it goes, as any painted shape does (the December 2026 review's S3: it
+/// was kept whole as "only a clip"). What is drawn afterwards inside its clip stays inside:
+/// with the shape gone, nothing of it shows.
+#[test]
+fn a_shape_painted_and_clipped_to_under_a_mark_goes() {
+    for paint in ["W f", "W* f", "W S", "W* B"] {
+        // A red shape, also the clip for a green fill of the whole page; a blue square apart.
+        let mut p = make(&[&format!(
+            "q 1 0 0 rg 100 50 m 200 50 l 200 90 l 100 90 l h {paint} \
+             0 1 0 rg 0 0 300 200 re f Q 0 0 1 rg 20 20 30 30 re f"
+        )]);
+        common::seeds::pdf(&p);
+        let rep = p.redact(&[OVER_THE_SHAPE]).unwrap();
+        assert_eq!(rep.pages[0].paths, 1, "{paint}");
+        let left = shapes(&p);
+        assert!(!left.iter().any(|s| s == "200 90 l"), "{paint}: {left:?}");
+        assert!(
+            left.iter().any(|s| s == "20 20 30 30 re"),
+            "{paint}: {left:?}"
+        );
+        // The green fill stays clipped away: the page is white beside the mark, and the
+        // blue square is where it was (displayed y runs down).
+        let img = drawn(&mut p, 0);
+        assert_eq!(img.px(250, 30), [255, 255, 255], "{paint}");
+        assert_eq!(img.px(150, 130), [0, 0, 0], "{paint}: the mark is black");
+        let blue = img.px(35, 165);
+        assert!(blue[2] > 200 && blue[0] < 60, "{paint}: {blue:?}");
+    }
+}
+
+/// A shape painted and clipped to that no mark touches stays as it was written.
+#[test]
+fn a_shape_painted_and_clipped_to_away_from_the_marks_stays() {
+    let mut p = make(&["q 1 0 0 rg 100 50 m 200 50 l 200 90 l 100 90 l h W f Q"]);
+    let before = shapes(&p);
+    let rep = p.redact(&[(0, [10.0, 10.0, 40.0, 40.0])]).unwrap();
+    assert_eq!((rep.pages[0].paths, rep.pages[0].clipped), (0, 0));
+    assert_eq!(shapes(&p)[..before.len()], before[..]);
+    assert!(content(&p, 0).contains("W\nf"), "{}", content(&p, 0));
+}
+
+/// Readers paint a shape though something that isn't part of it was written between its
+/// outline and its painting (a line width, a colour): under a mark it goes all the same
+/// (S3: the outline was written out as never painted, and the painting kept).
+#[test]
+fn a_shape_with_a_setting_written_before_its_painting_goes() {
+    for between in ["0.5 w", "1 0 0 rg", "1 J [3] 0 d"] {
+        let mut p = make(&[&format!(
+            "100 50 100 40 re {between} f 0 0 1 rg 20 20 30 30 re f"
+        )]);
+        common::seeds::pdf(&p);
+        let rep = p.redact(&[OVER_THE_SHAPE]).unwrap();
+        assert_eq!(rep.pages[0].paths, 1, "{between}");
+        assert_eq!(shapes(&p)[0], "20 20 30 30 re", "{between}");
+    }
+}
+
+/// What else is written between a shape's outline and its painting may change where the
+/// shape is painted (a transform, a saved state): when the outline is under a mark,
+/// redaction can't tell what is painted there, and refuses with nothing changed.
+#[test]
+fn a_shape_under_a_mark_broken_off_before_its_painting_is_refused() {
+    for between in ["1 0 0 1 5 5 cm", "q", "BT ET"] {
+        let mut p = make(&[&format!("100 50 100 40 re {between} f")]);
+        let before = p.state_before();
+        let e = p.redact(&[OVER_THE_SHAPE]).unwrap_err();
+        assert!(
+            e.to_string().contains("before it is painted"),
+            "{between}: {e}"
+        );
+        assert!(p.state_since(&before).is_empty(), "{between}");
+        // Away from the marks it is none of redaction's business.
+        p.redact(&[(0, [10.0, 10.0, 40.0, 40.0])]).unwrap();
+    }
+}
+
+/// Poppler doesn't draw a shape painted and clipped to once it is redacted, and still keeps
+/// what followed inside the clip it left: the saved page is the mark's black where the red
+/// shape was, white beside it, where the green fill was clipped away before too, and blue
+/// where the square apart is. Before, the red shape was still in the file under the fill.
+/// Opt-in: needs `pdftoppm`. Run with
+/// `cargo test -p limarepdf-core --test all -- --ignored redact::cross_check_a_shape`.
+#[test]
+#[ignore]
+fn cross_check_a_shape_painted_and_clipped_to_with_poppler() {
+    let mut p = make(&["q 1 0 0 rg 100 50 m 200 50 l 200 90 l 100 90 l h W f \
+         0 1 0 rg 0 0 300 200 re f Q 0 0 1 rg 20 20 30 30 re f"]);
+    let before = tools::pdftoppm(&p.to_bytes().unwrap());
+    assert_eq!(
+        before.px(150, 130),
+        [0, 255, 0],
+        "the fill, clipped to the shape"
+    );
+    p.redact(&[OVER_THE_SHAPE]).unwrap();
+    let saved = Saved::of(&mut p);
+    assert!(
+        !shapes(&Pdf::from_bytes(&saved.bytes, None).unwrap())
+            .iter()
+            .any(|s| s == "200 90 l"),
+        "the shape is still in the saved file"
+    );
+    let after = tools::pdftoppm(&saved.bytes);
+    assert_eq!(after.px(150, 130), [0, 0, 0], "the mark");
+    assert_eq!(after.px(250, 30), [255, 255, 255]);
+    assert_eq!(after.px(150, 180), [255, 255, 255]);
+    let blue = after.px(35, 165);
+    assert!(blue[2] > 200 && blue[0] < 60, "{blue:?}");
+}
