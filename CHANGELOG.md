@@ -197,6 +197,11 @@
 
 ### Fixed
 
+- Saving a picture whose mask claims to be far larger than the picture is refused before any memory is set aside
+  for it: a mask may have at most 268 million pixels and 65,536 a side, as the picture may, and its data must
+  come near filling the size it states. Before, **Save image as…**, **Save all images…**, copying the picture and
+  `limarepdf-cli save-images` set aside what the mask's stated width and height asked for, which a few bytes in
+  a damaged or hostile file could make gigabytes ([Pictures](docs/export-and-printing.md#pictures)).
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).

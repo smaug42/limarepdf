@@ -820,7 +820,7 @@ pub(crate) fn int(doc: &Document, d: &Dictionary, key: &[u8]) -> Option<i64> {
 }
 
 /// A picture's stated width and height, from its dictionary `d`.
-fn stated(doc: &Document, d: &Dictionary) -> Option<(u64, u64)> {
+pub(crate) fn stated(doc: &Document, d: &Dictionary) -> Option<(u64, u64)> {
     let w = u64::try_from(int(doc, d, b"Width")?).ok()?;
     let h = u64::try_from(int(doc, d, b"Height")?).ok()?;
     Some((w, h))

@@ -500,6 +500,113 @@ fn every_picture_is_saved_to_a_folder() {
     assert_eq!(flat.to_rgb8().into_raw(), corners(10, 10));
 }
 
+// ------------------------------------------ masks held to the picture's limits
+
+/// A one-page document drawing a 4 × 4 picture masked, under `key`, by `mask`.
+fn masked(key: &str, mask: Stream) -> Pdf {
+    let mut p = pages(1);
+    let mask = p.doc.add_object(mask);
+    let mut pic = flate_picture(4, 4, "DeviceRGB".into(), corners(4, 4));
+    pic.dict.set(key, mask);
+    let im = p.doc.add_object(pic);
+    draw(
+        &mut p,
+        0,
+        "q 40 0 0 40 72 400 cm /Im1 Do Q",
+        dictionary! {"Im1" => im},
+    );
+    p
+}
+
+/// A soft mask stating `w` × `h` grey pixels, with `data` as it is.
+fn soft_mask(w: i64, h: i64, data: Vec<u8>) -> Stream {
+    Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => w, "Height" => h,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        },
+        data,
+    )
+    .with_compression(false)
+}
+
+/// A stencil mask stating `w` × `h` pixels, with `data` as it is.
+fn stencil_mask(w: i64, h: i64, data: Vec<u8>) -> Stream {
+    Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => w, "Height" => h,
+            "ImageMask" => true, "BitsPerComponent" => 1,
+        },
+        data,
+    )
+    .with_compression(false)
+}
+
+/// Why the only picture of `p` isn't saved, alone and with every picture.
+fn refused(p: &Pdf) -> String {
+    let id = picture_id(p, 0);
+    let alone = p.picture_file(0, id).map(|(format, _)| format);
+    let alone = format!("{:#}", alone.expect_err("saved"));
+    let pixels = p.picture_pixels(0, id).map(|b| (b.width, b.height));
+    let pixels = format!("{:#}", pixels.expect_err("copied"));
+    assert_eq!(alone, pixels);
+    let scratch = common::tool::Scratch::new("pictures-refused");
+    let done = p
+        .save_all_pictures(&scratch.join("pictures"), "in")
+        .unwrap();
+    assert!(done.written.is_empty(), "{:?}", done.written);
+    assert_eq!(done.failed.len(), 1, "{:?}", done.failed);
+    assert_eq!(done.failed[0].0, "in-page-001-image-1.png");
+    assert_eq!(done.failed[0].1, alone);
+    alone
+}
+
+/// The renderer sizes a mask's buffers from the mask's stated size, not the picture's: a
+/// mask is held to the pixels a picture is, one more refused. (A byte of data: the renderer
+/// then sets aside a row, not the mask.)
+#[test]
+fn a_picture_whose_mask_states_too_many_pixels_is_refused() {
+    // 2^28 pixels are the most; 16,385 × 16,385 are 32,769 more.
+    for (key, mask) in [
+        ("SMask", soft_mask(16_385, 16_385, vec![0])),
+        ("Mask", stencil_mask(16_385, 16_385, vec![0])),
+        ("SMask", soft_mask(65_537, 1, vec![0])),
+    ] {
+        let (w, h) = (
+            mask.dict.get(b"Width").unwrap().as_i64().unwrap(),
+            mask.dict.get(b"Height").unwrap().as_i64().unwrap(),
+        );
+        let why = refused(&masked(key, mask));
+        assert_eq!(
+            why,
+            format!("the picture is too large to save (its mask is {w} × {h} pixels)"),
+            "{key}"
+        );
+    }
+}
+
+/// A large mask with a byte of data is refused as the pages leave such a picture out
+/// (PB-81); one whose data is all there is saved.
+#[test]
+fn a_picture_whose_mask_has_too_little_data_for_its_size_is_refused() {
+    // Over the 16 million pixels from which a picture's data is checked.
+    let side = 4_100;
+    for (key, mask) in [
+        ("SMask", soft_mask(side, side, vec![0])),
+        ("Mask", stencil_mask(side, side, vec![0])),
+    ] {
+        let why = refused(&masked(key, mask));
+        assert_eq!(why, "the picture's data can't be read", "{key}");
+    }
+    let mut whole = soft_mask(side, side, vec![255; (side * side) as usize]);
+    whole.compress().unwrap();
+    let (format, bytes) = saved(&masked("SMask", whole), 0);
+    assert_eq!(format, PictureFormat::Png);
+    let img = png(&bytes).to_rgba8();
+    assert_eq!(img.dimensions(), (4, 4));
+    assert_eq!(img.get_pixel(0, 0).0, [220, 30, 30, 255]);
+}
+
 // ------------------------------------------ colour profiles and calibration (C-02)
 
 /// RGB with sRGB's primaries and straight-line tone curves: 128 shows as about 188 (see

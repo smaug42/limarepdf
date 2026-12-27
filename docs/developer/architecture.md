@@ -3031,7 +3031,14 @@ Optimise scanned pages draws a calibrated scan with too. Drawn 1:1 on whole pixe
 samples each pixel as stored, so a Flate RGB or grey picture comes out exactly (core's `tests/pictures.rs`, and a
 flipped RGB picture of Ghostscript's `GS9_Color_Management.pdf` equal to pdfimages' flipped); its colours are the
 renderer's, so CMYK, ICC, Lab, palettes, JPEG 2000, JBIG2 and masks show as on the page. A picture the renderer
-reports it couldn't decode (`take_missing`) is an error, not an empty file. `png_of` writes grey, grey and alpha,
+reports it couldn't decode (`take_missing`) is an error, not an empty file. hayro sizes a mask's buffers from the
+mask's own stated width and height (`decode_mask`), whatever the picture's, and `alone`'s copy isn't one of the
+copies `unfillable` goes through, so `drawn_alone` first checks the picture's masks (`check_masks`: its `/SMask`,
+and a `/Mask` that is a stream): one stating more than `MOST_SIDE` (65,536) a side or `render::MAX_PIXELS` in all
+is refused as the picture is ("the picture is too large to save (its mask is 16385 × 16385 pixels)"), and one
+`unfillable::unfillable` would leave out of a page (over 16 million pixels, its data under an eighth of them) as a
+picture that can't be decoded ("the picture's data can't be read"). `pixels_of` counts the masks' pixels with the
+picture's, so pictures with large masks aren't drawn many at once. `png_of` writes grey, grey and alpha,
 RGB or RGBA, whichever holds the pixels. Save all images walks the pages with reduce.rs's `walk_pages`, whose
 `Walk::seen` now records each picture drawn, page content and the drawings it uses, in drawing order, an inline
 one as a picture object; `found` keeps an object's first use only and numbers each picture by its place among
