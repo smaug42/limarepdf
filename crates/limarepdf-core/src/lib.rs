@@ -64,6 +64,7 @@ mod links;
 mod matrix;
 mod merge;
 mod mesh_fill;
+pub mod metadata;
 mod object_copy;
 mod objects;
 mod ocr;

@@ -1254,7 +1254,7 @@ pub(crate) fn rgb(c: &[f32]) -> [f32; 3] {
 /// A PDF date (`D:YYYYMMDDHHmmSS…`) as `YYYY-MM-DD HH:MM`: in this computer's time zone
 /// when the date says its own (LimarePDF writes UTC's), else as written; the time is left
 /// out when the date has none.
-fn pdf_date(s: &str) -> Option<String> {
+pub(crate) fn pdf_date(s: &str) -> Option<String> {
     let s = s.strip_prefix("D:").unwrap_or(s);
     let all = s.chars().take_while(char::is_ascii_digit).count();
     let zoned = matches!(s[all..].chars().next(), Some('Z' | '+' | '-'));

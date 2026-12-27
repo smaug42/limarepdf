@@ -10,6 +10,7 @@ mod flatten;
 mod form;
 mod input_kept;
 mod merge;
+mod metadata;
 mod no_replace;
 mod not_confirmed;
 mod notes;

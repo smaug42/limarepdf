@@ -10,7 +10,8 @@
 # printed, without fields, for Detect fields, and as made for Adobe Reader alone, filled in; the survey's
 # contacts, with phone numbers, email addresses and dates, for Redaction by pattern), the field notes
 # scanned for the Recognised text and Editable text pictures, the report page with a gauge log pictured in
-# it for the Picture text and Picture crop ones, and two photos for Reduce file size go into OUT/fix.
+# it for the Picture text and Picture crop ones, two photos for Reduce file size, and the report with custom
+# properties and its copyright for Document properties and More metadata go into OUT/fix.
 # Each run starts its own display, and the app with settings and recovery folders of its own (OUT/cfg-*,
 # removed after): the light theme, LimarePDF's teal, "Pat Example" as the name for comments, and Sam Lee's
 # typed signatures and initials saved. The app's output goes to OUT/app-NAME.log. Only the Digital signatures
@@ -173,6 +174,19 @@ photos() {
   "$C" images "$OUT/fix/photo-1.jpg" "$OUT/fix/photo-2.jpg" -o "$OUT/fix/photos.pdf" >/dev/null
 }
 
+# properties: the plain report with a subject and keywords, three custom properties, its copyright and two other
+# XMP fields, as OUT/fix/properties.pdf.
+properties() {
+  "$C" set-info "$OUT/fix/plain.pdf" -o "$OUT/fix/properties-1.pdf" \
+    --subject "Water levels and samples, autumn 2026" --keywords "river; gauge; samples" >/dev/null
+  "$C" metadata set "$OUT/fix/properties-1.pdf" -o "$OUT/fix/properties.pdf" --custom "Project=Weir survey" \
+    --custom "Station=7" --custom "Reviewed by=Sam Lee" --field "photoshop:AuthorsPosition=Field officer" \
+    --field "xmpRights:Marked=True" --field "dc:rights=© 2026 Northern Water Survey" \
+    --field "xmpRights:WebStatement=https://example.org/rights" --field "dc:source=Gauge log, Station 7" \
+    --field "dc:contributor=Sam Lee; Alex Kim" >/dev/null
+  rm -f "$OUT/fix/properties-1.pdf"
+}
+
 # shot PICTURE FILE STEP...: runs the app on FILE, takes the steps, and saves the window as PICTURE. The
 # app's settings are a copy of SETTINGS (default OUT/cfg).
 shot() {
@@ -292,6 +306,14 @@ take() {
       shot "$OUT/raw/editable-text.png" "$OUT/fix/field-notes-editable.pdf" p:2 c:1803,1290 p:0.8 c:1803,1290 \
         p:2 w:960,700,1 p:1.5 2:1090,708 p:1 h:1000,40 p:0.6
       crop editable-text 1514x690+486+150 ;;
+    # The report with its properties, custom properties and copyright (properties()); the document's inspector
+    # with Properties opened and scrolled three notches, to the dates, the custom properties and the buttons;
+    # the inspector alone.
+    document-properties)
+      properties
+      shot "$OUT/raw/document-properties.png" "$OUT/fix/properties.pdf" p:2 c:1698,577 p:1.5 h:1000,40 \
+        p:0.6 w:1790,900,3 p:1 h:1000,40 p:0.6
+      crop document-properties 410x976+1590+282 ;;
     # Forms and sign > Fill and sign, the tool pinned, the first saved signature put down, then Date and
     # Tick from the Fill and sign menu (the notice above the page pushes the page down after the first
     # item), then the compact ribbon so the pane shows down to Marks.
@@ -390,6 +412,13 @@ take() {
       shot "$OUT/raw/minimal.png" "$OUT/fix/field-report.pdf" p:1.5 c:1890,46 p:1 c:1690,116 p:0.8 \
         h:1000,40 p:0.5
       crop minimal 880x1120+1120+0 ;;
+    # As document-properties, then More metadata…: the copyright and description, the other fields of the
+    # Description group, Add a field and the templates; the dialog alone.
+    more-metadata)
+      properties
+      shot "$OUT/raw/more-metadata.png" "$OUT/fix/properties.pdf" p:2 c:1698,577 p:1.5 h:1000,40 p:0.6 \
+        w:1790,900,3 p:1 c:1768,1133 p:1.5 h:1000,40 p:0.6
+      crop more-metadata 1208x1184+396+72 ;;
     # Organise pages from the status bar on the 12-page document, the cards a step smaller (four to a row),
     # and pages 2 and 4 ticked.
     organise)
@@ -516,9 +545,10 @@ take() {
   esac
 }
 
-ALL="callouts-and-turned-shapes comments editable-text fill-and-sign form-field forms indents-and-spacing inspector
-  limarepdf making-forms making-forms-button making-forms-copy-pages making-forms-detect making-forms-order
-  making-forms-properties making-forms-several minimal organise picture-crop picture-text polygons-and-clouds
+ALL="callouts-and-turned-shapes comments document-properties editable-text fill-and-sign form-field forms
+  indents-and-spacing inspector limarepdf making-forms making-forms-button making-forms-copy-pages
+  making-forms-detect making-forms-order making-forms-properties making-forms-several minimal more-metadata
+  organise picture-crop picture-text polygons-and-clouds
   recognised-text redaction redaction-patterns reduce-file-size resize-pages rulers-grid-guides several-comments
   signatures-panel window-tour
   xfa-answers"

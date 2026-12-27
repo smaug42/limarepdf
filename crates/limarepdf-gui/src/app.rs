@@ -1136,6 +1136,8 @@ enum Dialog {
     CommentName(String),
     /// The lists of redaction codes of your own, being edited (#253).
     RedactionCodes(Box<crate::redact_codes::CodesEdit>),
+    /// More metadata (#255): the document's XMP fields, being edited.
+    MoreMetadata(Asked, Box<crate::more_metadata::MetaEdit>),
     /// A pattern of your own for Search to find, being made (#254).
     AddPattern(Box<crate::own_patterns::PatternAsk>),
     /// Settings (ENH-49), as chosen so far.
@@ -3901,6 +3903,87 @@ impl App {
         }
     }
 
+    /// More metadata's Save as template… and Apply template… (#255, Q2 A): the file chosen,
+    /// then written or read; what came of it said in the dialog.
+    fn metadata_template(
+        &mut self,
+        asked: &Asked,
+        e: &mut crate::more_metadata::MetaEdit,
+        want: crate::more_metadata::Want,
+    ) {
+        use crate::more_metadata::Want;
+        let Some(t) = self.tabs.iter().find(|t| t.id == asked.tab) else {
+            return;
+        };
+        let chooser = Self::chooser_for(Some(t), self.settings.folder.as_deref())
+            .add_filter("XMP metadata", &["xmp"]);
+        e.problem = None;
+        e.said = None;
+        match want {
+            Want::SaveTemplate => {
+                let template = t.pdf.template_of(&e.now);
+                if template.is_empty() {
+                    e.problem = Some(
+                        "Nothing to save: the document has no author, subject, keywords, custom \
+                         properties or other fields a template holds."
+                            .into(),
+                    );
+                    return;
+                }
+                let d = chooser
+                    .set_title("Save as template")
+                    .set_file_name(format!("{}.xmp", t.stem("template")));
+                let Some(chosen) = Self::save_as(d) else {
+                    return;
+                };
+                let path = match Self::with_extension(chosen, "xmp") {
+                    Ok(path) => path,
+                    Err(why) => {
+                        e.problem = Some(why);
+                        return;
+                    }
+                };
+                let shown = limarepdf_core::display_line(&path.display().to_string(), 200);
+                e.said = Some(
+                    match unconfirmed(limarepdf_core::write_file(&path, &template.to_xmp())) {
+                        Ok(None) => format!("Saved the template as {shown}."),
+                        Ok(Some(why)) => {
+                            format!(
+                                "Saved the template as {shown}, but {}.",
+                                unconfirmed_text(&why)
+                            )
+                        }
+                        Err(err) => {
+                            e.problem = Some(format!("Can't save {shown}: {err:#}"));
+                            return;
+                        }
+                    },
+                );
+            }
+            Want::ApplyTemplate => {
+                let Some(path) = Self::pick_file(chooser.set_title("Apply template")) else {
+                    return;
+                };
+                let shown = limarepdf_core::display_line(&path.display().to_string(), 200);
+                let most = limarepdf_core::metadata::MAX_XMP as u64;
+                let read = std::fs::metadata(&path)
+                    .and_then(|m| {
+                        if m.len() > most {
+                            Err(std::io::Error::other("it is too large to be a template"))
+                        } else {
+                            std::fs::read(&path)
+                        }
+                    })
+                    .map_err(anyhow::Error::from)
+                    .and_then(|bytes| limarepdf_core::metadata::Template::read(&bytes));
+                match read {
+                    Ok(template) => e.take_template(&template),
+                    Err(err) => e.problem = Some(format!("Can't use {shown}: {err:#}")),
+                }
+            }
+        }
+    }
+
     /// A send button's Save (#401): the active tab saved as Save saves it; with `email` (a
     /// `mailto:` address), the email app opened once it is saved, its folder shown, or at once
     /// when it already is.
@@ -4445,7 +4528,8 @@ impl App {
     fn new_blank(&mut self, ctx: &egui::Context) {
         let (w, h) = limarepdf_core::print::new_document_size(paper_locale().as_deref());
         let mut pdf = Pdf::new();
-        match pdf.insert_blank(0, w, h) {
+        // When it was made, in its properties (#255).
+        match pdf.insert_blank(0, w, h).and_then(|()| pdf.stamp_created()) {
             Ok(()) => {
                 self.add_tab(ctx, pdf, None, None, false);
             }
@@ -4463,7 +4547,8 @@ impl App {
         let mut pdf = Pdf::new();
         // Guarded, as adding them to an open document is (`Tab::edit`): a damaged picture
         // could panic the decoders.
-        match crate::guard(|| insert_images(&mut pdf, 0, &data)) {
+        let made = |pdf: &mut Pdf| insert_images(pdf, 0, &data).and_then(|()| pdf.stamp_created());
+        match crate::guard(|| made(&mut pdf)) {
             Ok(()) => {
                 self.add_tab(ctx, pdf, None, None, true);
             }
@@ -4526,6 +4611,8 @@ impl App {
         if !tab.signed {
             return self.save_now(ctx, as_new);
         }
+        // Added after what was signed with the edits (#255).
+        tab.stamp_saved();
         let appended = if tab.scrubbed {
             Err(SCRUBBED.to_string())
         } else if tab.recovered.is_some() {
@@ -4798,6 +4885,7 @@ impl App {
         };
         let tab = &mut self.tabs[self.active];
         tab.pdf.set_encryption(tab.encryption.clone());
+        tab.stamp_saved();
         // The Signatures tab describes the file, so the saved one is checked (a saved
         // recovered copy's too, which was never checked).
         let password = tab.encryption.as_ref().map(|e| e.user_password.clone());
@@ -7217,7 +7305,18 @@ impl App {
             Apply::RemoveLabels => {
                 self.tabs[active].edit_setting(ctx, None, |p| p.set_label_ranges(&[]));
             }
-            Apply::Props => self.tabs[active].keep_props(ctx),
+            Apply::Props => {
+                // One that can't be kept says why under the custom properties.
+                self.tabs[active].keep_props(ctx);
+            }
+            Apply::MoreMetadata => {
+                let t = &mut self.tabs[active];
+                // What is being typed in Properties first, so the dialog has it.
+                if t.keep_forms(ctx) {
+                    let edit = crate::more_metadata::MetaEdit::new(t.pdf.metadata());
+                    self.dialog = Dialog::MoreMetadata(Asked::of(t), Box::new(edit));
+                }
+            }
             Apply::ViewPrefs(joins) => self.tabs[active].keep_view(ctx, joins),
             Apply::Security => {
                 if self.apply_security(ctx, active) {
@@ -7694,6 +7793,30 @@ impl App {
                     Outcome::Open => {}
                 }
             }
+            Dialog::MoreMetadata(asked, edit) => match crate::more_metadata::window(ctx, edit) {
+                Outcome::Apply if !edit.changed() => done = true,
+                Outcome::Apply => {
+                    if self.still(asked) {
+                        let m = edit.now.clone();
+                        let t = &mut self.tabs[self.active];
+                        // One undo step; refused, the dialog stays, saying why.
+                        if !t.edit_setting(ctx, None, |p| p.set_metadata(&m)) {
+                            edit.problem = t.error.take();
+                            *asked = Asked::of(t);
+                        } else {
+                            done = true;
+                        }
+                    } else {
+                        done = true;
+                    }
+                }
+                Outcome::Cancel => done = true,
+                Outcome::Open => {
+                    if let Some(want) = edit.want.take() {
+                        self.metadata_template(asked, edit, want);
+                    }
+                }
+            },
             Dialog::RedactionCodes(edit) => match crate::redact_codes::window(ctx, edit) {
                 Outcome::Apply => {
                     self.settings.redact_codes = (**edit).clone().finished();
@@ -11925,6 +12048,7 @@ mod tests {
     mod copy_objects;
     mod destinations;
     mod digital_sign;
+    mod document_metadata;
     mod drawing_tools;
     mod finding;
     mod flipping;

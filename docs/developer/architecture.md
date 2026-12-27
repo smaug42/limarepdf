@@ -2841,11 +2841,43 @@ CLI's later steps, the tab's own document when a copy wasn't handed over) find t
 like with like. Left as before: an encrypted document is written one object at a time (lopdf encrypts objects
 before its writer would pack them, so an object stream it made would go out in the clear; the merging runs on the
 copy encryption makes), a document whose XMP says `pdfaid:part` 1 with a table (`claims_pdfa1`; PDF/A-1 is PDF
-1.4; the XMP decoded up to `MAX_XMP`, 4 MiB, and taken to say so when it is larger: S1-08, M-05, the user's choice;
+1.4; the part read by `metadata::pdfa_part` through the XML parser, whatever prefix or form the packet gives it,
+#255, the old byte search kept for packets that don't parse; the XMP decoded up to `MAX_XMP`, 4 MiB, and taken to
+say so when it is larger: S1-08, M-05, the user's choice;
 a save has compressed every stream by then, so this is the case that matters), and one of under 32 objects lopdf could pack (`few_to_pack`) is written both ways in memory and the smaller
 kept (three corpus files of 4 to 6 objects grew by 9 to 31 bytes otherwise). `snapshot`, `pruned_snapshot` and the
 render copies don't go through it. The saved-output checker (`tests/common/saved.rs`) checks each object packed in
 an object stream by the stream's header, and searches object streams decoded as every Flate segment.
+
+**Metadata** (#255, `metadata.rs`): `Pdf::metadata` reads the document information (`/Info`) and the XMP packet
+(the catalog's `/Metadata`) into one `Metadata`: the six properties (`Info`), the dates as PDF dates, the custom
+properties (any other `/Info` key; the XMP's `pdfx` properties, a character an XML name can't hold escaped as
+U+2182 and four hexadecimal digits, as Acrobat writes it), the XMP's other fields (`Field`: namespace, prefix,
+name and a `Value`: text, a text in several languages, an ordered or unordered list, or `Kept` for a structure, a
+resource or a value with qualifiers, shown as its text) and why the XMP can't be read, when it can't. Each side is
+read alone (`Side`); the one changed later is shown (`xmp:MetadataDate`, else `ModifyDate`, against `ModDate`),
+the document information when the order can't be told, and a property only one holds from it. `set_metadata`
+writes both from what is shown: the document information leaving each value that didn't change as written (a date
+naming the same time too; a date without a time zone, a time where it was written, keeps none in either copy,
+`xmp_date_of` and `pdf_date_of`, and isn't the same date as one with a zone at that time, `pdf_zoned` and
+`xmp_zoned`), and the XMP changed in place (`Packet::changed`): every property LimarePDF writes that
+changed is cut where it was written, an attribute or an element with the space before it, and the new values go
+in an `rdf:Description` of their own before `</rdf:RDF>` (or in place of a self-closed `rdf:RDF`), so everything
+else stays byte for byte; `Kept` values are never rewritten, and a template's carry their XML with the namespaces
+in scope where they were written (`KeptXml`). The packet is read with `roxmltree` (no DTD, at most a million
+nodes), decoded from UTF-8 or UTF-16 and written back in the same, read up to `MAX_XMP` once expanded; one it
+can't read is left as it is and only the document information is changed. A new packet is made only by
+`set_metadata` (`make`), and stored uncompressed (`allows_compression` false; `keep_plain` stops `write_to`'s
+`compress` from compressing an uncompressed `/Type /Metadata` stream, which lopdf leaves unencrypted when
+`/EncryptMetadata` is false). `stamp_modified` sets the modified date in both at a save, changing nothing in a
+document with neither (its metadata removed) and making no XMP; `stamp_created` is for new documents. Names a
+document already has are never refused; new ones are checked (`custom_name_problem`: not a standard key in any
+case, at most 127 bytes, no control characters; a field's an XML name, not one shown as the six or the dates).
+`Template` holds what documents share (Q2 A), never the title, dates, `xmpMM`, `pdfaid`, `pdfaExtension`, the
+creator tool or the producer; `to_xmp` and `Template::read` write and read it as an XMP file, and `take_template`
+puts its fields in place of those of the same names. The app saves its tab's document with the modified date set
+in place (`Tab::stamp_saved`, no undo step), before the copy or `append_edits`; the CLI in `write_edited`, `merge`,
+`sanitise` and `Pdf::split`.
 
 **Reducing pictures** (ENH-19's stage 1; `reduce.rs`, `Pdf::reduce_pictures`, `limarepdf-cli reduce`): every page
 is walked (its content after `inline::extract`, through the form XObjects it draws, 8 deep as a page's text is read,
