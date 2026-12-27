@@ -49,6 +49,7 @@ mod many_annotations;
 mod many_fields;
 mod merge;
 mod mesh_fills;
+mod metadata;
 mod object_copy;
 mod ocr;
 mod ocr_editable;

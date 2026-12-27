@@ -142,8 +142,28 @@
 - `limarepdf-cli redact` takes `--pattern`, `--shape` and `--regex`, and a look: `--fill`, `--overlay`, `--font`,
   `--bold`, `--italic`, `--size`, `--text-colour`, `--align` and `--repeat`, which `--mark-only` keeps in the
   marks ([Redaction](docs/cli.md#redaction)) (#253, #254).
+- Custom properties and the dates in Properties: the inspector's Properties shows when the document was created
+  and last modified, and its custom properties, each a name and a value as Acrobat shows them in Document
+  Properties > Custom: **Add property**, a value changed as you type, × to remove, one undo step each
+  ([Document properties](docs/gui.md#document-properties)) (#255).
+- **More metadata…**, in Properties, edits the rest of the document's XMP metadata: the author's title, the
+  description's writer, the copyright status, notice and web page, and every other field, by group, changed,
+  removed or added by its name (`dc:source`); OK keeps the changes as one undo step. **Save as template…** saves
+  what documents share (the author, subject, keywords, custom properties, copyright and other fields, never the
+  title, dates or IDs) as an XMP file, and **Apply template…** puts one on a document, LimarePDF's or Acrobat's
+  (#255).
+- `limarepdf-cli metadata list`, `set` (`--custom`, `--remove-custom`, `--field`, `--remove-field`),
+  `save-template` and `apply-template`; `set-info` takes `--creator` and `--producer`, and `info` shows the dates
+  and custom properties ([Properties and security](docs/cli.md#properties-and-security)) (#255).
 
 ### Changed
+
+- The document information and the XMP metadata, which hold the same properties and which other apps read one
+  or the other of, are kept in step: every change writes both, and where another program changed only one, the
+  newer is shown. Before, only the document information was read and written, so apps reading the XMP showed the
+  old title (#255).
+- Each save of a change in the app, and every file the command line writes, says it was modified at the time of
+  saving; a new document, blank or made from images, says when it was created (#255).
 
 - Mark all for redaction is now **Mark search results for redaction**, as it marks the ticked matches (#254).
 
@@ -177,6 +197,9 @@
 
 ### Fixed
 
+- A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
+  PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
+  allows, without packing objects as PDF 1.5 does (#255).
 - After an alignment's keys (Ctrl+L, Ctrl+E, Ctrl+R or Ctrl+J) in a paragraph, a line, a text box or new text
   being typed, a click on another box, such as Search results' search box, finishes the paragraph, line or text
   box as any click away does. Before, it stayed open and took the keyboard back from that box once you left it
@@ -220,6 +243,10 @@
   data…, Gather form data… and `limarepdf-cli form fill --values`, and Gather form data… reads an FDF file with
   `%PDF-` in a value. Before, they were refused as a damaged FDF file or left out as PDF documents that couldn't
   be opened, even files LimarePDF had exported.
+- The D-Bus library LimarePDF reads the desktop's accent colour with is updated (`zbus` 6.9), which fixes a flaw
+  that let one message stop it reading the bus (RUSTSEC-2026-0724). The accessibility library of the window's
+  toolkit has an older `zbus` with the same flaw, and no fixed one exists yet: on Linux, a program in your session
+  could cut LimarePDF off from screen readers, and nothing more.
 
 ## [0.16.0] - 2026-12-14
 

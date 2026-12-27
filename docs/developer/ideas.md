@@ -29,7 +29,6 @@ Small or medium additions that build on what LimarePDF already has:
 ## Structure and metadata
 
 - Bookmarks: sort; import and export as JSON; generate from headings or a table of contents (M)
-- XMP metadata editing, keywords and custom properties (M)
 - Attachments (add, list, extract) and portfolios (M)
 - Turn URLs in text into links; links to a bookmark, a named destination or another PDF file (M)
 - A full report on a file: its fonts, images and structure, beyond today's `limarepdf-cli info` (S–M)

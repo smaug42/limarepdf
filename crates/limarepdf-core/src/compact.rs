@@ -207,9 +207,15 @@ pub(crate) fn claims_pdfa1(doc: &Document) -> bool {
     }
 }
 
-/// The PDF/A part named in XMP metadata: as an attribute (`pdfaid:part="1"`) or an element
-/// (`<pdfaid:part>1</pdfaid:part>`).
+/// The PDF/A part named in XMP metadata, read as XMP is (`metadata.rs`); in a packet that
+/// can't be read so, found in its bytes ([`pdfa_part_in_bytes`]).
 fn pdfa_part(xmp: &[u8]) -> Option<u32> {
+    crate::metadata::pdfa_part(xmp).unwrap_or_else(|()| pdfa_part_in_bytes(xmp))
+}
+
+/// The PDF/A part named in bytes that may be XMP: as an attribute (`pdfaid:part="1"`) or an
+/// element (`<pdfaid:part>1</pdfaid:part>`).
+fn pdfa_part_in_bytes(xmp: &[u8]) -> Option<u32> {
     const KEY: &[u8] = b"pdfaid:part";
     let mut from = 0;
     while let Some(at) = xmp[from..].windows(KEY.len()).position(|w| w == KEY) {

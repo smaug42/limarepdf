@@ -63,7 +63,8 @@ fn finding_changes_nothing_and_defaults_are_the_safe_kinds() {
     })
     .unwrap();
     let found = p.find_hidden().unwrap();
-    assert_eq!(found.count(Hidden::Metadata), 1);
+    // The document information and the XMP, which a change writes too (#255).
+    assert_eq!(found.count(Hidden::Metadata), 2);
     assert_eq!(p.info().title.as_deref(), Some("Secret title"));
     let on: Vec<Hidden> = Hidden::ALL.into_iter().filter(|h| h.default_on()).collect();
     assert!(on.contains(&Hidden::Scripts) && !on.contains(&Hidden::Comments));
@@ -1220,7 +1221,8 @@ fn refuses_unchanged(mut p: Pdf, why: &str) {
     assert_eq!(saved_bytes(&p), before);
     let found = p.find_hidden().unwrap();
     assert_eq!(found.count(Hidden::HiddenLayers), 1);
-    assert_eq!(found.count(Hidden::Metadata), 1);
+    // The document information and the XMP (#255).
+    assert_eq!(found.count(Hidden::Metadata), 2);
     // Without the hidden layers, the rest goes.
     p.remove_hidden(&[Hidden::Metadata]).unwrap();
     assert_eq!(p.info().title, None);
@@ -1900,7 +1902,8 @@ fn refuses_rule(mut p: Pdf, why: &str) {
     assert_eq!(p.state_since(&before), []);
     let found = p.find_hidden().unwrap();
     assert_eq!(found.count(Hidden::HiddenLayers), 1, "{why}");
-    assert_eq!(found.count(Hidden::Metadata), 1);
+    // The document information and the XMP (#255).
+    assert_eq!(found.count(Hidden::Metadata), 2);
     p.remove_hidden(&[Hidden::Metadata]).unwrap();
     assert_eq!(p.info().title, None);
 }

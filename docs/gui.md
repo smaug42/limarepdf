@@ -626,8 +626,44 @@ numbers replaces it.
 ### Document properties
 
 The inspector's Properties section, with nothing selected (or ☰ > Properties…), shows the document's
-title, author, subject, keywords, creator and producer. Each is kept as you type it, when you press Enter or leave
-the field, one undo step each. To remove them for good, along with other information that isn't on any page, see
+title, author, subject, keywords, creator and producer, and when it was created and last modified. Each is kept as
+you type it, when you press Enter or leave the field, one undo step each.
+
+Under them are the document's **custom properties**, each a name with its value under it, such as `Project` and `Alpha`, which
+other apps show too (Acrobat in Document Properties > Custom). **Add
+property** adds one: type its name, then its value; it is kept once it has both. × removes one at once. A name
+the document's own properties use (Title, Author and the others) can't be a custom one: Properties says so under
+them, and keeps what you typed so you can change it.
+
+<img src="images/document-properties.png" width="205" alt="The document's inspector with Properties open and scrolled down: Creator and Producer empty, when the document was created and modified, then the custom properties Project Weir survey, Station 7 and Reviewed by Sam Lee, each name above its value and ×, and the Add property and More metadata… buttons">
+
+**More metadata…** opens the rest of the document's XMP metadata, the XML description that search tools, digital
+asset managers and PDF/A read:
+
+- **Author title**, **Description writer**, **Copyright status** (Unknown, Copyrighted or Public domain),
+  **Copyright notice** and **Copyright info URL**, as Acrobat's Additional Metadata has them.
+- Every other field the document has, by group (Description, Rights, Media management, PDF/A and the groups of
+  other programs' fields), each changed as you type, or removed with ×. A field that is a structure, such as the
+  document's history, is kept as it is written and can only be removed.
+- **Add a field**: its name with its prefix, such as `dc:source` or `xmpRights:Owner`, and its value. The prefixes
+  are those of the groups above and any the document's own fields use. A list, such as `dc:contributor`, takes its
+  items between semicolons.
+- **Save as template…** saves what documents share as an XMP file: the author, subject, keywords, custom
+  properties, copyright and other fields, never the title, the dates or the document's own IDs. **Apply
+  template…** puts one on the document, LimarePDF's or one Acrobat saved, replacing the fields of the same names
+  and keeping the rest.
+
+OK keeps the dialog's changes as one undo step.
+
+<img src="images/more-metadata.png" width="604" alt="The More metadata dialog: Author title Field officer, Description writer empty, Copyright notice © 2026 Northern Water Survey, Copyright info URL https://example.org/rights and Copyright status Copyrighted; under Description, dc:source Gauge log, Station 7 and dc:contributor Sam Lee; Alex Kim, each with its ×; Add a field, with a name, a value and Add; Save as template… and Apply template…; OK and Cancel">
+
+The document information and the XMP metadata hold the same properties twice, and other apps read one or the
+other. LimarePDF writes both each time, so they agree; when another program changed only one, the newer is shown.
+Each save of a change sets the modified date to the time of saving; a new document, blank or made from images,
+says when it was created. Metadata LimarePDF can't read is left as it is, Properties saying so, and changes go to
+the document information alone.
+
+To remove the properties for good, along with other information that isn't on any page, see
 [Removing hidden information](redaction.md#removing-hidden-information).
 
 ### Opening view

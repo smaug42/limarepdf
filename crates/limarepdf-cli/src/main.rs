@@ -8,6 +8,7 @@ macro_rules! out {
     };
 }
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use limarepdf_core::metadata::{self, Metadata};
 use limarepdf_core::{display_line, DigitalId, IdStore, NewId, SignPlace, SignRequest};
 use limarepdf_core::{
     format_page_range, parse_page_range, part_file_name, print, render, Annot, AnnotKind, Bates,
@@ -83,6 +84,18 @@ enum Cmd {
         subject: Option<String>,
         #[arg(long)]
         keywords: Option<String>,
+        /// The program the document was made with
+        #[arg(long)]
+        creator: Option<String>,
+        /// The program that wrote the PDF
+        #[arg(long)]
+        producer: Option<String>,
+    },
+    /// Work with the document's metadata: custom properties, its XMP's other fields, and
+    /// templates to put them on other documents
+    Metadata {
+        #[command(subcommand)]
+        cmd: MetadataCmd,
     },
     /// Merge PDFs in the order given
     Merge {
@@ -928,6 +941,58 @@ enum OpenPanelArg {
     Bookmarks,
     /// Remove the preference
     None,
+}
+
+#[derive(Subcommand)]
+enum MetadataCmd {
+    /// List the properties, the dates, the custom properties and every other field of the
+    /// document's XMP metadata
+    List {
+        input: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+        /// As a JSON object
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add, change or remove custom properties and XMP fields; the rest stay as they are
+    Set {
+        #[command(flatten)]
+        io: Io,
+        /// A custom property to add or change, NAME=VALUE (repeat for more)
+        #[arg(long = "custom", value_name = "NAME=VALUE")]
+        custom: Vec<String>,
+        /// A custom property to remove (repeat for more)
+        #[arg(long = "remove-custom", value_name = "NAME")]
+        remove_custom: Vec<String>,
+        /// An XMP field to add or change, PREFIX:NAME=VALUE, such as
+        /// xmpRights:WebStatement=https://example.com/rights (repeat for more)
+        #[arg(long = "field", value_name = "PREFIX:NAME=VALUE")]
+        field: Vec<String>,
+        /// An XMP field to remove, PREFIX:NAME (repeat for more)
+        #[arg(long = "remove-field", value_name = "PREFIX:NAME")]
+        remove_field: Vec<String>,
+    },
+    /// Save what the document shares with others as a template, an XMP file: its author,
+    /// subject, keywords, custom properties, copyright and other fields, never its title,
+    /// dates, IDs or PDF/A claim
+    SaveTemplate {
+        input: PathBuf,
+        /// The template to write (an .xmp file)
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+    },
+    /// Put a template's fields on the document, replacing those of the same names; the rest
+    /// stay as they are
+    ApplyTemplate {
+        #[command(flatten)]
+        io: Io,
+        /// The template: an XMP file LimarePDF, Acrobat or another app saved
+        #[arg(long)]
+        template: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2356,6 +2421,276 @@ fn print_ocr(done: &[(usize, OcrResult)], areas: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The properties and dates `info` and `metadata list` show, each with its label.
+fn metadata_lines(m: &Metadata) -> Vec<(&'static str, String)> {
+    let i = &m.info;
+    let mut lines = Vec::new();
+    for (k, v) in [
+        ("title", &i.title),
+        ("author", &i.author),
+        ("subject", &i.subject),
+        ("keywords", &i.keywords),
+        ("creator", &i.creator),
+        ("producer", &i.producer),
+    ] {
+        if let Some(v) = v {
+            lines.push((k, shown(v)));
+        }
+    }
+    for (k, d) in [("created", &m.created), ("modified", &m.modified)] {
+        if let Some(d) = d {
+            lines.push((k, metadata::shown_date(d).unwrap_or_else(|| shown(d))));
+        }
+    }
+    lines
+}
+
+/// Says on stderr when the document's XMP can't be read: what is shown and changed is then
+/// the document information alone.
+fn unreadable_note(m: &Metadata) {
+    if let Some(why) = &m.unreadable {
+        eprintln!(
+            "note: LimarePDF can't read the document's XMP metadata ({}), so it shows and \
+             changes the document information alone, and leaves the XMP as it is",
+            display_line(why, 300)
+        );
+    }
+}
+
+/// The namespace, prefix and name of field `key` (`PREFIX:NAME`), refused when the field
+/// is shown as something else.
+fn field_key(m: &Metadata, key: &str) -> Result<(String, String, String)> {
+    let shown_key = display_line(key, 160);
+    let Some((prefix, name)) = key.split_once(':') else {
+        bail!("{shown_key}: give a field as PREFIX:NAME, such as xmpRights:WebStatement");
+    };
+    let Some(ns) = m.namespace(prefix) else {
+        let known: Vec<&str> = metadata::KNOWN.iter().map(|(_, p, _)| *p).collect();
+        bail!(
+            "{shown_key}: LimarePDF doesn't know the prefix {}; use one of {}, or one the \
+             document's fields are written with (see `limarepdf-cli metadata list`)",
+            display_line(prefix, 80),
+            known.join(", ")
+        );
+    };
+    if ns == metadata::PDFX {
+        bail!("{shown_key} is a custom property: give it with --custom or --remove-custom");
+    }
+    if metadata::shown_elsewhere(&ns, name) {
+        bail!(
+            "{shown_key} is one of the document's own properties or dates: give the \
+             properties with `limarepdf-cli set-info`; the dates are set as the document is \
+             saved"
+        );
+    }
+    Ok((ns, prefix.to_string(), name.to_string()))
+}
+
+/// `metadata`'s commands (#255).
+fn run_metadata(cmd: MetadataCmd) -> Result<()> {
+    match cmd {
+        MetadataCmd::List {
+            input,
+            password,
+            json,
+        } => {
+            let p = open(&input, &password)?;
+            let m = p.metadata();
+            unreadable_note(&m);
+            if json {
+                let i = &m.info;
+                let custom: Vec<serde_json::Value> = (m.custom.iter())
+                    .map(|(name, value)| serde_json::json!({ "name": name, "value": value }))
+                    .collect();
+                let fields: Vec<serde_json::Value> = (m.fields.iter())
+                    .map(|f| {
+                        serde_json::json!({
+                            "field": f.label(),
+                            "namespace": f.ns,
+                            "group": f.group(),
+                            "value": f.value.shown(),
+                            // A structure, kept as written: it can only be removed.
+                            "editable": f.value.editable(),
+                        })
+                    })
+                    .collect();
+                let all = serde_json::json!({
+                    "title": i.title,
+                    "author": i.author,
+                    "subject": i.subject,
+                    "keywords": i.keywords,
+                    "creator": i.creator,
+                    "producer": i.producer,
+                    // PDF dates, as written: D:20261227101530-05'00'.
+                    "created": m.created,
+                    "modified": m.modified,
+                    "custom": custom,
+                    "fields": fields,
+                    "xmp_unreadable": m.unreadable,
+                });
+                out!("{}", serde_json::to_string_pretty(&all)?);
+                return Ok(());
+            }
+            let lines = metadata_lines(&m);
+            for (k, v) in &lines {
+                out!("{k}: {v}");
+            }
+            if !m.custom.is_empty() {
+                out!("custom properties:");
+                for (name, value) in &m.custom {
+                    out!("  {}: {}", shown(name), shown(value));
+                }
+            }
+            let mut groups: Vec<String> = Vec::new();
+            for f in &m.fields {
+                if !groups.contains(&f.group()) {
+                    groups.push(f.group());
+                }
+            }
+            for g in &groups {
+                out!("{}:", shown(g));
+                for f in m.fields.iter().filter(|f| &f.group() == g) {
+                    let kept = if f.value.editable() {
+                        ""
+                    } else {
+                        " (kept as written)"
+                    };
+                    out!("  {}: {}{kept}", shown(&f.label()), shown(&f.value.shown()));
+                }
+            }
+            if lines.is_empty() && m.custom.is_empty() && m.fields.is_empty() {
+                out!("no metadata");
+            }
+        }
+        MetadataCmd::Set {
+            io,
+            custom,
+            remove_custom,
+            field,
+            remove_field,
+        } => {
+            if custom.is_empty()
+                && remove_custom.is_empty()
+                && field.is_empty()
+                && remove_field.is_empty()
+            {
+                bail!(
+                    "nothing to change: give --custom, --remove-custom, --field or --remove-field"
+                );
+            }
+            run_edit(&io, |p| {
+                let mut m = p.metadata();
+                unreadable_note(&m);
+                if m.unreadable.is_some() && !(field.is_empty() && remove_field.is_empty()) {
+                    bail!(
+                        "LimarePDF can't read the document's XMP metadata, so it can't change \
+                         its fields. Nothing was written."
+                    );
+                }
+                for name in &remove_custom {
+                    let before = m.custom.len();
+                    m.custom.retain(|(n, _)| n != name);
+                    if m.custom.len() == before {
+                        bail!(
+                            "the document has no custom property \"{}\". Nothing was written.",
+                            display_line(name, 160)
+                        );
+                    }
+                }
+                for c in &custom {
+                    let Some((name, value)) = c.split_once('=') else {
+                        bail!("--custom {}: give NAME=VALUE", display_line(c, 160));
+                    };
+                    match m.custom.iter_mut().find(|(n, _)| n == name) {
+                        Some((_, v)) => *v = value.to_string(),
+                        None => m.custom.push((name.to_string(), value.to_string())),
+                    }
+                }
+                for key in &remove_field {
+                    let (ns, _, name) = field_key(&m, key)?;
+                    let before = m.fields.len();
+                    m.fields.retain(|f| (&f.ns, &f.name) != (&ns, &name));
+                    if m.fields.len() == before {
+                        bail!(
+                            "the document's XMP has no field {}. Nothing was written.",
+                            display_line(key, 160)
+                        );
+                    }
+                }
+                for f in &field {
+                    let Some((key, value)) = f.split_once('=') else {
+                        bail!("--field {}: give PREFIX:NAME=VALUE", display_line(f, 160));
+                    };
+                    let (ns, prefix, name) = field_key(&m, key)?;
+                    match m
+                        .fields
+                        .iter_mut()
+                        .find(|f| (&f.ns, &f.name) == (&ns, &name))
+                    {
+                        Some(f) if !f.value.editable() => bail!(
+                            "{} is a structure, kept as it is written: it can only be removed. \
+                             Nothing was written.",
+                            display_line(key, 160)
+                        ),
+                        Some(f) => f.value = f.value.with_shown(value),
+                        None => m.fields.push(metadata::Field {
+                            value: metadata::value_for(&ns, &name, value),
+                            ns,
+                            prefix,
+                            name,
+                        }),
+                    }
+                }
+                p.set_metadata(&m)
+            })?;
+        }
+        MetadataCmd::SaveTemplate {
+            input,
+            output,
+            password,
+        } => {
+            not_an_input(&[&input], &output)?;
+            let p = open(&input, &password)?;
+            let m = p.metadata();
+            unreadable_note(&m);
+            let t = p.template_of(&m);
+            if t.is_empty() {
+                bail!(
+                    "{} has nothing a template holds (an author, subject, keywords, custom \
+                     properties or other fields). Nothing was written.",
+                    display_line(&input.display().to_string(), 300)
+                );
+            }
+            saved(limarepdf_core::write_file(&output, &t.to_xmp()))?;
+            out!("wrote {}", output.display());
+        }
+        MetadataCmd::ApplyTemplate { io, template } => {
+            let name = display_line(&template.display().to_string(), 300);
+            let size = std::fs::metadata(&template)
+                .with_context(|| format!("reading {name}"))?
+                .len();
+            if size > metadata::MAX_XMP as u64 {
+                bail!(
+                    "{name} is too large to be a template: LimarePDF reads up to {} MiB",
+                    metadata::MAX_XMP >> 20
+                );
+            }
+            let bytes = std::fs::read(&template).with_context(|| format!("reading {name}"))?;
+            let t = metadata::Template::read(&bytes).with_context(|| format!("reading {name}"))?;
+            if t.is_empty() {
+                bail!("{name} holds nothing a template puts on a document. Nothing was written.");
+            }
+            run_edit(&io, |p| {
+                let mut m = p.metadata();
+                unreadable_note(&m);
+                m.take_template(&t);
+                p.set_metadata(&m)
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn run_edit(io: &Io, f: impl FnOnce(&mut Pdf) -> Result<()>) -> Result<()> {
     let (mut pdf, original) = open_io(io)?;
     f(&mut pdf)?;
@@ -2391,6 +2726,8 @@ fn save_edited(io: &Io, pdf: &mut Pdf, original: &[u8], removes: bool) -> Result
 
 /// [`save_edited`]'s writing.
 fn write_edited(io: &Io, pdf: &mut Pdf, original: &[u8], removes: bool) -> Result<()> {
+    // When it was changed, in both copies of its metadata (#255).
+    pdf.stamp_modified()?;
     if Pdf::from_bytes(original, io.password.as_deref())?.signature_count() == 0 {
         return saved(pdf.save(&io.output));
     }
@@ -4086,20 +4423,15 @@ fn run(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Info { input, password } => {
             let p = open(&input, &password)?;
-            let i = p.info();
+            let m = p.metadata();
             out!("pages:    {}", p.page_count());
-            for (k, v) in [
-                ("title", i.title),
-                ("author", i.author),
-                ("subject", i.subject),
-                ("keywords", i.keywords),
-                ("creator", i.creator),
-                ("producer", i.producer),
-            ] {
-                if let Some(v) = v {
-                    out!("{k}: {}", shown(&v));
-                }
+            for (k, v) in metadata_lines(&m) {
+                out!("{k}: {v}");
             }
+            for (name, value) in &m.custom {
+                out!("custom {}: {}", shown(name), shown(value));
+            }
+            unreadable_note(&m);
             for n in 0..p.page_count().min(5) {
                 let (w, h) = p.page_size(n)?;
                 out!("page {}: {:.1} x {:.1} pt", n + 1, w, h);
@@ -4114,15 +4446,20 @@ fn run(cmd: Cmd) -> Result<()> {
             author,
             subject,
             keywords,
+            creator,
+            producer,
         } => run_edit(&io, |p| {
+            unreadable_note(&p.metadata());
             p.set_info(&Info {
                 title,
                 author,
                 subject,
                 keywords,
-                ..Default::default()
+                creator,
+                producer,
             })
         })?,
+        Cmd::Metadata { cmd } => run_metadata(cmd)?,
         Cmd::Merge {
             inputs,
             output,
@@ -4176,6 +4513,7 @@ fn run(cmd: Cmd) -> Result<()> {
             }
             let mut m = docs.remove(0);
             let joined = m.append(docs)?;
+            m.stamp_modified()?;
             saved(m.save(&output))?;
             out!("wrote {} ({} pages)", output.display(), m.page_count());
             for name in drawn {
@@ -4317,6 +4655,7 @@ fn run(cmd: Cmd) -> Result<()> {
         } => {
             not_an_input(&inputs, &output)?;
             let mut p = Pdf::from_images(&read_all(&inputs)?, &size.opts())?;
+            p.stamp_created()?;
             saved(p.save(&output))?;
             out!("wrote {} ({} pages)", output.display(), p.page_count());
         }
@@ -4654,6 +4993,7 @@ fn run(cmd: Cmd) -> Result<()> {
                 out!("{note}");
             }
             let output = output.context("--output is needed")?;
+            pdf.stamp_modified()?;
             saved(pdf.save(&output))?;
             if signed {
                 eprintln!(
