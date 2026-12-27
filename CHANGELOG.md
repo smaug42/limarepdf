@@ -197,6 +197,9 @@
 
 ### Fixed
 
+- A picture's mask that isn't marked as a picture is checked like one as pages are drawn: a mask of a few bytes
+  that claims a huge size is left out and reported as a picture that couldn't be shown. Before, only streams
+  marked `/Subtype /Image` were checked, and the renderer set aside what such a mask asked for.
 - A picture that states its size twice, a small one under `/Width` and `/Height` and a huge one under the short
   names `/W` and `/H`, or that states it in real numbers, is checked by the size the renderer reads. Before, such
   a picture with a few bytes of data got past the check that keeps a damaged or hostile file from asking for

@@ -322,16 +322,6 @@ pub(crate) fn drawn_alone(
     Ok(b)
 }
 
-/// The pictures that mask picture `s`, as the renderer reads them: its `/SMask`, and a
-/// `/Mask` that is a picture, not a range of colours.
-fn masks<'a>(doc: &'a Document, s: &Stream) -> impl Iterator<Item = &'a Stream> {
-    let mask = |key: &[u8]| {
-        let id = s.dict.get(key).and_then(Object::as_reference).ok()?;
-        doc.get_object(id).and_then(Object::as_stream).ok()
-    };
-    [mask(b"SMask"), mask(b"Mask")].into_iter().flatten()
-}
-
 /// An error when picture `s` or a mask of it states, as the renderer reads it
 /// ([`crate::unfillable::stated`]), a size past what a picture may have ([`MOST_SIDE`] a
 /// side, [`render::MAX_PIXELS`] in all), or a mask's data can't come near filling the size
@@ -346,7 +336,7 @@ fn check_stated(doc: &Document, s: &Stream) -> Result<()> {
             bail!("the picture is too large to save ({w} × {h} pixels)");
         }
     }
-    for mask in masks(doc, s) {
+    for (_, mask) in crate::unfillable::masks(doc, s) {
         let Some((w, h)) = crate::unfillable::stated(doc, &mask.dict) else {
             continue;
         };
@@ -486,8 +476,8 @@ fn pixels_of(doc: &Document, f: &Found) -> u64 {
     let Some((w, h)) = size(f.picture) else {
         return 0;
     };
-    let masks = masks(doc, f.picture)
-        .filter_map(|m| crate::unfillable::stated(doc, &m.dict))
+    let masks = crate::unfillable::masks(doc, f.picture)
+        .filter_map(|(_, m)| crate::unfillable::stated(doc, &m.dict))
         .map(|(w, h)| w.saturating_mul(h).min(render::MAX_PIXELS));
     w as u64 * h as u64 * 2 + masks.sum::<u64>()
 }

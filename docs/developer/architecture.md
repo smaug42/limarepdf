@@ -557,7 +557,8 @@ so one over 2^17 columns (`MOST_FAX_COLUMNS`, by `/Width` or `/Columns`) is left
 Data in JPEG, JPEG 2000 or JBIG2, or that lopdf can't decode, is left to hayro. The stated size (`stated`) is the
 one hayro reads: it takes `/W` and `/H` before `/Width` and `/Height` in a picture object too, and a real number
 for the whole number before it, so the larger of each pair counts, real or whole. Picture objects are any stream with
-`/Subtype /Image`; inline images are looked for in page contents, form XObjects, tiling patterns and Type 3 glyphs,
+`/Subtype /Image`, and any stream one of them names as its `/SMask` or `/Mask` (`masks`), which hayro draws as
+the mask whether it is marked or not; inline images are looked for in page contents, form XObjects, tiling patterns and Type 3 glyphs,
 cut out with `inline::extract` and put back with `Inline::restore`, the content written decoded in the copy. In
 the copy a picture left out becomes a one-pixel `DCTDecode` picture whose data isn't a JPEG, so hayro reports
 `ImageDecodeFailure` and the renderer `Missing::Picture`, the notice any undecodable picture gets; the document
