@@ -819,11 +819,20 @@ pub(crate) fn int(doc: &Document, d: &Dictionary, key: &[u8]) -> Option<i64> {
     doc.dereference(d.get(key).ok()?).ok()?.1.as_i64().ok()
 }
 
-/// A picture's stated width and height, from its dictionary `d`.
+/// A picture's stated width and height, from its dictionary `d`, as large as hayro could
+/// read them: it reads `/W` and `/H` before `/Width` and `/Height`, in a picture object as in
+/// an inline image, so the larger of each pair; and it takes a real number for the whole
+/// number before it.
 pub(crate) fn stated(doc: &Document, d: &Dictionary) -> Option<(u64, u64)> {
-    let w = u64::try_from(int(doc, d, b"Width")?).ok()?;
-    let h = u64::try_from(int(doc, d, b"Height")?).ok()?;
-    Some((w, h))
+    let side = |long: &[u8], short: &[u8]| {
+        let of = |key: &[u8]| match doc.dereference(d.get(key).ok()?).ok()?.1 {
+            Object::Integer(i) => u64::try_from(*i).ok(),
+            Object::Real(r) => u64::try_from(*r as i64).ok(),
+            _ => None,
+        };
+        of(long).max(of(short))
+    };
+    Some((side(b"Width", b"W")?, side(b"Height", b"H")?))
 }
 
 /// Whether a picture states more than [`LARGE`] pixels: only those are checked further.

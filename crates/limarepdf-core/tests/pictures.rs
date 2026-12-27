@@ -607,6 +607,20 @@ fn a_picture_whose_mask_has_too_little_data_for_its_size_is_refused() {
     assert_eq!(img.get_pixel(0, 0).0, [220, 30, 30, 255]);
 }
 
+/// The renderer reads a picture's size from `/W` and `/H` before `/Width` and `/Height`: a
+/// 4 × 4 picture stating 16,385 × 16,385 under the short names is too large for it.
+#[test]
+fn a_picture_stating_too_many_pixels_under_the_short_names_is_refused() {
+    let mut pic = flate_picture(4, 4, "DeviceRGB".into(), corners(4, 4));
+    pic.dict.set("W", 16_385);
+    pic.dict.set("H", 16_385);
+    let (p, _) = one(pic, "40 0 0 40 72 400");
+    assert_eq!(
+        refused(&p),
+        "the picture is too large to save (16385 × 16385 pixels)"
+    );
+}
+
 // ------------------------------------------ colour profiles and calibration (C-02)
 
 /// RGB with sRGB's primaries and straight-line tone curves: 128 shows as about 188 (see

@@ -197,6 +197,11 @@
 
 ### Fixed
 
+- A picture that states its size twice, a small one under `/Width` and `/Height` and a huge one under the short
+  names `/W` and `/H`, or that states it in real numbers, is checked by the size the renderer reads. Before, such
+  a picture with a few bytes of data got past the check that keeps a damaged or hostile file from asking for
+  gigabytes as its pages are drawn, and past the size a picture may have to be saved
+  ([Pictures](docs/export-and-printing.md#pictures)).
 - Saving a picture whose mask claims to be far larger than the picture is refused before any memory is set aside
   for it: a mask may have at most 268 million pixels and 65,536 a side, as the picture may, and its data must
   come near filling the size it states. Before, **Save image as…**, **Save all images…**, copying the picture and

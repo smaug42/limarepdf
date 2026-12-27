@@ -302,8 +302,8 @@ impl Pdf {
 
 /// Picture `s` of `doc` drawn alone by the renderer the pages are drawn with, placed by
 /// `place` on a `pw` × `ph` page, on a clear backdrop: its colours as they show, in sRGB.
-/// Refused when a mask of it states more pixels than a picture may have, or more than its
-/// data can come near filling ([`check_masks`]).
+/// Refused when it or a mask of it states more pixels than a picture may have, or a mask
+/// more than its data can come near filling ([`check_stated`]).
 pub(crate) fn drawn_alone(
     doc: &Document,
     s: &Stream,
@@ -311,7 +311,7 @@ pub(crate) fn drawn_alone(
     pw: u32,
     ph: u32,
 ) -> Result<render::Bitmap> {
-    check_masks(doc, s)?;
+    check_stated(doc, s)?;
     let bytes = alone(doc, s, place, pw, ph)?;
     let pdf = render::load(bytes, None)?;
     let r = render::Renderer::new(&pdf);
@@ -332,17 +332,25 @@ fn masks<'a>(doc: &'a Document, s: &Stream) -> impl Iterator<Item = &'a Stream> 
     [mask(b"SMask"), mask(b"Mask")].into_iter().flatten()
 }
 
-/// An error when a mask of picture `s` states a size past what a picture may have
-/// ([`MOST_SIDE`] a side, [`render::MAX_PIXELS`] in all), or its data can't come near
-/// filling the size it states ([`crate::unfillable`]). The renderer sizes a mask's buffers
-/// from the mask's own stated size, whatever the picture's, so it is checked before
-/// anything is drawn.
-fn check_masks(doc: &Document, s: &Stream) -> Result<()> {
+/// An error when picture `s` or a mask of it states, as the renderer reads it
+/// ([`crate::unfillable::stated`]), a size past what a picture may have ([`MOST_SIDE`] a
+/// side, [`render::MAX_PIXELS`] in all), or a mask's data can't come near filling the size
+/// it states ([`crate::unfillable`]). The renderer sizes a picture's buffers from the size
+/// it reads, and a mask's from the mask's own, whatever the picture's, so they are checked
+/// before anything is drawn.
+fn check_stated(doc: &Document, s: &Stream) -> Result<()> {
+    let too_large =
+        |w: u64, h: u64| w > MOST_SIDE || h > MOST_SIDE || w.saturating_mul(h) > render::MAX_PIXELS;
+    if let Some((w, h)) = crate::unfillable::stated(doc, &s.dict) {
+        if too_large(w, h) {
+            bail!("the picture is too large to save ({w} × {h} pixels)");
+        }
+    }
     for mask in masks(doc, s) {
         let Some((w, h)) = crate::unfillable::stated(doc, &mask.dict) else {
             continue;
         };
-        if w > MOST_SIDE || h > MOST_SIDE || w.saturating_mul(h) > render::MAX_PIXELS {
+        if too_large(w, h) {
             bail!("the picture is too large to save (its mask is {w} × {h} pixels)");
         }
         if crate::unfillable::unfillable(doc, mask) {
