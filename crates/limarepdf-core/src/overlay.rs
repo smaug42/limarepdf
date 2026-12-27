@@ -103,7 +103,7 @@ pub(crate) fn visual_of(b: [f32; 4], rotation: i64) -> ([f32; 6], f32, f32) {
     }
 }
 
-fn matrix(m: [f32; 6]) -> String {
+pub(crate) fn matrix(m: [f32; 6]) -> String {
     format!(
         "{:.5} {:.5} {:.5} {:.5} {:.3} {:.3} cm",
         m[0], m[1], m[2], m[3], m[4], m[5]
@@ -380,7 +380,12 @@ impl Pdf {
     }
 
     /// Add a self-contained stream above or below the page's (wrapped) content.
-    fn add_overlay(&mut self, page: ObjectId, stream: String, foreground: bool) -> Result<()> {
+    pub(crate) fn add_overlay(
+        &mut self,
+        page: ObjectId,
+        stream: String,
+        foreground: bool,
+    ) -> Result<()> {
         let s = Some(stream.into_bytes());
         if foreground {
             self.wrap_contents(page, None, s)

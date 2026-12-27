@@ -1,5 +1,6 @@
 use crate::matrix::{self as mx, M};
 use crate::objects::{span_boxes, Piece, Reading};
+use crate::patterns::{find_patterns, Pattern};
 use crate::{words_text, Pdf, Result};
 use lopdf::ObjectId;
 use rayon::prelude::*;
@@ -9,6 +10,11 @@ use std::ops::Range;
 
 /// How many characters of the page's text a snippet shows on each side of a match, at most.
 pub const CONTEXT: usize = 40;
+
+/// How far into the next page's text a pattern found at a page's end may run: more than a
+/// phone number, card number, date or identity number takes, with their spaces; a longer
+/// match (an expression of the user's) ends at the page's end plus this.
+const PATTERN_REACH: usize = 64;
 
 /// A match of a search: the page it starts on, the words around it, and where it is.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,7 +178,11 @@ impl Pdf {
 
     /// [`Pdf::search`] with `options`: Match case and Whole words only.
     pub fn search_with(&self, query: &str, options: SearchOptions) -> Result<Vec<SearchHit>> {
-        let q = Query::with(query, options);
+        self.search_query(&Query::with(query, options))
+    }
+
+    /// [`Pdf::search`] for `q`: words, or patterns ([`Query::patterns`]).
+    pub fn search_query(&self, q: &Query) -> Result<Vec<SearchHit>> {
         if q.is_empty() {
             return Ok(vec![]);
         }
@@ -185,7 +195,7 @@ impl Pdf {
         for start in (0..n).step_by(SEARCH_GROUP) {
             let end = (start + SEARCH_GROUP).min(n);
             index.read(self, start..end + 1, &|| false);
-            let m = index.find(&q, start..end, spill);
+            let m = index.find(q, start..end, spill);
             spill = m.spill;
             hits.extend(m.hits);
             index.forget(start.saturating_sub(1)..end - 1);
@@ -253,11 +263,13 @@ pub struct SearchOptions {
 }
 
 /// A search query as matched: whitespace runs as one space, lowercased unless case is
-/// matched ([`fold_query`]), and how it compares ([`SearchOptions`]).
+/// matched ([`fold_query`]), and how it compares ([`SearchOptions`]); or text of the forms
+/// `patterns` describe (#254), found in the page's text as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
     chars: Vec<char>,
     options: SearchOptions,
+    patterns: Vec<Pattern>,
 }
 
 impl Query {
@@ -270,12 +282,24 @@ impl Query {
             true => collapse(query).chars().collect(),
             false => fold_query(query),
         };
-        Query { chars, options }
+        Query {
+            chars,
+            options,
+            patterns: Vec::new(),
+        }
     }
 
-    /// Nothing to look for: the query was empty or only spaces.
+    /// Text of any of the forms `patterns` describe ([`find_patterns`]).
+    pub fn patterns(patterns: Vec<Pattern>) -> Self {
+        Query {
+            patterns,
+            ..Query::default()
+        }
+    }
+
+    /// Nothing to look for: the query was empty or only spaces, and has no patterns.
     pub fn is_empty(&self) -> bool {
-        self.chars.is_empty()
+        self.chars.is_empty() && self.patterns.is_empty()
     }
 
     pub fn options(&self) -> SearchOptions {
@@ -419,13 +443,20 @@ fn find_on(
 ) -> Vec<Found> {
     let n = here.text.len();
     // As much of the next page as a match may run into: the query's length, with room for
-    // the hyphens and line breaks a match passes over.
+    // the hyphens and line breaks a match passes over; for patterns, more than any of the
+    // built-in kinds' numbers and dates takes.
+    let reach = match q.patterns.is_empty() {
+        true => 3 * q.chars.len() + 4,
+        false => PATTERN_REACH,
+    };
     let head_len = match next {
-        Some(t) if n > 0 => t.text.len().min(3 * q.chars.len() + 4),
+        Some(t) if n > 0 => t.text.len().min(reach),
         _ => 0,
     };
     let next = next.filter(|_| head_len > 0);
-    let case = q.options.match_case;
+    // Patterns are found in the text as it is: an expression of the user's says whether
+    // case matters.
+    let case = q.options.match_case || !q.patterns.is_empty();
     let (mut text, mut breaks) = (
         Cow::Borrowed(compared(here, case)),
         Cow::Borrowed(&here.breaks[..]),
@@ -458,7 +489,11 @@ fn find_on(
     };
     let text_of = |p: usize| if p == page { Some(here) } else { next };
     let whole = |s, e| !q.options.whole_words || whole_words(&text, &skip, s, e, joined);
-    find_all(&text, &skip, &q.chars, from, n, whole)
+    let found = match q.patterns.is_empty() {
+        true => find_all(&text, &skip, &q.chars, from, n, whole),
+        false => find_patterns(&q.patterns, &text, from, n),
+    };
+    found
         .into_iter()
         .map(|(s, e)| {
             let spill = e.saturating_sub(n + 1);

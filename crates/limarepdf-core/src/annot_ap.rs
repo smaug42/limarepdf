@@ -15,6 +15,7 @@ use crate::frame;
 use crate::layout::Setter;
 use crate::links::LINK_BLUE;
 use crate::matrix as mx;
+use crate::redact_look::{self, OverlayLine};
 use crate::stamps::{rounded, StampColor, StampKind, CAP};
 use crate::{Family, FontChoice, Pdf};
 use anyhow::bail;
@@ -241,6 +242,9 @@ struct Drawing {
     matrix: Option<[f32; 6]>,
     /// A `/Rect` for an annotation whose own has no area: the drawing's box (PB-114).
     rect: Option<[f32; 4]>,
+    /// What it shows while the pointer is over it (`/AP /R`): a redaction mark's look once
+    /// applied (#253).
+    over: Option<Box<Drawing>>,
 }
 
 /// How a text box sets its text ([`Pdf::text_box_setting`]): to lay text out while it is
@@ -323,8 +327,9 @@ struct Typeset {
 enum Words {
     /// A text box's text, laid out ([`form_ap::draw`]).
     Box(form_ap::Drawn),
-    /// A stamp's word at a size, its baseline starting at x and y.
-    Line(String, f32, f32, f32),
+    /// Lines each at its own size and place: a stamp's word, a redaction mark's overlay
+    /// text. Lines with the same text are set once.
+    Lines(Vec<OverlayLine>),
 }
 
 impl Pdf {
@@ -347,7 +352,7 @@ impl Pdf {
             let Ok(a) = self.doc.get_dictionary(id) else {
                 continue;
             };
-            if let Some(d) = self.annotation_drawing(a, work)? {
+            if let Some(d) = self.annotation_drawing(a, Some(id), work)? {
                 drawn.push((id, d));
             }
         }
@@ -364,7 +369,7 @@ impl Pdf {
             let Ok(a) = self.doc.get_dictionary(id) else {
                 continue;
             };
-            match self.annotation_drawing(a, &mut work) {
+            match self.annotation_drawing(a, Some(id), &mut work) {
                 Ok(Some(d)) => drawn.push((id, d)),
                 Ok(None) => {}
                 Err(_) => break,
@@ -373,43 +378,59 @@ impl Pdf {
         self.put_drawings(drawn)
     }
 
-    /// Puts `drawn` in the file, each as its annotation's drawing. Returns how many were put.
+    /// Puts `drawn` in the file, each as its annotation's drawing, with what it shows while
+    /// the pointer is over it when it has that. Returns how many were put.
     fn put_drawings(&mut self, drawn: Vec<(ObjectId, Drawing)>) -> usize {
         let mut standard: Vec<(FontChoice, ObjectId)> = Vec::new();
         let mut n = 0;
-        for (id, d) in drawn {
-            let mut res = Dictionary::new();
-            let mut content = d.content;
-            if let Some(t) = d.text {
-                let Some((text, fonts)) = self.typeset(&t, &mut standard) else {
-                    continue;
-                };
-                content.extend(text);
-                content.extend(t.after);
-                res.set("Font", fonts);
-            }
-            if let Some(gs) = d.gs {
-                res.set("ExtGState", dictionary! { GS => gs });
-            }
-            let mut form = dictionary! {
-                "Type" => "XObject",
-                "Subtype" => "Form",
-                "BBox" => nums(&d.bbox),
-                "Resources" => res,
+        for (id, mut d) in drawn {
+            let (rect, over) = (d.rect, d.over.take());
+            let Some(ap) = self.put_form(d, &mut standard) else {
+                continue;
             };
-            if let Some(m) = d.matrix {
-                form.set("Matrix", nums(&m));
+            let mut looks = dictionary! { "N" => ap };
+            if let Some(r) = over.and_then(|o| self.put_form(*o, &mut standard)) {
+                looks.set("R", r);
             }
-            let ap = self.doc.add_object(Stream::new(form, content));
             if let Ok(a) = self.doc.get_dictionary_mut(id) {
-                a.set("AP", dictionary! { "N" => ap });
-                if let Some(r) = d.rect {
+                a.set("AP", looks);
+                if let Some(r) = rect {
                     a.set("Rect", nums(&r));
                 }
                 n += 1;
             }
         }
         n
+    }
+
+    /// Puts drawing `d` in the file as a form, its text in fonts `standard` lists or added to
+    /// it. `None` when its text can't be set.
+    fn put_form(
+        &mut self,
+        d: Drawing,
+        standard: &mut Vec<(FontChoice, ObjectId)>,
+    ) -> Option<ObjectId> {
+        let mut res = Dictionary::new();
+        let mut content = d.content;
+        if let Some(t) = d.text {
+            let (text, fonts) = self.typeset(&t, standard)?;
+            content.extend(text);
+            content.extend(t.after);
+            res.set("Font", fonts);
+        }
+        if let Some(gs) = d.gs {
+            res.set("ExtGState", dictionary! { GS => gs });
+        }
+        let mut form = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => nums(&d.bbox),
+            "Resources" => res,
+        };
+        if let Some(m) = d.matrix {
+            form.set("Matrix", nums(&m));
+        }
+        Some(self.doc.add_object(Stream::new(form, content)))
     }
 
     /// The characters of a text box's text that its font (Helvetica, or its embedded face)
@@ -460,7 +481,15 @@ impl Pdf {
     ) -> Option<(Vec<u8>, Dictionary)> {
         let lines: Vec<&str> = match &t.words {
             Words::Box(drawn) => drawn.lines.iter().map(|(s, ..)| s.as_str()).collect(),
-            Words::Line(word, ..) => vec![word.as_str()],
+            Words::Lines(set) => {
+                let mut texts: Vec<&str> = Vec::new();
+                for l in set {
+                    if !texts.contains(&l.text.as_str()) {
+                        texts.push(&l.text);
+                    }
+                }
+                texts
+            }
         };
         let missing = t.setter.missing(&lines.concat());
         let shown: Vec<String> = (lines.iter())
@@ -480,9 +509,14 @@ impl Pdf {
         let names = pen.names(FONT);
         let text = match &t.words {
             Words::Box(drawn) => drawn.content(|i, _| pen.ops(i, drawn.size, 0.0, &names)),
-            Words::Line(_, size, x, y) => {
-                let shows = pen.content(0, *size, &names);
-                format!("BT /{FONT} {size} Tf {x} {y} Td {shows}\nET\n").into_bytes()
+            Words::Lines(set) => {
+                let mut s = String::new();
+                for l in set {
+                    let k = lines.iter().position(|t| *t == l.text).unwrap_or(0);
+                    let (shows, size, x, y) = (pen.content(k, l.size, &names), l.size, l.x, l.y);
+                    s.push_str(&format!("BT /{FONT} {size} Tf {x} {y} Td {shows}\nET\n"));
+                }
+                s.into_bytes()
             }
         };
         let mut fonts = pen.font_dict(&names);
@@ -531,15 +565,18 @@ impl Pdf {
         if !no_area(rect) || !BY_POINTS.contains(&sub) {
             return Ok(Some(rect));
         }
-        let drawn = self.annotation_drawing(d, work)?.and_then(|a| a.rect);
+        let drawn = self.annotation_drawing(d, None, work)?.and_then(|a| a.rect);
         Ok(Some(drawn.unwrap_or(rect)))
     }
 
     /// The appearance for annotation `d`, or `None` for a type LimarePDF doesn't draw,
     /// charged to `work`: refused past it.
+    /// The drawing of annotation `d`, `id` when it is drawn to be put in the file: a
+    /// redaction mark's look while the pointer is over it is drawn only then.
     fn annotation_drawing(
         &self,
         d: &Dictionary,
+        id: Option<ObjectId>,
         work: &mut Work,
     ) -> Result<Option<Drawing>, TooComplex> {
         work.take(EACH)?;
@@ -568,6 +605,7 @@ impl Pdf {
         let line = Pen { c, ic, w: bw, dash };
         let mut ops = Vec::new();
         let mut blend = false;
+        let mut over = None;
         let corners = |work: &mut Work| -> Result<Vec<[(f32, f32); 4]>, TooComplex> {
             Ok(self
                 .points_charged(d.get(b"QuadPoints").ok(), MAX_POINTS, work)?
@@ -749,6 +787,7 @@ impl Pdf {
                 let c = line.c.clone().unwrap_or_else(|| REDACT_COLOR.to_vec());
                 ops.extend(stroke_color(&c));
                 ops.push(op("w", nums(&[REDACT_LINE])));
+                let mut boxes = Vec::with_capacity(quads.len());
                 for q in &quads {
                     let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
                     for &(x, y) in q {
@@ -756,8 +795,12 @@ impl Pdf {
                         (b[2], b[3]) = (b[2].max(x), b[3].max(y));
                     }
                     ops.push(op("re", nums(&[b[0], b[1], b[2] - b[0], b[3] - b[1]])));
+                    boxes.push(b);
                 }
                 ops.push(op("S", vec![]));
+                if let Some(id) = id {
+                    over = self.redact_over(d, id, rect, &boxes, work)?.map(Box::new);
+                }
             }
             b"Text" => note(&mut ops, rect, line.c.as_deref(), name(d)),
             b"FreeText" => return self.free_text(d, rect, alpha, work).map(Some),
@@ -789,6 +832,82 @@ impl Pdf {
             text: None,
             matrix: None,
             rect: new_rect,
+            over,
+        }))
+    }
+
+    /// What redaction mark `d` (object `id`, box `rect`) shows while the pointer is over it
+    /// (`/AP /R`, #253): its areas, `boxes` (page user space), filled and with their overlay
+    /// text as applying it writes them ([`crate::redact_look`]), upright on its page (`/P`)
+    /// as shown. None when it has neither a fill nor text. Its text is charged to `work`.
+    fn redact_over(
+        &self,
+        d: &Dictionary,
+        id: ObjectId,
+        rect: [f32; 4],
+        boxes: &[[f32; 4]],
+        work: &mut Work,
+    ) -> Result<Option<Drawing>, TooComplex> {
+        let look = self.redact_look_of(Some(id), d);
+        if look.fill.is_none() && look.text.is_empty() {
+            return Ok(None);
+        }
+        let mut ops = Vec::new();
+        if let Some(c) = look.fill {
+            ops.push(op("rg", nums(&c)));
+            for b in boxes {
+                ops.push(op("re", nums(&[b[0], b[1], b[2] - b[0], b[3] - b[1]])));
+            }
+            ops.push(op("f", vec![]));
+        }
+        let mut content = encode(ops);
+        work.take(content.len() as u64)?;
+        let mut text = None;
+        if !look.text.is_empty() {
+            // From the page as shown, y up, to its user space.
+            let page = d.get(b"P").and_then(Object::as_reference).ok();
+            let v = page.map_or(mx::ID, |p| self.visual_matrix(p).0);
+            let to_shown = mx::inv(v).unwrap_or(mx::ID);
+            let setter = self.setter(look.font, &look.text);
+            let look = crate::RedactLook {
+                text: crate::redact_look::writable(&setter, &look.text),
+                ..look
+            };
+            let mut lines = Vec::new();
+            let mut clip = String::new();
+            for &b in boxes {
+                let up = mx::transform_rect(to_shown, b);
+                let set = redact_look::overlay_lines(&look, up, |t, s| setter.width(t, s));
+                work.take(SETTING * set.iter().map(|l| l.text.len() as u64).sum::<u64>())?;
+                lines.extend(set);
+                let (w, h) = (up[2] - up[0], up[3] - up[1]);
+                clip.push_str(&format!("{} {} {w} {h} re ", up[0], up[1]));
+            }
+            if !lines.is_empty() {
+                let c = look.color;
+                let head = format!(
+                    "\nq {} {clip}W n {} {} {} rg\n",
+                    crate::overlay::matrix(v),
+                    c[0],
+                    c[1],
+                    c[2]
+                );
+                content.extend(head.into_bytes());
+                text = Some(Typeset {
+                    setter,
+                    words: Words::Lines(lines),
+                    after: b"Q\n".to_vec(),
+                });
+            }
+        }
+        Ok(Some(Drawing {
+            content,
+            bbox: rect,
+            gs: None,
+            text,
+            matrix: None,
+            rect: None,
+            over: None,
         }))
     }
 
@@ -985,6 +1104,7 @@ impl Pdf {
             }),
             matrix: g.matrix,
             rect: None,
+            over: None,
         })
     }
 
@@ -1708,11 +1828,17 @@ fn stamp(rect: [f32; 4], name: &[u8], alpha: f32) -> Drawing {
         gs: gs_dict(alpha, false),
         text: (size >= 1.0).then(|| Typeset {
             setter,
-            words: Words::Line(word, size, x, y),
+            words: Words::Lines(vec![OverlayLine {
+                text: word,
+                size,
+                x,
+                y,
+            }]),
             after: Vec::new(),
         }),
         matrix: None,
         rect: None,
+        over: None,
     }
 }
 
@@ -1978,8 +2104,10 @@ mod tests {
         let squiggly = dictionary! {
             "Subtype" => "Squiggly", "Rect" => rect(), "QuadPoints" => vec![line; 5].concat(),
         };
-        let drawn = [ink, squiggly]
-            .map(|d| points_drawn(&p.annotation_drawing(&d, &mut work()).unwrap().unwrap()));
+        let drawn = [ink, squiggly].map(|d| {
+            let drawing = p.annotation_drawing(&d, None, &mut work()).unwrap();
+            points_drawn(&drawing.unwrap())
+        });
         assert_eq!(drawn, [MAX_POINTS; 2]);
     }
 

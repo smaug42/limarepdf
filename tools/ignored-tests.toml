@@ -941,6 +941,14 @@ group = "G6"
 needs = ["pdftoppm", "pdftotext"]
 
 [[test]]
+name = "redact_look::cross_check_applied_looks_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/redact_look.rs"
+group = "G6"
+needs = ["pdftoppm", "pdftotext"]
+
+[[test]]
 name = "reduce::poppler_shows_a_picture_in_a_colour_space_named_g_as_grey"
 crate = "limarepdf-core"
 target = "--test all"

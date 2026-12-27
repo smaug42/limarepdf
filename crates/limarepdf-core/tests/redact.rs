@@ -10,8 +10,12 @@ const W: f32 = 300.0;
 const H: f32 = 200.0;
 
 /// A document with one 300×200 pt page per entry, each drawing that content with `/F1`
-/// (Helvetica, no widths in the file).
+/// (Helvetica, no widths in the file); each content is kept as a seed for the `redact` fuzz
+/// target.
 fn make(pages: &[&str]) -> Pdf {
+    for c in pages {
+        common::seeds::seed("redact", c.as_bytes());
+    }
     let mut p = Pdf::new();
     for i in 0..pages.len() {
         p.insert_blank(i, W, H).unwrap();
