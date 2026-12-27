@@ -197,6 +197,11 @@
 
 ### Fixed
 
+- Flattening a form that another app filled in and left for the next app to draw (`/NeedAppearances`) no longer
+  puts a field's old drawing on the page when LimarePDF can't draw its value (Hebrew or Arabic, or a value longer
+  than the field allows). Before, it flattened what the field showed before it was filled, said the field was
+  flattened, and the value was gone. Now it stops and names the fields, changing nothing, as it does for a value
+  with no drawing; `form flatten` on the command line and Print's question do the same.
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
