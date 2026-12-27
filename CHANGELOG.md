@@ -177,6 +177,11 @@
 
 ### Fixed
 
+- Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
+  state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
+  such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
+  same way and passed, and the text stayed in the file under the fill; marks found by searching refused instead
+  ("a mark has no size"). Reading, searching and the text command now find such text where it is drawn, too.
 - After an alignment's keys (Ctrl+L, Ctrl+E, Ctrl+R or Ctrl+J) in a paragraph, a line, a text box or new text
   being typed, a click on another box, such as Search results' search box, finishes the paragraph, line or text
   box as any click away does. Before, it stayed open and took the keyboard back from that box once you left it
