@@ -1134,6 +1134,10 @@ enum Dialog {
     Link(Asked, Box<dlg::LinkAsk>),
     /// The name for comments, being edited.
     CommentName(String),
+    /// The lists of redaction codes of your own, being edited (#253).
+    RedactionCodes(Box<crate::redact_codes::CodesEdit>),
+    /// A pattern of your own for Search to find, being made (#254).
+    AddPattern(Box<crate::own_patterns::PatternAsk>),
     /// Settings (ENH-49), as chosen so far.
     Settings(Box<dlg::Prefs>),
     About(about::Page),
@@ -5028,6 +5032,10 @@ impl App {
             Act::CommentName => {
                 self.dialog = Dialog::CommentName(self.settings.author());
             }
+            Act::RedactionCodes => {
+                let edit = crate::redact_codes::CodesEdit::new(&self.settings.redact_codes);
+                self.dialog = Dialog::RedactionCodes(Box::new(edit));
+            }
             Act::MarkRedact if has => {
                 let author = self.settings.author();
                 self.tabs[self.active].mark_selection_for_redaction(ctx, &author);
@@ -5612,18 +5620,41 @@ impl App {
                     ctx.copy_text(lines.join("\n"));
                 }
             }
+            // Words to find, typed in Search results' field.
             Act::Find => {
                 self.show_view(Side::Search);
                 let t = &mut self.tabs[self.active];
                 t.focus_query = true;
+                t.find_patterns = false;
                 t.replace.shown = false;
             }
+            // Search results finding text by its form, to mark it for redaction (#254).
+            Act::MarkPatternsRedact if has => {
+                self.show_view(Side::Search);
+                let t = &mut self.tabs[self.active];
+                t.find_patterns = true;
+                t.replace.shown = false;
+            }
+            Act::AddPattern => {
+                use crate::own_patterns::MAX_PATTERNS;
+                self.dialog = match self.settings.patterns.len() < MAX_PATTERNS {
+                    true => Dialog::AddPattern(Box::default()),
+                    false => Dialog::Message(
+                        "Add a pattern".into(),
+                        format!(
+                            "You have {MAX_PATTERNS} patterns of your own, the most there can be. \
+                             Remove one from its menu in Search results first."
+                        ),
+                    ),
+                };
+            }
             // Search results with Replace's field: the keyboard in the search field, or with
-            // something to search for already there, in Replace's.
+            // something to search for already there, in Replace's. Words alone are replaced.
             Act::Replace if has => {
                 self.show_view(Side::Search);
                 let t = &mut self.tabs[self.active];
                 t.replace.shown = true;
+                t.find_patterns = false;
                 match Query::new(&t.query).is_empty() {
                     true => t.focus_query = true,
                     false => t.replace.focus = true,
@@ -5635,7 +5666,7 @@ impl App {
             // is, Search results shown, where the search follows the document; with nothing
             // to search for, Find, as a browser's F3 opens its find bar.
             Act::FindNext | Act::FindPrevious if has => {
-                if Query::new(&self.tabs[self.active].query).is_empty() {
+                if self.tabs[self.active].sought().is_empty() {
                     self.act(ctx, Act::Find);
                 } else {
                     self.show_view(Side::Search);
@@ -7642,6 +7673,36 @@ impl App {
                 Outcome::Cancel => done = true,
                 Outcome::Open => {}
             },
+            Dialog::AddPattern(ask) => {
+                let taken: Vec<String> = (self.settings.patterns.iter())
+                    .map(|p| p.name.clone())
+                    .collect();
+                match crate::own_patterns::ask(ctx, ask, &taken) {
+                    Outcome::Apply => {
+                        // Ticked, in the tab it was added in, to be looked for at once.
+                        if let Some(p) = ask.made() {
+                            if let Some(t) = self.tabs.get_mut(self.active) {
+                                t.own_ticked.insert(p.name.clone());
+                                t.find_patterns = true;
+                            }
+                            self.settings.patterns.push(p);
+                        }
+                        self.settings.save();
+                        done = true;
+                    }
+                    Outcome::Cancel => done = true,
+                    Outcome::Open => {}
+                }
+            }
+            Dialog::RedactionCodes(edit) => match crate::redact_codes::window(ctx, edit) {
+                Outcome::Apply => {
+                    self.settings.redact_codes = (**edit).clone().finished();
+                    self.settings.save();
+                    done = true;
+                }
+                Outcome::Cancel => done = true,
+                Outcome::Open => {}
+            },
             Dialog::Settings(p) => {
                 let out = dlg::settings(ctx, p);
                 match out {
@@ -8067,8 +8128,9 @@ impl App {
                     &format!(
                         "Everything under {} is removed from the document: text (hidden text \
                          too), the covered parts of pictures, drawings, and comments, links \
-                         and form fields. The areas are painted black, and the marks go. \
-                         LimarePDF then checks that nothing readable is left under them. Undo \
+                         and form fields. The areas are filled and written over as each mark's \
+                         look says, and the marks go. LimarePDF checks that nothing readable \
+                         is left under them before it writes any text over them. Undo \
                          brings it all back until you close the document; once saved, it is \
                          gone from the file.",
                         plural(*n, "the mark", "the {n} marks")
@@ -10287,6 +10349,16 @@ fn inspector_body(
             s.sign = t.ed.sign_kit.clone();
             s.save_sign(kept);
         }
+        // The look new redaction marks are given (#253), chosen here: an installed family
+        // still to be found is dropped for the one chosen.
+        if t.ed.redact_look != s.redact_look {
+            s.redact_look = t.ed.redact_look.clone();
+            s.redact_family = None;
+            s.save();
+        }
+        if std::mem::take(&mut t.ed.edit_codes) {
+            t.requested.push(Act::RedactionCodes);
+        }
         if (
             t.ed.stamp_name_date,
             &t.ed.stamp_pictures,
@@ -10863,6 +10935,18 @@ impl eframe::App for App {
         let side = self.side.shown();
         // The units every length box and the rulers show, and the grid snapped to (#242).
         crate::units::set(&ctx, self.units());
+        // The look new redaction marks are given, and the code lists of your own (#253), lent
+        // to every tab too: their marks are made outside the inspector as well. So are the
+        // patterns of your own (#254), less one removed from Search results' menu.
+        self.settings.find_redact_family();
+        let removed: Vec<String> = (self.tabs.iter_mut())
+            .filter_map(|t| t.remove_pattern.take())
+            .collect();
+        if !removed.is_empty() {
+            let mine = &mut self.settings.patterns;
+            mine.retain(|p| !removed.contains(&p.name));
+            self.settings.save();
+        }
         let s = &self.settings;
         let grid = (s.grid && s.snap_grid).then(|| self.grid());
         for t in &mut self.tabs {
@@ -10872,6 +10956,19 @@ impl eframe::App for App {
             t.ed.numbering = side && t.side == Side::FormFields;
             if t.ed.new_looks != self.settings.field_looks {
                 t.ed.new_looks.clone_from(&self.settings.field_looks);
+            }
+            if t.ed.redact_look != self.settings.redact_look {
+                t.ed.redact_look.clone_from(&self.settings.redact_look);
+            }
+            if t.ed.redact_codes != self.settings.redact_codes {
+                t.ed.redact_codes.clone_from(&self.settings.redact_codes);
+            }
+            if t.own_patterns != self.settings.patterns {
+                t.own_patterns.clone_from(&self.settings.patterns);
+                // A pattern removed is no longer ticked; one of the same name added later
+                // starts unticked.
+                let names: Vec<&String> = t.own_patterns.iter().map(|p| &p.name).collect();
+                t.own_ticked.retain(|n| names.contains(&n));
             }
         }
         self.type_over(&ctx);
@@ -11864,6 +11961,7 @@ mod tests {
     mod polish;
     mod polygons;
     mod redact_marks;
+    mod redaction_looks;
     mod reduce;
     mod replace;
     mod resize_pages;
@@ -17541,6 +17639,7 @@ mod tests {
             shape: None,
             icon: None,
             arrow: None,
+            redaction: None,
         };
         let b = a.bbox;
         let wider = [b[0], b[1], b[2] + 50.0, b[3]];
@@ -22461,7 +22560,7 @@ mod tests {
         for _ in 0..500 {
             frame(app);
             let t = &app.tabs[app.active];
-            if t.search.complete(&t.query, t.search_options) {
+            if t.search.complete(&t.sought()) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -22718,7 +22817,8 @@ mod tests {
         assert!(!shows(&tree, "Page 2 isn't searched"));
     }
 
-    /// Mark all for redaction marks every match, also while the search is still running.
+    /// Mark … for redaction marks every match, all ticked, also while the search is still
+    /// running.
     #[test]
     fn mark_all_for_redaction_marks_every_match_even_before_the_search_ends() {
         let ctx = egui::Context::default();

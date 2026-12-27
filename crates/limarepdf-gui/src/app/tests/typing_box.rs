@@ -371,6 +371,7 @@ fn an_open_text_box_follows_its_inspector_s_changes() {
         shape: None,
         icon: None,
         arrow: None,
+        redaction: None,
     };
     app.tabs[0].ed.actions.push(EdAction::SetAnnot(0, id, edit));
     app.tabs[0].apply_actions(&ctx);

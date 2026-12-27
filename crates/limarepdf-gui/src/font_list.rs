@@ -212,7 +212,8 @@ pub fn styles(ui: &mut egui::Ui, f: &mut FontChoice, lines: &mut Lines) {
 }
 
 /// The open list: the search field, then the families that fit it, `f`'s marked unless
-/// `blank`. Enter picks the first. Returns whether one was picked.
+/// `blank`. Enter picks the first, or with nothing typed closes the list. Returns whether
+/// one was picked.
 fn list(ui: &mut egui::Ui, search_id: egui::Id, f: &mut FontChoice, blank: bool) -> bool {
     let ctx = ui.ctx().clone();
     let mut search = ui.data(|d| d.get_temp::<String>(search_id));
@@ -228,8 +229,14 @@ fn list(ui: &mut egui::Ui, search_id: egui::Id, f: &mut FontChoice, blank: bool)
         r.request_focus();
     }
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let typed = !text.trim().is_empty();
     let (families, reading) = offered(text);
     ui.data_mut(|d| d.insert_temp(search_id, search.clone().unwrap_or_default()));
+    if enter && !typed {
+        // Nothing typed: the font stays as it is (#436).
+        ui.close();
+        return false;
+    }
     if enter {
         if let Some((family, _, _)) = families.first() {
             choose(f, *family);
@@ -393,5 +400,47 @@ mod tests {
         assert_eq!((f.bold, f.italic), (true, false), "bold kept");
         choose(&mut f, Family::Courier);
         assert_eq!(f.family, Family::Courier);
+    }
+
+    /// Enter in the search box picks the first family that fits what is typed; with nothing
+    /// typed it leaves the font as it is (#436: it chose Helvetica).
+    #[test]
+    fn enter_picks_a_family_only_once_something_is_typed() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let id = egui::Id::unique("font search");
+        let mut f = FontChoice {
+            family: Family::Courier,
+            ..FontChoice::default()
+        };
+        let frame = |events: Vec<egui::Event>, f: &mut FontChoice| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut picked = false;
+            let mut out = ctx.run_ui(raw, |ui| picked = list(ui, id, f, false));
+            out.textures_delta.clear();
+            picked
+        };
+        let enter = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }]
+        };
+        frame(vec![], &mut f);
+        assert!(!frame(enter(), &mut f), "picked with nothing typed");
+        assert_eq!(f.family, Family::Courier);
+        // Opened again, "times" typed.
+        ctx.data_mut(|d| d.remove::<String>(id));
+        frame(vec![], &mut f);
+        frame(vec![egui::Event::Text("times".into())], &mut f);
+        assert!(frame(enter(), &mut f));
+        assert_eq!(f.family, Family::Times);
     }
 }

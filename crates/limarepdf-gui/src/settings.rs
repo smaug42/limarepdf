@@ -9,6 +9,8 @@
 //! is said ([`Unsaved`]), and what was changed works until the app closes.
 
 use crate::editor::{NewLook, Tool};
+use crate::own_patterns::{OwnPattern, MAX_PATTERNS};
+use crate::redact_codes::{CodeList, MAX_CODES, MAX_LISTS};
 use crate::signing::SignKit;
 use anyhow::Context as _;
 use eframe::egui::ThemePreference;
@@ -18,7 +20,8 @@ use limarepdf_core::print::{
 };
 pub use limarepdf_core::settings_dir;
 use limarepdf_core::{
-    Align, BorderStyle, ButtonMark, FieldFont, FieldLook, NewField, OpenLayout, StampColor,
+    Align, BorderStyle, ButtonMark, Family, FieldFont, FieldLook, NewField, OpenLayout, RedactLook,
+    StampColor, MAX_OVERLAY, OVERLAY_SIZES,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -296,6 +299,16 @@ pub struct Settings {
     /// The look each kind of new form field is given, chosen with Use this look for new
     /// fields (#231): one a kind at most.
     pub field_looks: Vec<(NewField, NewLook)>,
+    /// The look new redaction marks are given once applied (#253), as the redaction tool's
+    /// panel or Use this look for new marks left it. An installed family is named in
+    /// `redact_family` until the installed fonts have been read, Helvetica meanwhile
+    /// ([`Settings::find_redact_family`]).
+    pub redact_look: RedactLook,
+    pub redact_family: Option<String>,
+    /// Lists of redaction codes of your own, at most [`MAX_LISTS`] of [`MAX_CODES`] codes.
+    pub redact_codes: Vec<CodeList>,
+    /// Patterns of your own for Search to find (#254), at most [`MAX_PATTERNS`].
+    pub patterns: Vec<OwnPattern>,
     /// Keep recovery copies of documents with unsaved changes (on unless turned off).
     pub recovery: bool,
     /// Whether the user wants the side panel and the inspector open (both on
@@ -514,6 +527,75 @@ fn read_field_look(value: &str) -> Option<(NewField, NewLook)> {
     Some((kind, NewLook { look, mark: mark? }))
 }
 
+/// The redaction look's line (#253): each part, the font `family` last, as its name may
+/// hold spaces. The overlay text is a line of its own.
+fn redact_look_line(l: &RedactLook, family: &str) -> String {
+    let colour = |[r, g, b]: [f32; 3]| format!("{r},{g},{b}");
+    format!(
+        "fill={} text={} size={} fit={} align={} repeat={} bold={} italic={} font={family}",
+        l.fill.map_or("none".into(), colour),
+        colour(l.color),
+        l.size,
+        l.fit,
+        named(&ALIGNS, l.align),
+        l.repeat,
+        l.font.bold,
+        l.font.italic,
+    )
+}
+
+/// The redaction look a line holds ([`redact_look_line`]), its overlay text empty, and the
+/// installed family it names, if it names one, which is found once the installed fonts are
+/// read ([`Settings::find_redact_family`]). `None` unless each part is one core takes.
+fn read_redact_look(value: &str) -> Option<(RedactLook, Option<String>)> {
+    let (parts, font) = value.split_once(" font=")?;
+    let unit = |v: &str| v.parse::<f32>().ok().filter(|x| (0.0..=1.0).contains(x));
+    let colour = |v: &str| -> Option<[f32; 3]> {
+        let mut it = v.split(',');
+        let c = [unit(it.next()?)?, unit(it.next()?)?, unit(it.next()?)?];
+        it.next().is_none().then_some(c)
+    };
+    let flag = |v: &str| match v {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    };
+    let mut l = RedactLook::default();
+    for part in parts.split(' ') {
+        let (k, v) = part.split_once('=')?;
+        match k {
+            "fill" if v == "none" => l.fill = None,
+            "fill" => l.fill = Some(colour(v)?),
+            "text" => l.color = colour(v)?,
+            "size" => l.size = finite(v).filter(|s| OVERLAY_SIZES.contains(s))?,
+            "fit" => l.fit = flag(v)?,
+            "align" => l.align = by_name(&ALIGNS, v)?,
+            "repeat" => l.repeat = flag(v)?,
+            "bold" => l.font.bold = flag(v)?,
+            "italic" => l.font.italic = flag(v)?,
+            _ => return None,
+        }
+    }
+    let mut installed = None;
+    l.font.family = match font {
+        "Helvetica" => Family::Helvetica,
+        "Times" => Family::Times,
+        "Courier" => Family::Courier,
+        "" => return None,
+        other => {
+            installed = Some(other.to_string());
+            Family::Helvetica
+        }
+    };
+    Some((l, installed))
+}
+
+/// Text kept on a settings line: its first line, without control characters.
+fn one_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("");
+    line.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// The name of the user logged in, or empty.
 fn system_user() -> String {
     ["USER", "USERNAME", "LOGNAME"]
@@ -560,6 +642,10 @@ impl Settings {
                     .map(|d| d.join("signatures.txt")),
             ),
             field_looks: Vec::new(),
+            redact_look: RedactLook::default(),
+            redact_family: None,
+            redact_codes: Vec::new(),
+            patterns: Vec::new(),
             recovery: true,
             navigation_panel: true,
             inspector_panel: true,
@@ -795,6 +881,41 @@ impl Settings {
                         s.field_looks.push((kind, look));
                     }
                 }
+                "redaction_look" => {
+                    if let Some((look, family)) = read_redact_look(value) {
+                        // The overlay text, on its own line, may come first.
+                        let text = std::mem::take(&mut s.redact_look.text);
+                        s.redact_look = RedactLook { text, ..look };
+                        s.redact_family = family;
+                    }
+                }
+                "redaction_overlay" => {
+                    s.redact_look.text = one_line(value).chars().take(MAX_OVERLAY).collect();
+                }
+                "redaction_code_list" if s.redact_codes.len() < MAX_LISTS => {
+                    let name = one_line(value);
+                    if !name.is_empty() {
+                        s.redact_codes.push(CodeList {
+                            name,
+                            codes: Vec::new(),
+                        });
+                    }
+                }
+                "search_pattern" if s.patterns.len() < MAX_PATTERNS => {
+                    let p = OwnPattern::read(value);
+                    if let Some(p) = p.filter(|p| s.patterns.iter().all(|o| o.name != p.name)) {
+                        s.patterns.push(p);
+                    }
+                }
+                // A code, then what it covers after a tab, if anything.
+                "redaction_code" => {
+                    let (code, about) = value.split_once('\t').unwrap_or((value, ""));
+                    let (code, about) = (one_line(code.trim()), one_line(about.trim()));
+                    let room = |l: &&mut CodeList| l.codes.len() < MAX_CODES && !code.is_empty();
+                    if let Some(l) = s.redact_codes.last_mut().filter(room) {
+                        l.codes.push((code, about));
+                    }
+                }
                 "stamp_wording" if s.stamp_wordings.len() < STAMP_WORDINGS => {
                     let (color, text) = value.split_once(' ').unwrap_or((value, ""));
                     if let (Some(color), Ok(text)) = (
@@ -822,6 +943,22 @@ impl Settings {
         self.field_looks.retain(|(k, _)| *k != kind);
         self.field_looks.push((kind, look));
         self.save();
+    }
+
+    /// Gives the look new redaction marks are given the installed family its line named,
+    /// once the installed fonts have been read (at start, on another thread); if that
+    /// family is gone, it stays in Helvetica.
+    pub fn find_redact_family(&mut self) {
+        if !limarepdf_core::typefaces_ready() {
+            return;
+        }
+        let Some(name) = self.redact_family.take() else {
+            return;
+        };
+        let list = limarepdf_core::typefaces();
+        if let Some((n, _)) = list.iter().find(|(_, t)| t.name == name) {
+            self.redact_look.font.family = Family::Installed(*n);
+        }
     }
 
     /// The name to write into new comments and markup; may be empty.
@@ -1079,6 +1216,31 @@ impl Settings {
         }
         for (kind, look) in &self.field_looks {
             text += &format!("field_look = {}\n", field_look_line(*kind, look));
+        }
+        if self.redact_look != RedactLook::default() || self.redact_family.is_some() {
+            let l = &self.redact_look;
+            let family = match (&self.redact_family, l.font.typeface()) {
+                (Some(name), _) => one_line(name),
+                (None, Some(t)) => one_line(&t.name),
+                (None, None) => l.font.family_name(),
+            };
+            text += &format!("redaction_look = {}\n", redact_look_line(l, &family));
+            if !l.text.is_empty() {
+                text += &format!("redaction_overlay = {}\n", one_line(&l.text));
+            }
+        }
+        for p in &self.patterns {
+            text += &format!("search_pattern = {}\n", p.line());
+        }
+        for l in &self.redact_codes {
+            text += &format!("redaction_code_list = {}\n", one_line(&l.name));
+            for (code, about) in &l.codes {
+                let about = match about.is_empty() {
+                    true => String::new(),
+                    false => format!("\t{}", one_line(about)),
+                };
+                text += &format!("redaction_code = {}{about}\n", one_line(code));
+            }
         }
         if let Some(u) = unsaved("its settings", write_own(file, text.as_bytes())) {
             self.unsaved = Some(u);
@@ -1750,6 +1912,74 @@ mod tests {
             let s = Settings::from_file(Some(f.clone()));
             assert_eq!(s.field_look(NewField::List), None, "{bad}");
         }
+        std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
+    }
+
+    /// The look new redaction marks are given, lists of redaction codes and search patterns
+    /// of your own are saved and read back (#253, #254); lines that can't be are left out,
+    /// and an installed family is kept by name until the installed fonts are read.
+    #[test]
+    fn redaction_looks_codes_and_patterns_are_saved_and_read_back() {
+        let f = file("redaction");
+        let s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.redact_look, RedactLook::default());
+        assert!(s.redact_codes.is_empty() && s.patterns.is_empty());
+        let mut s = Settings::from_file(Some(f.clone()));
+        s.redact_look = RedactLook {
+            fill: None,
+            text: "(b)(6) withheld".into(),
+            font: limarepdf_core::FontChoice {
+                family: Family::Courier,
+                bold: true,
+                italic: false,
+            },
+            size: 9.5,
+            fit: false,
+            color: [0.0, 0.5, 1.0],
+            align: Align::Right,
+            repeat: true,
+        };
+        let codes = vec![("A1".into(), "Advice".into()), ("A2".into(), String::new())];
+        s.redact_codes = vec![CodeList {
+            name: "Ours".into(),
+            codes,
+        }];
+        s.patterns = vec![OwnPattern::read("shape\tPlate\t@@-####").unwrap()];
+        let want = (s.redact_look.clone(), s.redact_codes.clone());
+        let patterns = s.patterns.clone();
+        s.save();
+        let back = Settings::from_file(Some(f.clone()));
+        assert_eq!((back.redact_look, back.redact_codes), want);
+        assert_eq!(back.patterns, patterns);
+        // A code before any list, a colour past 1, a size too big, a shape with nothing
+        // wild: each left out.
+        let good = "fill=1,0,0 text=1,1,1 size=12 fit=true align=centre repeat=false \
+                    bold=false italic=false font=Helvetica";
+        let look = |from, to| format!("redaction_look = {}", good.replace(from, to));
+        let bad = [
+            "redaction_code = A1".to_string(),
+            look("fill=1,0,0", "fill=2,0,0"),
+            look("size=12", "size=999"),
+            "search_pattern = shape\tNo wild\tabc".into(),
+        ];
+        std::fs::write(&f, bad.join("\n")).unwrap();
+        let s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.redact_look, RedactLook::default());
+        assert!(s.redact_codes.is_empty() && s.patterns.is_empty());
+        // An installed family: Helvetica, and its name kept, until the fonts are read.
+        let caveat = good.replace("Helvetica", "Caveat");
+        std::fs::write(&f, format!("redaction_look = {caveat}\n")).unwrap();
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.redact_look.font.family, Family::Helvetica);
+        s.save();
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.redact_family.as_deref(), Some("Caveat"));
+        // Caveat ships with LimarePDF, so it is there once the installed fonts are read.
+        let _ = limarepdf_core::typefaces();
+        s.find_redact_family();
+        let named = s.redact_look.font.typeface().map(|t| t.name.clone());
+        assert_eq!(named.as_deref(), Some("Caveat"));
+        assert!(s.redact_family.is_none());
         std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
     }
 
