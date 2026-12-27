@@ -49,7 +49,7 @@ the status it would have had otherwise.
 
 | Command | What it does |
 | --- | --- |
-| `limarepdf-cli info file.pdf` | Page count, page sizes and document information |
+| `limarepdf-cli info file.pdf` | Page count, page sizes and document information, with when it was created and modified and its custom properties |
 | `limarepdf-cli text in.pdf --pages 1-2` | Print the text of pages |
 | `limarepdf-cli search in.pdf "invoice"` | Find text: one line a match, `page 3: …the words around it…`, then the count ("1 match", "12 matches", "No matches"); `--boxes` also prints where each match is on its page (`page 3 [x0 y0 x1 y1]`, points from the top left), a phrase running on to the next page on both. `--match-case`: capital and small letters must be as typed ("Walrus" doesn't find "walrus"); `--whole-words`: whole words only ("walrus" doesn't find "walruses"; [details](reading-and-finding.md#find-words)) |
 | `limarepdf-cli objects in.pdf --pages 1` | List the editable objects (text lines, images, paths) with their boxes, and how far each turned one is turned ("turned 30°", clockwise; [Rotate objects](content-editing.md#rotate-objects)); a cropped picture is marked "cropped", its box the part that shows ([Crop a picture](content-editing.md#crop-a-picture)); OCR text is marked "(hidden)", with its words marked uncertain named on a line after it (`uncertain: "qnick", "f0x"`; [Checking uncertain words](scanning-and-ocr.md#checking-uncertain-words)), and a line in more than one font, size or colour shows its first part's, marked "mixed" |
@@ -362,11 +362,22 @@ and what the document's certification or an earlier signer's lock doesn't allow,
 
 | Command | What it does |
 | --- | --- |
-| `limarepdf-cli set-info in.pdf -o out.pdf --title "Report" --author "Me"` | Set the document's title, author and other properties |
+| `limarepdf-cli set-info in.pdf -o out.pdf --title "Report" --author "Me"` | Set the document's title, author, subject, keywords, creator and producer (an empty value removes one) |
+| `limarepdf-cli metadata list in.pdf` | List the properties, the dates, the custom properties and every other field of the XMP metadata, by group; `--json` for a JSON object |
+| `limarepdf-cli metadata set in.pdf -o out.pdf --custom "Project=Alpha" --remove-custom Old` | Add, change or remove custom properties |
+| `limarepdf-cli metadata set in.pdf -o out.pdf --field "xmpRights:WebStatement=https://example.com/rights" --remove-field photoshop:AuthorsPosition` | Add, change or remove other XMP fields, named with their prefix; a list's items go between semicolons |
+| `limarepdf-cli metadata save-template in.pdf -o firm.xmp` | Save what documents share as a template: the author, subject, keywords, custom properties, copyright and other fields, never the title, dates or IDs |
+| `limarepdf-cli metadata apply-template in.pdf -o out.pdf --template firm.xmp` | Put a template's fields on the document, replacing those of the same names |
 | `limarepdf-cli encrypt in.pdf -o out.pdf --owner-password OWN --user-password USR --cipher aes256 --no-copy` | Protect with passwords; `--no-…` options withdraw permissions |
 | `limarepdf-cli decrypt in.pdf -o out.pdf --password USR` | Remove password protection |
 
-See [Password protection](security.md).
+The properties are kept twice, in the document information and in the XMP metadata; `set-info` and `metadata`
+write both, so they agree, and show the newer where another program changed only one. A custom property's name
+can't be one the document's own properties use (Title and the others). Every PDF the CLI writes says it was
+modified at the time of writing, in both, but for a signature added (`sign`) and the version a signature covers,
+which `verify --signed-version` saves as it was; `images` also says when it was created. When the XMP metadata can't be read, a note says so, and changes go
+to the document information alone. See [Document properties](gui.md#document-properties) and
+[Password protection](security.md).
 
 ## Printing
 

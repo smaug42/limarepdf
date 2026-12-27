@@ -11,7 +11,7 @@ data=../crates/limarepdf-core/tests/data
 signatures="$data/signatures/pyhanko $data/signatures/node-signpdf"
 mkdir -p corpus/open corpus/readers corpus/merge corpus/content corpus/draw corpus/images \
     corpus/verify corpus/signature corpus/trustfiles corpus/pkcs12 corpus/ipp corpus/form_scripts \
-    corpus/form_detect corpus/xfa corpus/patterns corpus/redact
+    corpus/form_detect corpus/xfa corpus/patterns corpus/redact corpus/xmp
 
 for target in open readers merge form_detect; do
     # shellcheck disable=SC2086 # $signatures is two folders
@@ -172,7 +172,7 @@ if ! (cd .. && LIMAREPDF_FUZZ_SEEDS="$corpus" cargo test -q --locked -p limarepd
     redact:: redact_look:: redact_patterns:: sanitise:: compact:: form_fill:: form_data:: \
     form_sheet:: form_buttons:: form_button_make:: form_calc:: form_settings:: form_detect:: \
     xfa:: many_annotations:: blank:: import:: pictures:: render_region:: attachments:: \
-    review:: polygons:: turned_shapes:: callouts:: paragraph:: resize::)
+    review:: polygons:: turned_shapes:: callouts:: paragraph:: resize:: metadata::)
 then
     warning="the regression tests that build seeds failed, so some of their seeds may be missing"
     if [ "${GITHUB_ACTIONS:-}" = true ]; then

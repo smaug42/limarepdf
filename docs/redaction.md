@@ -252,8 +252,9 @@ Undo brings it back until you close the document. On the command line: `limarepd
 
 What is ticked at first:
 
-- **Document information and XMP metadata:** title, author, subject, keywords, the program that made it, and the
-  XML metadata in the document and in pictures and other parts.
+- **Document information and XMP metadata:** title, author, subject, keywords, the program that made it, the dates,
+  the custom properties, and the XML metadata in the document (its copyright and every other field) and in pictures
+  and other parts.
 - **JavaScript and actions that run by themselves:** document scripts, actions run on opening, closing, saving or
   printing, form field scripts (formatting, checking, calculating), and actions that launch programs, send form data,
   import data or open attached files, wherever they are: also when they follow an ordinary action, in a list

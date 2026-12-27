@@ -29,6 +29,7 @@ use crate::tab::{Side, Stamp, StampForm, Tab};
 use crate::theme;
 use crate::units::Unit;
 use eframe::egui::{self, Ui};
+use limarepdf_core::metadata::{self as md, Metadata};
 use limarepdf_core::render::{ImageFormat, MAX_DPI, MIN_DPI};
 use limarepdf_core::{
     display_line, parse_page_range, quoted_list, Bates, CalcKind, Calculation, Cipher, ContentFit,
@@ -89,6 +90,8 @@ impl Section {
 pub enum Apply {
     Act(Act),
     Props,
+    /// Open More metadata, the XMP's other fields (#255).
+    MoreMetadata,
     Security,
     Crop(Option<&'static str>),
     /// Crop the Crop form's pages to what is drawn on them (#248).
@@ -131,7 +134,7 @@ impl Apply {
     pub fn name(&self) -> &'static str {
         match self {
             Apply::Act(a) => crate::actions::name(*a),
-            Apply::Props => "Properties",
+            Apply::Props | Apply::MoreMetadata => "Properties",
             Apply::Security => "Password security",
             Apply::Crop(_) | Apply::TrimMargins => "Crop",
             Apply::Resize => "Resize pages",
@@ -425,26 +428,46 @@ fn meta_fields(i: &mut Info) -> [(&'static str, &mut Option<String>); 6] {
 }
 
 /// Whether the properties form says something the document doesn't. Fields left alone are
-/// `None`, and an empty field is the same as one the document doesn't have.
-pub fn props_changed(form: &Info, doc: &Info) -> bool {
-    let (mut form, mut doc) = (form.clone(), doc.clone());
+/// `None`, and an empty field is the same as one the document doesn't have; so is a custom
+/// property without a name or a value (one being added).
+pub fn props_changed(form: &Info, custom: &[(String, String)], doc: &Metadata) -> bool {
+    let (mut form, mut info) = (form.clone(), doc.info.clone());
     let changed = meta_fields(&mut form)
         .into_iter()
-        .zip(meta_fields(&mut doc))
+        .zip(meta_fields(&mut info))
         .any(|((_, f), (_, d))| {
             f.as_ref()
                 .is_some_and(|f| f != d.as_deref().unwrap_or_default())
         });
-    changed
+    changed || filled(custom) != doc.custom
+}
+
+/// The custom properties the form holds that have a name and a value.
+fn filled(custom: &[(String, String)]) -> Vec<(String, String)> {
+    let full = custom
+        .iter()
+        .filter(|(n, v)| !n.is_empty() && !v.is_empty());
+    full.cloned().collect()
 }
 
 /// The page label prefix's name as the field being typed in (see `Forms::typing`).
 const LABEL_PREFIX: &str = "label-prefix";
+/// A custom property's name or value as the field being typed in.
+const CUSTOM: &str = "custom-property";
 
 /// The panel's form state, kept per tab.
 #[derive(Default)]
 pub struct Forms {
     pub meta: Info,
+    /// The custom properties, each a name and a value, as the form shows them (#255).
+    pub custom: Vec<(String, String)>,
+    /// The document's metadata as read at `meta_rev`: what the form shows of it besides,
+    /// the dates.
+    pub doc: Metadata,
+    /// A custom property was just added: its name field takes the keyboard.
+    focus_new: bool,
+    /// Why the custom properties typed can't be kept, shown under them until they can.
+    pub custom_problem: Option<String>,
     pub sec: Sec,
     pub crop: Crop,
     pub resize: ResizeForm,
@@ -555,7 +578,8 @@ impl Tab {
                 self.forms.split = 1;
                 self.forms.split_level = 1;
             }
-            let mut typed = std::mem::replace(&mut self.forms.meta, self.pdf.info());
+            let doc = self.pdf.metadata();
+            let mut typed = std::mem::replace(&mut self.forms.meta, doc.info.clone());
             for ((name, now), (_, was)) in meta_fields(&mut self.forms.meta)
                 .into_iter()
                 .zip(meta_fields(&mut typed))
@@ -564,6 +588,12 @@ impl Tab {
                     *now = was.take();
                 }
             }
+            let typed = std::mem::replace(&mut self.forms.custom, doc.custom.clone());
+            match typing == Some(CUSTOM) {
+                true => self.forms.custom = typed,
+                false => self.forms.custom_problem = None,
+            }
+            self.forms.doc = doc;
             self.forms.view = self.pdf.view_prefs();
             self.forms.view_page = self.forms.view.page.unwrap_or(0);
             self.forms.meta_rev = Some(self.revision);
@@ -607,11 +637,67 @@ impl Tab {
         f.filled_for = Some(sel);
     }
 
-    /// Keep the properties form's changes, one undo step.
-    pub fn keep_props(&mut self, ctx: &egui::Context) {
-        if props_changed(&self.forms.meta, &self.pdf.info()) {
-            let info = self.forms.meta.clone();
-            self.edit_setting(ctx, None, |p| p.set_info(&info));
+    /// Keep the properties form's changes, one undo step: the six fields and the custom
+    /// properties (#255). Custom properties that can't be kept stay in the form, the reason
+    /// shown under them ([`Forms::custom_problem`]), and returned.
+    pub fn keep_props(&mut self, ctx: &egui::Context) -> Option<String> {
+        let mut m = self.pdf.metadata();
+        let f = &self.forms;
+        let rows = filled(&f.custom);
+        let problem = rows.iter().enumerate().find_map(|(i, (name, _))| {
+            let shown = display_line(name, 80);
+            if rows[..i].iter().any(|(n, _)| n == name) {
+                return Some(format!(
+                    "There are two custom properties named \"{shown}\"."
+                ));
+            }
+            // A name the document has stays whatever it is.
+            if m.custom.iter().any(|(n, _)| n == name) {
+                return None;
+            }
+            md::custom_name_problem(name).map(|why| {
+                let mut c = why.chars();
+                let first = c.next().map(|c| c.to_uppercase().collect::<String>());
+                format!("{}{}.", first.unwrap_or_default(), c.as_str())
+            })
+        });
+        let (mut form, mut info) = (f.meta.clone(), m.info.clone());
+        for ((_, typed), (_, to)) in meta_fields(&mut form)
+            .into_iter()
+            .zip(meta_fields(&mut info))
+        {
+            if let Some(v) = typed.take() {
+                *to = (!v.is_empty()).then_some(v);
+            }
+        }
+        let changed = info != m.info || (problem.is_none() && rows != m.custom);
+        m.info = info;
+        if problem.is_none() {
+            m.custom = rows;
+        }
+        self.forms.custom_problem = problem.clone();
+        if changed {
+            self.edit_setting(ctx, None, |p| p.set_metadata(&m));
+        }
+        problem
+    }
+
+    /// The document's metadata as the form last read it, or as it is when the form hasn't
+    /// read it since it changed.
+    fn doc_metadata(&self) -> std::borrow::Cow<'_, Metadata> {
+        match self.forms.meta_rev == Some(self.revision) {
+            true => std::borrow::Cow::Borrowed(&self.forms.doc),
+            false => std::borrow::Cow::Owned(self.pdf.metadata()),
+        }
+    }
+
+    /// Sets when the document was last changed to now, as each save of a change does
+    /// (#255, Q3 A), in the document as it is, with no undo step of its own. A date it
+    /// can't write doesn't stop the save.
+    pub fn stamp_saved(&mut self) {
+        let stamped = self.dirty && self.pdf.stamp_modified().is_ok();
+        if stamped && self.forms.meta_rev == Some(self.revision) {
+            self.forms.doc = self.pdf.metadata();
         }
     }
 
@@ -673,7 +759,7 @@ impl Tab {
             Some(LABEL_PREFIX) => {
                 Label::at(&self.pdf.label_ranges(), self.forms.label_page) != self.forms.label
             }
-            Some(_) => props_changed(&self.forms.meta, &self.pdf.info()),
+            Some(_) => props_changed(&self.forms.meta, &self.forms.custom, &self.doc_metadata()),
         }
     }
 
@@ -691,7 +777,11 @@ impl Tab {
         let typing = self.forms.typing.take();
         match typing {
             Some(LABEL_PREFIX) => self.keep_label(ctx, None),
-            Some(_) => self.keep_props(ctx),
+            Some(_) => {
+                if let Some(why) = self.keep_props(ctx) {
+                    self.error = Some(why);
+                }
+            }
             None => {}
         }
         if self.error.is_some() {
@@ -937,7 +1027,7 @@ pub fn show(ui: &mut Ui, t: &mut Tab, c: &Ctx) -> Option<Apply> {
 /// document's properties. Returns the button pressed, or the setting changed.
 fn tool_ui(ui: &mut Ui, s: Section, f: &mut Forms, p: &Parts) -> Option<Apply> {
     match s {
-        Section::Properties => meta_ui(ui, &mut f.meta, &mut f.typing).then_some(Apply::Props),
+        Section::Properties => meta_ui(ui, f),
         Section::Security => security_ui(ui, &mut f.sec).then_some(Apply::Security),
         Section::Crop => crop_ui(ui, &mut f.crop, p.busy),
         Section::Resize => {
@@ -1171,7 +1261,9 @@ pub fn facts(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
     egui::Grid::new(id)
         .num_columns(2)
         .min_row_height(17.0)
-        .spacing(egui::vec2(12.0, 8.0))
+        // A gap small enough for a date and its time to fit beside its label at the
+        // inspector's narrowest; the values are at the right, so it is seldom seen.
+        .spacing(egui::vec2(8.0, 8.0))
         .show(ui, |ui| {
             for (label, value) in rows {
                 ui.label(egui::RichText::new(*label).size(12.0).color(muted));
@@ -1647,17 +1739,20 @@ fn resize_ui(ui: &mut Ui, s: &mut ResizeForm, count: usize, busy: bool) -> bool 
         .clicked()
 }
 
-/// The document's properties; a field is kept when Enter is pressed or it is left, so
-/// returns true then. `typing`: set to the field that has the keyboard.
-fn meta_ui(ui: &mut Ui, s: &mut Info, typing: &mut Option<&'static str>) -> bool {
+/// The document's properties (#255): the six fields, the dates, the custom properties, and
+/// More metadata for the rest. A field is kept when Enter is pressed or it is left, and a
+/// custom property removed at once: `Apply::Props` then. `f.typing`: set to the field that
+/// has the keyboard.
+fn meta_ui(ui: &mut Ui, f: &mut Forms) -> Option<Apply> {
     let mut kept = false;
+    let typing = &mut f.typing;
     grid(ui, "meta", |ui| {
-        for (label, f) in meta_fields(s) {
-            let mut v = f.clone().unwrap_or_default();
-            let field = egui::TextEdit::singleline(&mut v).desired_width(f32::INFINITY);
-            let r = row(ui, label, |ui| ui.add(field));
+        for (label, field) in meta_fields(&mut f.meta) {
+            let mut v = field.clone().unwrap_or_default();
+            let edit = egui::TextEdit::singleline(&mut v).desired_width(f32::INFINITY);
+            let r = row(ui, label, |ui| ui.add(edit));
             if r.changed() {
-                *f = Some(v);
+                *field = Some(v);
             }
             if r.has_focus() {
                 *typing = Some(label);
@@ -1665,7 +1760,96 @@ fn meta_ui(ui: &mut Ui, s: &mut Info, typing: &mut Option<&'static str>) -> bool
             kept |= r.lost_focus();
         }
     });
-    kept
+    // Facts, as the document's pages and paper are, wrapped so they never widen the panel.
+    let dates: Vec<(&str, String)> = [("Created", &f.doc.created), ("Modified", &f.doc.modified)]
+        .into_iter()
+        .filter_map(|(label, date)| Some((label, md::shown_date(date.as_deref()?)?)))
+        .collect();
+    if !dates.is_empty() {
+        ui.add_space(4.0);
+        facts(ui, "document-dates", &dates);
+    }
+    if let Some(why) = &f.doc.unreadable {
+        let why = display_line(why, 200);
+        note(
+            ui,
+            format!(
+                "LimarePDF can't read this document's XMP metadata ({why}): changes go to its \
+                 document information alone."
+            ),
+        );
+    }
+    ui.add_space(6.0);
+    note(ui, "Custom properties");
+    let mut remove = None;
+    let count = f.custom.len();
+    let mut focus = std::mem::take(&mut f.focus_new);
+    // Each property's name across the panel, its value and × under it: side by side, the
+    // two are too narrow to read.
+    for (i, (name, value)) in f.custom.iter_mut().enumerate() {
+        if i > 0 {
+            ui.add_space(4.0);
+        }
+        let edit = egui::TextEdit::singleline(name)
+            .id_salt(("custom-name", i))
+            .hint_text("Name")
+            .desired_width(f32::INFINITY);
+        let r = ui.add(edit);
+        set_name(&r, "Custom property name");
+        if focus && i + 1 == count {
+            r.request_focus();
+            focus = false;
+        }
+        ui.horizontal(|ui| {
+            // What the × leaves, a point short so rounding never widens the panel.
+            let gap = ui.spacing().item_spacing.x;
+            let x_room = theme::icon_button_width(ui, crate::icon::X);
+            let room = (ui.available_width() - x_room - gap - 1.0).max(0.0);
+            let edit = egui::TextEdit::singleline(value)
+                .id_salt(("custom-value", i))
+                .hint_text("Value")
+                .desired_width(room);
+            let v = ui.add(edit);
+            set_name(&v, &format!("Value of {}", display_line(name, 80)));
+            for r in [&r, &v] {
+                if r.has_focus() {
+                    *typing = Some(CUSTOM);
+                }
+                kept |= r.lost_focus();
+            }
+            let what = format!("Remove {}", display_line(name, 80));
+            if theme::icon_button(ui, crate::icon::X, &what).clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(why) = &f.custom_problem {
+        ui.add(
+            egui::Label::new(egui::RichText::new(why).color(ui.visuals().error_fg_color)).wrap(),
+        );
+    }
+    let mut apply = None;
+    if let Some(i) = remove {
+        f.custom.remove(i);
+        apply = Some(Apply::Props);
+    }
+    // On two lines when they don't fit beside each other, so the panel keeps its width.
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Add property").clicked() {
+            f.custom.push((String::new(), String::new()));
+            f.focus_new = true;
+        }
+        let more = ui.button("More metadata…");
+        let hint = "The copyright, the description's writer and every other field of the \
+                    document's XMP metadata; templates of them";
+        if more.on_hover_text(hint).clicked() {
+            apply = Some(Apply::MoreMetadata);
+        }
+    });
+    match kept {
+        true => Some(Apply::Props),
+        false => apply,
+    }
 }
 
 /// How the document is being viewed now, for "Use current view".

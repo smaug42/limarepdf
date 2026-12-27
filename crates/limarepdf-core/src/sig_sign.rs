@@ -578,7 +578,7 @@ fn set_perms(pdf: &mut Pdf, root: ObjectId, sig: ObjectId) -> Result<()> {
 }
 
 /// A PDF date in the signer's time zone, as Acrobat writes it: `D:20261016142305-04'00'`.
-fn pdf_date(t: DateTime<FixedOffset>) -> String {
+pub(crate) fn pdf_date(t: DateTime<FixedOffset>) -> String {
     format!("D:{}{}", t.format("%Y%m%d%H%M%S"), zone(t))
 }
 

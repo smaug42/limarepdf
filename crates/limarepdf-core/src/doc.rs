@@ -118,7 +118,8 @@ const NO_PAGES: &str =
 const PAGES_TOO_COMPLEX: &str =
     "its list of pages is damaged in a way too complex for LimarePDF to rebuild";
 
-/// Document information dictionary fields.
+/// Document information dictionary fields, as shown: read and written with the XMP's
+/// (`metadata.rs`).
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     pub title: Option<String>,
@@ -401,6 +402,7 @@ impl Pdf {
     /// removed and its streams compressed.
     fn write_to<W: Write>(&mut self, w: &mut W) -> Result<()> {
         self.doc.prune_objects();
+        crate::metadata::keep_plain(&mut self.doc);
         self.doc.compress();
         // Not written: Reader usage rights, which a whole save breaks.
         let rights = self.take_rights();
@@ -1277,6 +1279,8 @@ impl Pdf {
             .try_for_each(|(i, (title, pages))| {
                 let mut cache = reach::Decoded::new();
                 let mut part = self.extract_with(pages, Some((&before, &mut cache)))?;
+                // As every save does (#255).
+                part.stamp_modified()?;
                 match part.save(path(i + 1, title.as_deref())) {
                     // Written: the other parts go on.
                     Err(e) if e.is::<crate::NotConfirmed>() => {
@@ -1339,71 +1343,6 @@ pub fn part_file_name(stem: &str, n: usize, title: Option<&str>) -> String {
         format!("{stem}-{n:03}.pdf")
     } else {
         format!("{stem}-{n:03} {safe}.pdf")
-    }
-}
-
-impl Pdf {
-    // ----------------------------------------------------------- metadata
-
-    fn info_id(&self) -> Option<ObjectId> {
-        self.doc.trailer.get(b"Info").ok()?.as_reference().ok()
-    }
-
-    pub fn info(&self) -> Info {
-        let dict = match self.doc.trailer.get(b"Info") {
-            Ok(o) => self
-                .doc
-                .dereference(o)
-                .ok()
-                .and_then(|(_, o)| o.as_dict().ok()),
-            Err(_) => None,
-        };
-        let get = |k: &[u8]| -> Option<String> {
-            let o = dict?.get(k).ok()?;
-            let (_, o) = self.doc.dereference(o).ok()?;
-            o.as_str().ok().map(decode_shown_text)
-        };
-        Info {
-            title: get(b"Title"),
-            author: get(b"Author"),
-            subject: get(b"Subject"),
-            keywords: get(b"Keywords"),
-            creator: get(b"Creator"),
-            producer: get(b"Producer"),
-        }
-    }
-
-    /// Set fields that are `Some`; an empty string removes the field.
-    pub fn set_info(&mut self, info: &Info) -> Result<()> {
-        let id = match self.info_id() {
-            Some(id) if self.doc.get_dictionary(id).is_ok() => id,
-            _ => {
-                let id = self.doc.add_object(Dictionary::new());
-                self.doc.trailer.set("Info", Object::Reference(id));
-                id
-            }
-        };
-        let d = self.doc.get_dictionary_mut(id)?;
-        for (key, val) in [
-            ("Title", &info.title),
-            ("Author", &info.author),
-            ("Subject", &info.subject),
-            ("Keywords", &info.keywords),
-            ("Creator", &info.creator),
-            ("Producer", &info.producer),
-        ] {
-            if let Some(v) = val {
-                if v.is_empty() {
-                    d.remove(key.as_bytes());
-                } else {
-                    d.set(
-                        key,
-                        Object::String(encode_text(v), lopdf::StringFormat::Literal),
-                    );
-                }
-            }
-        }
-        Ok(())
     }
 }
 

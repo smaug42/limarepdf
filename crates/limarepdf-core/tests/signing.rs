@@ -1341,7 +1341,13 @@ fn a_trailer_only_change_is_added_after_what_was_signed() {
         title: Some("Report".into()),
         ..Info::default()
     };
-    let a = save(&s, |p| p.set_info(&titled).unwrap());
+    // The document information alone, which `set_info` would write into XMP too.
+    let a = save(&s, |p| {
+        let info = p
+            .doc
+            .add_object(dictionary! { "Title" => Object::string_literal("Report") });
+        p.doc.trailer.set("Info", info);
+    });
     assert_eq!(Pdf::from_bytes(&a.bytes, None).unwrap().info(), titled);
     let b = save(&a.bytes, |p| {
         p.doc.trailer.remove(b"Info");
@@ -1357,6 +1363,30 @@ fn a_trailer_only_change_is_added_after_what_was_signed() {
         p.doc.trailer.remove(b"Info");
     });
     assert_eq!(again.bytes, b.bytes);
+}
+
+/// Metadata changed after signing (#255): a title, a custom property and the date of the
+/// save, in the document information and in XMP made for a document that had none, added
+/// after what was signed; the signature stays valid and reports no change it doesn't allow.
+#[test]
+fn metadata_changes_are_added_after_what_was_signed() {
+    let s = sign(&base_pdf(), &req(rsa(), new_box(0))).bytes;
+    let a = save(&s, |p| {
+        let mut m = p.metadata();
+        m.info.title = Some("Signed report".into());
+        m.custom.push(("Reviewed".into(), "Yes".into()));
+        p.set_metadata(&m).unwrap();
+        p.stamp_modified().unwrap();
+    });
+    assert!(a.bytes.starts_with(&s));
+    assert!(a.disallowed.is_none());
+    let m = Pdf::from_bytes(&a.bytes, None).unwrap().metadata();
+    assert_eq!(m.info.title.as_deref(), Some("Signed report"));
+    assert_eq!(m.custom, vec![("Reviewed".to_string(), "Yes".to_string())]);
+    assert!(m.modified.is_some());
+    let r = report(&a.bytes);
+    assert_eq!(r.signatures[0].status, SigStatus::Valid);
+    assert_eq!(report(&s).signatures[0].status, SigStatus::Valid);
 }
 
 #[test]
