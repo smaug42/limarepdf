@@ -20,6 +20,14 @@ ignore = [
     # Unmaintained, with no known vulnerability: limarepdf-core's dates and lopdf's default
     # `chrono-clock` feature. It goes when core moves to jiff (lopdf has a `jiff` feature).
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no vulnerability; to go when core moves to jiff" },
+    # zbus stops reading from the bus at a message whose header has a field or flag it doesn't
+    # know, so one message can cut a program off from D-Bus. LimarePDF's own zbus (the accent
+    # colour, accent.rs) is 6.9.0, which is fixed. zbus 5.19.0 stays through AccessKit on Linux
+    # (accesskit_unix 0.24.2, eframe 0.38's, asks for zbus 5), with no fixed 5.x to move to: a
+    # program on the user's own session could stop a screen reader hearing LimarePDF until it
+    # is started again; nothing is read or changed. It goes when eframe's AccessKit moves to
+    # a fixed zbus.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 only through eframe's AccessKit, no fixed 5.x; a local peer can cut the screen reader's link, nothing more" },
 ]
 
 # The licences of what LimarePDF builds and ships. A crate under any other licence fails the check

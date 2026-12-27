@@ -145,6 +145,11 @@
 
 ### Changed
 
+- The D-Bus library is updated (`zbus` 6.9.0), which fixes a flaw by which one message from another program on
+  the same bus could cut a program off from it (RUSTSEC-2026-0724). On Linux LimarePDF uses it to read the
+  desktop's accent colour. The copy the screen-reader support brings in (5.19.0, through AccessKit) has no fixed
+  version to move to yet: a program in your own session could stop a screen reader hearing LimarePDF until it is
+  started again, and nothing more.
 - Mark all for redaction is now **Mark search results for redaction**, as it marks the ticked matches (#254).
 
 - What you copied last, in LimarePDF or another app, is what Paste pastes, as in a word processor: text or a
