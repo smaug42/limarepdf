@@ -993,10 +993,11 @@ impl Pdf {
     }
 
     /// The annotations removing comments takes (all but redaction marks), or removing
-    /// attached files (those holding one). Only what each is matters, so none is drawn to
+    /// attached files (those holding one): every one a page lists, also those LimarePDF
+    /// can't show ([`Pdf::listed_of_kind`]). Only what each is matters, so none is drawn to
     /// place it.
     fn annots_of(&self, h: Hidden) -> HashSet<ObjectId> {
-        self.annotations_of_kind(|k| match h {
+        self.listed_of_kind(|k| match h {
             Hidden::Comments => *k != crate::AnnotKind::Redact,
             _ => *k == crate::AnnotKind::Attachment,
         })

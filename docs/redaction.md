@@ -301,7 +301,9 @@ What is ticked at first:
 Not ticked at first, as they are often wanted:
 
 - **Comments and markup** (redaction marks stay), every one, also on a page with more than the 10,000 the app
-  shows, with the replies to them, and what only their drawings drew. Attached files are removed in the same way.
+  shows, with the replies to them, and what only their drawings drew; also a comment LimarePDF can't show and
+  doesn't list, because the file gives it no place on the page or names its kind in a way LimarePDF doesn't read
+  elsewhere, which another PDF reader may show. Attached files are removed in the same way.
   When a removed comment is still kept another way, as when a tagged document's tags point at it, the command
   stops with a message saying what, and changes nothing (as for redaction); leave comments out to remove the
   rest.

@@ -197,6 +197,10 @@
 
 ### Fixed
 
+- Remove hidden information now removes the comments and the files attached to a page that LimarePDF can't show
+  and doesn't list: those the file gives no place on the page, and those whose kind the file stores apart from
+  them, which other PDF readers follow. Before, they stayed in the file with their text and their files, and
+  weren't counted ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
 - Remove hidden information now removes a script or other action that runs by itself when the file stores the
   action's kind apart from the action, which PDF readers follow, and an action holding a script whatever kind it
   says it is. Before, such scripts, and actions that launch programs, send form data, import data or open

@@ -2753,6 +2753,109 @@ fn a_comment_the_tag_tree_points_at_is_refused() {
     }
 }
 
+/// Comments and attached files the listings leave out, as LimarePDF can't show them: without
+/// a `/Rect`, with one that isn't a rectangle, of a kind that is a name stored apart
+/// (`/Subtype 9 0 R`, which readers follow). With them, a link of a kind stored apart,
+/// which stays.
+fn unlisted_annots() -> Pdf {
+    let mut p = make(
+        "BT /F1 12 Tf 10 180 Td (Page text) Tj ET",
+        Dictionary::new(),
+    );
+    let kind = |p: &mut Pdf, name: &str| Object::Reference(p.doc.add_object(Object::from(name)));
+    let note = |p: &mut Pdf, kind: Object, what: &str| {
+        p.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => kind, "Contents" => s(&format!("WALRUS-{what}-NOTE")),
+        })
+    };
+    let attached = |p: &mut Pdf, kind: Object, what: &str| {
+        let file = p.doc.add_object(Stream::new(
+            dictionary! { "Type" => "EmbeddedFile" },
+            format!("WALRUS-{what}-FILE").into_bytes(),
+        ));
+        p.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => kind, "Contents" => s(&format!("WALRUS-{what}-PIN")),
+            "FS" => dictionary! {
+                "Type" => "Filespec", "F" => s("notes.txt"), "EF" => dictionary! { "F" => file },
+            },
+        })
+    };
+    let at = rect([20, 140, 40, 160]);
+    for id in [
+        note(&mut p, "Text".into(), "NO-RECT"),
+        attached(&mut p, "FileAttachment".into(), "NO-RECT"),
+    ] {
+        add_annot(&mut p, id);
+    }
+    let id = note(&mut p, "Text".into(), "BAD-RECT");
+    let d = p.doc.get_dictionary_mut(id).unwrap();
+    d.set("Rect", vec![Object::Integer(1), 2.into()]);
+    add_annot(&mut p, id);
+    let (text, file, link) = (
+        kind(&mut p, "Text"),
+        kind(&mut p, "FileAttachment"),
+        kind(&mut p, "Link"),
+    );
+    for id in [
+        note(&mut p, text, "STORED-KIND"),
+        attached(&mut p, file, "STORED-KIND"),
+    ] {
+        p.doc
+            .get_dictionary_mut(id)
+            .unwrap()
+            .set("Rect", at.clone());
+        add_annot(&mut p, id);
+    }
+    let id = p.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => link, "Rect" => at,
+        "A" => dictionary! { "S" => "URI", "URI" => s("https://example.org/kept") },
+    });
+    add_annot(&mut p, id);
+    common::seeds::pdf(&p);
+    p
+}
+
+#[test]
+fn comments_and_attached_files_the_listings_leave_out_are_removed() {
+    let notes = [
+        "WALRUS-NO-RECT-NOTE",
+        "WALRUS-BAD-RECT-NOTE",
+        "WALRUS-STORED-KIND-NOTE",
+    ];
+    let files = [
+        "WALRUS-NO-RECT-FILE",
+        "WALRUS-NO-RECT-PIN",
+        "WALRUS-STORED-KIND-FILE",
+        "WALRUS-STORED-KIND-PIN",
+    ];
+    let mut p = unlisted_annots();
+    let before = Saved::of(&mut p);
+    before.assert_kept(&notes);
+    before.assert_kept(&files);
+    // Finding counts the attached files first, then the comments left.
+    let found = p.find_hidden().unwrap();
+    assert_eq!(found.count(Hidden::Attachments), 2, "{found:?}");
+    assert_eq!(found.count(Hidden::Comments), 3, "{found:?}");
+    // Attached files alone: the comments stay.
+    let rep = p.remove_hidden(&[Hidden::Attachments]).unwrap();
+    assert_eq!(rep.count(Hidden::Attachments), 2, "{rep:?}");
+    let saved = Saved::of(&mut p);
+    saved.assert_gone(&files);
+    saved.assert_kept(&notes);
+    saved.assert_kept(&["https://example.org/kept"]);
+    // Comments: all but the link go.
+    let mut p = unlisted_annots();
+    let rep = p.remove_hidden(&[Hidden::Comments]).unwrap();
+    assert_eq!(rep.count(Hidden::Comments), 5, "{rep:?}");
+    let saved = Saved::of(&mut p);
+    saved.assert_gone(&notes);
+    saved.assert_gone(&files);
+    saved.assert_kept(&["https://example.org/kept", "Page text"]);
+    let q = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    let page = q.doc.get_dictionary(q.page_ids()[0]).unwrap();
+    assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap().len(), 1);
+}
+
 /// Acrobat keeps the icons it drew comments with in the document's named appearances
 /// (`/Names /AP`). A comment removed, by Remove comments or by redaction, takes its icon out
 /// of them, so they don't keep it in the file, and an icon still drawn stays named (PB-182).
