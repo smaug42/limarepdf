@@ -197,6 +197,11 @@
 
 ### Fixed
 
+- A date field whose format has many day, month, hour, minute or second tokens in a row no longer takes longer
+  and longer to read what is typed: a form could set a format of a few dozen tokens that took seconds for each
+  value, and one of a few more that never finished, each token being read as one digit or as two in every
+  combination. The same dates are read as before
+  ([Numbers, dates and checked fields](docs/forms.md#numbers-dates-and-checked-fields)).
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
