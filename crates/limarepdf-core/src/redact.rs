@@ -238,6 +238,31 @@ fn char_under(b: [f32; 4], marks: &[[f32; 4]]) -> bool {
     b.iter().all(|x| x.is_finite()) && share_under(b, marks) >= CHAR_SHARE
 }
 
+/// The operators that set how a shape is painted without moving its outline: a reader keeps
+/// the outline through them.
+const SETTINGS: [&str; 20] = [
+    "w", "J", "j", "M", "d", "ri", "i", "gs", "g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc",
+    "scn", "SC", "SCN",
+];
+
+/// The box round the outline `path` builds, drawn with `ctm`.
+fn outline(path: &[Operation], ctm: M) -> [f32; 4] {
+    let mut pts = Vec::new();
+    for o in path {
+        let v = nums(o);
+        match o.operator.as_str() {
+            "re" if v.len() == 4 => pts.extend([
+                (v[0], v[1]),
+                (v[0] + v[2], v[1]),
+                (v[0] + v[2], v[1] + v[3]),
+                (v[0], v[1] + v[3]),
+            ]),
+            _ => pts.extend(v.as_chunks::<2>().0.iter().map(|&[x, y]| (x, y))),
+        }
+    }
+    mx::aabb(pts.into_iter().map(|(x, y)| apply(ctm, x, y)))
+}
+
 fn nums(op: &Operation) -> Vec<f32> {
     op.operands
         .iter()
@@ -522,9 +547,22 @@ impl<'a> Redactor<'a> {
                 clip = false;
                 continue;
             }
-            // Anything else ends a path that was never painted (not valid, kept as it is).
-            out.append(&mut path);
-            clip = false;
+            // Readers keep a shape's outline until something paints it, whatever is written
+            // between. A setting that doesn't move the outline (a width, a dash, a colour, a
+            // graphics state) is written out ahead of it, and the outline waits for its
+            // painting. Anything else may change where it is painted (a transform, a saved
+            // state, text): such an outline is written out as it is, and when it is under a
+            // mark, what is painted there can't be told, so redaction refuses.
+            if !path.is_empty() && !SETTINGS.contains(&name.as_str()) {
+                if self.hit(outline(&path, gs.ctm)) {
+                    bail!(
+                        "a shape under a mark on this page is broken off before it is painted \
+                         (by \"{name}\"), so what is painted there can't be told"
+                    );
+                }
+                out.append(&mut path);
+                clip = false;
+            }
             match name.as_str() {
                 "q" => stack.push(gs.clone()),
                 "Q" => {
@@ -871,9 +909,25 @@ impl<'a> Redactor<'a> {
         clip: bool,
         g: &Gs,
     ) -> bool {
-        // A clipping path only limits what is drawn: it is left as it is.
-        if clip || paint.operator == "n" || path.is_empty() {
+        // A clipping path that paints nothing only limits what is drawn: it is left as it
+        // is.
+        if paint.operator == "n" || path.is_empty() {
             out.extend(path);
+            out.push(paint);
+            return false;
+        }
+        // One that is painted too (`W f`) is redacted as painted, and what is left of it is
+        // then made the clip, so what is drawn afterwards stays inside it.
+        let whole = path.clone();
+        let clips: Vec<Operation> = (path.iter())
+            .filter(|o| matches!(o.operator.as_str(), "W" | "W*"))
+            .cloned()
+            .collect();
+        let path: Vec<Operation> = (path.into_iter())
+            .filter(|o| !matches!(o.operator.as_str(), "W" | "W*"))
+            .collect();
+        if path.is_empty() {
+            out.extend(whole);
             out.push(paint);
             return false;
         }
@@ -897,20 +951,7 @@ impl<'a> Redactor<'a> {
         let boxes: Vec<[f32; 4]> = subs
             .iter()
             .map(|s| {
-                let mut pts = Vec::new();
-                for o in s {
-                    let v = nums(o);
-                    match o.operator.as_str() {
-                        "re" if v.len() == 4 => pts.extend([
-                            (v[0], v[1]),
-                            (v[0] + v[2], v[1]),
-                            (v[0] + v[2], v[1] + v[3]),
-                            (v[0], v[1] + v[3]),
-                        ]),
-                        _ => pts.extend(v.as_chunks::<2>().0.iter().map(|&[x, y]| (x, y))),
-                    }
-                }
-                let b = mx::aabb(pts.into_iter().map(|(x, y)| apply(c, x, y)));
+                let b = outline(s, c);
                 [b[0] - sw, b[1] - sw, b[2] + sw, b[3] + sw]
             })
             .collect();
@@ -938,12 +979,26 @@ impl<'a> Redactor<'a> {
             }
         }
         if removed == 0 && crossing.is_none() {
-            out.extend(keep.into_iter().flatten());
+            out.extend(whole);
             out.push(paint);
             return false;
         }
         self.out.paths += removed;
+        // What is left, made the clip once it is painted: with nothing left, an empty clip,
+        // as what went was all that anything drawn afterwards could show in.
+        let reclip = |out: &mut Vec<Operation>, keep: &[Vec<Operation>]| {
+            if !clip {
+                return;
+            }
+            if keep.is_empty() {
+                out.push(op("re", vec![r(0.0), r(0.0), r(0.0), r(0.0)]));
+            }
+            out.extend(keep.iter().flatten().cloned());
+            out.extend(clips.iter().cloned());
+            out.push(op("n", vec![]));
+        };
         if keep.is_empty() {
+            reclip(out, &keep);
             return true;
         }
         // `s` and `b` close the last sub-path; if it went, nothing else is to be closed.
@@ -958,20 +1013,21 @@ impl<'a> Redactor<'a> {
                 paint = op(n, vec![]);
             }
         }
-        let clips = crossing
+        let cut = crossing
             .map(|b| self.clip_out(c, Some(b)))
             .unwrap_or_default();
-        let wrap = !clips.is_empty();
+        let wrap = !cut.is_empty();
         if wrap {
             self.out.clipped += 1;
             out.push(op("q", vec![]));
-            out.extend(clips);
+            out.extend(cut);
         }
-        out.extend(keep.into_iter().flatten());
+        out.extend(keep.iter().flatten().cloned());
         out.push(paint);
         if wrap {
             out.push(op("Q", vec![]));
         }
+        reclip(out, &keep);
         true
     }
 
