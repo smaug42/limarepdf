@@ -12,7 +12,9 @@ again before saving.
    inspector.
 2. Tick **Protect with passwords when saving**.
 3. Type an **Open** password, which is needed to open the document, a **Permissions** password, which is needed to
-   change what others may do with it, or both.
+   change what others may do with it, or both. Without a Permissions password, LimarePDF writes a long random one
+   in its place, which it neither shows nor keeps: no password then changes what is allowed, and the Open password
+   only opens the document. Type one if you will want to change the permissions in another app later.
 4. Choose the **Encryption**: 256-bit AES (the default) unless an old PDF reader needs another. Under **Allow**,
    untick what others may not do.
 5. Press **Apply**, then close the tool with the × at the top of the inspector, and save. Save As (Ctrl+Shift+S)
@@ -76,7 +78,9 @@ security. A notice says so when such a document opens. Save As instead keeps the
 ## How this was tested
 
 Every cipher is round-trip tested: encrypted, then opened by LimarePDF's document library and its renderer. Files
-from the current version have also been checked in poppler (pdftoppm) and Ghostscript.
+from the current version have also been checked in poppler (pdftoppm) and Ghostscript. Documents protected without
+a Permissions password are read by qpdf with each cipher: the empty password doesn't open one that has an Open
+password, and the Open password, or none where there is none, opens it as a user's, not the owner's.
 
 ---
 

@@ -197,6 +197,12 @@
 
 ### Fixed
 
+- A document protected without a Permissions password gets a long random one, which LimarePDF neither shows nor
+  keeps, so what is unticked under Allow holds for everyone who opens it. Before, an Open password alone was
+  written as the Permissions password too, so whoever opened the document was its owner, whom the permissions
+  don't bind; and with neither password, or from `limarepdf-cli encrypt --owner-password ""`, the empty password
+  was written, which made everyone the owner and also opened a document that had an Open password
+  ([Protect a document](docs/security.md#protect-a-document)).
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
