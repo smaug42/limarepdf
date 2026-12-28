@@ -265,6 +265,11 @@ How each picture is saved:
   colour profile isn't sRGB, or that has a calibration, is saved this way too. Other apps would show the JPEG file
   without the document's colour profile, so its colours would change.
 
+A picture of more than 268 million pixels, or more than 65,536 a side, is too large to save, and so is one whose
+mask (the part of a picture that says where it is clear) states such a size, however small the picture itself. A
+large mask with too little data for the size it states can't be read, as on the page. Save all images names each
+picture it couldn't save, with the reason, and saves the others.
+
 Neither changes the document. **Save image as…** saves a [cropped](content-editing.md#crop-a-picture) picture as
 it shows, the part its crop leaves, as a PNG. **Save all images** saves each picture whole, even when the page
 shows only part of it. Pictures inside

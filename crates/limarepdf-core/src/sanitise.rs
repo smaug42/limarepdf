@@ -987,16 +987,66 @@ impl Pdf {
         if let Ok(c) = self.doc.catalog_mut() {
             n += usize::from(c.remove(b"Collection").is_some());
         }
-        n += self.drop_keys_everywhere(&[b"AF"]);
+        // Files associated with something, also with a dictionary written into another
+        // (the properties of marked content in a page's resources, say).
+        let every: Vec<ObjectId> = self.doc.objects.keys().copied().collect();
+        n += self.strip_dicts(&every, &mut |d| usize::from(d.remove(b"AF").is_some()));
         let files = self.annots_of(Hidden::Attachments);
-        Ok(n + self.drop_annots_for_good(files, strict, "attached files")?)
+        n += self.drop_annots_for_good(files, strict, "attached files")?;
+        // What is still in use may hold a file of its own: the file an action opens,
+        // starts or imports, a film a page plays. Each keeps the file's name and loses the
+        // file (`/EF`) and the files that go with it (`/RF`).
+        let used = self.doc.traverse_objects(|_| {});
+        Ok(n + self.strip_dicts(&used, &mut |d| {
+            let held = [d.remove(b"EF"), d.remove(b"RF")];
+            usize::from(held.iter().any(Option::is_some))
+        }))
+    }
+
+    /// `strip` for every dictionary of the objects `ids` (a stream's included), those
+    /// written into them too. Returns the sum of what it returned.
+    fn strip_dicts(
+        &mut self,
+        ids: &[ObjectId],
+        strip: &mut dyn FnMut(&mut Dictionary) -> usize,
+    ) -> usize {
+        // Deeper than any reader follows, and LimarePDF reads no file nested so (the
+        // parser's own limit is lower).
+        const DEEPEST: usize = 512;
+        fn inside(
+            o: &mut Object,
+            depth: usize,
+            strip: &mut dyn FnMut(&mut Dictionary) -> usize,
+        ) -> usize {
+            let d = match o {
+                Object::Dictionary(d) => d,
+                Object::Stream(s) => &mut s.dict,
+                Object::Array(a) if depth < DEEPEST => {
+                    return a.iter_mut().map(|x| inside(x, depth + 1, strip)).sum();
+                }
+                _ => return 0,
+            };
+            let mut n = strip(d);
+            if depth < DEEPEST {
+                n += (d.iter_mut().map(|(_, v)| inside(v, depth + 1, strip))).sum::<usize>();
+            }
+            n
+        }
+        let mut n = 0;
+        for id in ids {
+            if let Some(o) = self.doc.objects.get_mut(id) {
+                n += inside(o, 0, strip);
+            }
+        }
+        n
     }
 
     /// The annotations removing comments takes (all but redaction marks), or removing
-    /// attached files (those holding one). Only what each is matters, so none is drawn to
+    /// attached files (those holding one): every one a page lists, also those LimarePDF
+    /// can't show ([`Pdf::listed_of_kind`]). Only what each is matters, so none is drawn to
     /// place it.
     fn annots_of(&self, h: Hidden) -> HashSet<ObjectId> {
-        self.annotations_of_kind(|k| match h {
+        self.listed_of_kind(|k| match h {
             Hidden::Comments => *k != crate::AnnotKind::Redact,
             _ => *k == crate::AnnotKind::Attachment,
         })
@@ -1033,13 +1083,26 @@ impl Pdf {
     }
 
     fn drop_scripts(&mut self) -> usize {
-        let bad: HashSet<ObjectId> = self
-            .doc
-            .objects
-            .iter()
-            .filter(|(_, o)| o.as_dict().is_ok_and(is_active))
+        // An action's kind may be a name stored as an object of its own (`/S 9 0 R`), and
+        // an action an object that only refers to another: readers follow both.
+        let through = |o| self.doc.dereference(o).ok().map(|(_, o)| o);
+        let kinds: HashSet<ObjectId> = (self.doc.objects.iter())
+            .filter(|(_, o)| {
+                through(o)
+                    .and_then(|o| o.as_name().ok())
+                    .is_some_and(|s| ACTIVE.contains(&s))
+            })
             .map(|(id, _)| *id)
             .collect();
+        let actions: HashSet<ObjectId> = (self.doc.objects.iter())
+            .filter(|(_, o)| {
+                through(o)
+                    .and_then(|o| o.as_dict().ok())
+                    .is_some_and(|d| is_active(d, &kinds))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let bad = Active { kinds, actions };
         // Lists of next actions stored as objects of their own (`/Next 12 0 R`).
         fn next_lists(o: &Object, out: &mut Vec<ObjectId>) {
             let d = match o {
@@ -2024,29 +2087,42 @@ fn refuse_left(what: &str, retained: Retained) -> Result<()> {
     ))
 }
 
-/// Whether an action dictionary runs something by itself.
-fn is_active(d: &Dictionary) -> bool {
-    d.get(b"S")
-        .and_then(|o| o.as_name())
-        .is_ok_and(|s| ACTIVE.contains(&s))
+/// The objects of a file that tell an action that runs something by itself.
+struct Active {
+    /// Those that are the name of such a kind of action ([`ACTIVE`]), for `/S 9 0 R`.
+    kinds: HashSet<ObjectId>,
+    /// Those that are such actions.
+    actions: HashSet<ObjectId>,
 }
 
-/// Whether `o` is an action that runs something by itself: one of `bad` (the objects that
-/// are such actions), or one written in place.
-fn is_script(o: &Object, bad: &HashSet<ObjectId>) -> bool {
+/// Whether an action dictionary runs something by itself: by its kind, written in place or
+/// one of `kinds` (the objects that are the name of such a kind), or by holding a script
+/// (`/JS`), whatever kind it says it is.
+fn is_active(d: &Dictionary, kinds: &HashSet<ObjectId>) -> bool {
+    let kind = match d.get(b"S") {
+        Ok(Object::Name(s)) => ACTIVE.contains(&s.as_slice()),
+        Ok(Object::Reference(id)) => kinds.contains(id),
+        _ => false,
+    };
+    kind || d.has(b"JS")
+}
+
+/// Whether `o` is an action that runs something by itself: one of `bad`'s objects, or one
+/// written in place.
+fn is_script(o: &Object, bad: &Active) -> bool {
     match o {
-        Object::Reference(id) => bad.contains(id),
-        Object::Dictionary(d) => is_active(d),
+        Object::Reference(id) => bad.actions.contains(id),
+        Object::Dictionary(d) => is_active(d, &bad.kinds),
         _ => false,
     }
 }
 
 /// Take the actions that run something out of `o` and out of every dictionary written
 /// directly inside it (an ordinary link's action whose `/Next` holds JavaScript, an
-/// annotation written into a page's list), where `bad` are the objects that are such
-/// actions. Ordinary actions stay. Returns how many were removed. Direct objects can't loop,
-/// and lopdf's parser bounds how deeply they nest.
-fn without_scripts(o: &mut Object, bad: &HashSet<ObjectId>, xfa_only: bool) -> usize {
+/// annotation written into a page's list), where `bad` tells such actions. Ordinary actions
+/// stay. Returns how many were removed. Direct objects can't loop, and lopdf's parser bounds
+/// how deeply they nest.
+fn without_scripts(o: &mut Object, bad: &Active, xfa_only: bool) -> usize {
     let d = match o {
         Object::Dictionary(d) => d,
         Object::Stream(s) => &mut s.dict,

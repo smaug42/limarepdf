@@ -200,6 +200,48 @@
 
 ### Fixed
 
+- Saving over a document keeps its group and its extended attributes as well as its permissions (Linux and
+  macOS). Before, the saved file got the group new files get, so with permissions that let the group read, a
+  document shared with one group became readable by another; on Linux its access control list was dropped, and
+  on macOS its tags and its download record. Where the group or the access control list can't be kept, the
+  saved file gives its group no access. An access control list on macOS still isn't kept.
+- Flattening a form that another app filled in and left for the next app to draw (`/NeedAppearances`) no longer
+  puts a field's old drawing on the page when LimarePDF can't draw its value (Hebrew or Arabic, or a value longer
+  than the field allows). Before, it flattened what the field showed before it was filled, said the field was
+  flattened, and the value was gone. Now it stops and names the fields, changing nothing, as it does for a value
+  with no drawing; `form flatten` on the command line and Print's question do the same.
+- Remove hidden information now removes a script or other action that runs by itself when the file stores the
+  action's kind apart from the action, which PDF readers follow, and an action holding a script whatever kind it
+  says it is. Before, such scripts, and actions that launch programs, send form data, import data or open
+  attached files written so, stayed in the file, though LimarePDF said scripts were removed
+  ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
+- Remove hidden information now removes the comments and the files attached to a page that LimarePDF can't show
+  and doesn't list: those the file gives no place on the page, and those whose kind the file stores apart from
+  them, which other PDF readers follow. Before, they stayed in the file with their text and their files, and
+  weren't counted ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
+- Remove hidden information now removes the files a document holds another way than attached to it or to a
+  comment: the file an action opens, starts or imports, or a film a page plays, kept inside the document, files
+  that go with such a file, and files associated with a part of the document that isn't an object of its own.
+  Before, those files stayed in the saved file, though LimarePDF said attached files were removed. The action or
+  film stays, naming its file ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
+- A date field whose format has many day, month, hour, minute or second tokens in a row no longer takes longer
+  and longer to read what is typed: a form could set a format of a few dozen tokens that took seconds for each
+  value, and one of a few more that never finished, each token being read as one digit or as two in every
+  combination. The same dates are read as before
+  ([Numbers, dates and checked fields](docs/forms.md#numbers-dates-and-checked-fields)).
+- A picture's mask that isn't marked as a picture is checked like one as pages are drawn: a mask of a few bytes
+  that claims a huge size is left out and reported as a picture that couldn't be shown. Before, only streams
+  marked `/Subtype /Image` were checked, and the renderer set aside what such a mask asked for.
+- A picture that states its size twice, a small one under `/Width` and `/Height` and a huge one under the short
+  names `/W` and `/H`, or that states it in real numbers, is checked by the size the renderer reads. Before, such
+  a picture with a few bytes of data got past the check that keeps a damaged or hostile file from asking for
+  gigabytes as its pages are drawn, and past the size a picture may have to be saved
+  ([Pictures](docs/export-and-printing.md#pictures)).
+- Saving a picture whose mask claims to be far larger than the picture is refused before any memory is set aside
+  for it: a mask may have at most 268 million pixels and 65,536 a side, as the picture may, and its data must
+  come near filling the size it states. Before, **Save image as…**, **Save all images…**, copying the picture and
+  `limarepdf-cli save-images` set aside what the mask's stated width and height asked for, which a few bytes in
+  a damaged or hostile file could make gigabytes ([Pictures](docs/export-and-printing.md#pictures)).
 - Checking a signature reports data added after the signed version when it is closed with a second pointer back
   to that version's own cross-reference section. Such data is no revision of the document, so readers skip it,
   and LimarePDF reported the document as not changed since it was signed, though the file was no longer the one

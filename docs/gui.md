@@ -337,7 +337,10 @@ being read (a big file, or one on a slow drive) is kept instead: the document is
 
 Saving writes a temporary file beside the document and then replaces the document with it, so a save that fails
 part way leaves the original as it was. On Linux and macOS, the temporary file is readable only by you while it is
-written, and the saved document keeps the original's permissions; afterwards LimarePDF asks the system to confirm
+written, and the saved document keeps the original's permissions, its group and its extended attributes (on
+macOS its tags and its record of where it was downloaded from; on Linux its access control list). If the system
+won't let the group or the access control list be kept, the saved document gives its group no access, so nobody
+the original kept out can read it. An access control list on macOS isn't kept. Afterwards LimarePDF asks the system to confirm
 the change is on disk, so a power cut can't undo it. If the system can't confirm it, a message says "The file was
 saved, but your system couldn't confirm it is safely on disk. If the computer lost power just now, save it again.",
 and the document stays marked unsaved so saving again is one click. (Windows has no way to confirm this: there a
