@@ -1,3 +1,4 @@
+use crate::common::tool;
 use limarepdf_core::{
     render, Bates, Cipher, Encryption, HeaderFooter, NeedsPassword, Pdf, Restrictions, Watermark,
 };
@@ -103,6 +104,172 @@ fn encryption_roundtrip_all_ciphers() {
         let hp =
             render::load(bytes, Some("user")).unwrap_or_else(|e| panic!("{cipher:?} render: {e}"));
         assert_eq!(render::Renderer::new(&hp).page_count(), 2);
+    }
+}
+
+const CIPHERS: [Cipher; 4] = [
+    Cipher::Rc4_40,
+    Cipher::Rc4_128,
+    Cipher::Aes128,
+    Cipher::Aes256,
+];
+
+/// A document saved with the open password `user` and the permissions password `owner`,
+/// copying withdrawn.
+fn no_copying(user: &str, owner: &str, cipher: Cipher) -> Vec<u8> {
+    let mut p = doc_with_text();
+    p.set_encryption(Some(Encryption {
+        user_password: user.into(),
+        owner_password: owner.into(),
+        cipher,
+        restrictions: Restrictions {
+            copy: false,
+            ..Default::default()
+        },
+    }));
+    p.to_bytes().unwrap()
+}
+
+/// `bytes` as lopdf reads them without a password, their encryption dictionary in place.
+/// lopdf drops the dictionary of a file the empty password opens, so there it is put back
+/// from what lopdf read of it.
+fn with_encryption_dictionary(bytes: &[u8]) -> lopdf::Document {
+    let mut d = lopdf::Document::load_mem(bytes).unwrap();
+    if d.is_encrypted() {
+        return d;
+    }
+    let s = d.encryption_state.as_ref().expect("not encrypted");
+    let hex = |b: &[u8]| lopdf::Object::String(b.to_vec(), lopdf::StringFormat::Hexadecimal);
+    let mut e = dictionary! {
+        "Filter" => "Standard",
+        "V" => s.version(),
+        "R" => s.revision(),
+        "O" => hex(s.owner_value()),
+        "U" => hex(s.user_value()),
+        "P" => s.permissions().bits() as i64,
+        "EncryptMetadata" => s.encrypt_metadata(),
+    };
+    if let Some(bits) = s.key_length() {
+        e.set("Length", bits as i64);
+    }
+    if s.revision() >= 5 {
+        e.set("OE", hex(s.owner_encrypted()));
+        e.set("UE", hex(s.user_encrypted()));
+        e.set("Perms", hex(s.permission_encrypted()));
+    }
+    let id = d.add_object(e);
+    d.trailer.set("Encrypt", id);
+    d
+}
+
+/// Whether `password` is the permissions (owner) password of `bytes`, as lopdf checks one.
+fn is_owner(bytes: &[u8], password: &str) -> bool {
+    with_encryption_dictionary(bytes)
+        .authenticate_owner_password(password)
+        .is_ok()
+}
+
+/// With no permissions password given, a random one is written, a new one each time. The
+/// empty password was written as it was: it opened a file that had an open password, and
+/// whoever opened a file with it was the owner, whom the permissions don't bind.
+#[test]
+fn an_empty_owner_password_is_never_written() {
+    for cipher in CIPHERS {
+        // With an open password: only that opens the file, and it isn't the owner's.
+        let bytes = no_copying("open", "", cipher);
+        assert!(
+            Pdf::from_bytes(&bytes, None).is_err(),
+            "{cipher:?}: opened without the open password"
+        );
+        let p = Pdf::from_bytes(&bytes, Some("open")).unwrap_or_else(|e| panic!("{cipher:?}: {e}"));
+        assert!(p.page_text(0).contains("needle"), "{cipher:?}");
+        for password in ["", "open"] {
+            assert!(
+                !is_owner(&bytes, password),
+                "{cipher:?}: {password:?} is the permissions password"
+            );
+        }
+        // Without one: the file opens as before, and the empty password isn't the owner's.
+        let bytes = no_copying("", "", cipher);
+        let p = Pdf::from_bytes(&bytes, None).unwrap_or_else(|e| panic!("{cipher:?}: {e}"));
+        assert!(p.page_text(0).contains("needle"), "{cipher:?}");
+        assert!(
+            !is_owner(&bytes, ""),
+            "{cipher:?}: the empty password is the permissions password"
+        );
+        // A permissions password given is the one written.
+        for user in ["", "open"] {
+            let bytes = no_copying(user, "owner", cipher);
+            assert!(is_owner(&bytes, "owner"), "{cipher:?}, {user:?}");
+            assert!(!is_owner(&bytes, user), "{cipher:?}, {user:?}");
+        }
+    }
+    // A new one each time: at this revision the owner entry depends on the two passwords
+    // alone, so one random password written twice would give the same entry.
+    let owner_entry = |b: &[u8]| {
+        let d = with_encryption_dictionary(b);
+        d.get_encrypted().unwrap().get(b"O").unwrap().clone()
+    };
+    let (a, b) = (
+        no_copying("", "", Cipher::Rc4_128),
+        no_copying("", "", Cipher::Rc4_128),
+    );
+    assert_ne!(owner_entry(&a), owner_entry(&b));
+    let (a, b) = (
+        no_copying("", "owner", Cipher::Rc4_128),
+        no_copying("", "owner", Cipher::Rc4_128),
+    );
+    assert_eq!(owner_entry(&a), owner_entry(&b));
+}
+
+/// The same files read by qpdf: the empty password doesn't open one with an open password;
+/// the open password opens it as the user's, with copying withdrawn; and one without an
+/// open password opens as the user's too, its text there once qpdf has decrypted it. Opt-in:
+/// `cargo test -p limarepdf-core --test all -- --ignored integration::cross_check`.
+#[test]
+#[ignore = "needs qpdf"]
+fn cross_check_no_owner_password_with_qpdf() {
+    let dir = tool::Scratch::new("no-owner-password");
+    let path = dir.join("protected.pdf");
+    // What qpdf says of the file's protection, and what a copy without it holds: `None`
+    // where the password doesn't open the file.
+    let qpdf = |bytes: &[u8], password: &str| {
+        std::fs::write(&path, bytes).unwrap();
+        let password = format!("--password={password}");
+        let run = |args: &[&str]| {
+            let mut c = std::process::Command::new("qpdf");
+            let out = tool::output(c.arg(&password).args(args)).expect("qpdf installed");
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+            )
+        };
+        let (file, plain) = (path.to_str().unwrap(), dir.join("plain.pdf"));
+        let (opened, _) = run(&["--decrypt", file, plain.to_str().unwrap()]);
+        let read = opened.then(|| std::fs::read(&plain).unwrap());
+        (run(&["--show-encryption", file]).1, read)
+    };
+    for cipher in CIPHERS {
+        let bytes = no_copying("open", "", cipher);
+        let (said, read) = qpdf(&bytes, "");
+        assert!(
+            read.is_none(),
+            "{cipher:?}: qpdf opened it without a password: {said}"
+        );
+        for (bytes, password) in [(bytes, "open"), (no_copying("", "", cipher), "")] {
+            let (said, read) = qpdf(&bytes, password);
+            let read = read.unwrap_or_else(|| panic!("{cipher:?}, {password:?}: {said}"));
+            let text = Pdf::from_bytes(&read, None).unwrap().page_text(0);
+            assert!(text.contains("needle"), "{cipher:?}, {password:?}");
+            assert!(
+                said.contains("Supplied password is user password"),
+                "{cipher:?}, {password:?}: {said}"
+            );
+            assert!(
+                said.contains("extract for any purpose: not allowed"),
+                "{cipher:?}, {password:?}: {said}"
+            );
+        }
     }
 }
 

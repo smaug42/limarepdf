@@ -521,7 +521,8 @@ fn trim_white_end(b: &[u8]) -> &[u8] {
 
 /// The cross-reference sections appended after the version ending at `signed_end`,
 /// newest first, read from the end of the file along the `/Prev` chain, which must lead
-/// back to that version's own section.
+/// back to that version's own section. With none appended, only white space may follow
+/// that version.
 fn read_chain(bytes: &[u8], signed_end: usize) -> Result<Vec<Section>, String> {
     let signed_xref = last_startxref(&bytes[..signed_end])
         .ok_or("the signed version doesn't end with a cross-reference pointer")?;
@@ -539,6 +540,21 @@ fn read_chain(bytes: &[u8], signed_end: usize) -> Result<Vec<Section>, String> {
             // lopdf must find the signed version's section where it does in that version.
             if lopdf_moves(bytes, at) != lopdf_moves(&bytes[..signed_end], at) {
                 return Err(moved(at));
+            }
+            // The file's own pointer names the signed version's section: nothing after that
+            // version is a revision, so whatever is there but white space was added without
+            // being signed, closed as that version is. Readers show the signed document, and
+            // the file is still not the one that was signed.
+            if sections.is_empty() {
+                let after = &bytes[signed_end..];
+                if let Some(data) = after.iter().position(|&c| !is_white(c)) {
+                    return Err(format!(
+                        "the data at byte {}, after what was signed, is no revision of the \
+                         document: the file ends with a pointer to the signed version's own \
+                         cross-reference section",
+                        signed_end + data
+                    ));
+                }
             }
             return Ok(sections);
         }
