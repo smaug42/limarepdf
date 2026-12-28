@@ -215,6 +215,15 @@
   says it is. Before, such scripts, and actions that launch programs, send form data, import data or open
   attached files written so, stayed in the file, though LimarePDF said scripts were removed
   ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
+- Remove hidden information now removes the comments and the files attached to a page that LimarePDF can't show
+  and doesn't list: those the file gives no place on the page, and those whose kind the file stores apart from
+  them, which other PDF readers follow. Before, they stayed in the file with their text and their files, and
+  weren't counted ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
+- Remove hidden information now removes the files a document holds another way than attached to it or to a
+  comment: the file an action opens, starts or imports, or a film a page plays, kept inside the document, files
+  that go with such a file, and files associated with a part of the document that isn't an object of its own.
+  Before, those files stayed in the saved file, though LimarePDF said attached files were removed. The action or
+  film stays, naming its file ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the

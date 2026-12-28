@@ -987,16 +987,66 @@ impl Pdf {
         if let Ok(c) = self.doc.catalog_mut() {
             n += usize::from(c.remove(b"Collection").is_some());
         }
-        n += self.drop_keys_everywhere(&[b"AF"]);
+        // Files associated with something, also with a dictionary written into another
+        // (the properties of marked content in a page's resources, say).
+        let every: Vec<ObjectId> = self.doc.objects.keys().copied().collect();
+        n += self.strip_dicts(&every, &mut |d| usize::from(d.remove(b"AF").is_some()));
         let files = self.annots_of(Hidden::Attachments);
-        Ok(n + self.drop_annots_for_good(files, strict, "attached files")?)
+        n += self.drop_annots_for_good(files, strict, "attached files")?;
+        // What is still in use may hold a file of its own: the file an action opens,
+        // starts or imports, a film a page plays. Each keeps the file's name and loses the
+        // file (`/EF`) and the files that go with it (`/RF`).
+        let used = self.doc.traverse_objects(|_| {});
+        Ok(n + self.strip_dicts(&used, &mut |d| {
+            let held = [d.remove(b"EF"), d.remove(b"RF")];
+            usize::from(held.iter().any(Option::is_some))
+        }))
+    }
+
+    /// `strip` for every dictionary of the objects `ids` (a stream's included), those
+    /// written into them too. Returns the sum of what it returned.
+    fn strip_dicts(
+        &mut self,
+        ids: &[ObjectId],
+        strip: &mut dyn FnMut(&mut Dictionary) -> usize,
+    ) -> usize {
+        // Deeper than any reader follows, and LimarePDF reads no file nested so (the
+        // parser's own limit is lower).
+        const DEEPEST: usize = 512;
+        fn inside(
+            o: &mut Object,
+            depth: usize,
+            strip: &mut dyn FnMut(&mut Dictionary) -> usize,
+        ) -> usize {
+            let d = match o {
+                Object::Dictionary(d) => d,
+                Object::Stream(s) => &mut s.dict,
+                Object::Array(a) if depth < DEEPEST => {
+                    return a.iter_mut().map(|x| inside(x, depth + 1, strip)).sum();
+                }
+                _ => return 0,
+            };
+            let mut n = strip(d);
+            if depth < DEEPEST {
+                n += (d.iter_mut().map(|(_, v)| inside(v, depth + 1, strip))).sum::<usize>();
+            }
+            n
+        }
+        let mut n = 0;
+        for id in ids {
+            if let Some(o) = self.doc.objects.get_mut(id) {
+                n += inside(o, 0, strip);
+            }
+        }
+        n
     }
 
     /// The annotations removing comments takes (all but redaction marks), or removing
-    /// attached files (those holding one). Only what each is matters, so none is drawn to
+    /// attached files (those holding one): every one a page lists, also those LimarePDF
+    /// can't show ([`Pdf::listed_of_kind`]). Only what each is matters, so none is drawn to
     /// place it.
     fn annots_of(&self, h: Hidden) -> HashSet<ObjectId> {
-        self.annotations_of_kind(|k| match h {
+        self.listed_of_kind(|k| match h {
             Hidden::Comments => *k != crate::AnnotKind::Redact,
             _ => *k == crate::AnnotKind::Attachment,
         })

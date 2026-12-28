@@ -830,6 +830,24 @@ impl Pdf {
             .collect()
     }
 
+    /// The annotations of the kinds `pick` chooses that any page lists, each once, for
+    /// removing information: also those the listings leave out, which the file still holds
+    /// and another reader may show. One without a `/Rect` to place it by, one on a page
+    /// that can't be placed, and one whose kind is a name stored as an object of its own
+    /// (`/Subtype 9 0 R`), which readers follow.
+    pub(crate) fn listed_of_kind(&self, pick: impl Fn(&AnnotKind) -> bool) -> HashSet<ObjectId> {
+        (self.listed_annots(&self.page_ids()).into_iter())
+            .map(|(_, id)| id)
+            .filter(|&id| {
+                let kind = (self.doc.get_dictionary(id).ok())
+                    .and_then(|d| d.get(b"Subtype").ok())
+                    .and_then(|o| self.doc.dereference(o).ok())
+                    .and_then(|(_, o)| o.as_name().ok());
+                kind.and_then(AnnotKind::of).is_some_and(|k| pick(&k))
+            })
+            .collect()
+    }
+
     /// How many annotations of the kinds `pick` chooses the pages list: those
     /// [`Pdf::annotations_of_kind`] finds, and those written into a list directly, which
     /// the listings skip but removing information gives objects first
