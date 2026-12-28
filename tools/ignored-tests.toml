@@ -941,6 +941,14 @@ group = "G6"
 needs = ["gs", "pdftotext"]
 
 [[test]]
+name = "redact::cross_check_text_in_a_font_set_outside_its_content_s_tf_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/redact.rs"
+group = "G6"
+needs = ["pdftotext"]
+
+[[test]]
 name = "redact::cross_check_what_redaction_keeps_for_drawings_left_as_they_are_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

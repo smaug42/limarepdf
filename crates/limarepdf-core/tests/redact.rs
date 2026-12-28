@@ -4016,3 +4016,96 @@ fn a_blacked_out_picture_s_alternate_version_or_soft_mask_something_else_points_
     }
     all_refused(cases);
 }
+
+const ZEBRA_LINE: &str = "30 100 Td (Name: Zebra Quokka here) Tj";
+
+/// The marks over "Zebra Quokka" where [`ZEBRA_LINE`] puts it in `/F1` at 20 pt.
+fn zebra_marks() -> Vec<(usize, [f32; 4])> {
+    let twin = make(&[&format!("BT /F1 20 Tf {ZEBRA_LINE} ET")]);
+    let marks = twin.find_redaction_marks("zebra quokka").unwrap();
+    assert_eq!(marks.len(), 1);
+    marks
+}
+
+/// A page drawing [`ZEBRA_LINE`] in Helvetica at 20 pt set by a graphics state dictionary
+/// (`/GS1 gs`, its `/Font`), with no `Tf`.
+fn font_from_a_graphics_state() -> Pdf {
+    let mut p = make(&[&format!("BT /GS1 gs {ZEBRA_LINE} ET")]);
+    let font = helvetica_of(&p);
+    let state = dictionary! { "Font" => vec![font, 20.into()] };
+    add_res(
+        &mut p,
+        0,
+        dictionary! { "ExtGState" => dictionary! { "GS1" => state } },
+    );
+    p
+}
+
+/// A page setting `/F1` at 20 pt and then drawing a form whose content is [`ZEBRA_LINE`] with
+/// no `Tf` of its own: a form is drawn in the graphics state it is drawn from, font and all.
+fn font_from_the_page_in_a_form() -> Pdf {
+    let mut p = make(&["/F1 20 Tf q /Fm1 Do Q"]);
+    let fm = form_with(&mut p, &format!("BT {ZEBRA_LINE} ET"), None);
+    add_res(
+        &mut p,
+        0,
+        dictionary! { "XObject" => dictionary! { "Fm1" => fm } },
+    );
+    p
+}
+
+/// Text is read, and so redacted, in the font in effect however it was set: by a graphics
+/// state dictionary, or before the form the text is in was drawn (the December 2026 review's
+/// S1: such text had no size for redaction, so an area over it removed nothing, and the check
+/// afterwards, reading the same way, passed).
+#[test]
+fn text_in_a_font_set_outside_its_content_s_tf_goes() {
+    let cases = [
+        ("a graphics state", font_from_a_graphics_state()),
+        ("the page, in a form", font_from_the_page_in_a_form()),
+    ];
+    for (what, mut p) in cases {
+        common::seeds::pdf(&p);
+        let before = p.page_text(0);
+        assert!(before.contains("Zebra Quokka"), "{what}: {before}");
+        let found = p.find_redaction_marks("zebra quokka").unwrap();
+        assert!(near(found[0].1, zebra_marks()[0].1), "{what}: {found:?}");
+
+        let rep = p.redact(&zebra_marks()).unwrap();
+        assert!(rep.left.is_empty(), "{what}: {:?}", rep.left);
+        assert_eq!(rep.pages[0].chars, 12, "{what}");
+        let text = p.page_text(0);
+        assert!(
+            text.contains("Name:") && text.contains("here"),
+            "{what}: {text}"
+        );
+        assert!(!text.to_lowercase().contains("zebra"), "{what}: {text}");
+        let saved = Saved::of(&mut p);
+        saved.assert_gone(&["Zebra", "Quokka", "ebra", "uokk"]);
+        saved.assert_kept(&["Name:", "here"]);
+    }
+}
+
+/// Poppler, reading on its own, finds the text before and not after:
+/// `cargo test -p limarepdf-core --test all -- --ignored redact::cross_check_text_in_a_font`.
+#[test]
+#[ignore]
+fn cross_check_text_in_a_font_set_outside_its_content_s_tf_with_poppler() {
+    let cases = [
+        ("a graphics state", font_from_a_graphics_state()),
+        ("the page, in a form", font_from_the_page_in_a_form()),
+    ];
+    for (what, mut p) in cases {
+        let before = tools::pdftotext(&p.to_bytes().unwrap());
+        assert!(before.contains("Zebra Quokka"), "{what}: {before}");
+        p.redact(&zebra_marks()).unwrap();
+        let after = tools::pdftotext(&p.to_bytes().unwrap());
+        assert!(
+            after.contains("Name:") && after.contains("here"),
+            "{what}: {after}"
+        );
+        for gone in ["Zebra", "Quokka", "ebra", "uokk"] {
+            assert!(!after.contains(gone), "{what}: {after}");
+        }
+    }
+}

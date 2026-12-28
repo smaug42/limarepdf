@@ -372,7 +372,11 @@ struct Gs {
     lw: f32,
     /// A dash pattern is set.
     dashed: bool,
+    /// The font's name among the content's resources; empty for a font no `Tf` of this
+    /// content set (a graphics state dictionary's, or the font of what draws this form).
     font: Vec<u8>,
+    /// The font's entry in the `/Font` resource or graphics state dictionary that set it.
+    font_obj: Option<Object>,
     size: f32,
     tc: f32,
     tw: f32,
@@ -407,6 +411,7 @@ impl Default for Gs {
             lw: 1.0,
             dashed: false,
             font: Vec::new(),
+            font_obj: None,
             size: 0.0,
             tc: 0.0,
             tw: 0.0,
@@ -453,6 +458,42 @@ impl Gs {
         }
         if let Some(m) = get(b"SMask") {
             self.masked = !matches!(m, Object::Name(nm) if nm == b"None");
+        }
+        // A font and its size (`/Font [font size]`), as `Tf` sets them: text shown after it
+        // is drawn in that font, which has no name among the resources.
+        if let Some(Object::Array(a)) = get(b"Font") {
+            if let (Some(font), Some(size)) = (a.first(), a.get(1).and_then(n)) {
+                self.font = Vec::new();
+                self.font_obj = Some(font.clone());
+                self.size = size;
+            }
+        }
+    }
+
+    /// The state a page's content starts in, at the transform `ctm`.
+    fn at(ctm: M) -> Self {
+        Self {
+            ctm,
+            ..Self::default()
+        }
+    }
+
+    /// The state a form drawn now starts in, at the transform `ctm`: the text state goes
+    /// with it (ISO 32000-1, 8.10.1: a form is drawn in the graphics state in effect), so
+    /// text it shows without a `Tf` of its own is in this font and size.
+    fn in_form(&self, ctm: M) -> Self {
+        Self {
+            ctm,
+            font: Vec::new(),
+            font_obj: self.font_obj.clone(),
+            size: self.size,
+            tc: self.tc,
+            tw: self.tw,
+            th: self.th,
+            tl: self.tl,
+            rise: self.rise,
+            tr: self.tr,
+            ..Self::default()
         }
     }
 }
@@ -625,7 +666,7 @@ impl Pdf {
         let res = self.inherited(page, b"Resources");
         let mut work = Work::new(WHAT, budget::limit(STEPS));
         let forms = &mut Vec::new();
-        self.parse_content_with(data, res.as_ref(), mx::ID, &mut work, forms, places)
+        self.parse_content_with(data, res.as_ref(), Gs::at(mx::ID), &mut work, forms, places)
     }
 
     /// Parse a content stream drawn with `resources`, starting from the transform `ctm`,
@@ -639,7 +680,7 @@ impl Pdf {
         work: &mut Work,
         forms: &mut Vec<Option<ObjectId>>,
     ) -> Result<Parsed> {
-        self.parse_content_with(data, resources, ctm, work, forms, false)
+        self.parse_content_with(data, resources, Gs::at(ctm), work, forms, false)
     }
 
     /// [`Pdf::parse_content`], keeping the content's places ([`Parsed::places`]) when
@@ -648,7 +689,7 @@ impl Pdf {
         &self,
         data: &[u8],
         resources: Option<&Object>,
-        ctm: M,
+        start: Gs,
         work: &mut Work,
         forms: &mut Vec<Option<ObjectId>>,
         places: bool,
@@ -687,10 +728,7 @@ impl Pdf {
         let mut forms_read = Vec::new();
 
         let mut stack: Vec<Gs> = Vec::new();
-        let mut gs = Gs {
-            ctm,
-            ..Gs::default()
-        };
+        let mut gs = start;
         let (mut tm, mut tlm) = (mx::ID, mx::ID);
         let mut objs: Vec<Obj> = Vec::new();
         let mut block: Vec<RunInfo> = Vec::new();
@@ -801,6 +839,7 @@ impl Pdf {
                 "Tf" => {
                     if let Some(Object::Name(nm)) = op.operands.first() {
                         gs.font = nm.clone();
+                        gs.font_obj = fonts.get(nm).ok().cloned();
                     }
                     if let Some(s) = op.operands.get(1).and_then(n) {
                         gs.size = s;
@@ -856,10 +895,17 @@ impl Pdf {
                     }
                     // Its letters clip what is drawn after the text object.
                     text_clips |= gs.tr >= 4;
+                    let by_ref = (gs.font_obj.as_ref()).and_then(|o| o.as_reference().ok());
+                    let name = gs.font.clone();
                     let fc = font_cache
-                        .entry(gs.font.clone())
+                        .entry(crate::fonts::cache_key(&gs.font, gs.font_obj.as_ref()))
                         .or_insert_with(|| {
-                            let d = fonts.get(&gs.font).ok()?;
+                            // A font kept by reference is read from the document, whatever set it; one
+                            // written into the resources is found there by its name.
+                            let d = match by_ref {
+                                Some(id) => self.doc.get_object(id).ok()?,
+                                None => fonts.get(&name).ok()?,
+                            };
                             let (_, d) = self.doc.dereference(d).ok()?;
                             d.as_dict()
                                 .ok()
@@ -981,7 +1027,8 @@ impl Pdf {
                         text,
                         font: gs.font.clone(),
                         base: fc.map(|f| f.base.clone()).unwrap_or_default(),
-                        reuse: fc.map(|f| f.reusable()).unwrap_or(false),
+                        // A font with no name here can't be named by a `Tf` written here.
+                        reuse: fc.map(|f| f.reusable()).unwrap_or(false) && !gs.font.is_empty(),
                         size: eff,
                         start: base_pt,
                         end: end_pt,
@@ -1149,7 +1196,10 @@ impl Pdf {
                                             let ctm = mul(fm, gs.ctm);
                                             let r = own.or(resources);
                                             forms.push(id);
-                                            let inner = self.parse_content(&c, r, ctm, work, forms);
+                                            let within = gs.in_form(ctm);
+                                            let inner = self.parse_content_with(
+                                                &c, r, within, work, forms, false,
+                                            );
                                             forms.pop();
                                             match inner {
                                                 Ok(p) => {

@@ -124,6 +124,18 @@ const MAX_CID: u32 = 0xFFFF;
 /// Most widths a `/W` array may set, counting repeats: four times every CID.
 const MAX_W_STEPS: usize = 4 << 16;
 
+/// A key for the font a text state draws in: `font` is its entry in a `/Font` resource or in a
+/// graphics state dictionary's `/Font`, `name` what its content calls it. A font kept by
+/// reference has one key wherever it is drawn from, so a form drawn in the font of what draws
+/// it finds that font, whatever its own resources call by the name.
+pub(crate) fn cache_key(name: &[u8], font: Option<&Object>) -> Vec<u8> {
+    match font {
+        Some(Object::Reference(id)) => format!("\0{} {}", id.0, id.1).into_bytes(),
+        Some(_) => [b"\0direct ", name].concat(),
+        None => b"\0none".to_vec(),
+    }
+}
+
 pub(crate) struct FontCtx<'a> {
     pub type0: bool,
     pub base: String,
