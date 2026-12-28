@@ -200,6 +200,16 @@
 
 ### Fixed
 
+- Saving over a document keeps its group and its extended attributes as well as its permissions (Linux and
+  macOS). Before, the saved file got the group new files get, so with permissions that let the group read, a
+  document shared with one group became readable by another; on Linux its access control list was dropped, and
+  on macOS its tags and its download record. Where the group or the access control list can't be kept, the
+  saved file gives its group no access. An access control list on macOS still isn't kept.
+- Flattening a form that another app filled in and left for the next app to draw (`/NeedAppearances`) no longer
+  puts a field's old drawing on the page when LimarePDF can't draw its value (Hebrew or Arabic, or a value longer
+  than the field allows). Before, it flattened what the field showed before it was filled, said the field was
+  flattened, and the value was gone. Now it stops and names the fields, changing nothing, as it does for a value
+  with no drawing; `form flatten` on the command line and Print's question do the same.
 - Remove hidden information now removes a script or other action that runs by itself when the file stores the
   action's kind apart from the action, which PDF readers follow, and an action holding a script whatever kind it
   says it is. Before, such scripts, and actions that launch programs, send form data, import data or open
