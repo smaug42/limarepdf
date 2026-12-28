@@ -59,16 +59,30 @@ impl Restrictions {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Encryption {
+    /// The open password; empty for a document that opens without one.
     pub user_password: String,
+    /// The permissions password; empty for none, and then a random one, kept nowhere, is
+    /// written each time ([`Encryption::state`]).
     pub owner_password: String,
     pub cipher: Cipher,
     pub restrictions: Restrictions,
 }
 
 impl Encryption {
+    /// What lopdf encrypts `doc` with. An empty permissions password is never written: the
+    /// file would open with the empty password whatever its open password, as its owner,
+    /// whom the permissions don't bind. A random one is written in its place.
     pub(crate) fn state(&self, doc: &Document) -> Result<EncryptionState> {
         let perms = self.restrictions.flags();
-        let (u, o) = (self.user_password.as_str(), self.owner_password.as_str());
+        let random;
+        let o = match self.owner_password.as_str() {
+            "" => {
+                random = random_password()?;
+                random.as_str()
+            }
+            o => o,
+        };
+        let u = self.user_password.as_str();
         let version = match self.cipher {
             Cipher::Rc4_40 => EncryptionVersion::V1 {
                 document: doc,
@@ -113,6 +127,13 @@ impl Encryption {
         };
         Ok(EncryptionState::try_from(version)?)
     }
+}
+
+/// A password nobody is told: 32 hexadecimal digits from the system's random source (128
+/// bits), which every cipher's password rules take whole.
+fn random_password() -> Result<String> {
+    let bytes = crate::pkcs12::random::<16>()?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 impl Pdf {

@@ -247,6 +247,12 @@
   and LimarePDF reported the document as not changed since it was signed, though the file was no longer the one
   signed. Data added without such a pointer was already reported
   ([Digital signatures in depth](docs/signatures-in-depth.md)).
+- A document protected without a Permissions password gets a long random one, which LimarePDF neither shows nor
+  keeps, so what is unticked under Allow holds for everyone who opens it. Before, an Open password alone was
+  written as the Permissions password too, so whoever opened the document was its owner, whom the permissions
+  don't bind; and with neither password, or from `limarepdf-cli encrypt --owner-password ""`, the empty password
+  was written, which made everyone the owner and also opened a document that had an Open password
+  ([Protect a document](docs/security.md#protect-a-document)).
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the

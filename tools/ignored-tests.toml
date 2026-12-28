@@ -645,6 +645,14 @@ group = "G6"
 needs = ["pdfinfo"]
 
 [[test]]
+name = "integration::cross_check_no_owner_password_with_qpdf"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/integration.rs"
+group = "G6"
+needs = ["qpdf"]
+
+[[test]]
 name = "links::cross_check_links_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"
