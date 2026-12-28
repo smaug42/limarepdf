@@ -300,6 +300,43 @@ impl Saved {
         out
     }
 
+    /// Everything that holds or lists an attached file, anywhere in the file, direct or not:
+    /// a file specification holding a file (`/EF`, `/RF`), an embedded file's data, files
+    /// associated with something (`/AF`) and a file attachment; and the catalog's list of
+    /// attached files and its collection.
+    pub fn attached_files(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (id, o) in &self.doc.objects {
+            let at = format!("object {} {}", id.0, id.1);
+            each_dict(o, &at, 0, &mut |path, d| {
+                for key in ["EF", "RF", "AF"] {
+                    if d.has(key.as_bytes()) {
+                        out.push(format!("{path}: /{key}"));
+                    }
+                }
+                let name = |key: &[u8]| {
+                    let o = self.doc.dereference(d.get(key).ok()?).ok()?.1;
+                    o.as_name().ok()
+                };
+                if name(b"Type") == Some(b"EmbeddedFile") {
+                    out.push(format!("{path}: an embedded file"));
+                }
+                if name(b"Subtype") == Some(b"FileAttachment") {
+                    out.push(format!("{path}: a file attachment"));
+                }
+            });
+        }
+        let catalog = self.doc.catalog().ok();
+        let names = (catalog.and_then(|c| c.get(b"Names").ok())).and_then(|o| self.dict(o));
+        if names.is_some_and(|n| n.has(b"EmbeddedFiles")) {
+            out.push("the catalog's /Names /EmbeddedFiles".into());
+        }
+        if catalog.is_some_and(|c| c.has(b"Collection")) {
+            out.push("the catalog's /Collection".into());
+        }
+        out
+    }
+
     /// Streams and annotations in a layer (optional content group) that isn't in the layer
     /// list or is switched off, and resources naming such layers.
     pub fn hidden_layer_users(&self) -> Vec<String> {

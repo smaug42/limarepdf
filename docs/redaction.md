@@ -265,7 +265,9 @@ What is ticked at first:
   and however the file says what kind of action each is; an action that holds a script goes whatever kind it says.
   Ordinary links to pages and web addresses stay. A form with both XFA and ordinary fields loses its XFA part (it
   holds scripts); a form made only for Adobe Reader (XFA only) keeps it.
-- **Attached files:** files attached to the document or to comments. When a comment holding a file is still kept
+- **Attached files:** files attached to the document or to comments, and files the document holds another way:
+  a file an action opens, starts or imports, or a film a page plays, kept inside the document, and files
+  associated with a part of it. Such an action or film stays, naming its file, without the file. When a comment holding a file is still kept
   another way, as when the tag tree points at it, the command stops with a message saying what, and changes
   nothing (as for redaction); leave attached files out to remove the rest.
 - **Hidden layers and their content:** the content of layers that are switched off is deleted, and so is content

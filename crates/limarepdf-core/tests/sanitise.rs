@@ -2841,6 +2841,8 @@ fn comments_and_attached_files_the_listings_leave_out_are_removed() {
     assert_eq!(rep.count(Hidden::Attachments), 2, "{rep:?}");
     let saved = Saved::of(&mut p);
     saved.assert_gone(&files);
+    let left = saved.attached_files();
+    assert!(left.is_empty(), "{left:?}");
     saved.assert_kept(&notes);
     saved.assert_kept(&["https://example.org/kept"]);
     // Comments: all but the link go.
@@ -2854,6 +2856,184 @@ fn comments_and_attached_files_the_listings_leave_out_are_removed() {
     let q = Pdf::from_bytes(&saved.bytes, None).unwrap();
     let page = q.doc.get_dictionary(q.page_ids()[0]).unwrap();
     assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap().len(), 1);
+}
+
+/// Files the document holds besides those attached to it or to a comment: for an action
+/// that opens one (another document, a program to start, form data to import, the file
+/// specification written in place or stored apart, its `/EF` stored apart, one with related
+/// files), for a film a page plays, and files associated with a dictionary written into
+/// another. With them, what was removed before: the list of attached files, the collection,
+/// and files associated with the document, a page, a form and a comment.
+fn files_held_other_ways() -> Pdf {
+    let mut p = make(
+        "BT /F1 12 Tf 10 180 Td (Page text) Tj ET /Fm0 Do",
+        Dictionary::new(),
+    );
+    let page = p.page_ids()[0];
+    let file = |p: &mut Pdf, what: &str| {
+        p.doc.add_object(Stream::new(
+            dictionary! { "Type" => "EmbeddedFile" },
+            format!("WALRUS-{what}").into_bytes(),
+        ))
+    };
+    let spec = |p: &mut Pdf, what: &str| {
+        let file = file(p, what);
+        dictionary! {
+            "Type" => "Filespec", "F" => s(&format!("{}.txt", what.to_lowercase())),
+            "EF" => dictionary! { "F" => file },
+        }
+    };
+    let stored = |p: &mut Pdf, what: &str| {
+        let spec = spec(p, what);
+        Object::Reference(p.doc.add_object(spec))
+    };
+    // The list of attached files and the collection.
+    let listed = stored(&mut p, "LISTED");
+    let tree = dictionary! { "Names" => vec![s("listed.txt"), listed] };
+    catalog_set(
+        &mut p,
+        "Names",
+        dictionary! { "EmbeddedFiles" => tree }.into(),
+    );
+    catalog_set(
+        &mut p,
+        "Collection",
+        dictionary! { "Type" => "Collection", "D" => s("listed.txt") }.into(),
+    );
+    // Files associated with the document, the page, a form, a comment, and with marked
+    // content, by a dictionary written into the page's resources.
+    let of = stored(&mut p, "OF-DOCUMENT");
+    catalog_set(&mut p, "AF", vec![of].into());
+    let of = stored(&mut p, "OF-PAGE");
+    (p.doc.get_dictionary_mut(page).unwrap()).set("AF", vec![of]);
+    let of = stored(&mut p, "OF-FORM");
+    let form = p.doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "BBox" => rect([0, 0, 10, 10]), "AF" => vec![of],
+        },
+        b"0 0 10 10 re f".to_vec(),
+    ));
+    page_res_set(&mut p, "XObject", dictionary! { "Fm0" => form }.into());
+    let of = stored(&mut p, "OF-COMMENT");
+    let square = p.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Square", "Rect" => rect([0, 30, 20, 50]), "AF" => vec![of],
+    });
+    add_annot(&mut p, square);
+    let of = stored(&mut p, "OF-MARKED");
+    page_res_set(
+        &mut p,
+        "Properties",
+        dictionary! { "MC0" => dictionary! { "AF" => vec![of] } }.into(),
+    );
+    // Actions that open a file the document holds.
+    let link = |p: &mut Pdf, x: i64, a: Dictionary| {
+        let id = p.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "Rect" => rect([x, 0, x + 20, 20]), "A" => a,
+        });
+        add_annot(p, id);
+    };
+    let fit = || vec![Object::Integer(0), "Fit".into()];
+    let f = spec(&mut p, "LAUNCHED");
+    link(&mut p, 0, dictionary! { "S" => "Launch", "F" => f });
+    let f = stored(&mut p, "REMOTE");
+    link(
+        &mut p,
+        20,
+        dictionary! { "S" => "GoToR", "F" => f, "D" => fit() },
+    );
+    let f = spec(&mut p, "EMBEDDED");
+    link(
+        &mut p,
+        40,
+        dictionary! { "S" => "GoToE", "F" => f, "D" => fit() },
+    );
+    // One whose `/EF` is stored apart, and one with related files.
+    let data = file(&mut p, "IMPORTED");
+    let ef = p.doc.add_object(dictionary! { "F" => data });
+    link(
+        &mut p,
+        60,
+        dictionary! {
+            "S" => "ImportData",
+            "F" => dictionary! { "Type" => "Filespec", "F" => s("imported.fdf"), "EF" => ef },
+        },
+    );
+    let mut f = spec(&mut p, "RELATING");
+    let related = file(&mut p, "RELATED");
+    f.set(
+        "RF",
+        dictionary! { "F" => vec![s("related.txt"), related.into()] },
+    );
+    link(
+        &mut p,
+        80,
+        dictionary! { "S" => "GoToR", "F" => f, "D" => fit() },
+    );
+    // A film the page plays.
+    let f = spec(&mut p, "FILM");
+    let clip =
+        dictionary! { "Type" => "MediaClip", "S" => "MCD", "CT" => s("video/mp4"), "D" => f };
+    let screen = p.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Screen", "Rect" => rect([100, 30, 140, 50]),
+        "A" => dictionary! {
+            "S" => "Rendition", "OP" => 0,
+            "R" => dictionary! { "Type" => "Rendition", "S" => "MR", "C" => clip },
+        },
+    });
+    add_annot(&mut p, screen);
+    common::seeds::pdf(&p);
+    p
+}
+
+#[test]
+fn attached_files_held_other_ways_are_removed() {
+    let files = [
+        "WALRUS-LISTED",
+        "WALRUS-OF-DOCUMENT",
+        "WALRUS-OF-PAGE",
+        "WALRUS-OF-FORM",
+        "WALRUS-OF-COMMENT",
+        "WALRUS-OF-MARKED",
+        "WALRUS-LAUNCHED",
+        "WALRUS-REMOTE",
+        "WALRUS-EMBEDDED",
+        "WALRUS-IMPORTED",
+        "WALRUS-RELATING",
+        "WALRUS-RELATED",
+        "WALRUS-FILM",
+    ];
+    let mut p = files_held_other_ways();
+    let before = Saved::of(&mut p);
+    before.assert_kept(&files);
+    assert!(!before.attached_files().is_empty());
+    // The list, the collection, five sets of associated files, and the six file
+    // specifications still in use that hold a file. With every kind removed, four of the
+    // six go with their actions, as scripts, before attached files are looked for.
+    let found = p.find_hidden().unwrap();
+    assert_eq!(found.count(Hidden::Attachments), 9, "{found:?}");
+    let mut all = p.clone();
+    all.remove_hidden(&Hidden::ALL).unwrap();
+    let saved = Saved::of(&mut all);
+    assert_eq!(saved.attached_files(), Vec::<String>::new());
+    saved.assert_gone(&files);
+    let rep = p.remove_hidden(&[Hidden::Attachments]).unwrap();
+    assert_eq!(rep.count(Hidden::Attachments), 13, "{rep:?}");
+    let saved = Saved::of(&mut p);
+    let left = saved.attached_files();
+    assert!(left.is_empty(), "{left:?}");
+    saved.assert_gone(&files);
+    // Kept: the page, the comment, and the actions and the film's player, naming their
+    // files without holding them.
+    saved.assert_kept(&[
+        "Page text",
+        "launched.txt",
+        "remote.txt",
+        "imported.fdf",
+        "film.txt",
+    ]);
+    let q = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    let page = q.doc.get_dictionary(q.page_ids()[0]).unwrap();
+    assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap().len(), 7);
 }
 
 /// Acrobat keeps the icons it drew comments with in the document's named appearances
