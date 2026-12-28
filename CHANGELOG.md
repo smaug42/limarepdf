@@ -200,6 +200,11 @@
 
 ### Fixed
 
+- Saving over a document keeps its group and its extended attributes as well as its permissions (Linux and
+  macOS). Before, the saved file got the group new files get, so with permissions that let the group read, a
+  document shared with one group became readable by another; on Linux its access control list was dropped, and
+  on macOS its tags and its download record. Where the group or the access control list can't be kept, the
+  saved file gives its group no access. An access control list on macOS still isn't kept.
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
