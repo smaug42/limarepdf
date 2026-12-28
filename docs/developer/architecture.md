@@ -244,7 +244,12 @@ scripts putting text in capitals, read by its own lexer (`tokens`, with JavaScri
 and `statement`. Anything else is a `Trigger` in `FieldScripts::unread`; `Field::scripts` holds the result.
 `FieldScripts::shown` formats a plain value: numbers as `util.printf` writes them, rounded as JavaScript's `toFixed`
 and `String` round (`to_fixed`, `js_number`), dates as `util.printd` (`print_date`), read back by `parse_date` (the
-format exactly, then ISO, then Acrobat's guess). `typing` checks a change as the keystroke script does while typing,
+format exactly, then ISO, then Acrobat's guess). Reading the format exactly (`match_parts`) tries the longer reading
+of each token first and goes back for the shorter; whether the parts left match the text left doesn't hang on what
+was read before, so an end found dead (`Dead`, a bit for each count of parts and characters left) isn't tried
+again, and a format takes at most its parts times the text's characters in steps, where 24 one-or-two-digit tokens
+against 36 digits took 24.5 million before.
+`typing` checks a change as the keystroke script does while typing,
 and `entered` a whole value as it does when the value is committed, then the validate script; it keeps the value
 plain (a decimal comma as a point, capitals) and takes what it kept again as it is, so the app's check and core's
 agree. `form_write.rs`'s `fill_checked` calls `entered` for `set_field`, `fill_fields` and `fill_fields_with`

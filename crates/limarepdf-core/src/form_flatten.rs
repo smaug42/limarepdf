@@ -207,12 +207,15 @@ impl Pdf {
         which: fn(&Pdf, &Dictionary) -> Flat,
         reach: Reach,
     ) -> Vec<String> {
-        if self.undrawn(pages, which, reach).is_empty() {
+        if self
+            .undrawn(pages, which, reach, &HashSet::new())
+            .is_empty()
+        {
             return Vec::new();
         }
         let mut copy = self.clone();
-        copy.refresh_reaching(reach);
-        copy.undrawn(pages, which, reach)
+        let fresh = copy.refresh_drawing(reach);
+        copy.undrawn(pages, which, reach, &fresh)
     }
 
     /// `refuse`: when a value would be lost, refuse with nothing changed rather than
@@ -238,12 +241,14 @@ impl Pdf {
             Some(LeftOut::Large) => return Err(forms::too_large().into()),
             None => {}
         }
-        // A field with a value but no drawing would otherwise vanish. Drawing can't add one
-        // for every value, so when one is missing it is tried on a copy first.
-        if refuse && !self.undrawn(&pages, which, Reach::Every).is_empty() {
+        // A field with a value but no drawing would otherwise vanish, and one whose drawing
+        // the form says not to rely on would keep what it showed before it was filled.
+        // Drawing can't add one for every value, so when one is wanted it is tried on a copy
+        // first.
+        if refuse && !(self.undrawn(&pages, which, Reach::Every, &HashSet::new())).is_empty() {
             let mut copy = self.clone();
-            copy.refresh_reaching(Reach::Every);
-            let lost = copy.undrawn(&pages, which, Reach::Every);
+            let fresh = copy.refresh_drawing(Reach::Every);
+            let lost = copy.undrawn(&pages, which, Reach::Every, &fresh);
             if !lost.is_empty() {
                 let (what, them) = match lost.len() {
                     1 => ("the value of the field", "it"),
@@ -277,14 +282,18 @@ impl Pdf {
     }
 
     /// The fields with a widget on `pages` that `which` draws, that is shown and shows a
-    /// value, and that has no drawing: flattening it would lose the value. Of the fields
-    /// `reach` takes, in the field tree's order.
+    /// value, and that has no drawing of it: flattening it would lose the value. A text or
+    /// choice field's drawing isn't one of its value when the form says its drawings aren't
+    /// to be relied on (`/NeedAppearances`), unless it is one of `fresh`, just drawn. Of the
+    /// fields `reach` takes, in the field tree's order.
     fn undrawn(
         &self,
         pages: &[usize],
         which: fn(&Pdf, &Dictionary) -> Flat,
         reach: Reach,
+        fresh: &HashSet<ObjectId>,
     ) -> Vec<String> {
+        let stale = self.needs_appearances();
         let ids = self.page_ids();
         let on: Vec<ObjectId> = pages.iter().filter_map(|&i| ids.get(i).copied()).collect();
         let drawn: HashSet<ObjectId> = (self.listed_annots(&on).into_iter())
@@ -295,10 +304,12 @@ impl Pdf {
             .collect();
         let mut out = Vec::new();
         for (field, node) in self.field_nodes(reach).0 {
+            let old = stale && crate::form_write::is_text_like(&field.kind);
             let lost = node.widgets.iter().any(|w| {
                 drawn.contains(w)
                     && self.doc.get_dictionary(*w).is_ok_and(|d| {
-                        self.shows_value(&field.value, d) && self.drawing(d).is_none()
+                        self.shows_value(&field.value, d)
+                            && (self.drawing(d).is_none() || (old && !fresh.contains(w)))
                     })
             });
             if lost && !out.contains(&field.name) {

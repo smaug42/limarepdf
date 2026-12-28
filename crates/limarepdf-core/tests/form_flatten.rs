@@ -316,6 +316,86 @@ fn flattens_some_pages_and_keeps_the_rest_fillable() {
     assert!(!has_form(&p));
 }
 
+/// A form filled by an app that left the drawing to the reader (`/NeedAppearances`), its
+/// fields still drawn as they were before: "OLD VALUE". One holds Hebrew, which LimarePDF
+/// can't draw in a field, one a value longer than the field allows, one a value it can draw.
+fn filled_over_old_drawings() -> Pdf {
+    let fields = [
+        ("name", utf16("שלום"), None),
+        ("code", text("ABCDEFGH"), Some(4)),
+        ("city", text("Oslo"), None),
+    ];
+    let widgets = (fields.into_iter().enumerate())
+        .map(|(i, (name, value, most))| {
+            let mut w = widget(dictionary! {
+                "FT" => "Tx", "T" => text(name), "V" => value,
+                "Rect" => rect(10.0, 150.0 - 40.0 * i as f32, 150.0, 20.0),
+            });
+            if let Some(most) = most {
+                w.set("MaxLen", most);
+            }
+            w
+        })
+        .collect();
+    let (mut p, ids) = doc(widgets);
+    for id in ids {
+        let old = lopdf::Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => rect(0.0, 0.0, 150.0, 20.0),
+                "Resources" => dictionary! { "Font" => dictionary! { "Helv" => dictionary! {
+                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+                    "Encoding" => "WinAnsiEncoding",
+                } } },
+            },
+            b"BT /Helv 10 Tf 2 6 Td (OLD VALUE) Tj ET".to_vec(),
+        );
+        let old = p.doc.add_object(old);
+        let w = p.doc.get_dictionary_mut(id).unwrap();
+        w.set("AP", dictionary! { "N" => old });
+    }
+    let form = p.doc.catalog().unwrap().get(b"AcroForm").unwrap();
+    let form = form.as_reference().unwrap();
+    (p.doc.get_dictionary_mut(form).unwrap()).set("NeedAppearances", true);
+    p
+}
+
+/// A drawing the form says not to rely on isn't flattened in place of a value LimarePDF
+/// can't draw: flattening refuses, naming the fields, and nothing changes. Before, it
+/// flattened "OLD VALUE" for both and said it had flattened them, and the values were gone.
+/// `undrawable_fields` names the same fields beforehand.
+#[test]
+fn refuses_to_flatten_an_old_drawing_in_place_of_a_value_it_cannot_draw() {
+    let mut p = filled_over_old_drawings();
+    let before = p.clone().to_bytes().unwrap();
+    assert_eq!(p.undrawable_fields(), ["name", "code"]);
+    let e = p.flatten_form(None).unwrap_err().to_string();
+    assert!(
+        e.contains("\"name\"") && e.contains("\"code\"") && !e.contains("city"),
+        "{e}"
+    );
+    assert!(e.ends_with("Nothing was changed."), "{e}");
+    assert!(
+        p.clone().to_bytes().unwrap() == before,
+        "the document changed"
+    );
+    assert_eq!(p.form_fields().len(), 3);
+}
+
+/// With only values it can draw, such a form is flattened showing them, not what the old
+/// drawings showed.
+#[test]
+fn flattens_the_value_over_an_old_drawing() {
+    let mut p = filled_over_old_drawings();
+    for name in ["name", "code"] {
+        p.set_field(name, FieldValue::Text(String::new())).unwrap();
+    }
+    assert!(p.undrawable_fields().is_empty());
+    assert_eq!(p.flatten_form(None).unwrap(), 3);
+    let shown = p.page_text(0);
+    assert!(shown.contains("Oslo") && !shown.contains("OLD"), "{shown}");
+}
+
 #[test]
 fn refuses_to_lose_values_it_cannot_draw() {
     let (mut p, _) = doc(vec![
