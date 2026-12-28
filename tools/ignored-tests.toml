@@ -949,6 +949,14 @@ group = "G6"
 needs = ["pdftotext"]
 
 [[test]]
+name = "redact::cross_check_text_written_downwards_with_poppler"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/redact.rs"
+group = "G6"
+needs = ["pdftotext"]
+
+[[test]]
 name = "redact::cross_check_what_redaction_keeps_for_drawings_left_as_they_are_with_poppler"
 crate = "limarepdf-core"
 target = "--test all"

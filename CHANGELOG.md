@@ -205,6 +205,10 @@
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
   same way and passed, and the text stayed in the file under the fill; marks found by searching refused instead
   ("a mark has no size"). Reading, searching and the text command now find such text where it is drawn, too.
+- Redaction removes text set in vertical writing: an area over any of a column takes the whole piece of text it
+  belongs to, keeping the place of what follows. Before, such text was measured as if it ran across from where
+  its column starts, so an area over the column removed little or nothing of it and the check afterwards passed,
+  while an area beside it could take letters that weren't there.
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
