@@ -536,7 +536,8 @@ impl Pdf {
     }
 
     /// The box drawing `id` (an appearance stream) draws in: its `/BBox` after its own
-    /// `/Matrix`. `None` when it isn't a stream, or the box isn't there or has no size.
+    /// `/Matrix`. `None` when it isn't a stream, or the box isn't there, has no size or, with
+    /// a number too long to hold, no place.
     fn drawn_box(&self, id: ObjectId) -> Option<[f32; 4]> {
         let s = self.doc.get_object(id).ok()?.as_stream().ok()?;
         let bbox = self.rect(s.dict.get(b"BBox").ok()?)?;
@@ -552,7 +553,8 @@ impl Pdf {
             })
             .unwrap_or(mx::ID);
         let b = mx::transform_rect(matrix, bbox);
-        (b[2] - b[0] >= 1e-3 && b[3] - b[1] >= 1e-3).then_some(b)
+        let held = b.iter().all(|x| x.is_finite());
+        (held && b[2] - b[0] >= 1e-3 && b[3] - b[1] >= 1e-3).then_some(b)
     }
 
     /// Whether `id` is a drawing that can't be placed on a page: an appearance stream whose
