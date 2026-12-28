@@ -1210,3 +1210,58 @@ print(json.dumps(out))
         .collect();
     assert_eq!(got, want);
 }
+
+/// A form's own values are taken back by it even where a field wouldn't take its value
+/// now: a text longer than the field allows (`/MaxLen 3` holding "abcdef", as another app
+/// left it). Before, importing the data the form itself gave was refused for it, with
+/// nothing written. It is left as it is and counted, the others (one with a tab among them)
+/// are written, and another value that doesn't suit is still refused.
+#[test]
+fn a_form_takes_back_values_its_fields_would_not_take_now() {
+    use crate::form_fill::{form, page, rect, text as string};
+    let held = || {
+        let mut p = page();
+        let field = |name: &str, value: &str, y: f32| {
+            dictionary! {
+                "FT" => "Tx", "T" => string(name), "V" => string(value),
+                "Rect" => rect(10.0, y, 150.0, 20.0),
+            }
+        };
+        let mut short = field("short", "abcdef", 150.0);
+        short.set("MaxLen", 3);
+        form(
+            &mut p,
+            vec![
+                short,
+                field("tabbed", "a\tb", 100.0),
+                field("plain", "x", 50.0),
+            ],
+        );
+        p
+    };
+    let values =
+        |p: &Pdf| -> Vec<FieldValue> { p.form_fields().into_iter().map(|f| f.value).collect() };
+    let data = held().form_data(None).unwrap();
+    for format in [DataFormat::Fdf, DataFormat::Xfdf] {
+        let bytes = write_form_data(&data, format).unwrap().bytes;
+        let (_, read) = parse(&bytes).unwrap();
+        let mut p = held();
+        let report = p.import_form_data(&read, false).unwrap();
+        assert!(report.is_complete(), "{format:?}: {:?}", report.problems());
+        assert_eq!(
+            (report.filled, report.same, report.kept),
+            (2, 1, 0),
+            "{format:?}"
+        );
+        assert_eq!(values(&p), values(&held()), "{format:?}");
+    }
+    // Another value too long is refused as before, and nothing is written.
+    let mut other = data.clone();
+    other.values[0].1 = text("abcdefg");
+    let mut p = held();
+    let e = p.import_form_data(&other, false).unwrap_err();
+    let refused = e.downcast_ref::<FillRefused>().expect("a refusal");
+    assert_eq!(refused.0.not_filled.len(), 1, "{:?}", refused.0.not_filled);
+    assert!(refused.0.not_filled[0].1.contains("at most 3 characters"));
+    assert_eq!(values(&p), values(&held()));
+}

@@ -1820,6 +1820,7 @@ fn add_report(filled: Result<FillReport>, all: &mut FillReport) -> Result<()> {
     };
     all.filled += report.filled;
     all.kept += report.kept;
+    all.same += report.same;
     all.not_found.extend(report.not_found);
     all.not_filled.extend(report.not_filled);
     // Each filling works the form out again: the last to name a field says what it holds.
@@ -1971,7 +1972,7 @@ fn form_fill(
     }
     save_edited(io, &mut pdf, &original, false)?;
     out!(
-        "filled {} field(s){}{}; wrote {}",
+        "filled {} field(s){}{}{}; wrote {}",
         report.filled,
         if flatten {
             " and flattened the form"
@@ -1980,6 +1981,14 @@ fn form_fill(
         },
         if report.kept > 0 {
             format!("; left {} read-only field(s) as they were", report.kept)
+        } else {
+            String::new()
+        },
+        if report.same > 0 {
+            format!(
+                "; left {} field(s) as they were, holding already what they were given",
+                report.same
+            )
         } else {
             String::new()
         },

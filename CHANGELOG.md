@@ -197,6 +197,10 @@
 
 ### Fixed
 
+- A form takes back its own values from a data file (`form fill --values`, Import form data) also where a field
+  holds a value it wouldn't take now, such as a text longer than the field allows that another app left there.
+  Before, the form's own exported data was refused for that field and nothing was filled in. The field is left
+  as it is, and the report counts it; another value that doesn't suit the field is still refused.
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
