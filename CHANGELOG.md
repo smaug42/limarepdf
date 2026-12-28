@@ -242,6 +242,11 @@
   come near filling the size it states. Before, **Save image as…**, **Save all images…**, copying the picture and
   `limarepdf-cli save-images` set aside what the mask's stated width and height asked for, which a few bytes in
   a damaged or hostile file could make gigabytes ([Pictures](docs/export-and-printing.md#pictures)).
+- Checking a signature reports data added after the signed version when it is closed with a second pointer back
+  to that version's own cross-reference section. Such data is no revision of the document, so readers skip it,
+  and LimarePDF reported the document as not changed since it was signed, though the file was no longer the one
+  signed. Data added without such a pointer was already reported
+  ([Digital signatures in depth](docs/signatures-in-depth.md)).
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the

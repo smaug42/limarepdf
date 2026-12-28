@@ -4648,6 +4648,75 @@ fn data_after_the_last_revision_is_refused() {
     ));
 }
 
+/// `b` on a line of its own, then `text`.
+fn then(b: &[u8], text: &str) -> Vec<u8> {
+    let mut out = b.to_vec();
+    if !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+/// Data added after signing that is no revision of the document is never clean, whatever
+/// closes it. Junk, a comment with an end-of-file marker and a revision that doesn't read
+/// were refused before; data closed by a second pointer to the signed version's own
+/// cross-reference section passed as "not changed", as the chain of revisions it starts is
+/// the one that was signed.
+#[test]
+fn data_after_the_signed_version_that_is_no_revision_is_refused() {
+    let b = approve(&base_pdf());
+    let x = last_startxref(&b);
+    let at = then(&b, "").len();
+    let refused = |b: &[u8], why: &str| {
+        let got = changes(b);
+        assert!(
+            matches!(&got[..], [(ChangeKind::Malformed(w), Some(Refusal::Never))]
+                if w.contains(why)),
+            "expected {why:?}, got {got:#?}"
+        );
+        assert!(!report(b).all_ok());
+    };
+    refused(&then(&b, "junk junk"), "complete revision");
+    refused(&then(&b, "% a comment\n"), "complete revision");
+    refused(&then(&b, "% a comment\n%%EOF\n"), "complete revision");
+    let table = format!("xref\nnot a table\ntrailer\n<< /Size 3 >>\nstartxref\n{at}\n%%EOF\n");
+    refused(&then(&b, &table), "is malformed");
+    let binary = format!("\0\x01 data\nstartxref\n{at}\n%%EOF\n");
+    refused(&then(&b, &binary), "is malformed");
+    // Closed as the signed version is.
+    let pointer = format!("startxref\n{x}\n%%EOF\n");
+    let no_revision = format!("the data at byte {at}, after what was signed, is no revision");
+    for data in [
+        "% a comment\n",
+        "99 0 obj\n<< /Type /Page >>\nendobj\n",
+        "junk junk\n",
+        "",
+    ] {
+        let added = then(&b, &format!("{data}{pointer}"));
+        refused(&added, &no_revision);
+        // The signature itself still checks out: what it signed is as it was.
+        let s = sig(&added, "Signature1");
+        assert_eq!(s.status, SigStatus::Valid, "{data:?}");
+        assert!(!s.covers_whole_file, "{data:?}");
+        assert_eq!(s.signed_len, Some(b.len()), "{data:?}");
+    }
+    // After a later revision too, for the signature that revision holds as for the first:
+    // each signed version is followed by data that is no revision.
+    let twice = countersign(&b, "Signature2", false);
+    let x = last_startxref(&twice);
+    let added = then(&twice, &format!("% a comment\nstartxref\n{x}\n%%EOF\n"));
+    let second = summary(&sig(&added, "Signature2").changes);
+    assert!(
+        matches!(&second[..], [(ChangeKind::Malformed(w), Some(Refusal::Never))]
+            if w.contains("is no revision")),
+        "{second:#?}"
+    );
+    assert!(!report(&added).all_ok());
+    // White space alone after the signed version is still no change.
+    assert_eq!(changes(&then(&b, "\n \r\n")), []);
+}
+
 /// Shadow attack shape: an object the page draws is also listed as an annotation, so
 /// changing it might pass as "comment changed".
 #[test]
