@@ -197,6 +197,10 @@
 
 ### Fixed
 
+- `limarepdf-cli` refuses "NaN", "inf" and "infinity" where a number goes. Before, `insert-blank --width NaN`,
+  `crop --rect`, `stamp --at` and `--scale`, `watermark --opacity`, `--rotation` and `--size`, and others took
+  them as numbers and wrote them into the file, which other apps then couldn't read: a page with no size, or a
+  number they didn't know.
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).

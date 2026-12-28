@@ -20,6 +20,9 @@ repaired to read it, as in the app, and a note on stderr says so; some of its co
 other PDF apps may show differently gets a note on stderr too
 ([details](rendering.md#files-other-apps-may-show-differently)).
 
+Where a command takes a number (a size, a place, an angle, an opacity), it takes one written in digits, with or
+without a sign and a decimal point; "NaN", "inf" and "infinity" are refused.
+
 A digitally signed input keeps its signatures: the changes are added after what was signed. When its signatures
 don't allow the changes, the command writes nothing unless `--accept-disallowed` is given (the signatures then
 report the changes). When the changes can't be added that way (a password set, an encrypted or damaged file,
