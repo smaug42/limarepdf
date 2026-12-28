@@ -152,8 +152,10 @@ impl Pdf {
     /// Draw the signed signature fields onto their pages as they look and remove them, the
     /// fields with them, for a file whose pages join another document (#235): a signature
     /// covers only its own file. Refused, with nothing changed, as [`Pdf::flatten_form`]
-    /// refuses a form it can't follow to its end. Returns their names.
-    pub(crate) fn draw_signatures(&mut self) -> Result<Vec<String>> {
+    /// refuses a form it can't follow to its end. Returns their names. The same for a file
+    /// that is written whole with other files' pages joined to it, as `limarepdf-cli merge`
+    /// writes its first input: its signatures can't cover the file written.
+    pub fn draw_signatures(&mut self) -> Result<Vec<String>> {
         let names: Vec<String> = (self.form_nodes().into_iter())
             .filter(|(f, n)| {
                 f.kind == crate::FieldKind::Signature

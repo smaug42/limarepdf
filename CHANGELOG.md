@@ -257,6 +257,9 @@
   clipped or cropped picture claims a size of more pixels than can be counted (2⁴⁰ a side, say): the picture is
   kept as one whose data can't be read, as other pictures of an impossible size are, and the rest are reduced
   ([Reduce file size](docs/gui.md#reduce-file-size)).
+- `limarepdf-cli merge` draws a digitally signed first input's signature onto its page and says so, as it does
+  for the later inputs. Before, the first input's signature field was carried into the output, which is a new
+  file the signature doesn't cover: nothing was said, and checking the output reported the signature as broken.
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
