@@ -210,6 +210,11 @@
   than the field allows). Before, it flattened what the field showed before it was filled, said the field was
   flattened, and the value was gone. Now it stops and names the fields, changing nothing, as it does for a value
   with no drawing; `form flatten` on the command line and Print's question do the same.
+- Remove hidden information now removes a script or other action that runs by itself when the file stores the
+  action's kind apart from the action, which PDF readers follow, and an action holding a script whatever kind it
+  says it is. Before, such scripts, and actions that launch programs, send form data, import data or open
+  attached files written so, stayed in the file, though LimarePDF said scripts were removed
+  ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the

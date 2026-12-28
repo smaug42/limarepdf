@@ -272,7 +272,11 @@ impl Saved {
         for (id, o) in &self.doc.objects {
             let at = format!("object {} {}", id.0, id.1);
             each_dict(o, &at, 0, &mut |path, d| {
-                let s = d.get(b"S").and_then(|o| o.as_name()).unwrap_or(b"");
+                // The kind as a reader finds it: also a name stored apart (`/S 9 0 R`).
+                let s = (d.get(b"S").ok())
+                    .and_then(|o| self.doc.dereference(o).ok())
+                    .and_then(|(_, o)| o.as_name().ok())
+                    .unwrap_or(b"");
                 if ACTIVE.contains(&s) {
                     out.push(format!("{path}: /S /{}", String::from_utf8_lossy(s)));
                 } else if d.has(b"JS") {

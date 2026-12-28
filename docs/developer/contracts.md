@@ -246,7 +246,8 @@ is in [How it is built](architecture.md).
 - Remove hidden information (`Pdf::remove_hidden`, `limarepdf-cli sanitise`) removes each kind it is given
   everywhere the file holds it, or refuses and changes nothing: document information and every XMP stream;
   scripts and actions that run by themselves at any depth (in a chain of next actions, written in or stored
-  apart), leaving ordinary links; attached files; the content of hidden layers and what layer rules hide,
+  apart), their kind written in or stored apart, and any action holding a script whatever kind it says it is,
+  leaving ordinary links; attached files; the content of hidden layers and what layer rules hide,
   wherever it is drawn; thumbnails and private application data; comments, with their replies; every form
   field's value, also those taken from a parent, defaults, rich text and the drawings showing them; bookmarks;
   and content outside the crop box, which is redacted, with redaction's check.
@@ -268,6 +269,7 @@ is in [How it is built](architecture.md).
 
 - Core `sanitise.rs`: a test for each kind (`removes_metadata_and_xmp`, `removes_scripts_but_keeps_web_links`,
   `scripts_in_nested_direct_actions_are_removed`, `scripts_in_stored_lists_of_next_actions_are_removed`,
+  `scripts_in_actions_whose_kind_is_stored_apart_are_removed`,
   `removes_attachments`, `removes_the_content_of_hidden_layers`, `form_values_are_cleared_everywhere_they_are_kept`,
   `cuts_what_lies_outside_the_crop_box`); what shows (`removing_hidden_layers_keeps_what_shows`,
   `hidden_layers_whose_removal_would_change_what_shows_are_refused`); held to redaction's rule

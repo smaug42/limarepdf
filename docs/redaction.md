@@ -261,7 +261,8 @@ What is ticked at first:
 - **JavaScript and actions that run by themselves:** document scripts, actions run on opening, closing, saving or
   printing, form field scripts (formatting, checking, calculating), and actions that launch programs, send form data,
   import data or open attached files, wherever they are: also when they follow an ordinary action, in a list
-  written into it or stored apart (a link that opens a web page and then runs a script loses only the script).
+  written into it or stored apart (a link that opens a web page and then runs a script loses only the script),
+  and however the file says what kind of action each is; an action that holds a script goes whatever kind it says.
   Ordinary links to pages and web addresses stay. A form with both XFA and ordinary fields loses its XFA part (it
   holds scripts); a form made only for Adobe Reader (XFA only) keeps it.
 - **Attached files:** files attached to the document or to comments. When a comment holding a file is still kept
