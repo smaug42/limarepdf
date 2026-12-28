@@ -230,7 +230,8 @@ pub(crate) fn to_keep(
     let y0 = down((1.0 - u[3]) * hf) / g * g;
     let x1 = on(up(u[2] * wf, w), w);
     let y1 = on(up((1.0 - u[1]) * hf, h), h);
-    let kept = ((x1.saturating_sub(x0)) * (y1.saturating_sub(y0))) as f64;
+    // As a real number: a picture may state more pixels than a count holds.
+    let kept = x1.saturating_sub(x0) as f64 * y1.saturating_sub(y0) as f64;
     (x1 > x0 && y1 > y0 && kept <= LEFT * wf * hf).then_some([x0, y0, x1, y1])
 }
 
@@ -435,6 +436,11 @@ mod tests {
         // Nearly all of it: kept whole.
         assert_eq!(to_keep([[0.0, 0.0, 0.99, 1.0]], 1200, 800, 1), None);
         assert_eq!(to_keep([], 1200, 800, 1), None);
+        // More pixels than a count holds (2⁷⁸ of 2⁸⁰): before, an overflow.
+        let side = 1 << 40;
+        let keep = to_keep([[0.25, 0.25, 0.75, 0.75]], side, side, 1);
+        let (lo, hi) = ((side / 4) - 1, side / 4 * 3 + 1);
+        assert_eq!(keep, Some([lo, lo, hi, hi]));
         let m = placed([299, 199, 901, 601], 1200, 800);
         let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
         let (w, h) = (1200.0, 800.0);

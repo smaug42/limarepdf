@@ -253,6 +253,10 @@
   don't bind; and with neither password, or from `limarepdf-cli encrypt --owner-password ""`, the empty password
   was written, which made everyone the owner and also opened a document that had an Open password
   ([Protect a document](docs/security.md#protect-a-document)).
+- **Reduce file size**, with Delete cropped areas of pictures, no longer stops with an error on a document whose
+  clipped or cropped picture claims a size of more pixels than can be counted (2⁴⁰ a side, say): the picture is
+  kept as one whose data can't be read, as other pictures of an impossible size are, and the rest are reduced
+  ([Reduce file size](docs/gui.md#reduce-file-size)).
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
