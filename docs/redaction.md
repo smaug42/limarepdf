@@ -335,7 +335,10 @@ of the file aren't kept in it.
   starts a longer one, say), and text holding a code its font's character map leaves out. LimarePDF draws such a
   code as one byte, so the characters after it can show elsewhere than other readers put them; the piece goes when
   the area covers it in either place.
-- Text set in vertical writing, and text and pictures inside tiling patterns, aren't redacted.
+- Text set in vertical writing (down its column) is removed a whole piece at a time too, when the area is over any
+  of its column or within the text's size of it, as each character's place in the column isn't worked out.
+  Searching still measures such text as if it ran across, so mark it by drawing an area over it.
+- Text and pictures inside tiling patterns aren't redacted.
 - A picture drawn at an angle (not a quarter turn) is blacked out over a rectangle in the picture that holds the
   whole area, so a little more than the area can go black.
 - Saving a JPEG picture again loses a little quality across the whole picture.
