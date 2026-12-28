@@ -298,16 +298,13 @@ impl Sec {
         }
     }
 
-    /// The password settings the form describes. An empty owner password is the open
-    /// password.
+    /// The password settings the form describes. An empty permissions password stays empty:
+    /// core writes a random one in its place when the document is saved, so that the open
+    /// password isn't the owner's too.
     pub fn encryption(&self) -> Option<Encryption> {
         self.enabled.then(|| Encryption {
             user_password: self.user.clone(),
-            owner_password: if self.owner.is_empty() {
-                self.user.clone()
-            } else {
-                self.owner.clone()
-            },
+            owner_password: self.owner.clone(),
             cipher: self.cipher,
             restrictions: self.r,
         })
@@ -1949,7 +1946,10 @@ fn security_ui(ui: &mut Ui, s: &mut Sec) -> bool {
             ui.label("Permissions");
             let r = ui
                 .add(egui::TextEdit::singleline(&mut s.owner).password(true))
-                .on_hover_text("Needed to change the permissions");
+                .on_hover_text(
+                    "Needed to change the permissions. Left empty, a random one nobody knows \
+                     is used",
+                );
             set_name(&r, "Permissions password");
             ui.end_row();
             let name = |c: Cipher| match c {
@@ -2298,8 +2298,9 @@ mod tests {
             r: Restrictions::default(),
         };
         let e = form.encryption().unwrap();
-        // An empty owner password is the open password.
-        assert_eq!(e.owner_password, "open");
+        // An empty permissions password stays empty, for core to write a random one: it
+        // isn't the open password.
+        assert_eq!(e.owner_password, "");
         let back = Sec::of(Some(&e));
         assert!(back.enabled);
         assert_eq!((back.user.as_str(), back.cipher), ("open", Cipher::Aes128));

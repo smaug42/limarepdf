@@ -457,6 +457,9 @@ shown. No person signed it.
 **CHANGED: changed after NAME signed it in ways the signer didn't allow.** The signed part is intact, but
 something added later is a change the signer didn't allow, or one LimarePDF can't recognise. The list says what. The
 document as you see it may not be what was signed: look at the signed version ([above](#the-version-that-was-signed)), and ask the sender.
+Anything but white space after what was signed counts, also when it isn't a revision of the document at all: data
+closed with a second pointer back to the signed version, which readers skip, is reported (*the data at byte …,
+after what was signed, is no revision of the document*), as the file is no longer the one that was signed.
 
 **BROKEN: reason.** Not a genuine, intact signature:
 

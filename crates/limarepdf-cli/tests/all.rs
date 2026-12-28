@@ -5,6 +5,7 @@
 
 mod annotations;
 mod bookmarks;
+mod encrypt;
 mod escapes;
 mod flatten;
 mod form;

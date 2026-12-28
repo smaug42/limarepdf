@@ -319,7 +319,10 @@ the signatures allow (see [Saving a signed document](signatures.md#saving-a-sign
 
 A value filled in by another app in characters LimarePDF can't write (Hebrew or Arabic, for example) shows only
 if that app drew it. If it didn't, LimarePDF can't either: Flatten form… stops and names the fields rather than lose their values, and Print
-asks whether to print without them, since they would come out empty on paper.
+asks whether to print without them, since they would come out empty on paper. The same goes for a form whose
+app filled it in and left the drawing to whichever app opens it next: its fields may still be drawn as they were
+before they were filled, so a value LimarePDF can't draw there (those characters, or a value longer than the
+field allows) stops Flatten form… too, rather than put the old drawing on the page in its place.
 
 ## Forms with a part for Adobe Reader
 

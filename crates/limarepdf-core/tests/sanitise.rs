@@ -1720,6 +1720,227 @@ fn scripts_in_stored_lists_of_next_actions_are_removed() {
     assert_eq!(q.outline()[0].page, Some(0));
 }
 
+/// Actions whose kind is a name stored as an object of its own (`/S 9 0 R`, which readers
+/// follow), one of each kind that runs something by itself, in every place an action can be:
+/// the opening action, the document's, a page's, a comment's and a field's additional
+/// actions, a link's and a button's own, a bookmark's, the document's named scripts, and
+/// following ordinary actions, written in place, in a list and in a list stored apart. With
+/// them, scripts in actions that say they are of an ordinary kind or of none, a kind and an
+/// action each reached through two references, and ordinary actions whose kind is stored
+/// apart, which stay.
+fn stored_action_kinds() -> Pdf {
+    let mut p = make(
+        "BT /F1 12 Tf 10 180 Td (Page text) Tj ET",
+        Dictionary::new(),
+    );
+    let page = p.page_ids()[0];
+    let fit = || vec![Object::Reference(page), "Fit".into()];
+    let kind = |p: &mut Pdf, name: &str| Object::Reference(p.doc.add_object(Object::from(name)));
+    let js = |p: &mut Pdf, what: &str| {
+        let k = kind(p, "JavaScript");
+        dictionary! { "S" => k, "JS" => s(&format!("app.alert('{what}')")) }
+    };
+    let (uri, goto) = (kind(&mut p, "URI"), kind(&mut p, "GoTo"));
+    let link = |p: &mut Pdf, x: i64, a: Object| {
+        let id = p.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "Rect" => rect([x, 0, x + 20, 20]), "A" => a,
+        });
+        add_annot(p, id);
+    };
+    // The opening action, stored apart, and the document's and the page's additional actions.
+    let open = js(&mut p, "WALRUS-OPEN");
+    let open = p.doc.add_object(open);
+    catalog_set(&mut p, "OpenAction", Object::Reference(open));
+    let closing = js(&mut p, "WALRUS-CATALOG-AA");
+    catalog_set(&mut p, "AA", dictionary! { "WC" => closing }.into());
+    let opened = js(&mut p, "WALRUS-PAGE-AA");
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    d.set("AA", dictionary! { "O" => opened });
+    // The document's named scripts.
+    let named = js(&mut p, "WALRUS-NAMED");
+    let named = p.doc.add_object(named);
+    let tree = dictionary! { "Names" => vec![s("x"), Object::Reference(named)] };
+    catalog_set(&mut p, "Names", dictionary! { "JavaScript" => tree }.into());
+    // Links: a script written in place; a program to start, the action stored apart; a
+    // web address followed by a list stored apart; a page followed by a list in place.
+    let a = js(&mut p, "WALRUS-LINK");
+    link(&mut p, 0, a.into());
+    let k = kind(&mut p, "Launch");
+    let launch = p
+        .doc
+        .add_object(dictionary! { "S" => k, "F" => s("WALRUS-LAUNCH.exe") });
+    link(&mut p, 20, launch.into());
+    let k = kind(&mut p, "ImportData");
+    let import = p
+        .doc
+        .add_object(dictionary! { "S" => k, "F" => s("WALRUS-IMPORT.fdf") });
+    let k = kind(&mut p, "GoToE");
+    let embedded = dictionary! { "S" => k, "D" => s("WALRUS-GOTOE"), "T" => dictionary! { "R" => "C", "N" => s("x") } };
+    let stored = p.doc.add_object(Object::Array(vec![
+        import.into(),
+        embedded.into(),
+        dictionary! { "S" => uri.clone(), "URI" => s("https://example.org/listed") }.into(),
+    ]));
+    link(
+        &mut p,
+        40,
+        dictionary! { "S" => uri.clone(), "URI" => s("https://example.org/link"), "Next" => stored }
+            .into(),
+    );
+    let k = kind(&mut p, "Rendition");
+    let rendition = dictionary! { "S" => k, "JS" => s("WALRUS-RENDITION") };
+    let k = kind(&mut p, "SubmitForm");
+    let submit = dictionary! { "S" => k, "F" => s("https://example.org/WALRUS-SUBMIT") };
+    link(
+        &mut p,
+        60,
+        dictionary! {
+            "S" => goto.clone(), "D" => fit(),
+            "Next" => vec![Object::from(rendition), submit.into()],
+        }
+        .into(),
+    );
+    // Scripts in actions that say they are a web address, a kind that isn't one, or nothing.
+    link(
+        &mut p,
+        80,
+        dictionary! { "S" => "URI", "URI" => s("https://example.org/WALRUS-URI"), "JS" => s("WALRUS-SAYS-URI") }
+            .into(),
+    );
+    link(
+        &mut p,
+        100,
+        dictionary! { "S" => "Walrus", "JS" => s("WALRUS-SAYS-OTHER") }.into(),
+    );
+    link(
+        &mut p,
+        120,
+        dictionary! {
+            "S" => "URI", "URI" => s("https://example.org/before"),
+            "Next" => dictionary! { "JS" => s("WALRUS-SAYS-NOTHING") },
+        }
+        .into(),
+    );
+    // A kind and an action each reached through two references.
+    let k = kind(&mut p, "JavaScript");
+    let k = p.doc.add_object(k);
+    let twice = p
+        .doc
+        .add_object(dictionary! { "S" => k, "JS" => s("WALRUS-TWICE") });
+    let twice = p.doc.add_object(Object::Reference(twice));
+    link(&mut p, 140, twice.into());
+    // An ordinary link whose kind is stored apart.
+    link(
+        &mut p,
+        160,
+        dictionary! { "S" => uri.clone(), "URI" => s("https://example.org/kept") }.into(),
+    );
+    // A comment written into the page's list, with additional actions.
+    let entered = js(&mut p, "WALRUS-ANNOT-AA");
+    let d = p.doc.get_dictionary_mut(page).unwrap();
+    if let Ok(Object::Array(a)) = d.get_mut(b"Annots") {
+        a.push(
+            dictionary! {
+                "Type" => "Annot", "Subtype" => "Square", "Rect" => rect([0, 30, 20, 50]),
+                "AA" => dictionary! { "E" => entered },
+            }
+            .into(),
+        );
+    }
+    // A bookmark, a script following its page.
+    let after = js(&mut p, "WALRUS-OUTLINE");
+    let item = p.doc.add_object(dictionary! {
+        "Title" => s("Chapter"),
+        "A" => dictionary! { "S" => goto, "D" => fit(), "Next" => after },
+    });
+    let root = p.doc.add_object(
+        dictionary! { "Type" => "Outlines", "First" => item, "Last" => item, "Count" => 1 },
+    );
+    p.doc.get_dictionary_mut(item).unwrap().set("Parent", root);
+    catalog_set(&mut p, "Outlines", Object::Reference(root));
+    // A button: its own action and its additional actions.
+    let (pressed, down) = (js(&mut p, "WALRUS-BUTTON"), js(&mut p, "WALRUS-BUTTON-AA"));
+    let button = widget(
+        &mut p,
+        dictionary! {
+            "FT" => "Btn", "Ff" => 1 << 16, "T" => s("go"), "Rect" => rect([180, 30, 230, 50]),
+            "A" => pressed, "AA" => dictionary! { "D" => down },
+        },
+    );
+    catalog_set(
+        &mut p,
+        "AcroForm",
+        dictionary! { "Fields" => vec![Object::Reference(button)] }.into(),
+    );
+    common::seeds::pdf(&p);
+    p
+}
+
+const STORED_KINDS: [&str; 18] = [
+    "WALRUS-OPEN",
+    "WALRUS-CATALOG-AA",
+    "WALRUS-PAGE-AA",
+    "WALRUS-NAMED",
+    "WALRUS-LINK",
+    "WALRUS-LAUNCH",
+    "WALRUS-IMPORT",
+    "WALRUS-GOTOE",
+    "WALRUS-RENDITION",
+    "WALRUS-SUBMIT",
+    "WALRUS-SAYS-URI",
+    "WALRUS-SAYS-OTHER",
+    "WALRUS-SAYS-NOTHING",
+    "WALRUS-TWICE",
+    "WALRUS-ANNOT-AA",
+    "WALRUS-OUTLINE",
+    "WALRUS-BUTTON",
+    "WALRUS-BUTTON-AA",
+];
+
+#[test]
+fn scripts_in_actions_whose_kind_is_stored_apart_are_removed() {
+    let mut p = stored_action_kinds();
+    let before = Saved::of(&mut p);
+    before.assert_kept(&STORED_KINDS);
+    // The checker follows a stored kind too: the program to start has no `/JS` to go by.
+    let launch = before.actions().iter().any(|a| a.ends_with("/S /Launch"));
+    assert!(launch, "{:?}", before.actions());
+    // The named scripts, four sets of additional actions, and the 13 other actions.
+    let found = p.find_hidden().unwrap();
+    assert_eq!(found.count(Hidden::Scripts), 18, "{found:?}");
+    let rep = p.remove_hidden(&[Hidden::Scripts]).unwrap();
+    assert_eq!(rep.count(Hidden::Scripts), 18, "{rep:?}");
+    let saved = Saved::of(&mut p);
+    let left = saved.actions();
+    assert!(left.is_empty(), "{left:?}");
+    saved.assert_gone(&STORED_KINDS);
+    // Kept: the ordinary actions, also those a removed one followed, and one whose kind is
+    // stored apart.
+    saved.assert_kept(&[
+        "https://example.org/link",
+        "https://example.org/listed",
+        "https://example.org/before",
+        "https://example.org/kept",
+    ]);
+    let q = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    assert_eq!(q.outline().len(), 1);
+}
+
+/// Poppler follows a kind stored apart (`/S 9 0 R`): it finds the opening action's script,
+/// a link's and a button's so, and none once scripts are removed.
+#[test]
+#[ignore]
+fn cross_check_scripts_whose_kind_is_stored_apart_with_poppler() {
+    let mut p = stored_action_kinds();
+    let js = tools::pdfinfo_js(&p.to_bytes().unwrap());
+    for found in ["WALRUS-OPEN", "WALRUS-LINK", "WALRUS-BUTTON'"] {
+        assert!(js.contains(found), "{found} not in {js}");
+    }
+    p.remove_hidden(&[Hidden::Scripts]).unwrap();
+    let js = tools::pdfinfo_js(&p.to_bytes().unwrap());
+    assert!(!js.contains("WALRUS"), "{js}");
+}
+
 /// Two layers in the layer list, `LAYER-A`, shown, and `LAYER-B`, switched off when
 /// `b_off`; as references.
 fn two_layers(p: &mut Pdf, b_off: bool) -> (Object, Object) {
@@ -2530,6 +2751,289 @@ fn a_comment_the_tag_tree_points_at_is_refused() {
             }
         }
     }
+}
+
+/// Comments and attached files the listings leave out, as LimarePDF can't show them: without
+/// a `/Rect`, with one that isn't a rectangle, of a kind that is a name stored apart
+/// (`/Subtype 9 0 R`, which readers follow). With them, a link of a kind stored apart,
+/// which stays.
+fn unlisted_annots() -> Pdf {
+    let mut p = make(
+        "BT /F1 12 Tf 10 180 Td (Page text) Tj ET",
+        Dictionary::new(),
+    );
+    let kind = |p: &mut Pdf, name: &str| Object::Reference(p.doc.add_object(Object::from(name)));
+    let note = |p: &mut Pdf, kind: Object, what: &str| {
+        p.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => kind, "Contents" => s(&format!("WALRUS-{what}-NOTE")),
+        })
+    };
+    let attached = |p: &mut Pdf, kind: Object, what: &str| {
+        let file = p.doc.add_object(Stream::new(
+            dictionary! { "Type" => "EmbeddedFile" },
+            format!("WALRUS-{what}-FILE").into_bytes(),
+        ));
+        p.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => kind, "Contents" => s(&format!("WALRUS-{what}-PIN")),
+            "FS" => dictionary! {
+                "Type" => "Filespec", "F" => s("notes.txt"), "EF" => dictionary! { "F" => file },
+            },
+        })
+    };
+    let at = rect([20, 140, 40, 160]);
+    for id in [
+        note(&mut p, "Text".into(), "NO-RECT"),
+        attached(&mut p, "FileAttachment".into(), "NO-RECT"),
+    ] {
+        add_annot(&mut p, id);
+    }
+    let id = note(&mut p, "Text".into(), "BAD-RECT");
+    let d = p.doc.get_dictionary_mut(id).unwrap();
+    d.set("Rect", vec![Object::Integer(1), 2.into()]);
+    add_annot(&mut p, id);
+    let (text, file, link) = (
+        kind(&mut p, "Text"),
+        kind(&mut p, "FileAttachment"),
+        kind(&mut p, "Link"),
+    );
+    for id in [
+        note(&mut p, text, "STORED-KIND"),
+        attached(&mut p, file, "STORED-KIND"),
+    ] {
+        p.doc
+            .get_dictionary_mut(id)
+            .unwrap()
+            .set("Rect", at.clone());
+        add_annot(&mut p, id);
+    }
+    let id = p.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => link, "Rect" => at,
+        "A" => dictionary! { "S" => "URI", "URI" => s("https://example.org/kept") },
+    });
+    add_annot(&mut p, id);
+    common::seeds::pdf(&p);
+    p
+}
+
+#[test]
+fn comments_and_attached_files_the_listings_leave_out_are_removed() {
+    let notes = [
+        "WALRUS-NO-RECT-NOTE",
+        "WALRUS-BAD-RECT-NOTE",
+        "WALRUS-STORED-KIND-NOTE",
+    ];
+    let files = [
+        "WALRUS-NO-RECT-FILE",
+        "WALRUS-NO-RECT-PIN",
+        "WALRUS-STORED-KIND-FILE",
+        "WALRUS-STORED-KIND-PIN",
+    ];
+    let mut p = unlisted_annots();
+    let before = Saved::of(&mut p);
+    before.assert_kept(&notes);
+    before.assert_kept(&files);
+    // Finding counts the attached files first, then the comments left.
+    let found = p.find_hidden().unwrap();
+    assert_eq!(found.count(Hidden::Attachments), 2, "{found:?}");
+    assert_eq!(found.count(Hidden::Comments), 3, "{found:?}");
+    // Attached files alone: the comments stay.
+    let rep = p.remove_hidden(&[Hidden::Attachments]).unwrap();
+    assert_eq!(rep.count(Hidden::Attachments), 2, "{rep:?}");
+    let saved = Saved::of(&mut p);
+    saved.assert_gone(&files);
+    let left = saved.attached_files();
+    assert!(left.is_empty(), "{left:?}");
+    saved.assert_kept(&notes);
+    saved.assert_kept(&["https://example.org/kept"]);
+    // Comments: all but the link go.
+    let mut p = unlisted_annots();
+    let rep = p.remove_hidden(&[Hidden::Comments]).unwrap();
+    assert_eq!(rep.count(Hidden::Comments), 5, "{rep:?}");
+    let saved = Saved::of(&mut p);
+    saved.assert_gone(&notes);
+    saved.assert_gone(&files);
+    saved.assert_kept(&["https://example.org/kept", "Page text"]);
+    let q = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    let page = q.doc.get_dictionary(q.page_ids()[0]).unwrap();
+    assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap().len(), 1);
+}
+
+/// Files the document holds besides those attached to it or to a comment: for an action
+/// that opens one (another document, a program to start, form data to import, the file
+/// specification written in place or stored apart, its `/EF` stored apart, one with related
+/// files), for a film a page plays, and files associated with a dictionary written into
+/// another. With them, what was removed before: the list of attached files, the collection,
+/// and files associated with the document, a page, a form and a comment.
+fn files_held_other_ways() -> Pdf {
+    let mut p = make(
+        "BT /F1 12 Tf 10 180 Td (Page text) Tj ET /Fm0 Do",
+        Dictionary::new(),
+    );
+    let page = p.page_ids()[0];
+    let file = |p: &mut Pdf, what: &str| {
+        p.doc.add_object(Stream::new(
+            dictionary! { "Type" => "EmbeddedFile" },
+            format!("WALRUS-{what}").into_bytes(),
+        ))
+    };
+    let spec = |p: &mut Pdf, what: &str| {
+        let file = file(p, what);
+        dictionary! {
+            "Type" => "Filespec", "F" => s(&format!("{}.txt", what.to_lowercase())),
+            "EF" => dictionary! { "F" => file },
+        }
+    };
+    let stored = |p: &mut Pdf, what: &str| {
+        let spec = spec(p, what);
+        Object::Reference(p.doc.add_object(spec))
+    };
+    // The list of attached files and the collection.
+    let listed = stored(&mut p, "LISTED");
+    let tree = dictionary! { "Names" => vec![s("listed.txt"), listed] };
+    catalog_set(
+        &mut p,
+        "Names",
+        dictionary! { "EmbeddedFiles" => tree }.into(),
+    );
+    catalog_set(
+        &mut p,
+        "Collection",
+        dictionary! { "Type" => "Collection", "D" => s("listed.txt") }.into(),
+    );
+    // Files associated with the document, the page, a form, a comment, and with marked
+    // content, by a dictionary written into the page's resources.
+    let of = stored(&mut p, "OF-DOCUMENT");
+    catalog_set(&mut p, "AF", vec![of].into());
+    let of = stored(&mut p, "OF-PAGE");
+    (p.doc.get_dictionary_mut(page).unwrap()).set("AF", vec![of]);
+    let of = stored(&mut p, "OF-FORM");
+    let form = p.doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "BBox" => rect([0, 0, 10, 10]), "AF" => vec![of],
+        },
+        b"0 0 10 10 re f".to_vec(),
+    ));
+    page_res_set(&mut p, "XObject", dictionary! { "Fm0" => form }.into());
+    let of = stored(&mut p, "OF-COMMENT");
+    let square = p.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Square", "Rect" => rect([0, 30, 20, 50]), "AF" => vec![of],
+    });
+    add_annot(&mut p, square);
+    let of = stored(&mut p, "OF-MARKED");
+    page_res_set(
+        &mut p,
+        "Properties",
+        dictionary! { "MC0" => dictionary! { "AF" => vec![of] } }.into(),
+    );
+    // Actions that open a file the document holds.
+    let link = |p: &mut Pdf, x: i64, a: Dictionary| {
+        let id = p.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "Rect" => rect([x, 0, x + 20, 20]), "A" => a,
+        });
+        add_annot(p, id);
+    };
+    let fit = || vec![Object::Integer(0), "Fit".into()];
+    let f = spec(&mut p, "LAUNCHED");
+    link(&mut p, 0, dictionary! { "S" => "Launch", "F" => f });
+    let f = stored(&mut p, "REMOTE");
+    link(
+        &mut p,
+        20,
+        dictionary! { "S" => "GoToR", "F" => f, "D" => fit() },
+    );
+    let f = spec(&mut p, "EMBEDDED");
+    link(
+        &mut p,
+        40,
+        dictionary! { "S" => "GoToE", "F" => f, "D" => fit() },
+    );
+    // One whose `/EF` is stored apart, and one with related files.
+    let data = file(&mut p, "IMPORTED");
+    let ef = p.doc.add_object(dictionary! { "F" => data });
+    link(
+        &mut p,
+        60,
+        dictionary! {
+            "S" => "ImportData",
+            "F" => dictionary! { "Type" => "Filespec", "F" => s("imported.fdf"), "EF" => ef },
+        },
+    );
+    let mut f = spec(&mut p, "RELATING");
+    let related = file(&mut p, "RELATED");
+    f.set(
+        "RF",
+        dictionary! { "F" => vec![s("related.txt"), related.into()] },
+    );
+    link(
+        &mut p,
+        80,
+        dictionary! { "S" => "GoToR", "F" => f, "D" => fit() },
+    );
+    // A film the page plays.
+    let f = spec(&mut p, "FILM");
+    let clip =
+        dictionary! { "Type" => "MediaClip", "S" => "MCD", "CT" => s("video/mp4"), "D" => f };
+    let screen = p.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Screen", "Rect" => rect([100, 30, 140, 50]),
+        "A" => dictionary! {
+            "S" => "Rendition", "OP" => 0,
+            "R" => dictionary! { "Type" => "Rendition", "S" => "MR", "C" => clip },
+        },
+    });
+    add_annot(&mut p, screen);
+    common::seeds::pdf(&p);
+    p
+}
+
+#[test]
+fn attached_files_held_other_ways_are_removed() {
+    let files = [
+        "WALRUS-LISTED",
+        "WALRUS-OF-DOCUMENT",
+        "WALRUS-OF-PAGE",
+        "WALRUS-OF-FORM",
+        "WALRUS-OF-COMMENT",
+        "WALRUS-OF-MARKED",
+        "WALRUS-LAUNCHED",
+        "WALRUS-REMOTE",
+        "WALRUS-EMBEDDED",
+        "WALRUS-IMPORTED",
+        "WALRUS-RELATING",
+        "WALRUS-RELATED",
+        "WALRUS-FILM",
+    ];
+    let mut p = files_held_other_ways();
+    let before = Saved::of(&mut p);
+    before.assert_kept(&files);
+    assert!(!before.attached_files().is_empty());
+    // The list, the collection, five sets of associated files, and the six file
+    // specifications still in use that hold a file. With every kind removed, four of the
+    // six go with their actions, as scripts, before attached files are looked for.
+    let found = p.find_hidden().unwrap();
+    assert_eq!(found.count(Hidden::Attachments), 9, "{found:?}");
+    let mut all = p.clone();
+    all.remove_hidden(&Hidden::ALL).unwrap();
+    let saved = Saved::of(&mut all);
+    assert_eq!(saved.attached_files(), Vec::<String>::new());
+    saved.assert_gone(&files);
+    let rep = p.remove_hidden(&[Hidden::Attachments]).unwrap();
+    assert_eq!(rep.count(Hidden::Attachments), 13, "{rep:?}");
+    let saved = Saved::of(&mut p);
+    let left = saved.attached_files();
+    assert!(left.is_empty(), "{left:?}");
+    saved.assert_gone(&files);
+    // Kept: the page, the comment, and the actions and the film's player, naming their
+    // files without holding them.
+    saved.assert_kept(&[
+        "Page text",
+        "launched.txt",
+        "remote.txt",
+        "imported.fdf",
+        "film.txt",
+    ]);
+    let q = Pdf::from_bytes(&saved.bytes, None).unwrap();
+    let page = q.doc.get_dictionary(q.page_ids()[0]).unwrap();
+    assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap().len(), 7);
 }
 
 /// Acrobat keeps the icons it drew comments with in the document's named appearances
