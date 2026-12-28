@@ -197,6 +197,9 @@
 
 ### Fixed
 
+- `limarepdf-cli merge` draws a digitally signed first input's signature onto its page and says so, as it does
+  for the later inputs. Before, the first input's signature field was carried into the output, which is a new
+  file the signature doesn't cover: nothing was said, and checking the output reported the signature as broken.
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).

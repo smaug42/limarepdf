@@ -4512,12 +4512,24 @@ fn run(cmd: Cmd) -> Result<()> {
                 drawn.push(name);
             }
             let mut m = docs.remove(0);
+            // The file is written whole, so the first input's signatures can't cover it
+            // either: they are drawn onto its pages as the later inputs' are, not left as
+            // signatures that would then read as broken.
+            let first_drawn = m.draw_signatures()?;
             let joined = m.append(docs)?;
             m.stamp_modified()?;
             saved(m.save(&output))?;
             out!("wrote {} ({} pages)", output.display(), m.page_count());
             for name in drawn {
                 out!("drew the form fields of {name} onto its pages");
+            }
+            if !first_drawn.is_empty() {
+                out!(
+                    "drew the signed signature fields of {} onto its pages, as a signature \
+                     covers only its own file: {}",
+                    names[0],
+                    limarepdf_core::quoted_list(&first_drawn)
+                );
             }
             for (name, j) in names.iter().skip(1).zip(&joined) {
                 if !j.renamed.is_empty() {
