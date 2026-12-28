@@ -197,6 +197,13 @@
 
 ### Fixed
 
+- Ticking a checkbox or choosing a radio button whose "on" name in the file isn't plain text (a name written in
+  Latin-1, as some older forms have) writes that name as the file has it. Before, it was written back changed, to
+  a name the button doesn't have, so other apps showed the box empty though LimarePDF showed it ticked.
+- Filling a form with the values it already has keeps the same button chosen. Before, a ticked checkbox whose
+  boxes have different names had its first box ticked in place of the one that was, and of two radio buttons
+  showing the same words the first was chosen in place of the second; so giving a form back its own exported
+  values moved the choice.
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
