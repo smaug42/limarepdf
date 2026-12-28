@@ -197,6 +197,11 @@
 
 ### Fixed
 
+- Checking a signature reports data added after the signed version when it is closed with a second pointer back
+  to that version's own cross-reference section. Such data is no revision of the document, so readers skip it,
+  and LimarePDF reported the document as not changed since it was signed, though the file was no longer the one
+  signed. Data added without such a pointer was already reported
+  ([Digital signatures in depth](docs/signatures-in-depth.md)).
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
