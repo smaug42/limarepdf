@@ -4016,3 +4016,196 @@ fn a_blacked_out_picture_s_alternate_version_or_soft_mask_something_else_points_
     }
     all_refused(cases);
 }
+
+const ZEBRA_LINE: &str = "30 100 Td (Name: Zebra Quokka here) Tj";
+
+/// The marks over "Zebra Quokka" where [`ZEBRA_LINE`] puts it in `/F1` at 20 pt.
+fn zebra_marks() -> Vec<(usize, [f32; 4])> {
+    let twin = make(&[&format!("BT /F1 20 Tf {ZEBRA_LINE} ET")]);
+    let marks = twin.find_redaction_marks("zebra quokka").unwrap();
+    assert_eq!(marks.len(), 1);
+    marks
+}
+
+/// A page drawing [`ZEBRA_LINE`] in Helvetica at 20 pt set by a graphics state dictionary
+/// (`/GS1 gs`, its `/Font`), with no `Tf`.
+fn font_from_a_graphics_state() -> Pdf {
+    let mut p = make(&[&format!("BT /GS1 gs {ZEBRA_LINE} ET")]);
+    let font = helvetica_of(&p);
+    let state = dictionary! { "Font" => vec![font, 20.into()] };
+    add_res(
+        &mut p,
+        0,
+        dictionary! { "ExtGState" => dictionary! { "GS1" => state } },
+    );
+    p
+}
+
+/// A page setting `/F1` at 20 pt and then drawing a form whose content is [`ZEBRA_LINE`] with
+/// no `Tf` of its own: a form is drawn in the graphics state it is drawn from, font and all.
+fn font_from_the_page_in_a_form() -> Pdf {
+    let mut p = make(&["/F1 20 Tf q /Fm1 Do Q"]);
+    let fm = form_with(&mut p, &format!("BT {ZEBRA_LINE} ET"), None);
+    add_res(
+        &mut p,
+        0,
+        dictionary! { "XObject" => dictionary! { "Fm1" => fm } },
+    );
+    p
+}
+
+/// Text is read, and so redacted, in the font in effect however it was set: by a graphics
+/// state dictionary, or before the form the text is in was drawn (the December 2026 review's
+/// S1: such text had no size for redaction, so an area over it removed nothing, and the check
+/// afterwards, reading the same way, passed).
+#[test]
+fn text_in_a_font_set_outside_its_content_s_tf_goes() {
+    let cases = [
+        ("a graphics state", font_from_a_graphics_state()),
+        ("the page, in a form", font_from_the_page_in_a_form()),
+    ];
+    for (what, mut p) in cases {
+        common::seeds::pdf(&p);
+        let before = p.page_text(0);
+        assert!(before.contains("Zebra Quokka"), "{what}: {before}");
+        let found = p.find_redaction_marks("zebra quokka").unwrap();
+        assert!(near(found[0].1, zebra_marks()[0].1), "{what}: {found:?}");
+
+        let rep = p.redact(&zebra_marks()).unwrap();
+        assert!(rep.left.is_empty(), "{what}: {:?}", rep.left);
+        assert_eq!(rep.pages[0].chars, 12, "{what}");
+        let text = p.page_text(0);
+        assert!(
+            text.contains("Name:") && text.contains("here"),
+            "{what}: {text}"
+        );
+        assert!(!text.to_lowercase().contains("zebra"), "{what}: {text}");
+        let saved = Saved::of(&mut p);
+        saved.assert_gone(&["Zebra", "Quokka", "ebra", "uokk"]);
+        saved.assert_kept(&["Name:", "here"]);
+    }
+}
+
+/// Poppler, reading on its own, finds the text before and not after:
+/// `cargo test -p limarepdf-core --test all -- --ignored redact::cross_check_text_in_a_font`.
+#[test]
+#[ignore]
+fn cross_check_text_in_a_font_set_outside_its_content_s_tf_with_poppler() {
+    let cases = [
+        ("a graphics state", font_from_a_graphics_state()),
+        ("the page, in a form", font_from_the_page_in_a_form()),
+    ];
+    for (what, mut p) in cases {
+        let before = tools::pdftotext(&p.to_bytes().unwrap());
+        assert!(before.contains("Zebra Quokka"), "{what}: {before}");
+        p.redact(&zebra_marks()).unwrap();
+        let after = tools::pdftotext(&p.to_bytes().unwrap());
+        assert!(
+            after.contains("Name:") && after.contains("here"),
+            "{what}: {after}"
+        );
+        for gone in ["Zebra", "Quokka", "ebra", "uokk"] {
+            assert!(!after.contains(gone), "{what}: {after}");
+        }
+    }
+}
+
+/// A page showing `content` with `/F2`, a Type 0 font that writes downwards (`Identity-V`),
+/// its two-byte codes their letters' Unicode values: no widths, so every character moves
+/// down by its size.
+fn written_downwards(content: &str) -> Pdf {
+    let mut p = make(&[content]);
+    let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         /CMapName /Adobe-Identity-UCS def /CMapType 2 def \
+         1 begincodespacerange <0000> <FFFF> endcodespacerange \
+         1 beginbfrange <0041> <005A> <0041> endbfrange \
+         endcmap CMapName currentdict /CMap defineresource pop end end";
+    let map = p
+        .doc
+        .add_object(Stream::new(Dictionary::new(), map.as_bytes().to_vec()));
+    let desc = p.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "Downwards",
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("Identity"),
+            "Supplement" => 0,
+        },
+        "DW" => 1000,
+    });
+    let font = p.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "Downwards",
+        "Encoding" => "Identity-V", "DescendantFonts" => vec![desc.into()],
+        "ToUnicode" => map,
+    });
+    let page = p.page_ids()[0];
+    p.doc.get_dictionary_mut(page).unwrap().set(
+        "Resources",
+        dictionary! { "Font" => dictionary! { "F2" => font } },
+    );
+    p
+}
+
+/// "TOPSECRET" down a column from the point (150, 180) at 20 pt, so over y 20 to 200 from the
+/// page's top, then "OK" down another column from (50, 180).
+fn two_columns() -> Pdf {
+    written_downwards(
+        "BT /F2 20 Tf 150 180 Td <0054004F0050005300450043005200450054> Tj \
+         1 0 0 1 50 180 Tm <004F004B> Tj ET",
+    )
+}
+
+/// A mark across the first column's fourth and fifth letters only.
+const IN_THE_COLUMN: (usize, [f32; 4]) = (0, [135.0, 85.0, 165.0, 115.0]);
+
+/// Text written downwards is under a mark where it is drawn, down its column, not along the
+/// line as if it ran across (the December 2026 review's S2: a mark over a whole column
+/// removed two letters of eleven, and the check passed). Which letter is where isn't worked
+/// out: a string any of which may be under a mark goes whole, keeping its advance.
+#[test]
+fn text_written_downwards_goes_with_its_whole_string() {
+    let mut p = two_columns();
+    common::seeds::pdf(&p);
+    let rep = p.redact(&[IN_THE_COLUMN]).unwrap();
+    assert!(rep.left.is_empty(), "{:?}", rep.left);
+    assert_eq!(rep.pages[0].chars, 9);
+    // The other column's string stays, and the first's advance is kept: nine characters of
+    // a thousandth of the size each, down.
+    assert_eq!(strings_shown(&p), vec![vec![0, 0x4F, 0, 0x4B]]);
+    let c = content(&p, 0);
+    assert!(c.contains("[9000"), "{c}");
+    let saved = Saved::of(&mut p);
+    saved.assert_gone(&["TOPSECRET", "<0054004F0050005300450043005200450054>"]);
+}
+
+/// A mark where the column would be if it ran across (to the right of where it starts)
+/// removes nothing of it.
+#[test]
+fn text_written_downwards_is_not_taken_from_beside_its_column() {
+    let mut p = two_columns();
+    let beside = (0, [200.0, 5.0, 290.0, 35.0]);
+    // Whether redaction refuses here (its check reads the column as if it ran across) or
+    // not, nothing of the column goes.
+    let _ = p.redact(&[beside]);
+    assert_eq!(strings_shown(&p).len(), 2);
+}
+
+/// Poppler, reading on its own, finds the column before and not after:
+/// `cargo test -p limarepdf-core --test all -- --ignored redact::cross_check_text_written`.
+#[test]
+#[ignore]
+fn cross_check_text_written_downwards_with_poppler() {
+    let letters = |bytes: &[u8]| -> String {
+        (tools::pdftotext(bytes).chars())
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    let mut p = two_columns();
+    let before = letters(&p.to_bytes().unwrap());
+    assert!(
+        before.contains("TOPSECRET") && before.contains("OK"),
+        "{before}"
+    );
+    p.redact(&[IN_THE_COLUMN]).unwrap();
+    let after = letters(&p.to_bytes().unwrap());
+    assert_eq!(after, "OK");
+}
