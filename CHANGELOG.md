@@ -4,6 +4,9 @@
 
 ### Added
 
+- `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
+  first line of a file. `--password` puts it on the command line, where other users of the computer can see it
+  while the command runs and where the shell's history keeps it.
 - Put objects in front of others or behind them: **Edit > Order ▾**, beside Align objects, has **Bring to front**,
   **Bring forward**, **Send backward** and **Send to back**, as in Word and PowerPoint, also in ☰ > Edit > Order,
   the right-click menu of selected objects, the command search and PowerPoint's keys (Ctrl+Shift+], Ctrl+], Ctrl+[
@@ -201,6 +204,15 @@
   holds a value it wouldn't take now, such as a text longer than the field allows that another app left there.
   Before, the form's own exported data was refused for that field and nothing was filled in. The field is left
   as it is, and the report counts it; another value that doesn't suit the field is still refused.
+- Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
+  state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
+  such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
+  same way and passed, and the text stayed in the file under the fill; marks found by searching refused instead
+  ("a mark has no size"). Reading, searching and the text command now find such text where it is drawn, too.
+- Redaction removes text set in vertical writing: an area over any of a column takes the whole piece of text it
+  belongs to, keeping the place of what follows. Before, such text was measured as if it ran across from where
+  its column starts, so an area over the column removed little or nothing of it and the check afterwards passed,
+  while an area beside it could take letters that weren't there.
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
