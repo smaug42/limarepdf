@@ -165,7 +165,10 @@ For each area:
   (JPEG 2000, JBIG2, CMYK JPEG, some unusual formats) are removed whole, and the report counts them.
 - **Drawings**: the parts of a drawing mostly under the area are removed. Lines and fills that only cross the
   area's edge (a table border, a coloured background) are kept but cut out of the area. Colour gradients are cut
-  out the same way.
+  out the same way. A drawing that is also the outline everything after it is kept inside (a clip) is redacted
+  the same way, and what is left of it stays the outline. If a drawing under an area is broken off before it is
+  painted (a file written wrongly, which readers still draw), LimarePDF can't tell what is painted there and
+  refuses, changing nothing ("a shape under a mark on this page is broken off before it is painted").
 - **Grouped content** that several pages share (a logo, a header) is redacted inside, on this page only; other pages
   keep it as it was.
 - **Comments, links and form fields** touching the area are removed, with the replies to them. A removed field loses
