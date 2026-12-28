@@ -224,6 +224,11 @@
   that go with such a file, and files associated with a part of the document that isn't an object of its own.
   Before, those files stayed in the saved file, though LimarePDF said attached files were removed. The action or
   film stays, naming its file ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
+- A date field whose format has many day, month, hour, minute or second tokens in a row no longer takes longer
+  and longer to read what is typed: a form could set a format of a few dozen tokens that took seconds for each
+  value, and one of a few more that never finished, each token being read as one digit or as two in every
+  combination. The same dates are read as before
+  ([Numbers, dates and checked fields](docs/forms.md#numbers-dates-and-checked-fields)).
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
