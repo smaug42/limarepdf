@@ -559,8 +559,11 @@ the stated size needs, comes to less than that eighth (`PART`); unsure counts (b
 the check errs towards drawing. A fax (CCITT) picture's rows are bounded by its data, at least a bit each, against
 `/Rows` or its height, whichever is more, as hayro allocates; its width isn't (a blank row is one bit however wide),
 so one over 2^17 columns (`MOST_FAX_COLUMNS`, by `/Width` or `/Columns`) is left out whatever its data (PB-11).
-Data in JPEG, JPEG 2000 or JBIG2, or that lopdf can't decode, is left to hayro. Picture objects are any stream with
-`/Subtype /Image`; inline images are looked for in page contents, form XObjects, tiling patterns and Type 3 glyphs,
+Data in JPEG, JPEG 2000 or JBIG2, or that lopdf can't decode, is left to hayro. The stated size (`stated`) is the
+one hayro reads: it takes `/W` and `/H` before `/Width` and `/Height` in a picture object too, and a real number
+for the whole number before it, so the larger of each pair counts, real or whole. Picture objects are any stream with
+`/Subtype /Image`, and any stream one of them names as its `/SMask` or `/Mask` (`masks`), which hayro draws as
+the mask whether it is marked or not; inline images are looked for in page contents, form XObjects, tiling patterns and Type 3 glyphs,
 cut out with `inline::extract` and put back with `Inline::restore`, the content written decoded in the copy. In
 the copy a picture left out becomes a one-pixel `DCTDecode` picture whose data isn't a JPEG, so hayro reports
 `ImageDecodeFailure` and the renderer `Missing::Picture`, the notice any undecodable picture gets; the document
@@ -3036,7 +3039,14 @@ Optimise scanned pages draws a calibrated scan with too. Drawn 1:1 on whole pixe
 samples each pixel as stored, so a Flate RGB or grey picture comes out exactly (core's `tests/pictures.rs`, and a
 flipped RGB picture of Ghostscript's `GS9_Color_Management.pdf` equal to pdfimages' flipped); its colours are the
 renderer's, so CMYK, ICC, Lab, palettes, JPEG 2000, JBIG2 and masks show as on the page. A picture the renderer
-reports it couldn't decode (`take_missing`) is an error, not an empty file. `png_of` writes grey, grey and alpha,
+reports it couldn't decode (`take_missing`) is an error, not an empty file. hayro sizes a mask's buffers from the
+mask's own stated width and height (`decode_mask`), whatever the picture's, and `alone`'s copy isn't one of the
+copies `unfillable` goes through, so `drawn_alone` first checks the picture, by the size hayro reads (`unfillable::stated`), and its masks
+(`check_stated`: its `/SMask`, and a `/Mask` that is a stream): one stating more than `MOST_SIDE` (65,536) a side or `render::MAX_PIXELS` in all
+is refused as the picture is ("the picture is too large to save (its mask is 16385 × 16385 pixels)"), and one
+`unfillable::unfillable` would leave out of a page (over 16 million pixels, its data under an eighth of them) as a
+picture that can't be decoded ("the picture's data can't be read"). `pixels_of` counts the masks' pixels with the
+picture's, so pictures with large masks aren't drawn many at once. `png_of` writes grey, grey and alpha,
 RGB or RGBA, whichever holds the pixels. Save all images walks the pages with reduce.rs's `walk_pages`, whose
 `Walk::seen` now records each picture drawn, page content and the drawings it uses, in drawing order, an inline
 one as a picture object; `found` keeps an object's first use only and numbers each picture by its place among

@@ -229,6 +229,19 @@
   value, and one of a few more that never finished, each token being read as one digit or as two in every
   combination. The same dates are read as before
   ([Numbers, dates and checked fields](docs/forms.md#numbers-dates-and-checked-fields)).
+- A picture's mask that isn't marked as a picture is checked like one as pages are drawn: a mask of a few bytes
+  that claims a huge size is left out and reported as a picture that couldn't be shown. Before, only streams
+  marked `/Subtype /Image` were checked, and the renderer set aside what such a mask asked for.
+- A picture that states its size twice, a small one under `/Width` and `/Height` and a huge one under the short
+  names `/W` and `/H`, or that states it in real numbers, is checked by the size the renderer reads. Before, such
+  a picture with a few bytes of data got past the check that keeps a damaged or hostile file from asking for
+  gigabytes as its pages are drawn, and past the size a picture may have to be saved
+  ([Pictures](docs/export-and-printing.md#pictures)).
+- Saving a picture whose mask claims to be far larger than the picture is refused before any memory is set aside
+  for it: a mask may have at most 268 million pixels and 65,536 a side, as the picture may, and its data must
+  come near filling the size it states. Before, **Save image as…**, **Save all images…**, copying the picture and
+  `limarepdf-cli save-images` set aside what the mask's stated width and height asked for, which a few bytes in
+  a damaged or hostile file could make gigabytes ([Pictures](docs/export-and-printing.md#pictures)).
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
