@@ -14,7 +14,9 @@ input, even with `--overwrite`. No other file a command reads is written over ei
 picture, password file, form values, trust list, certificate or digital ID is refused the same way. The result
 is written whole or not at all: it goes to a new file that is then put in place in one step, so a name that is a
 hard link to another file gets a file of its own, and the other file keeps its bytes. Add `--password` to open a protected
-input. Every command but `encrypt` writes its output without a password, so protect it again with
+input, or `--document-password-file FILE` to read its password from the first line of a file: a password given
+with `--password` can be seen by other users of the computer while the command runs, and stays in the shell's
+history. Give one or the other, not both. Every command but `encrypt` writes its output without a password, so protect it again with
 `limarepdf-cli encrypt` if it needs one ([Properties and security](#properties-and-security)). A damaged input is
 repaired to read it, as in the app, and a note on stderr says so; some of its content may be missing ([details](rendering.md#damaged-files)). An input
 other PDF apps may show differently gets a note on stderr too
