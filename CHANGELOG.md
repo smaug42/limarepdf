@@ -197,6 +197,10 @@
 
 ### Fixed
 
+- **Reduce file size**, with Delete cropped areas of pictures, no longer stops with an error on a document whose
+  clipped or cropped picture claims a size of more pixels than can be counted (2⁴⁰ a side, say): the picture is
+  kept as one whose data can't be read, as other pictures of an impossible size are, and the rest are reduced
+  ([Reduce file size](docs/gui.md#reduce-file-size)).
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
