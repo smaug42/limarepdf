@@ -40,8 +40,38 @@ use zeroize::Zeroizing;
     about = "Fast PDF toolkit (pure Rust)"
 )]
 struct Cli {
+    /// Read the password of a protected input from the first line of this file, in place
+    /// of --password, which other users of this computer can see while the command runs
+    #[arg(long, global = true, value_name = "FILE")]
+    document_password_file: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+/// The password `--document-password-file` gave for protected inputs, if it was used.
+static DOCUMENT_PASSWORD: std::sync::OnceLock<Zeroizing<String>> = std::sync::OnceLock::new();
+
+/// The password to open an input with: the one `--password` gave, or else the one read from
+/// `--document-password-file`.
+fn password_for(given: &Option<String>) -> Option<&str> {
+    (given.as_deref()).or_else(|| DOCUMENT_PASSWORD.get().map(|p| p.as_str()))
+}
+
+/// Reads `--document-password-file`'s password before anything is opened. With `--password`
+/// too, it is refused: one of them would be left unused without a word.
+fn read_document_password(file: &Option<PathBuf>) -> Result<()> {
+    if file.is_none() {
+        return Ok(());
+    }
+    let also = std::env::args_os().skip(1).any(|a| {
+        let a = a.to_string_lossy();
+        a == "--password" || a.starts_with("--password=")
+    });
+    if also {
+        bail!("give the input's password with --password or --document-password-file, not both");
+    }
+    let _ = DOCUMENT_PASSWORD.set(read_password(file, "")?);
+    Ok(())
 }
 
 #[derive(Args, Clone)]
@@ -2343,7 +2373,7 @@ fn form_list(input: &Path, json: bool, password: &Option<String>) -> Result<()> 
 }
 
 fn open(p: &Path, pw: &Option<String>) -> Result<Pdf> {
-    Pdf::open(p, pw.as_deref()).map(|pdf| note_repaired(p, pdf))
+    Pdf::open(p, password_for(pw)).map(|pdf| note_repaired(p, pdf))
 }
 
 /// Says on stderr when `pdf`, read from `p`, was damaged and repaired to read it, or when
@@ -2725,7 +2755,7 @@ fn open_io(io: &Io) -> Result<(Pdf, Vec<u8>)> {
     not_an_input(&[&io.input], &io.output)?;
     let bytes =
         std::fs::read(&io.input).with_context(|| format!("reading {}", io.input.display()))?;
-    let pdf = Pdf::from_bytes(&bytes, io.password.as_deref())?;
+    let pdf = Pdf::from_bytes(&bytes, password_for(&io.password))?;
     Ok((note_repaired(&io.input, pdf), bytes))
 }
 
@@ -2749,7 +2779,7 @@ fn save_edited(io: &Io, pdf: &mut Pdf, original: &[u8], removes: bool) -> Result
 fn write_edited(io: &Io, pdf: &mut Pdf, original: &[u8], removes: bool) -> Result<()> {
     // When it was changed, in both copies of its metadata (#255).
     pdf.stamp_modified()?;
-    if Pdf::from_bytes(original, io.password.as_deref())?.signature_count() == 0 {
+    if Pdf::from_bytes(original, password_for(&io.password))?.signature_count() == 0 {
         return saved(pdf.save(&io.output));
     }
     let input = display_line(&io.input.display().to_string(), 300);
@@ -3502,7 +3532,8 @@ fn run_trust(cmd: TrustCmd) -> Result<()> {
                 }
             };
             let cert: CertInfo = if is_pdf {
-                let rep = limarepdf_core::verify_signatures(&bytes, password.as_deref(), &list)?;
+                let rep =
+                    limarepdf_core::verify_signatures(&bytes, password_for(&password), &list)?;
                 let n = match (signature, rep.signatures.len()) {
                     (_, 0) => bail!("{} has no digital signatures", input.display()),
                     (Some(n), _) => n,
@@ -4417,7 +4448,8 @@ fn main() -> Result<()> {
     if std::env::var_os("RUST_BACKTRACE").is_none_or(|v| v == "0") {
         std::panic::set_hook(Box::new(|_| {}));
     }
-    let done = guard(|| run(cli.cmd)).and_then(|()| {
+    let file = cli.document_password_file;
+    let done = guard(|| read_document_password(&file).and_then(|()| run(cli.cmd))).and_then(|()| {
         use std::io::Write;
         written(std::io::stdout().flush())
     });
@@ -5206,7 +5238,7 @@ fn run(cmd: Cmd) -> Result<()> {
             let bytes =
                 std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
             let trust = trust_for_checking(&trust_file)?;
-            let rep = limarepdf_core::verify_signatures(&bytes, password.as_deref(), &trust)?;
+            let rep = limarepdf_core::verify_signatures(&bytes, password_for(&password), &trust)?;
             if let (Some(n), Some(output)) = (signed_version, output) {
                 let s = n
                     .checked_sub(1)
