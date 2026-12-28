@@ -21,8 +21,8 @@ const TRIES: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
-    /// A document: a symbolic link is followed, and an existing file keeps its permissions. A
-    /// new file gets the default ones.
+    /// A document: a symbolic link is followed, and an existing file keeps its permissions,
+    /// its group and its extended attributes ([`Had`]). A new file gets the default ones.
     Keep,
     /// For this user only (mode 600 on Unix). A symbolic link at `path` is replaced, not
     /// followed.
@@ -126,7 +126,7 @@ fn commit(
     };
     let name = path.file_name().context("no file name to save to")?;
     let old = match access {
-        Access::Keep => std::fs::metadata(&path).ok().map(|m| m.permissions()),
+        Access::Keep => Had::of(&path),
         Access::Private => None,
     };
     let (tmp, file) = create(&path, name, access == Access::Private || old.is_some())?;
@@ -145,8 +145,8 @@ fn commit(
         f.sync_all()?;
         #[cfg(test)]
         tests::observe(&tmp);
-        if let Some(p) = old {
-            f.set_permissions(p)?;
+        if let Some(had) = old {
+            had.give(&f)?;
         }
         drop(f);
         #[cfg(any(test, feature = "test-seams"))]
@@ -187,6 +187,96 @@ fn commit(
         }
         .into()),
     }
+}
+
+/// What a file about to be replaced has that the file replacing it is given too, as the new
+/// one is another file under the old one's name: its permissions and, on Unix, its group and
+/// its extended attributes (on Linux its access control list is one of them).
+struct Had {
+    permissions: std::fs::Permissions,
+    #[cfg(unix)]
+    group: u32,
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    attributes: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// The extended attribute Linux keeps a file's access control list in.
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+const ACCESS_LIST: &[u8] = b"system.posix_acl_access";
+
+impl Had {
+    /// What the file at `path` has, if there is one.
+    fn of(path: &Path) -> Option<Self> {
+        let m = std::fs::metadata(path).ok()?;
+        Some(Self {
+            permissions: m.permissions(),
+            #[cfg(unix)]
+            group: std::os::unix::fs::MetadataExt::gid(&m),
+            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            attributes: attributes(path),
+        })
+    }
+
+    /// Gives `file`, written and still under its temporary name, what the old file had. The
+    /// permissions go on last, and fail the save when they can't be set, as before. The
+    /// group and the attributes are given as far as the system allows: when the group or
+    /// the access control list can't be kept, the new file gives its group no access, so
+    /// nobody the old file kept out can read the new one.
+    fn give(self, file: &File) -> Result<()> {
+        #[allow(unused_mut)]
+        let mut permissions = self.permissions;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            #[allow(unused_mut)]
+            let mut kept = file.metadata()?.gid() == self.group
+                || std::os::unix::fs::fchown(file, None, Some(self.group)).is_ok();
+            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            for (name, value) in &self.attributes {
+                let set = rustix::fs::fsetxattr(
+                    file,
+                    name.as_slice(),
+                    value,
+                    rustix::fs::XattrFlags::empty(),
+                );
+                kept &= set.is_ok() || name != ACCESS_LIST;
+            }
+            if !kept {
+                permissions.set_mode(permissions.mode() & !0o070);
+            }
+        }
+        file.set_permissions(permissions)?;
+        Ok(())
+    }
+}
+
+/// The extended attributes of the file at `path`, each with its value; none when they can't
+/// be read, or the disk has none.
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn attributes(path: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+    use rustix::fs::{getxattr, getxattr_query, listxattr, listxattr_query};
+    let names = (|| {
+        let mut names = vec![0u8; listxattr_query(path)?];
+        let n = listxattr(path, names.as_mut_slice())?;
+        names.truncate(n);
+        Ok::<_, rustix::io::Errno>(names)
+    })();
+    let mut all = Vec::new();
+    for name in names.unwrap_or_default().split(|&b| b == 0) {
+        if name.is_empty() {
+            continue;
+        }
+        let value = (|| {
+            let mut value = vec![0u8; getxattr_query(path, name)?];
+            let n = getxattr(path, name, value.as_mut_slice())?;
+            value.truncate(n);
+            Ok::<_, rustix::io::Errno>(value)
+        })();
+        if let Ok(value) = value {
+            all.push((name.to_vec(), value));
+        }
+    }
+    all
 }
 
 /// A test seam (REL-10): folder syncs fail, on every thread, for files in folders a test
@@ -856,6 +946,53 @@ pub(crate) mod tests {
         #[cfg(unix)]
         assert_eq!(mode(&doc), 0o640);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A replaced document keeps its group, as it keeps its permissions: the new file isn't
+    /// left with the group new files get, which the permissions would then give access to.
+    /// Checked with another group this user is in; with no other, there is nothing to check.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_document_keeps_its_group() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = folder("group");
+        let doc = dir.join("doc.pdf");
+        std::fs::write(&doc, "original").unwrap();
+        let first = std::fs::metadata(&doc).unwrap().gid();
+        let other = (rustix::process::getgroups().unwrap().into_iter())
+            .map(|g| g.as_raw())
+            .find(|&g| g != first && std::os::unix::fs::chown(&doc, None, Some(g)).is_ok());
+        if let Some(other) = other {
+            set_mode(&doc, 0o640);
+            replace(&doc, Access::Keep, None, |w| Ok(w.write_all(b"new")?)).unwrap();
+            assert_eq!(std::fs::read(&doc).unwrap(), b"new");
+            assert_eq!(std::fs::metadata(&doc).unwrap().gid(), other);
+            assert_eq!(mode(&doc), 0o640);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A replaced document keeps its extended attributes (on macOS its tags and where it
+    /// was downloaded from; on Linux its access control list is one). On a disk without
+    /// them there is nothing to check.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[test]
+    fn a_replaced_document_keeps_its_extended_attributes() {
+        use rustix::fs::{setxattr, XattrFlags};
+        let dir = folder("attributes");
+        let doc = dir.join("doc.pdf");
+        std::fs::write(&doc, "original").unwrap();
+        let (name, value) = ("user.limarepdf.test", b"kept \0 as it was".as_slice());
+        if setxattr(&doc, name, value, XattrFlags::empty()).is_ok() {
+            replace(&doc, Access::Keep, None, |w| Ok(w.write_all(b"new")?)).unwrap();
+            assert_eq!(std::fs::read(&doc).unwrap(), b"new");
+            let had = attributes(&doc);
+            assert!(
+                had.contains(&(name.as_bytes().to_vec(), value.to_vec())),
+                "{had:?}"
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
