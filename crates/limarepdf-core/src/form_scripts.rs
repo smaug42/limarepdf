@@ -1347,10 +1347,54 @@ impl Read {
     }
 }
 
+/// The most characters one of a format's parts takes: a month's or a weekday's name
+/// (September, Wednesday). Each takes one at least.
+const LONGEST_PART: usize = 9;
+
+/// The ends [`match_parts`] has found dead: the parts left that can't match the text left,
+/// whatever was read before them. A format whose tokens can each be read two ways (`dHdH…`
+/// against a run of digits) has as many readings as two to the power of its tokens, nearly
+/// all of them through the same few ends, so each end is tried once.
+struct Dead {
+    /// A bit for each count of parts left and of characters left.
+    ends: Vec<u64>,
+    /// The characters in the text, and one.
+    across: usize,
+    /// The ends tried.
+    #[cfg(test)]
+    tried: u64,
+}
+
+impl Dead {
+    fn new(parts: usize, text: usize) -> Dead {
+        let across = text + 1;
+        Dead {
+            ends: vec![0; ((parts + 1) * across).div_ceil(64)],
+            across,
+            #[cfg(test)]
+            tried: 0,
+        }
+    }
+
+    fn is(&self, parts: usize, text: usize) -> bool {
+        let at = parts * self.across + text;
+        self.ends[at / 64] >> (at % 64) & 1 == 1
+    }
+
+    fn set(&mut self, parts: usize, text: usize) {
+        let at = parts * self.across + text;
+        self.ends[at / 64] |= 1 << (at % 64);
+    }
+}
+
 /// `text` written in the format `parts` exactly, as `util.scand` reads it.
 fn exact_date(parts: &[Part], text: &str) -> Option<When> {
     let chars: Vec<char> = text.chars().collect();
-    let read = match_parts(parts, &chars, Read::default())?;
+    if chars.len() < parts.len() || chars.len() > LONGEST_PART * parts.len() {
+        return None;
+    }
+    let mut dead = Dead::new(parts.len(), chars.len());
+    let read = match_parts(parts, &chars, Read::default(), &mut dead)?;
     // As pdf.js: year 2000, 1 January, midnight, for what the format doesn't give.
     Some(read.when(When {
         year: 2000,
@@ -1362,22 +1406,33 @@ fn exact_date(parts: &[Part], text: &str) -> Option<When> {
     }))
 }
 
-/// Match `parts` against all of `text`, trying the longer reading of a token first.
-fn match_parts(parts: &[Part], text: &[char], read: Read) -> Option<Read> {
+/// Match `parts` against all of `text`, trying the longer reading of a token first. Whether
+/// the parts left match the text left doesn't hang on what was `read` before, so an end found
+/// `dead` isn't tried again: the reading found is the one found without that, in as many
+/// steps as the format has parts times the text has characters, at most.
+fn match_parts(parts: &[Part], text: &[char], read: Read, dead: &mut Dead) -> Option<Read> {
     let Some((first, rest)) = parts.split_first() else {
         return text.is_empty().then_some(read);
     };
-    let tok = match *first {
-        Part::Lit(c) => {
-            return match text.first() {
-                Some(&t) if t == c => match_parts(rest, &text[1..], read),
-                _ => None,
-            };
-        }
-        Part::Tok(t) => t,
+    if dead.is(parts.len(), text.len()) {
+        return None;
+    }
+    #[cfg(test)]
+    {
+        dead.tried += 1;
+    }
+    let found = match *first {
+        Part::Lit(c) => match text.first() {
+            Some(&t) if t == c => match_parts(rest, &text[1..], read, dead),
+            _ => None,
+        },
+        Part::Tok(tok) => (token_ways(tok, text, read).into_iter())
+            .find_map(|(len, r)| match_parts(rest, &text[len..], r, dead)),
     };
-    (token_ways(tok, text, read).into_iter())
-        .find_map(|(len, r)| match_parts(rest, &text[len..], r))
+    if found.is_none() {
+        dead.set(parts.len(), text.len());
+    }
+    found
 }
 
 /// The ways the token `tok` can be read at the start of `text`, the longer first: how many
@@ -2320,6 +2375,37 @@ mod tests {
         assert_eq!(hours("9:15 PM"), Some(21));
         assert_eq!(hours("12:00 am"), Some(0));
         assert_eq!(hours("3:30"), Some(3));
+    }
+
+    /// A format whose tokens each read one digit or two, against digits that fit it in
+    /// millions of ways and a last character that doesn't: each end is tried once, not once
+    /// for every reading that leads to it.
+    #[test]
+    fn a_date_with_many_readings_is_matched_in_steps_of_its_size() {
+        let steps = |tokens: usize, digits: usize| {
+            let parts = parts(&format!("{}x", "dH".repeat(tokens / 2)));
+            let text: Vec<char> = format!("{}y", "1".repeat(digits)).chars().collect();
+            let mut dead = Dead::new(parts.len(), text.len());
+            let read = match_parts(&parts, &text, Read::default(), &mut dead);
+            assert!(read.is_none());
+            dead.tried
+        };
+        // 24 tokens read 36 digits in 2,704,156 ways: 24,509,874 steps before.
+        let tried = steps(24, 36);
+        assert!(tried <= 25 * 38, "{tried}");
+        // As long as a script can make a format (4,096 bytes).
+        let tried = steps(4_094, 6_000);
+        assert!(tried <= 4_095 * 6_002, "{tried}");
+        // What is read is what was read before: the longer reading of each token first.
+        assert_eq!(
+            parse_date("dH", "123", 2026).map(|w| (w.day, w.hours)),
+            Some((12, 3))
+        );
+        assert_eq!(parse_date("dHx", "123y", 2026), None);
+        let long = "dH".repeat(2_047);
+        let read = parse_date(&long, &"1".repeat(6_000), 2026);
+        assert_eq!(read.map(|w| (w.day, w.hours)), Some((1, 1)));
+        assert_eq!(parse_date(&long, &"1".repeat(9_000), 2026), None);
     }
 
     #[test]

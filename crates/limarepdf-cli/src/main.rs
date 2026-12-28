@@ -554,10 +554,12 @@ enum Cmd {
     Encrypt {
         #[command(flatten)]
         io: Io,
+        /// Needed to open the document
         #[arg(long, default_value = "")]
         user_password: String,
+        /// Needed to change the permissions; left out, a random one nobody is told is used
         #[arg(long)]
-        owner_password: String,
+        owner_password: Option<String>,
         #[arg(long, value_enum, default_value = "aes256")]
         cipher: CipherArg,
         #[arg(long)]
@@ -4565,12 +4567,24 @@ fn run(cmd: Cmd) -> Result<()> {
                 drawn.push(name);
             }
             let mut m = docs.remove(0);
+            // The file is written whole, so the first input's signatures can't cover it
+            // either: they are drawn onto its pages as the later inputs' are, not left as
+            // signatures that would then read as broken.
+            let first_drawn = m.draw_signatures()?;
             let joined = m.append(docs)?;
             m.stamp_modified()?;
             saved(m.save(&output))?;
             out!("wrote {} ({} pages)", output.display(), m.page_count());
             for name in drawn {
                 out!("drew the form fields of {name} onto its pages");
+            }
+            if !first_drawn.is_empty() {
+                out!(
+                    "drew the signed signature fields of {} onto its pages, as a signature \
+                     covers only its own file: {}",
+                    names[0],
+                    limarepdf_core::quoted_list(&first_drawn)
+                );
             }
             for (name, j) in names.iter().skip(1).zip(&joined) {
                 if !j.renamed.is_empty() {
@@ -5200,25 +5214,38 @@ fn run(cmd: Cmd) -> Result<()> {
             no_print,
             no_copy,
             no_modify,
-        } => run_edit(&io, |p| {
-            p.set_encryption(Some(Encryption {
-                user_password,
-                owner_password,
-                cipher: match cipher {
-                    CipherArg::Rc4_40 => Cipher::Rc4_40,
-                    CipherArg::Rc4_128 => Cipher::Rc4_128,
-                    CipherArg::Aes128 => Cipher::Aes128,
-                    CipherArg::Aes256 => Cipher::Aes256,
-                },
-                restrictions: Restrictions {
-                    print: !no_print,
-                    copy: !no_copy,
-                    modify: !no_modify,
-                    ..Default::default()
-                },
-            }));
-            Ok(())
-        })?,
+        } => {
+            let restrictions = Restrictions {
+                print: !no_print,
+                copy: !no_copy,
+                modify: !no_modify,
+                ..Default::default()
+            };
+            // Core writes a random permissions password for an empty one, which is right for
+            // one left out. One given empty asks for what can't be had: permissions
+            // withdrawn that the empty password gives back.
+            if owner_password.as_deref() == Some("") && restrictions != Restrictions::default() {
+                bail!(
+                    "an empty --owner-password would let anyone put back what the --no-… \
+                     options withdraw: give a password, or leave --owner-password out, and a \
+                     random one nobody is told is used"
+                );
+            }
+            run_edit(&io, |p| {
+                p.set_encryption(Some(Encryption {
+                    user_password,
+                    owner_password: owner_password.unwrap_or_default(),
+                    cipher: match cipher {
+                        CipherArg::Rc4_40 => Cipher::Rc4_40,
+                        CipherArg::Rc4_128 => Cipher::Rc4_128,
+                        CipherArg::Aes128 => Cipher::Aes128,
+                        CipherArg::Aes256 => Cipher::Aes256,
+                    },
+                    restrictions,
+                }));
+                Ok(())
+            })?
+        }
         Cmd::Decrypt { io } => run_edit(&io, |_| Ok(()))?,
         Cmd::Verify {
             input,

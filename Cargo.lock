@@ -2370,6 +2370,7 @@ dependencies = [
  "anyhow",
  "clap",
  "limarepdf-core",
+ "lopdf",
  "rayon",
  "rpassword",
  "serde_json",

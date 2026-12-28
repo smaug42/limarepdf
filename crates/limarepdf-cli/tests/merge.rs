@@ -213,3 +213,65 @@ fn merge_keeps_every_inputs_bookmarks() {
         [("Summary".into(), Some(0)), ("Appendix".into(), Some(2))]
     );
 }
+
+/// Runs the CLI in `dir` and returns what it printed, having succeeded.
+fn ok(dir: &Path, args: &str) -> String {
+    let res = limarepdf_core::child_seam::output(
+        Command::new(env!("CARGO_BIN_EXE_limarepdf-cli"))
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .args(args.split(' ')),
+    )
+    .unwrap();
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(res.status.success(), "{args}: {err}");
+    String::from_utf8_lossy(&res.stdout).into_owned()
+}
+
+/// A signed first input's signature is drawn onto its page and said, as a later input's is:
+/// the file is written whole, which no signature of an input covers. Before, the signature
+/// field stayed, nothing was said, and `verify` then read the output's signature as broken.
+#[test]
+fn merge_draws_a_signed_first_inputs_signature_onto_its_page() {
+    let dir = std::env::temp_dir().join(format!("limarepdf-merge-signed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p12 = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../limarepdf-core/tests/data/signatures/ids/p256.p12"
+    );
+    std::fs::copy(p12, dir.join("p256.p12")).unwrap();
+    std::fs::write(dir.join("pw"), "mpe-test-password\n").unwrap();
+    ok(
+        &dir,
+        "id import p256.p12 --password-file pw --id-folder ids",
+    );
+    for name in ["plain.pdf", "other.pdf"] {
+        let mut pdf = Pdf::new();
+        pdf.insert_blank(0, 300.0, 200.0).unwrap();
+        std::fs::write(dir.join(name), pdf.to_bytes().unwrap()).unwrap();
+    }
+    ok(
+        &dir,
+        "sign plain.pdf -o signed.pdf --id 1 --page 1 --rect 20,100,200,60 \
+         --password-file pw --id-folder ids",
+    );
+    let before = ok(&dir, "verify signed.pdf");
+    assert!(before.contains("Signature1"), "{before}");
+
+    let said = ok(&dir, "merge signed.pdf other.pdf -o out.pdf");
+    assert!(
+        said.contains("drew the signed signature fields of signed.pdf onto its pages")
+            && said.contains("\"Signature1\""),
+        "{said}"
+    );
+    let m = Pdf::open(dir.join("out.pdf"), None).unwrap();
+    assert_eq!((m.page_count(), m.signature_count()), (2, 0));
+    assert!(m.form_fields().is_empty());
+    // Still drawn where it was signed.
+    assert!(!m.page_objects(0).unwrap().is_empty(), "nothing is drawn");
+    // The signed input is as it was.
+    assert_eq!(ok(&dir, "verify signed.pdf"), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
