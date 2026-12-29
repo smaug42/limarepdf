@@ -260,6 +260,10 @@
 - `limarepdf-cli merge` draws a digitally signed first input's signature onto its page and says so, as it does
   for the later inputs. Before, the first input's signature field was carried into the output, which is a new
   file the signature doesn't cover: nothing was said, and checking the output reported the signature as broken.
+- `limarepdf-cli` refuses "NaN", "inf" and "infinity" where a number goes. Before, `insert-blank --width NaN`,
+  `crop --rect`, `stamp --at` and `--scale`, `watermark --opacity`, `--rotation` and `--size`, and others took
+  them as numbers and wrote them into the file, which other apps then couldn't read: a page with no size, or a
+  number they didn't know.
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the

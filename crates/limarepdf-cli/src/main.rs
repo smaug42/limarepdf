@@ -175,7 +175,7 @@ enum Cmd {
         #[command(flatten)]
         io: Io,
         /// Percent of a page that may differ from its background (0 = nothing at all)
-        #[arg(long, default_value_t = limarepdf_core::BLANK_TOLERANCE)]
+        #[arg(long, default_value_t = limarepdf_core::BLANK_TOLERANCE, value_parser = finite)]
         tolerance: f32,
     },
     /// Rotate pages clockwise by 90, 180 or 270
@@ -193,9 +193,9 @@ enum Cmd {
         io: Io,
         #[arg(long)]
         after: usize,
-        #[arg(long, default_value_t = 612.0)]
+        #[arg(long, default_value_t = 612.0, value_parser = finite)]
         width: f32,
-        #[arg(long, default_value_t = 792.0)]
+        #[arg(long, default_value_t = 792.0, value_parser = finite)]
         height: f32,
     },
     /// Make a PDF with one page per image (PNG, JPEG, TIFF; every page of a TIFF)
@@ -391,14 +391,14 @@ enum Cmd {
         #[arg(long, default_value = "all")]
         pages: String,
         /// Font size of text
-        #[arg(long, default_value_t = 96.0, conflicts_with = "image")]
+        #[arg(long, default_value_t = 96.0, conflicts_with = "image", value_parser = finite)]
         size: f32,
         /// Picture size, as a percentage of the page it fits inside
-        #[arg(long, default_value_t = 50.0, conflicts_with = "text")]
+        #[arg(long, default_value_t = 50.0, conflicts_with = "text", value_parser = finite)]
         scale: f32,
-        #[arg(long, default_value_t = 0.25)]
+        #[arg(long, default_value_t = 0.25, value_parser = finite)]
         opacity: f32,
-        #[arg(long, default_value_t = 45.0)]
+        #[arg(long, default_value_t = 45.0, value_parser = finite)]
         rotation: f32,
         /// Put the watermark behind the page content
         #[arg(long)]
@@ -504,7 +504,7 @@ enum Cmd {
         #[arg(long)]
         at: Option<String>,
         /// Size, as a percentage of the stamp's own size
-        #[arg(long, default_value_t = 100.0)]
+        #[arg(long, default_value_t = 100.0, value_parser = finite)]
         scale: f32,
         /// Add a line with the author's name and today's date; under a signature, the
         /// date only
@@ -532,7 +532,7 @@ enum Cmd {
         footer_center: Option<String>,
         #[arg(long)]
         footer_right: Option<String>,
-        #[arg(long, default_value_t = 10.0)]
+        #[arg(long, default_value_t = 10.0, value_parser = finite)]
         size: f32,
     },
     /// Bates-number the pages
@@ -1203,10 +1203,31 @@ fn parse_paper(s: &str) -> std::result::Result<(f32, f32), String> {
     })
 }
 
+/// What was given where a number goes isn't one.
+#[derive(Debug)]
+struct NotANumber(String);
+
+impl std::fmt::Display for NotANumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "\"{}\" isn't a number", display_line(&self.0, 60))
+    }
+}
+
+impl std::error::Error for NotANumber {}
+
+/// A number given on the command line. Rust reads "NaN", "inf" and "infinity" as numbers
+/// too, which measure nothing and can't be written in a PDF, so they are refused here.
+fn finite(s: &str) -> std::result::Result<f32, NotANumber> {
+    match s.trim().parse::<f32>() {
+        Ok(v) if v.is_finite() => Ok(v),
+        _ => Err(NotANumber(s.to_string())),
+    }
+}
+
 /// Margins in points: one number for every side, or four, top,right,bottom,left.
 fn parse_margins(s: &str) -> std::result::Result<[f32; 4], String> {
     let bad = || "expected one number of points, or four: top,right,bottom,left".to_string();
-    let v: Vec<f32> = (s.split(',').map(|x| x.trim().parse::<f32>()))
+    let v: Vec<f32> = (s.split(',').map(finite))
         .collect::<std::result::Result<_, _>>()
         .map_err(|_| bad())?;
     match v[..] {
@@ -2837,7 +2858,7 @@ fn parse_area(a: &str) -> Result<(usize, [f32; 4])> {
     let page: usize = page.trim().parse().with_context(bad)?;
     let v: Vec<f32> = rect
         .split(',')
-        .map(|x| x.trim().parse())
+        .map(finite)
         .collect::<Result<_, _>>()
         .with_context(bad)?;
     let finite = v.iter().all(|x| x.is_finite());
@@ -3668,7 +3689,7 @@ fn picture_part(crop: &str, bytes: &[u8]) -> Result<[f32; 4]> {
     let bad = || format!("--crop {crop:?} should be L,T,R,B in the picture's pixels");
     let v: Vec<f32> = crop
         .split(',')
-        .map(|x| x.trim().parse())
+        .map(finite)
         .collect::<Result<_, _>>()
         .with_context(bad)?;
     let [l, t, r, b] = v[..] else {
@@ -4889,7 +4910,7 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::Crop { io, page, rect } => run_edit(&io, |p| {
             let v: Vec<f32> = rect
                 .split(',')
-                .map(|x| x.trim().parse())
+                .map(finite)
                 .collect::<Result<_, _>>()
                 .context("--rect needs four numbers: left,bottom,right,top")?;
             if v.len() != 4 {
@@ -5113,7 +5134,7 @@ fn run(cmd: Cmd) -> Result<()> {
             let at = match at {
                 Some(s) => {
                     let (x, y) = s.split_once(',').context("--at takes X,Y")?;
-                    Some((x.trim().parse::<f32>()?, y.trim().parse::<f32>()?))
+                    Some((finite(x)?, finite(y)?))
                 }
                 None => None,
             };
@@ -5316,7 +5337,7 @@ fn run(cmd: Cmd) -> Result<()> {
                     let bad = || format!("--rect {rect:?} should be X,Y,W,H");
                     let v: Vec<f32> = rect
                         .split(',')
-                        .map(|x| x.trim().parse())
+                        .map(finite)
                         .collect::<Result<_, _>>()
                         .with_context(bad)?;
                     if page == 0 || v.len() != 4 {
