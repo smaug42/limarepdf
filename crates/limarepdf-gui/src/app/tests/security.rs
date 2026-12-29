@@ -56,6 +56,28 @@ fn saving_applies_password_security_not_applied() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// An open password alone isn't the permissions password too: a random one is written, so
+/// whoever opens the file with the open password isn't its owner, and what is unticked under
+/// Allow holds for them. The open password was written as both.
+#[test]
+fn an_open_password_alone_is_not_the_permissions_password() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    theme::install(&ctx);
+    let dir = test_dir("security-open-alone");
+    let path = saved_without_apply(&ctx, &dir);
+    // lopdf leaves a file it can't open without a password as written.
+    let d = lopdf::Document::load(&path).unwrap();
+    assert!(d.is_encrypted());
+    assert!(d.authenticate_user_password(PASSWORD).is_ok());
+    assert!(
+        d.authenticate_owner_password(PASSWORD).is_err(),
+        "the open password is the permissions password"
+    );
+    assert!(d.authenticate_owner_password("").is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The same file read by Poppler's `pdfinfo`: refused without the password, encrypted with
 /// it. Opt-in: `cargo test -p limarepdf-gui --bin limarepdf -- --ignored cross_check`.
 #[test]

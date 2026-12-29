@@ -273,6 +273,50 @@ fn drawing_leaves_out_a_fax_picture_its_data_cant_fill() {
     drawn_without_the_picture(&mut unfillable_fax());
 }
 
+/// hayro reads a picture object's size from `/W` and `/H` before `/Width` and `/Height`,
+/// as an inline image's, and takes a real number for a whole one: 16 bytes stating 4 × 4
+/// pixels under the long names and 5,000 × 5,000 under the short ones, or 5,000.0 × 5,000.0,
+/// state 25 million to it.
+#[test]
+fn drawing_leaves_out_a_picture_object_by_the_size_the_renderer_reads() {
+    let mut short = grey(4, 4, vec![0x80; 16]);
+    short.dict.set("W", 5000);
+    short.dict.set("H", 5000);
+    drawn_without_the_picture(&mut page(DRAW, Some(short)));
+    let mut real = grey(4, 4, vec![0x80; 16]);
+    real.dict.set("Width", Object::Real(5000.0));
+    real.dict.set("Height", Object::Real(5000.0));
+    drawn_without_the_picture(&mut page(DRAW, Some(real)));
+}
+
+/// hayro draws whatever stream a picture names as its `/SMask` or `/Mask` as its mask,
+/// marked `/Subtype /Image` or not: one stating 5,000 × 5,000 pixels with a byte of data.
+#[test]
+fn drawing_leaves_out_a_mask_not_marked_as_a_picture() {
+    for key in ["SMask", "Mask"] {
+        let mut p = page(DRAW, Some(grey(4, 4, vec![0x80; 16])));
+        let mask = Stream::new(
+            dictionary! {
+                "Width" => 5000,
+                "Height" => 5000,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0],
+        );
+        let mask = p.doc.add_object(mask.with_compression(false));
+        let picture = p.doc.objects.values_mut().find_map(|o| match o {
+            Object::Stream(s) if s.dict.has(b"Subtype") => Some(s),
+            _ => None,
+        });
+        picture.unwrap().dict.set(key, mask);
+        drawn_without_the_picture(&mut p);
+        // The document keeps it.
+        let kept = p.doc.get_object(mask).unwrap().as_stream().unwrap();
+        assert_eq!(kept.dict.get(b"Width").unwrap().as_i64().unwrap(), 5000);
+    }
+}
+
 #[test]
 fn drawing_leaves_it_out_of_the_page_under_text_being_edited() {
     let bytes = unfillable_object().page_without(0, &[]).unwrap();
