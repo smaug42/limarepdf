@@ -132,6 +132,15 @@ try {
   pwsh -NoProfile -File "$scoop\shims\scoop.ps1" install (Join-Path $copies 'scoop-limarepdf\bucket\limarepdf.json')
   Programs "$scoop\apps\limarepdf\current" "$scoop\shims\limarepdf-cli.exe"
   Expect $shortcut $true
+  # Something on the runner (the Start menu or the search indexer, perhaps) can hold the shortcut Scoop has just made
+  # open for a moment. Scoop's uninstall then can't delete it ("being used by another process"), and goes on without
+  # it, leaving it there: first wait, up to a minute, until nothing has it open.
+  for ($waited = 0; $waited -lt 240; $waited++) {
+    try { [IO.File]::Open($shortcut, 'Open', 'Read', 'None').Close(); break } catch [IO.IOException] {
+      Start-Sleep -Milliseconds 250
+    }
+  }
+  if ($waited) { Write-Output "The Start menu shortcut was held open by another program: waited $($waited / 4) s" }
   pwsh -NoProfile -File "$scoop\shims\scoop.ps1" uninstall limarepdf
   Expect "$scoop\apps\limarepdf" $false; Expect "$scoop\shims\limarepdf-cli.exe" $false; Expect $shortcut $false
 } finally {

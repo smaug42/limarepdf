@@ -2799,6 +2799,17 @@ just installed exited with 0x8A150002 (invalid command line arguments) on `winge
 image as #317's passing runs, and the job run again passed. The check now tries `winget --version` for up to a
 minute after installing it, logging each failed try.
 
+The Arm64 check failed twice more the same way (#500's run 52189790155, 2026-12-27, and main's run 52411544974,
+2026-12-28, neither touching packaging): Scoop's uninstall couldn't delete the Start menu shortcut it had made two
+seconds before ("being used by another process", in Scoop's `shortcuts.ps1`), said LimarePDF was uninstalled all the
+same, and the check found the shortcut still there. Something on the runner holds a new shortcut open for a moment,
+the Start menu or the search indexer perhaps. The check now waits, up to a minute, until nothing has the shortcut
+open (it can open it with no sharing) before Scoop removes it, logging how long it waited. A workflow of its own on
+a scratch branch (`scoop-shortcut-trial`, run 52558272011, 2026-12-29) ran the check on the files and manifests of
+main's run 52473641314, on x64 and Arm64, with another process holding the shortcut open for 10 s from when Scoop
+had made it, not letting it be deleted: main's check failed as on CI, Scoop's "being used by another process" and
+the shortcut left, and this one waited 9 s on Arm64 and 9.25 s on x64, then passed, nothing left.
+
 The Visual C++ runtime (#324; 2026-11-26). `check-package.py --self-test` (22 cases) reads the DLLs of made-up
 Windows programs, with an import table and a delay-load table: one importing `VCRUNTIME140.dll`, or delay-loading
 `msvcp140.dll`, is reported; one needing only Windows's DLLs (`KERNEL32.dll`, `ucrtbase.dll`,
