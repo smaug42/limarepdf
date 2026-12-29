@@ -663,7 +663,12 @@ impl Pdf {
     /// [`Pdf::refresh_appearances`] for the fields `reach` takes: every field for
     /// flattening, printing, the pages' pictures and signing.
     pub(crate) fn refresh_reaching(&mut self, reach: Reach) -> usize {
-        let mut n = 0;
+        self.refresh_drawing(reach).len()
+    }
+
+    /// [`Pdf::refresh_reaching`], returning the widgets it drew.
+    pub(crate) fn refresh_drawing(&mut self, reach: Reach) -> std::collections::HashSet<ObjectId> {
+        let mut n = std::collections::HashSet::new();
         let nodes = self.field_nodes(reach).0;
         for (field, node, todo) in self.appearances_to_draw(nodes) {
             for w in todo {
@@ -677,11 +682,20 @@ impl Pdf {
                     _ => continue,
                 };
                 if drawn.is_ok() {
-                    n += 1;
+                    n.insert(w);
                 }
             }
         }
         n
+    }
+
+    /// Whether the form says its text and choice fields' drawings aren't to be relied on
+    /// (`/NeedAppearances`), as apps that fill a form without drawing it leave it.
+    pub(crate) fn needs_appearances(&self) -> bool {
+        self.acro_form()
+            .and_then(|f| f.get(b"NeedAppearances").ok())
+            .and_then(|o| o.as_bool().ok())
+            .unwrap_or(false)
     }
 
     /// The widgets [`Pdf::refresh_appearances`] would draw of `nodes` (as
@@ -690,11 +704,7 @@ impl Pdf {
         &self,
         nodes: Vec<(Field, Node)>,
     ) -> Vec<(Field, Node, Vec<ObjectId>)> {
-        let all = self
-            .acro_form()
-            .and_then(|f| f.get(b"NeedAppearances").ok())
-            .and_then(|o| o.as_bool().ok())
-            .unwrap_or(false);
+        let all = self.needs_appearances();
         let mut out = Vec::new();
         for (field, node) in nodes {
             let drawable = matches!(
@@ -1599,7 +1609,7 @@ fn is_standard(dict: &Dictionary, base: &str) -> bool {
 }
 
 /// Text, choice and list fields are drawn by LimarePDF; buttons have drawings of their own.
-fn is_text_like(kind: &FieldKind) -> bool {
+pub(crate) fn is_text_like(kind: &FieldKind) -> bool {
     matches!(kind, FieldKind::Text { .. } | FieldKind::Choice { .. })
 }
 

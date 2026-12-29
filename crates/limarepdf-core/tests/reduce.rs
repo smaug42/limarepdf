@@ -743,6 +743,30 @@ fn the_preview_says_what_reducing_would_do_and_changes_nothing() {
     assert!(a.rgba != b.rgba);
 }
 
+/// A picture stating 2⁴⁰ pixels a side, clipped to its middle: the pixels to keep come to
+/// more than a count holds, and were multiplied all the same, so reducing stopped at an
+/// arithmetic overflow. It is kept as a picture that can't be read, like any other of a
+/// size past reading, and the document isn't changed.
+#[test]
+fn a_clipped_picture_stating_a_size_past_counting_is_kept() {
+    let mut p = pages(1);
+    let side = 1_i64 << 40;
+    let huge = Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => side, "Height" => side,
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+        },
+        vec![0; 16],
+    );
+    let im = p.doc.add_object(huge);
+    draw(&mut p, 0, MIDDLE, dictionary! {"Im1" => im});
+    let before = p.doc.objects.clone();
+    let r = reduce(&mut p, &[0], PictureQuality::Email);
+    assert_eq!((r.pictures, r.cut), (0, 0), "{r:?}");
+    assert_eq!(r.kept.get(&KeptWhy::Unreadable), Some(&1), "{r:?}");
+    assert!(p.doc.objects == before, "the document is changed");
+}
+
 #[test]
 fn a_page_past_the_end_is_refused() {
     let mut p = pages(1);
