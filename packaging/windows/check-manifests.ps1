@@ -43,8 +43,9 @@ function Installed($count) {
   $found = @(Get-ItemProperty $uninstall -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'LimarePDF')
   if ($found.Count -ne $count) { throw "$($found.Count) LimarePDF installed, not $count" }
 }
+# GitHub can answer with an error page for a moment ("Unicorn!"): an HTTP error is tried again, up to three times.
 function Download($url, $file, $sha256) {
-  Invoke-WebRequest $url -OutFile $file
+  Invoke-WebRequest $url -OutFile $file -MaximumRetryCount 3 -RetryIntervalSec 5
   if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $sha256) { throw "$url isn't the one expected" }
 }
 # The programs in a folder are this architecture's zip's, and the command line runs, saying this version.
@@ -132,6 +133,15 @@ try {
   pwsh -NoProfile -File "$scoop\shims\scoop.ps1" install (Join-Path $copies 'scoop-limarepdf\bucket\limarepdf.json')
   Programs "$scoop\apps\limarepdf\current" "$scoop\shims\limarepdf-cli.exe"
   Expect $shortcut $true
+  # Something on the runner (the Start menu or the search indexer, perhaps) can hold the shortcut Scoop has just made
+  # open for a moment. Scoop's uninstall then can't delete it ("being used by another process"), and goes on without
+  # it, leaving it there: first wait, up to a minute, until nothing has it open.
+  for ($waited = 0; $waited -lt 240; $waited++) {
+    try { [IO.File]::Open($shortcut, 'Open', 'Read', 'None').Close(); break } catch [IO.IOException] {
+      Start-Sleep -Milliseconds 250
+    }
+  }
+  if ($waited) { Write-Output "The Start menu shortcut was held open by another program: waited $($waited / 4) s" }
   pwsh -NoProfile -File "$scoop\shims\scoop.ps1" uninstall limarepdf
   Expect "$scoop\apps\limarepdf" $false; Expect "$scoop\shims\limarepdf-cli.exe" $false; Expect $shortcut $false
 } finally {
