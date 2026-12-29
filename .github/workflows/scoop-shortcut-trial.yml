@@ -1,0 +1,125 @@
+name: scoop-shortcut-trial
+# Throwaway, on this scratch branch only: packaging/windows/check-manifests.ps1, main's and this branch's, with the
+# Start menu shortcut Scoop makes held open by another process for 10 s, on the Windows files and manifests of main's
+# run 52473641314; and the script's Download, main's and this branch's, against a server that fails twice first.
+on:
+  push:
+    branches: [scoop-shortcut-trial]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  held:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+        script: [main, fixed]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      VARIANT: ${{ matrix.script }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: limarepdf-windows-*
+          path: dist
+          merge-multiple: true
+          run-id: 52473641314
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: winget-scoop
+          path: manifests
+          run-id: 52473641314
+          github-token: ${{ github.token }}
+      - name: The check, with the shortcut held open for 10 s once Scoop has made it
+        shell: pwsh
+        run: |
+          if ($env:VARIANT -eq 'main') {
+            git fetch -q --depth 1 origin main
+            git checkout FETCH_HEAD -- packaging/windows/check-manifests.ps1
+          }
+          Write-Output "$env:VARIANT's script: $((Get-FileHash packaging/windows/check-manifests.ps1).Hash)"
+          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps\LimarePDF.lnk"
+          # Once Scoop has written the shortcut and let it go, open it for 10 s without letting it be deleted.
+          $holder = Start-Job {
+            param($lnk)
+            while ($true) {
+              try { $f = [IO.File]::Open($lnk, 'Open', 'Read', 'Read'); break } catch { Start-Sleep -Milliseconds 20 }
+            }
+            "held from $(Get-Date -Format HH:mm:ss.fff)"
+            Start-Sleep 10
+            $f.Close()
+            "let go at $(Get-Date -Format HH:mm:ss.fff)"
+          } -ArgumentList $lnk
+          pwsh -NoProfile -File packaging/windows/check-manifests.ps1 manifests dist 2>&1 | Tee-Object -Variable out
+          $code = $LASTEXITCODE
+          Wait-Job $holder -Timeout 30 | Out-Null
+          $held = (Receive-Job $holder) -join '; '
+          Stop-Job $holder
+          $left = Test-Path $lnk
+          Write-Output "check exited $code; the holder: $held; the shortcut there afterwards: $left"
+          $text = (($out | Out-String) -replace '\x1b\[[0-9;]*m', '') -replace '\s*\r?\n\s*(\|\s*)?', ' '
+          if ($held -notmatch 'held from') { throw 'The shortcut was never held' }
+          if ($env:VARIANT -eq 'main') {
+            if ($code -eq 0 -or -not $left -or $text -notmatch 'being used by another process' -or
+                $text -notmatch 'LimarePDF\.lnk is still there') { throw "main's check didn't fail as it did on CI" }
+            Write-Output "As on CI: Scoop couldn't delete the held shortcut, left it, and the check failed"
+          } else {
+            if ($code -ne 0 -or $left -or $text -notmatch 'held open by another program: waited') {
+              throw "This branch's check didn't wait and pass"
+            }
+            Write-Output "This branch's check waited until the shortcut was let go, and passed"
+          }
+
+  retries:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download, main's and this branch's, from a server answering 503 twice before the file
+        shell: pwsh
+        run: |
+          $flaky = Join-Path $env:RUNNER_TEMP 'flaky.py'
+          Set-Content $flaky @'
+          import http.server
+          tried = {}
+          class Flaky(http.server.BaseHTTPRequestHandler):
+              # Each address answers 503 twice, then the file.
+              def do_GET(self):
+                  tried[self.path] = tried.get(self.path, 0) + 1
+                  ok = tried[self.path] > 2
+                  body = b'the file' if ok else b'Unicorn!'
+                  self.send_response(200 if ok else 503)
+                  self.send_header('Content-Length', str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+          http.server.ThreadingHTTPServer(('127.0.0.1', 8643), Flaky).serve_forever()
+          '@
+          $server = Start-Process python -ArgumentList $flaky -PassThru
+          for ($i = 0; $i -lt 40; $i++) {
+            try { [Net.Sockets.TcpClient]::new('127.0.0.1', 8643).Close(); break } catch { Start-Sleep -Milliseconds 250 }
+          }
+          $want = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes('the file')))
+          git fetch -q --depth 1 origin main
+          $scripts = @{
+            main = (git show FETCH_HEAD:packaging/windows/check-manifests.ps1) -join "`n"
+            fixed = Get-Content -Raw packaging/windows/check-manifests.ps1
+          }
+          $results = @{}
+          foreach ($name in 'main', 'fixed') {
+            $ast = [Management.Automation.Language.Parser]::ParseInput($scripts[$name], [ref]$null, [ref]$null)
+            $fn = $ast.Find({ param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Download' }, $true)
+            . ([scriptblock]::Create($fn.Extent.Text))
+            $file = Join-Path $env:RUNNER_TEMP "$name.txt"
+            $took = [Diagnostics.Stopwatch]::StartNew()
+            try {
+              Download "http://127.0.0.1:8643/$name" $file $want
+              $results[$name] = "got $(Get-Content -Raw $file)"
+            } catch { $results[$name] = "failed: $($_.Exception.Message)" }
+            Write-Output "$name's Download, in $([int]$took.Elapsed.TotalSeconds) s: $($results[$name])"
+          }
+          Stop-Process $server
+          if ($results.main -notmatch '^failed' -or $results.fixed -ne 'got the file') { throw 'Not as expected' }
