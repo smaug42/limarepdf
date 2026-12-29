@@ -2240,6 +2240,52 @@ pub fn password(ctx: &Context, s: &mut Password, appending: bool) -> Choice {
     out
 }
 
+/// The permissions password of a password-protected document whose security settings don't
+/// allow signing it as chosen (#251): `why` says what they don't allow, as a sentence.
+pub struct PermissionsPassword {
+    pub why: String,
+    pub input: String,
+    pub error: Option<String>,
+}
+
+/// Asks for it before the signing window opens: Continue ([`Outcome::Apply`]) with it
+/// typed, or Cancel. `file`: the document's name.
+pub fn permissions_password(
+    ctx: &Context,
+    s: &mut PermissionsPassword,
+    file: Option<&str>,
+) -> Outcome {
+    let shell = Shell::new("Permissions password required").file(file);
+    let (out, esc) = shell.show(ctx, |ui| {
+        let enter = content(ui, |ui| {
+            let text = format!("{} Type it to sign.", s.why);
+            ui.add(egui::Label::new(text).wrap());
+            ui.add_space(GAP);
+            let r = field(ui, "Permissions password", |ui| {
+                let edit = egui::TextEdit::singleline(&mut s.input)
+                    .password(true)
+                    .desired_width(f32::INFINITY);
+                ui.add(theme::field(edit))
+            });
+            if let Some(e) = &s.error {
+                let e = RichText::new(e).color(ui.visuals().error_fg_color);
+                ui.add(egui::Label::new(e).wrap());
+            }
+            entered(ui, &r)
+        });
+        match footer(ui, None, &[Btn::primary("Continue"), Btn::cancel()]) {
+            Some(0) => Outcome::Apply,
+            Some(_) => Outcome::Cancel,
+            None if enter => Outcome::Apply,
+            None => Outcome::Open,
+        }
+    });
+    if esc {
+        return Outcome::Cancel;
+    }
+    out
+}
+
 /// The name written into comments and markup; empty for none.
 pub fn comment_name(ctx: &Context, name: &mut String) -> Outcome {
     let shell = Shell::new("Your name for comments");
@@ -2562,9 +2608,23 @@ impl<'a> Ask<'a> {
 }
 
 pub fn confirm(ctx: &Context, a: Ask) -> Outcome {
+    match confirm_or(ctx, a, None) {
+        Choice::Second => Outcome::Apply,
+        Choice::First | Choice::Cancel => Outcome::Cancel,
+        Choice::Open => Outcome::Open,
+    }
+}
+
+/// [`confirm`], with a safer way to do it offered first when there is one (`first`, the
+/// button Enter presses): [`Choice::First`] for that, [`Choice::Second`] for the question's
+/// own action.
+pub fn confirm_or(ctx: &Context, a: Ask, first: Option<Btn>) -> Choice {
     let shell = Shell::new(a.title).file(a.file);
-    let buttons = [a.yes, Btn::cancel()];
-    let (out, esc) = answered(ctx, shell, &buttons, Some(1), |ui| {
+    let offered = first.is_some();
+    let mut buttons: Vec<Btn> = first.into_iter().collect();
+    buttons.extend([a.yes, Btn::cancel()]);
+    let cancel = buttons.len() - 1;
+    let (out, esc) = answered(ctx, shell, &buttons, Some(cancel), |ui| {
         ui.add(egui::Label::new(a.text).wrap());
         if let Some(d) = a.details {
             ui.add_space(4.0);
@@ -2574,10 +2634,11 @@ pub fn confirm(ctx: &Context, a: Ask) -> Outcome {
         }
     });
     match out {
-        _ if esc => Outcome::Cancel,
-        Some(0) => Outcome::Apply,
-        Some(_) => Outcome::Cancel,
-        None => Outcome::Open,
+        _ if esc => Choice::Cancel,
+        Some(i) if i == cancel => Choice::Cancel,
+        Some(0) if offered => Choice::First,
+        Some(_) => Choice::Second,
+        None => Choice::Open,
     }
 }
 

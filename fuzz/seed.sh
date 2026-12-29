@@ -11,7 +11,7 @@ data=../crates/limarepdf-core/tests/data
 signatures="$data/signatures/pyhanko $data/signatures/node-signpdf"
 mkdir -p corpus/open corpus/readers corpus/merge corpus/content corpus/draw corpus/images \
     corpus/verify corpus/signature corpus/trustfiles corpus/pkcs12 corpus/ipp corpus/form_scripts \
-    corpus/form_detect corpus/xfa corpus/patterns corpus/redact corpus/xmp
+    corpus/form_detect corpus/xfa corpus/patterns corpus/redact corpus/xmp corpus/sign
 
 for target in open readers merge form_detect; do
     # shellcheck disable=SC2086 # $signatures is two folders
@@ -20,6 +20,12 @@ for target in open readers merge form_detect; do
 done
 # shellcheck disable=SC2086
 find $signatures -name '*.pdf' -exec cp {} corpus/verify/ \;
+# `sign`: a first byte picks how each is signed (fuzz_targets/sign.rs), 0 with no password in
+# a new box. Core's signing tests add protected documents, each picked several ways.
+# shellcheck disable=SC2086
+find "$data/paragraphs/madeup" $signatures -name '*.pdf' -size -200k | while read -r f; do
+    { printf '\000'; cat "$f"; } > "corpus/sign/$(basename "$f")"
+done
 
 # Content streams: text in the page's font, a path, colours, the page's picture, a saved
 # state, an inline image and marked content.
@@ -183,4 +189,5 @@ then
 fi
 
 echo "seeded: $(ls corpus/open | wc -l) PDFs, $(ls corpus/verify | wc -l) signed PDFs," \
-    "$(ls corpus/signature | wc -l) signatures, $n content streams, $(ls corpus/images | wc -l) pictures"
+    "$(ls corpus/sign | wc -l) PDFs to sign, $(ls corpus/signature | wc -l) signatures," \
+    "$n content streams, $(ls corpus/images | wc -l) pictures"

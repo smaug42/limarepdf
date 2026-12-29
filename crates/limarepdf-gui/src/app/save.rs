@@ -240,8 +240,17 @@ impl App {
             // The saved file is the repaired copy, with nothing left to repair, and none of
             // the parts other apps may read differently.
             t.repaired = false;
-            t.banners
-                .retain(|b| !matches!(b.kind, BannerKind::Repaired | BannerKind::OtherApps));
+            // Nor the protection it was read with, which a whole file is written without:
+            // signing it, or adding to it, keeps none now, and it opens with the password
+            // set to save it with, if one is (#251).
+            t.pdf.forget_protection();
+            t.password = run.check.clone().flatten();
+            t.banners.retain(|b| {
+                !matches!(
+                    b.kind,
+                    BannerKind::Repaired | BannerKind::OtherApps | BannerKind::Protected
+                )
+            });
             // The saved copy's signatures are already broken: no need to ask again.
             t.signed = false;
         }

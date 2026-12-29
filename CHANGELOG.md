@@ -4,6 +4,14 @@
 
 ### Added
 
+- Sign password-protected documents with a digital ID, in the app and with `limarepdf-cli sign` (its `--password`
+  or `--document-password-file`): the signed file keeps the protection, opening with the same passwords and keeping
+  the same permissions, and each save after it adds your changes after what was signed, still protected, as does
+  any command changing it on the command line. When the document's permissions don't allow signing it as chosen (a
+  new signature box or certifying needs changes allowed; an empty signature field, filling in forms), its
+  permissions password is asked for before the signing window opens, and `sign` says so before asking for the ID's
+  password. Before, protected documents couldn't be signed at all
+  ([Sign a protected document](docs/security.md#sign-a-protected-document)) (#251).
 - `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
   first line of a file. `--password` puts it on the command line, where other users of the computer can see it
   while the command runs and where the shell's history keeps it.
@@ -200,6 +208,12 @@
 
 ### Fixed
 
+- Once a password-protected document is saved, which writes it without its protection, its tab no longer counts it
+  as protected: the notice about the protection goes and the inspector's Security line says None. Before, both
+  stayed until the file was opened again.
+- The questions before saving a signed document (*Break the signatures?* and *Save changes the signers didn't
+  allow?*) have a **Save as…** button for the new file their text suggests, and during Save As no longer suggest
+  one ([Saving a signed document](docs/signatures.md#saving-a-signed-document)).
 - Saving over a document keeps its group and its extended attributes as well as its permissions (Linux and
   macOS). Before, the saved file got the group new files get, so with permissions that let the group read, a
   document shared with one group became readable by another; on Linux its access control list was dropped, and

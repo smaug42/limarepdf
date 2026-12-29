@@ -373,6 +373,10 @@ pub struct Tab {
     /// The revision [`Tab::let_go_of_gone`] last looked at.
     gone_checked: u64,
     pub encryption: Option<Encryption>,
+    /// For a document read from a password-protected file, the password it was opened
+    /// with (or its permissions password, once given to sign): signing it, and saving it
+    /// once signed, read the file with it, as the signed file keeps the protection (#251).
+    pub password: Option<String>,
     /// The file holds digital signatures, so saving adds the edits after what was signed;
     /// cleared once a save had to write the file out in full, breaking them.
     pub signed: bool,
@@ -683,6 +687,7 @@ impl Tab {
             revision: 0,
             gone_checked: 0,
             encryption: None,
+            password: None,
             signed,
             scrubbed: false,
             repaired,

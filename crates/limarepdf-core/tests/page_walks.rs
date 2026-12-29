@@ -289,6 +289,7 @@ fn page_walks_child() {
             lock_document: false,
             art: None,
             accept_disallowed: false,
+            password: None,
         };
         sign_document(&bytes, None, &req).unwrap();
     });

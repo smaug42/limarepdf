@@ -7,8 +7,8 @@ own digital ID. A valid signature proves that what it signed hasn't changed sinc
 key that is, you confirm once, by trusting the signer. Checking needs nothing: no network, no account, no
 certificates installed. LimarePDF never connects anywhere to check a signature. It follows Adobe Acrobat's rules so
 signed documents can go back and forth between them; round trips with Acrobat itself are still to be tested (see
-[Compatibility](#compatibility)). It trusts only the signers and authorities you add, and can't sign
-password-protected documents (see [Limitations](#limitations)).
+[Compatibility](#compatibility)). It trusts only the signers and authorities you add, and a password-protected
+document it signs keeps its protection ([Password protection](security.md#sign-a-protected-document)).
 
 ## Check a signed document
 
@@ -162,8 +162,9 @@ depth](signatures-in-depth.md#digital-ids-in-detail).
 ## Signing
 
 Signing needs a [digital ID](#digital-ids) and its password. The ID must be valid on the day you sign, by your
-computer's clock, and the document must not be encrypted, nor set to get a password when saved (the signed file
-would be written without it).
+computer's clock, and the document must not be set to get a new password when saved (the signed file would be
+written without it). A password-protected document keeps its protection when signed, and its permissions may ask
+for its permissions password first ([Sign a protected document](security.md#sign-a-protected-document)).
 
 1. Choose **Forms and sign > Digital signature > Sign with digital ID…** (or ☰ > Forms and sign >
    Digital signatures > Sign with digital ID…), or **Certify…** in the same menus to [certify](#certifying) the
@@ -218,10 +219,13 @@ comment or a filled-in field shows as an allowed change.
   first, naming each signer and what their signature will report. **Save anyway** writes it, and every reader shows
   that the document was changed afterwards in ways the signers didn't allow.
 - **When LimarePDF can't add your changes after what was signed** (after redacting or removing hidden information,
-  for an encrypted document or one you set a password for, or a damaged one, for example), it says why and asks
-  before writing the whole file instead (*Break the signatures?*), which breaks every signature in the saved copy.
+  for a document you set a password for, or a damaged one, for example), it says why and asks before writing the
+  whole file instead (*Break the signatures?*), which breaks every signature in the saved copy. A password-protected
+  document's whole file is written without its protection too, and the question says so.
 
-Either way, Save as a new file keeps the signed original as it is.
+Either way, **Save as…** in the question saves a new file instead and keeps the signed original as it is; asked
+during Save As, the question doesn't offer it. A signed password-protected document keeps its protection whenever
+its changes are added after what was signed.
 
 **What you delete stays in the signed version.** A comment you delete, a page you remove, a value you overwrite:
 the version that was signed still holds it, and anyone with the file can open that version. To remove something for
@@ -266,7 +270,6 @@ The ones you are most likely to meet:
   refuse changes Acrobat accepts. A refused change is listed by name, so you can judge it.
 - Signatures LimarePDF makes carry no timestamp from a timestamp authority, so their signing time is your
   computer's claim.
-- Encrypted (password-protected) documents can't be signed.
 - Digital IDs on smart cards and USB tokens, and those kept in the Windows certificate store or the macOS Keychain,
   can't be used directly: export them as a `.p12` or `.pfx` file (if the card or store allows it) and import that.
 - A forgotten password can't be recovered, by LimarePDF or anyone: make a new ID, and give the people who trusted the

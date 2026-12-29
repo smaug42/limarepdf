@@ -8,7 +8,8 @@
 //! Everything in the opened file stays in it, so whatever the edits delete can still be
 //! read from the earlier version. Edits meant to remove information for good (applied
 //! redactions, removed hidden information) must be saved by rewriting the file instead,
-//! which breaks the signatures; the callers decide that.
+//! which breaks the signatures; the callers decide that. A password-protected document
+//! keeps its protection: the revision is encrypted as the file is (#251).
 
 use crate::sig_sign::{newly_disallowed, DisallowedChanges};
 use crate::{incremental, verify_signatures, Pdf, Result, TrustList};
@@ -29,31 +30,26 @@ pub struct AppendedEdits {
     pub disallowed: Option<DisallowedChanges>,
 }
 
-/// `original` (the file as it was opened or last saved) with the edits that make it
-/// `edited` added as a new revision. Every signature in the result has been checked: each
-/// one checks as it did in `original`, and [`AppendedEdits::disallowed`] names those that
-/// now report changes they don't allow. An error says why the edits can't be added this
-/// way (the file is encrypted or damaged, a password was set, an edit removes a
-/// signature, or the result didn't read back correctly); nothing is returned then.
-pub fn append_edits(original: &[u8], edited: &Pdf) -> Result<AppendedEdits> {
-    let opened = Pdf::from_bytes(original, None).map_err(|e| {
-        if format!("{e:#}").contains("encrypted") {
-            anyhow!("{ENCRYPTED}")
-        } else {
-            e
-        }
-    })?;
-    if opened.encrypted() {
-        bail!("{ENCRYPTED}");
-    }
-    if edited.encrypted() {
+/// `original` (the file as it was opened or last saved, read with `password` when it is
+/// password-protected) with the edits that make it `edited` added as a new revision. Every
+/// signature in the result has been checked: each one checks as it did in `original`, and
+/// [`AppendedEdits::disallowed`] names those that now report changes they don't allow. An
+/// error says why the edits can't be added this way (the file is damaged or its password
+/// wasn't given, a password was set, an edit removes a signature, or the result didn't read
+/// back correctly); nothing is returned then.
+pub fn append_edits(
+    original: &[u8],
+    edited: &Pdf,
+    password: Option<&str>,
+) -> Result<AppendedEdits> {
+    if edited.encryption.is_some() {
         bail!(
             "a password was set for it, and LimarePDF can add a password only by writing the whole \
              file again"
         );
     }
     // Also refuses a damaged file, unless nothing changed.
-    let appended = incremental::append_revision(original, &edited.doc)?;
+    let appended = incremental::append_revision_with(original, &edited.doc, password)?;
     if appended.bytes.len() == original.len() {
         return Ok(AppendedEdits {
             bytes: appended.bytes,
@@ -61,12 +57,12 @@ pub fn append_edits(original: &[u8], edited: &Pdf) -> Result<AppendedEdits> {
             disallowed: None,
         });
     }
-    let before = verify_signatures(original, None, &TrustList::default())?;
+    let before = verify_signatures(original, password, &TrustList::default())?;
 
     let fail = |why: String| {
         anyhow!("the saved document didn't check correctly ({why}); nothing was written")
     };
-    let after = verify_signatures(&appended.bytes, None, &TrustList::default())
+    let after = verify_signatures(&appended.bytes, password, &TrustList::default())
         .map_err(|e| fail(format!("{e:#}")))?;
     let (was, now) = (before.signatures.len(), after.signatures.len());
     if now < was {
@@ -85,7 +81,3 @@ pub fn append_edits(original: &[u8], edited: &Pdf) -> Result<AppendedEdits> {
         disallowed: (!signers.is_empty()).then_some(DisallowedChanges { signers }),
     })
 }
-
-const ENCRYPTED: &str =
-    "the document is encrypted (password-protected), and LimarePDF can't add to \
-                         encrypted documents";

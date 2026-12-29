@@ -408,7 +408,9 @@ instead (*Break the signatures?*), which breaks every signature in the saved cop
 
 - you applied redactions or removed hidden information: the signed version would still hold everything removed,
   and anyone with the file could open it, so only writing the whole file really removes it;
-- the document is encrypted, or you set a password for it (LimarePDF can add a password only by writing the whole file);
+- you set a password for it (LimarePDF can add a password only by writing the whole file); a document protected
+  already keeps its protection, as the revision added is encrypted as the file is (see
+  [Protected documents](#protected-documents));
 - the file is damaged (LimarePDF repaired it to open it), other PDF apps may read it differently from LimarePDF (see [What
   signing does](#what-signing-does)), or LimarePDF can't add to its cross-reference layout reliably (some files from older
   Acrobat versions);
@@ -422,6 +424,35 @@ something for good, use Redact or Remove hidden information, which write the who
 
 **Form fields are shown, not redrawn.** When a signed form has fields without a drawing of their own, LimarePDF draws them
 on screen and in print but doesn't write those drawings into the document, so saving adds only what you changed.
+
+**The question offers Save as…**, to save a new file instead and keep the signed original as it is; asked during
+Save As, it doesn't. Writing the whole file of a password-protected document writes it without its protection, as
+any other save does, and *Break the signatures?* says so.
+
+### Protected documents
+
+A password-protected document is signed, and saved once signed, keeping its protection. The revision added is
+encrypted as the file is: with the file's own key, from its own encryption dictionary, which stays as it was, so the
+same passwords open the file, with the same permissions, in every reader. The signature's value, the hexadecimal
+`/Contents`, is written in the clear, as the standard asks: it is signed over the rest of the file's bytes, encrypted
+as they are. A document with no signatures yet is written out in full first, as any other is (above): written with
+the protection it was opened with, its key and identifier kept, then signed. A file whose identifier would change, or
+an edit to its encryption dictionary, is refused, as either would change the key.
+
+It is opened with its open password, or with its permissions password; one that opens without a password is read
+with none. The permissions apply to signing as Acrobat reads them (ISO 32000-1, table 22): signing an empty
+signature field needs filling in form fields allowed (revision 2 of the standard security handler has no bit of its
+own for that, and commenting allows it), and a new signature box, or certifying, needs modifying allowed as well,
+as both add a field. When they don't allow it, signing is refused unless the document was opened with its
+permissions password, which lifts them: the app asks for it before the signing window opens, and
+`limarepdf-cli sign` says so before asking for the ID's password. Saving a signed protected document's changes is
+judged by its signatures alone, as any signed document's are.
+
+A password set to apply when you save (Password security, or `limarepdf-cli encrypt` on a signed input) can't go
+into an added revision: the new password needs a new key, and the whole file written with it. Signing is refused
+while one is set, and saving writes the whole file, breaking the signatures, after asking. A save that writes a
+protected document's whole file leaves it unprotected in its tab too: what is signed after has no protection, as
+the file then has none.
 
 ### From the command line
 
@@ -839,8 +870,8 @@ The full record, with the files used, is in [Testing](developer/testing.md#digit
 - Saving a signed document adds your changes after what was signed, so whatever you delete stays readable in the
   signed version; redaction and removing hidden information write the whole file instead, which breaks the
   signatures (see [Saving a signed document](#saving-a-signed-document-in-detail)).
-- Encrypted signed documents and damaged ones can be saved only by writing the whole file, which breaks their
-  signatures (LimarePDF asks first). Those with the older mixed (hybrid) cross-reference layout save with their
+- Damaged signed documents, and those you set a new password for, can be saved only by writing the whole file,
+  which breaks their signatures (LimarePDF asks first). Those with the older mixed (hybrid) cross-reference layout save with their
   signatures kept, like any other: LimarePDF reads every added part back before writing it, and if one wouldn't read
   correctly, it says so and offers to write the whole file instead.
 - Objects LimarePDF writes again are written the way its PDF library writes them: a number stored as `612.0` comes out as
@@ -860,7 +891,9 @@ The full record, with the files used, is in [Testing](developer/testing.md#digit
 - Signatures carry no timestamp from a timestamp authority, so their signing time is your computer's
   claim, and once your certificate expires, checkers can't tell the signature was made while it was valid. No
   long-term validation data is added either.
-- Encrypted (password-protected) documents can't be signed.
+- A password-protected document is signed only with its own protection: a new password needs the whole file
+  written, so a document set to get one when saved isn't signed until it is saved and opened again (see
+  [Protected documents](#protected-documents)). Certificate encryption isn't read at all.
 - The text in a signature's look is in Helvetica, or for Polish, Czech, Greek, Cyrillic and other characters it
   lacks, its Liberation Sans face, and for Chinese, Japanese, Korean and single emoji an installed font that has
   them, embedded in the file (each signature's look has its own, so an earlier signature's part of the file stays

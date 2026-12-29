@@ -2,7 +2,7 @@
 
 use crate::{Pdf, Result};
 use lopdf::encryption::crypt_filters::{Aes128CryptFilter, Aes256CryptFilter, CryptFilter};
-use lopdf::{Document, EncryptionState, EncryptionVersion, Permissions};
+use lopdf::{Document, EncryptionState, EncryptionVersion, Object, Permissions};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -140,5 +140,96 @@ impl Pdf {
     /// Protect the document with passwords when it is next saved (`None` removes protection).
     pub fn set_encryption(&mut self, enc: Option<Encryption>) {
         self.encryption = enc;
+    }
+
+    /// Whether `password` is the permissions password of the password-protected file this
+    /// was read from (#251). Checked against its encryption dictionary, rebuilt from what
+    /// was read (lopdf keeps no copy once it has decrypted the file) with its identifier.
+    pub fn is_permissions_password(&self, password: &str) -> bool {
+        let Some(dict) = (self.doc.encryption_state.as_ref()).and_then(|s| s.encode().ok()) else {
+            return false;
+        };
+        let mut d = Document::new();
+        let id = d.add_object(dict);
+        d.trailer.set("Encrypt", Object::Reference(id));
+        if let Ok(file_id) = self.doc.trailer.get(b"ID") {
+            d.trailer.set("ID", file_id.clone());
+        }
+        d.authenticate_owner_password(password).is_ok()
+    }
+
+    /// The security settings of the password-protected file this was read from, and its
+    /// security handler's revision, when they bind: unless `password` is its permissions
+    /// password. `None` for a file that wasn't protected.
+    pub(crate) fn binding_permissions(&self, password: Option<&str>) -> Option<(Permissions, i64)> {
+        let state = self.doc.encryption_state.as_ref()?;
+        if password.is_some_and(|p| self.is_permissions_password(p)) {
+            return None;
+        }
+        Some((state.permissions(), state.revision()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::incremental::tests::{protected, protected_with, CIPHERS};
+
+    /// The permissions password is told from the open password, with each cipher, and in a
+    /// file that opens without a password (#251).
+    #[test]
+    fn the_permissions_password_is_known() {
+        for cipher in CIPHERS {
+            let p = Pdf::from_bytes(&protected(cipher, "open"), Some("open")).unwrap();
+            assert!(p.is_permissions_password("owner"), "{cipher:?}");
+            assert!(!p.is_permissions_password("open"), "{cipher:?}");
+            assert!(!p.is_permissions_password("other"), "{cipher:?}");
+            let p = Pdf::from_bytes(&protected(cipher, ""), None).unwrap();
+            assert!(p.is_permissions_password("owner"), "{cipher:?}");
+            assert!(!p.is_permissions_password(""), "{cipher:?}");
+        }
+        assert!(!Pdf::new().is_permissions_password("owner"));
+    }
+
+    /// A protected document written in full keeping its protection opens with the same
+    /// passwords, with the same settings binding, which its permissions password lifts; a
+    /// save writes it without (#251).
+    #[test]
+    fn a_whole_write_keeps_the_protection_it_was_read_with() {
+        let settings = Restrictions {
+            print: false,
+            modify: false,
+            ..Default::default()
+        };
+        for cipher in CIPHERS {
+            let original = protected_with(cipher, "open", settings);
+            let mut p = Pdf::from_bytes(&original, Some("open")).unwrap();
+            let was = p.binding_permissions(Some("open")).unwrap();
+            let kept = p.to_bytes_keeping_protection().unwrap();
+            let e = Pdf::from_bytes(&kept, None).err().expect("protected");
+            assert!(
+                e.downcast_ref::<crate::NeedsPassword>().is_some(),
+                "{cipher:?}"
+            );
+            for password in ["open", "owner"] {
+                let back = Pdf::from_bytes(&kept, Some(password)).unwrap();
+                assert_eq!(back.page_count(), 1, "{cipher:?}");
+                assert!(back.is_permissions_password("owner"), "{cipher:?}");
+                assert_eq!(
+                    back.binding_permissions(Some("open")),
+                    Some(was),
+                    "{cipher:?}"
+                );
+                assert_eq!(back.binding_permissions(Some("owner")), None, "{cipher:?}");
+            }
+            let (allowed, _) = was;
+            assert!(!allowed.contains(Permissions::PRINTABLE), "{cipher:?}");
+            assert!(!allowed.contains(Permissions::MODIFIABLE), "{cipher:?}");
+            let saved = p.to_bytes().unwrap();
+            assert!(
+                !Pdf::from_bytes(&saved, None).unwrap().encrypted(),
+                "{cipher:?}"
+            );
+        }
     }
 }

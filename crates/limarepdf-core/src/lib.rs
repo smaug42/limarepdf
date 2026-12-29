@@ -243,8 +243,8 @@ pub use security::{Cipher, Encryption, Restrictions};
 pub use sig_changes::{Change, ChangeKind, Refusal};
 pub use sig_save::{append_edits, AppendedEdits};
 pub use sig_sign::{
-    sign_document, sign_locks, signing_refused, DisallowedChanges, SignLocks, SignPlace,
-    SignRequest, SignedDocument, MIN_SIGNATURE_BOX,
+    sign_document, sign_locks, signing_not_allowed, signing_refused, DisallowedChanges, SignLocks,
+    SignPlace, SignRequest, SignedDocument, MIN_SIGNATURE_BOX,
 };
 pub use sig_verify::{
     verify_signatures, DigitalSignature, EmptySignatureField, FieldLock, LockAction, Permissions,
@@ -273,8 +273,8 @@ pub use xfa::{XfaAnswer, XfaAnswers, XfaKind};
 pub type Result<T> = anyhow::Result<T>;
 
 /// The readers fuzz/'s targets reach that aren't public: digital ID files, the printing
-/// service's answers, form fields' scripts and hybrid forms' XFA parts. Built only with
-/// `--cfg fuzzing`, as `cargo fuzz` builds; never in the app.
+/// service's answers, form fields' scripts and hybrid forms' XFA parts; and an ID to sign
+/// with. Built only with `--cfg fuzzing`, as `cargo fuzz` builds; never in the app.
 #[cfg(fuzzing)]
 pub mod fuzz_seam {
     /// Reads a digital ID file as LimarePDF does: its certificates without the password, as
@@ -282,6 +282,13 @@ pub mod fuzz_seam {
     pub fn digital_id(file: &[u8], password: &str) {
         let _ = crate::pkcs12::peek(file);
         let _ = crate::pkcs12::read(file, password);
+    }
+
+    /// The ID in `file` opened with `password`, as [`crate::IdStore::unlock`] opens a stored
+    /// one, for the signing target (#251). Not stored first: the store writes it with
+    /// LimarePDF's own password stretching, more than a fuzzing build reads.
+    pub fn unlocked_id(file: &[u8], password: &str) -> anyhow::Result<crate::UnlockedId> {
+        crate::ids::unlocked(file, password)
     }
 
     /// Reads an answer from the printing service (IPP), then the paper sizes in it.
