@@ -29,6 +29,10 @@ pub struct FillReport {
     pub filled: usize,
     /// Read-only fields given the value they hold, left as they are.
     pub kept: usize,
+    /// Fields given, from a file, the value they hold, which couldn't be written again (a
+    /// text longer than the field now takes, or with a character LimarePDF can't write):
+    /// left as they are, so that the values a form holds can always be given back to it.
+    pub same: usize,
     /// The names given that no field of the form has.
     pub not_found: Vec<String>,
     /// The fields not filled in, each with a sentence naming it and saying why: its value
@@ -117,6 +121,8 @@ enum Fill {
     Write(FieldValue),
     /// A read-only field given the value it holds: left as it is.
     Kept,
+    /// A field given, from a file, the value it holds, which doesn't suit it: left as it is.
+    Same,
     /// A read-only field the form works out (#232), given a value: worked out instead.
     Worked(FieldValue),
 }
@@ -193,7 +199,7 @@ impl Pdf {
         let (field, node) = &all[i];
         let value = match self.fill_checked(field, value, true, false)? {
             Fill::Write(value) => value,
-            Fill::Kept | Fill::Worked(_) => return Ok(()),
+            Fill::Kept | Fill::Same | Fill::Worked(_) => return Ok(()),
         };
         let mut staged = vec![(i, self.stage_value(field, node, &value)?)];
         let mut report = FillReport::default();
@@ -296,7 +302,15 @@ impl Pdf {
             },
             (_, value) => value,
         };
-        check_value(field, value).map(Fill::Write)
+        // Data imported that gives the field what it holds is never refused: a form may hold
+        // a value its field wouldn't take now (longer than its `/MaxLen`, or with a
+        // character LimarePDF can't write), and what it holds can always be given back.
+        let held = !typed && value != FieldValue::None && value == field.value;
+        match check_value(field, value) {
+            Ok(value) => Ok(Fill::Write(value)),
+            Err(_) if held => Ok(Fill::Same),
+            Err(e) => Err(e),
+        }
     }
 
     /// [`Pdf::fill_fields`] for values of another kind (`V`), each made a field's value by
@@ -339,6 +353,7 @@ impl Pdf {
             let (field, node) = &all[i];
             let fill = (convert(field, v).map_err(|why| anyhow!(why)))
                 .and_then(|value| self.fill_checked(field, value, typed, worked.contains(&i)));
+            let mut same = false;
             let fill = fill.and_then(|fill| {
                 Ok(match fill {
                     Fill::Write(value) => {
@@ -347,6 +362,10 @@ impl Pdf {
                     }
                     Fill::Worked(value) => Some((value, None)),
                     Fill::Kept => None,
+                    Fill::Same => {
+                        same = true;
+                        None
+                    }
                 })
             });
             match fill {
@@ -354,6 +373,7 @@ impl Pdf {
                     staged.extend(s.map(|s| (i, s)));
                     given.push((i, value));
                 }
+                Ok(None) if same => report.same += 1,
                 Ok(None) => report.kept += 1,
                 Err(e) => report.not_filled.push((name.clone(), format!("{e:#}"))),
             }

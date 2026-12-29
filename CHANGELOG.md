@@ -271,6 +271,10 @@
   boxes have different names had its first box ticked in place of the one that was, and of two radio buttons
   showing the same words the first was chosen in place of the second; so giving a form back its own exported
   values moved the choice.
+- A form takes back its own values from a data file (`form fill --values`, Import form data) also where a field
+  holds a value it wouldn't take now, such as a text longer than the field allows that another app left there.
+  Before, the form's own exported data was refused for that field and nothing was filled in. The field is left
+  as it is, and the report counts it; another value that doesn't suit the field is still refused.
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
