@@ -313,6 +313,9 @@ enum Loaded {
         page: Option<usize>,
         /// For a file with signature fields: its bytes and password, to check them.
         signed: Option<(Arc<[u8]>, Option<String>)>,
+        /// For a password-protected file, the password it was opened with: signing it, and
+        /// saving it once signed, read the file with it (#251).
+        password: Option<String>,
         /// The file as it was read.
         version: disk::Version,
         into: Reloading,
@@ -1086,6 +1089,8 @@ enum Dialog {
     None,
     /// The password for a file being opened, reloaded into a tab, or appended to one.
     Password(dlg::Password, Unlock),
+    /// Signing waits for a protected document's permissions password (#251).
+    PermissionsPassword(Box<PermissionsAsk>),
     Message(String, String),
     /// Save, or discard, a document's changes before closing it (`true`: before quitting)?
     ConfirmClose(Asked, bool),
@@ -1196,6 +1201,7 @@ impl Dialog {
             | Dialog::OpenAttached(a, ..)
             | Dialog::ConfirmReload(a) => Some(a),
             Dialog::ConfirmSaveDisallowed(s) => Some(&s.asked),
+            Dialog::PermissionsPassword(q) => Some(&q.asked),
             Dialog::ConfirmPrintFields(q) => Some(&q.asked),
             Dialog::ConfirmAppendForms(q) => Some(&q.asked),
             Dialog::ConfirmReplaceAll(q) => Some(&q.asked),
@@ -1230,6 +1236,7 @@ impl Dialog {
             | Dialog::OpenAttached(a, ..)
             | Dialog::ConfirmReload(a) => Some(a),
             Dialog::ConfirmSaveDisallowed(s) => Some(&mut s.asked),
+            Dialog::PermissionsPassword(q) => Some(&mut q.asked),
             Dialog::ConfirmPrintFields(q) => Some(&mut q.asked),
             Dialog::ConfirmAppendForms(q) => Some(&mut q.asked),
             Dialog::ConfirmReplaceAll(q) => Some(&mut q.asked),
@@ -1308,15 +1315,26 @@ fn trust_unsure(why: Option<String>) -> String {
     })
 }
 
-/// Why a document set to be saved with a password isn't signed: the signed file would be
-/// written without it.
+/// Why a document set to be saved with a password isn't signed: signing writes it with the
+/// protection its file has, so the signed file wouldn't have the password set (#251).
 fn protected_save_not_signed() -> String {
     format!(
-        "You set a password that applies when you save, and LimarePDF can't sign \
-         password-protected documents, so the signed file would be saved without it. To sign, \
-         take the password off first ({}). To keep the password, save without signing.",
+        "You set a password that applies when you save, but signing writes the document with \
+         the protection its file already has, if any, so the signed file wouldn't have that \
+         password. To sign with it, save the document, reload it ({}) and sign it. To sign \
+         without it, take the password off first ({}).",
+        menu::way(Act::Reload),
         menu::way(Act::Security)
     )
+}
+
+/// Signing at `place` (`certify`: certifying), waiting for the permissions password of the
+/// protected document, whose security settings don't allow it otherwise (#251).
+struct PermissionsAsk {
+    asked: Asked,
+    form: dlg::PermissionsPassword,
+    place: limarepdf_core::SignPlace,
+    certify: bool,
 }
 
 /// A signed document with its edits added after what was signed, ready to write once the
@@ -1989,9 +2007,10 @@ impl App {
             let msg = match read {
                 Ok((pdf, signed, version)) => Loaded::Ok {
                     path,
-                    pdf,
                     page,
-                    signed: signed.map(|b| (b, password)),
+                    signed: signed.map(|b| (b, password.clone())),
+                    password: password.filter(|_| pdf.encrypted()),
+                    pdf,
                     version,
                     into,
                 },
@@ -2362,8 +2381,11 @@ impl App {
         let label = format!("{} (signed version {})", t.stem("Untitled"), i + 1);
         match crate::guard(|| Pdf::from_bytes(&bytes, password.as_deref())) {
             Ok(pdf) => {
+                let protected = pdf.encrypted();
                 if self.add_tab(ctx, pdf, None, None, false) {
-                    self.tabs[self.active].label = Some(label);
+                    let t = &mut self.tabs[self.active];
+                    t.label = Some(label);
+                    t.password = password.clone().filter(|_| protected);
                     self.check_signatures(ctx, self.active, bytes, password);
                 }
             }
@@ -2396,6 +2418,36 @@ impl App {
         if self.sign_window.is_some() {
             return;
         }
+        // A protected document's security settings are asked about before the window, not
+        // after the ID's password; signing refuses what they don't allow all the same.
+        let password = t.password.as_deref();
+        if let Some(why) = limarepdf_core::signing_not_allowed(&t.pdf, password, &place, certify) {
+            let form = dlg::PermissionsPassword {
+                why: digital::refused_sentence(&why),
+                input: String::new(),
+                error: None,
+            };
+            let asked = Asked::of(t);
+            self.show(Dialog::PermissionsPassword(Box::new(PermissionsAsk {
+                asked,
+                form,
+                place,
+                certify,
+            })));
+            return;
+        }
+        self.sign_window_at(place, certify);
+    }
+
+    /// Opens the signing window for the active tab, to sign at `place` (`certify`: to
+    /// certify the document).
+    fn sign_window_at(&mut self, place: limarepdf_core::SignPlace, certify: bool) {
+        if self.sign_window.is_some() {
+            return;
+        }
+        let Some(t) = self.tabs.get(self.active) else {
+            return;
+        };
         let where_text = digital::where_text(&t.pdf, &place);
         let has_saved = !self
             .settings
@@ -2500,16 +2552,14 @@ impl App {
             return;
         }
         let gathered = crate::guard(|| {
-            if t.pdf.encrypted() {
-                anyhow::bail!("LimarePDF can't sign encrypted (password-protected) documents");
-            }
             if t.encryption.is_some() {
                 anyhow::bail!(protected_save_not_signed());
             }
             // A document opened with signature fields kept its bytes: the signature is
             // added after them, with the edits made since. Any other document has no
-            // signatures to keep, so it is written out as it is now and signed. So is one
-            // that had something removed for good, which its opened bytes still hold.
+            // signatures to keep, so it is written out as it is now, with its file's
+            // protection, and signed (#251). So is one that had something removed for good,
+            // which its opened bytes still hold.
             if t.scrubbed && t.signed {
                 anyhow::bail!(
                     "You applied redactions or removed hidden information, and the version \
@@ -2520,7 +2570,10 @@ impl App {
             }
             let (base, edited): (Arc<[u8]>, _) = match &t.sigs {
                 Some(s) if !t.scrubbed => (s.bytes.clone(), t.dirty.then(|| t.pdf.clone())),
-                _ => (Arc::from(t.pdf.clone().to_bytes()?), None),
+                _ => (
+                    Arc::from(t.pdf.clone().to_bytes_keeping_protection()?),
+                    None,
+                ),
             };
             let art = match self
                 .settings
@@ -2539,7 +2592,16 @@ impl App {
             Ok((base, edited, art))
         });
         match gathered {
-            Ok((base, edited, art)) => w.start(ctx, digital::Input { base, edited, art }),
+            Ok((base, edited, art)) => {
+                let password = t.password.clone();
+                let input = digital::Input {
+                    base,
+                    edited,
+                    art,
+                    password,
+                };
+                w.start(ctx, input)
+            }
             Err(e) => w.error = Some(format!("{e:#}")),
         }
     }
@@ -2656,8 +2718,11 @@ impl App {
             ));
         }
         let bytes: Arc<[u8]> = Arc::from(s.bytes);
-        match crate::guard(|| Pdf::from_bytes(&bytes, None)) {
+        // A protected document's signed file keeps its protection (#251).
+        let password = s.password;
+        match crate::guard(|| Pdf::from_bytes(&bytes, password.as_deref())) {
             Ok(pdf) => {
+                let protected = pdf.encrypted();
                 if self.add_tab(ctx, pdf, Some(s.path), None, false) {
                     if let Some(i) = replace {
                         // add_tab put it last: it takes the signed tab's place.
@@ -2674,7 +2739,9 @@ impl App {
                     // Saving again is one click (decision D7).
                     t.mark_saved(s.confirmed);
                     t.disk = t.path.as_deref().and_then(|p| disk::version(p).ok());
-                    self.check_signatures(ctx, self.active, bytes, None);
+                    let password = password.filter(|_| protected);
+                    t.password = password.clone();
+                    self.check_signatures(ctx, self.active, bytes, password);
                 }
                 if replace.is_none() {
                     text.push_str(
@@ -2696,6 +2763,7 @@ impl App {
                     pdf,
                     page,
                     signed,
+                    password,
                     version,
                     into,
                 } => {
@@ -2733,6 +2801,7 @@ impl App {
                     };
                     if self.add_tab(ctx, pdf, Some(path), page, false) {
                         self.tabs[self.active].disk = Some(version);
+                        self.tabs[self.active].password = password;
                         if let Some(i) = reload {
                             // add_tab put it last: it takes the old tab's place there.
                             if let Some(new) = self.tabs.pop() {
@@ -4621,7 +4690,9 @@ impl App {
             Err(REPAIRED.to_string())
         } else if let Some(s) = &tab.sigs {
             tab.pdf.set_encryption(tab.encryption.clone());
-            crate::guard(|| limarepdf_core::append_edits(&s.bytes, &tab.pdf))
+            // Added in the protection the file has, which it keeps (#251).
+            let password = s.password.as_deref();
+            crate::guard(|| limarepdf_core::append_edits(&s.bytes, &tab.pdf, password))
                 .map_err(|e| format!("{e:#}"))
         } else {
             Err("LimarePDF doesn't have the file as it was signed".to_string())
@@ -4875,7 +4946,10 @@ impl App {
         let Some((path, expect)) = self.save_target(as_new) else {
             return;
         };
-        self.start_save(ctx, path, expect, Write::Appended(bytes), Some(None));
+        // The saved file keeps the protection the signed one has, and its password (#251).
+        let t = &self.tabs[self.active];
+        let password = t.sigs.as_ref().and_then(|s| s.password.clone());
+        self.start_save(ctx, path, expect, Write::Appended(bytes), Some(password));
     }
 
     /// Writes the whole document, on a thread ([`App::start_save`]).
@@ -5195,15 +5269,6 @@ impl App {
                 let t = &mut self.tabs[self.active];
                 if self.sign_window.is_some() {
                     // One signing at a time; the open window says where it is.
-                } else if t.pdf.encrypted() {
-                    self.dialog = Dialog::Message(
-                        title.into(),
-                        format!(
-                            "LimarePDF can't sign encrypted (password-protected) documents. \
-                             Save a copy without the password ({}) and sign that instead.",
-                            menu::way(Act::Security)
-                        ),
-                    );
                 } else if t.encryption.is_some() {
                     self.dialog = Dialog::Message(title.into(), protected_save_not_signed());
                 } else if certify && t.pdf.signature_count() > 0 {
@@ -8107,6 +8172,29 @@ impl App {
                 }
                 done = answer != Choice::Open;
             }
+            Dialog::PermissionsPassword(q) => {
+                match dlg::permissions_password(ctx, &mut q.form, file) {
+                    Outcome::Apply => {
+                        if !self.still(&q.asked) {
+                            done = true;
+                        } else if !self.tabs[self.active]
+                            .pdf
+                            .is_permissions_password(&q.form.input)
+                        {
+                            // Typed again from nothing, as the open password is.
+                            q.form.input.clear();
+                            q.form.error = Some("That isn't its permissions password.".into());
+                        } else {
+                            let typed = std::mem::take(&mut q.form.input);
+                            self.tabs[self.active].password = Some(typed);
+                            self.sign_window_at(q.place.clone(), q.certify);
+                            done = true;
+                        }
+                    }
+                    Outcome::Cancel => done = true,
+                    Outcome::Open => {}
+                }
+            }
             Dialog::FileMessage { title, text, file } => {
                 let (ok, show) = (Btn::primary("OK"), Btn::plain("Show file"));
                 match dlg::choose(ctx, Shell::new(title), text, ok, show, false) {
@@ -8494,11 +8582,21 @@ impl App {
             },
             Dialog::ConfirmSaveSigned(asked, as_new, why) => {
                 let as_new = *as_new;
+                // A protected document's whole file is written without its protection.
+                let tab = self.tabs.iter().find(|t| t.id == asked.tab);
+                let protected =
+                    tab.is_some_and(|t| t.pdf.doc.was_encrypted() && t.encryption.is_none());
                 let mut text = String::from(
                     "This document is digitally signed, and saving your changes writes the \
                      whole file again, so the saved copy's signatures will show as invalid in \
                      every reader.",
                 );
+                if protected {
+                    text.push_str(
+                        " The saved copy won't be password-protected either, unless you set a \
+                         password again.",
+                    );
+                }
                 // Saving as a new file keeps the signed original already.
                 if !as_new {
                     text.push_str(" Save as a new file to keep the signed original.");
@@ -12116,6 +12214,7 @@ mod tests {
     mod several_comments;
     mod shortcuts;
     mod sign;
+    mod sign_protected;
     mod spelling;
     mod tabs;
     mod tasks;
@@ -18485,6 +18584,23 @@ mod tests {
                     ..app.prefs(&egui::Context::default())
                 })),
             ),
+            36 => (
+                "Permissions password required".into(),
+                two("Continue"),
+                Dialog::PermissionsPassword(Box::new(PermissionsAsk {
+                    asked: app.asked(),
+                    form: dlg::PermissionsPassword {
+                        why: format!("The document's security settings don't allow {long}."),
+                        input: String::new(),
+                        error: Some(format!("That isn't its permissions password. {long}")),
+                    },
+                    place: SignPlace::NewBox {
+                        page: 0,
+                        rect: [72.0, 72.0, 272.0, 132.0],
+                    },
+                    certify: false,
+                })),
+            ),
             _ => return None,
         };
         Some(q)
@@ -18640,7 +18756,7 @@ mod tests {
         ];
         for i in 0.. {
             let Some((title, _, _)) = question(&app, &long, i) else {
-                assert_eq!(i, 36, "a question was left out");
+                assert_eq!(i, 37, "a question was left out");
                 break;
             };
             for (size, scale) in sizes
@@ -18658,7 +18774,10 @@ mod tests {
                 // Enter in their field answers them, as in Word's Insert Hyperlink.
                 let one_field = matches!(
                     app.dialog,
-                    Dialog::Password(..) | Dialog::CommentName(_) | Dialog::Link(..)
+                    Dialog::Password(..)
+                        | Dialog::PermissionsPassword(_)
+                        | Dialog::CommentName(_)
+                        | Dialog::Link(..)
                 );
                 // The Enter that opens a dialog answers nothing; once it shows, Enter answers
                 // a message or a question (#459, polish.rs's
@@ -19630,6 +19749,7 @@ mod tests {
             locked: false,
             confirmed: true,
             default_unsaved: None,
+            password: None,
         }
     }
 
@@ -19697,6 +19817,7 @@ mod tests {
             lock_document: true,
             art: None,
             accept_disallowed: false,
+            password: None,
         };
         let signed = limarepdf_core::sign_document(&doc.to_bytes().unwrap(), None, &request);
         let path = dir.join("locked.pdf");
@@ -23296,6 +23417,7 @@ mod tests {
                     pdf,
                     page,
                     signed,
+                    password: None,
                     version,
                     into,
                 })

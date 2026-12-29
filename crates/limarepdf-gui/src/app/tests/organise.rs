@@ -1650,6 +1650,7 @@ fn pages_asked_about_are_not_pasted_once_their_tab_is_read_again() {
         pdf,
         page: None,
         signed: None,
+        password: None,
         version,
         into,
     };

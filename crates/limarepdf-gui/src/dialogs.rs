@@ -2240,6 +2240,52 @@ pub fn password(ctx: &Context, s: &mut Password, appending: bool) -> Choice {
     out
 }
 
+/// The permissions password of a password-protected document whose security settings don't
+/// allow signing it as chosen (#251): `why` says what they don't allow, as a sentence.
+pub struct PermissionsPassword {
+    pub why: String,
+    pub input: String,
+    pub error: Option<String>,
+}
+
+/// Asks for it before the signing window opens: Continue ([`Outcome::Apply`]) with it
+/// typed, or Cancel. `file`: the document's name.
+pub fn permissions_password(
+    ctx: &Context,
+    s: &mut PermissionsPassword,
+    file: Option<&str>,
+) -> Outcome {
+    let shell = Shell::new("Permissions password required").file(file);
+    let (out, esc) = shell.show(ctx, |ui| {
+        let enter = content(ui, |ui| {
+            let text = format!("{} Type it to sign.", s.why);
+            ui.add(egui::Label::new(text).wrap());
+            ui.add_space(GAP);
+            let r = field(ui, "Permissions password", |ui| {
+                let edit = egui::TextEdit::singleline(&mut s.input)
+                    .password(true)
+                    .desired_width(f32::INFINITY);
+                ui.add(theme::field(edit))
+            });
+            if let Some(e) = &s.error {
+                let e = RichText::new(e).color(ui.visuals().error_fg_color);
+                ui.add(egui::Label::new(e).wrap());
+            }
+            entered(ui, &r)
+        });
+        match footer(ui, None, &[Btn::primary("Continue"), Btn::cancel()]) {
+            Some(0) => Outcome::Apply,
+            Some(_) => Outcome::Cancel,
+            None if enter => Outcome::Apply,
+            None => Outcome::Open,
+        }
+    });
+    if esc {
+        return Outcome::Cancel;
+    }
+    out
+}
+
 /// The name written into comments and markup; empty for none.
 pub fn comment_name(ctx: &Context, name: &mut String) -> Outcome {
     let shell = Shell::new("Your name for comments");

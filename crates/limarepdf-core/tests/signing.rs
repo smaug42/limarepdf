@@ -11,12 +11,12 @@ use crate::common::tool;
 use crate::sigkit;
 
 use limarepdf_core::{
-    append_edits, sign_document, sign_locks, signing_refused, verify_signatures, AnnotKind,
-    AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges, Encryption, FieldLock,
-    FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField, NewId, Pdf, Permissions,
-    Restrictions, ReviewState, Shape, ShapeLook, SigKind, SigStatus, SignArt, SignLocks, SignPlace,
-    SignRequest, SignRole, SignStyle, SignatureReport, SignedDocument, Stamp, StampPlace,
-    TextStyle, Trust, TrustList, TrustRole, UnlockedId,
+    append_edits, sign_document, sign_locks, signing_not_allowed, signing_refused,
+    verify_signatures, AnnotKind, AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges,
+    Encryption, FieldLock, FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField,
+    NewId, Pdf, Permissions, Restrictions, ReviewState, Shape, ShapeLook, SigKind, SigStatus,
+    SignArt, SignLocks, SignPlace, SignRequest, SignRole, SignStyle, SignatureReport,
+    SignedDocument, Stamp, StampPlace, TextStyle, Trust, TrustList, TrustRole, UnlockedId,
 };
 use lopdf::{dictionary, Dictionary, Object, ObjectId};
 use sigkit::*;
@@ -87,6 +87,7 @@ fn req(id: &UnlockedId, place: SignPlace) -> SignRequest<'_> {
         lock_document: false,
         art: None,
         accept_disallowed: false,
+        password: None,
     }
 }
 
@@ -402,7 +403,7 @@ fn going_back_to_an_earlier_copy_keeps_growing_the_sessions_font() {
     add(&mut p, "ещё этих", 60.0);
     p.reopen(&earlier).unwrap();
     add(&mut p, "Zażółć gęślą jaźń", 60.0);
-    let a = append_edits(&s, &p).unwrap();
+    let a = append_edits(&s, &p, None).unwrap();
     assert!(a.disallowed.is_none(), "{:?}", a.disallowed);
     let rep = report(&a.bytes);
     assert_eq!(rep.signatures[0].status, SigStatus::Valid);
@@ -422,7 +423,7 @@ fn fields_made_after_signing_are_reported_as_not_allowed() {
     let mut p = Pdf::from_bytes(&s, None).unwrap();
     let rect = [20.0, 120.0, 220.0, 140.0];
     p.add_form_field(0, NewField::Text, rect, None).unwrap();
-    let a = append_edits(&s, &p).unwrap();
+    let a = append_edits(&s, &p, None).unwrap();
     assert!(a.disallowed.is_some());
     let rep = report(&a.bytes);
     assert_eq!(rep.signatures[0].status, SigStatus::Valid);
@@ -440,7 +441,7 @@ fn form_fields_of_pages_added_after_signing_are_reported_as_added() {
     let joined = p.append(vec![other]).unwrap();
     let renamed = ("Name".to_string(), "Name-2".to_string());
     assert_eq!(joined[0].renamed, [renamed]);
-    let a = append_edits(&s, &p).unwrap();
+    let a = append_edits(&s, &p, None).unwrap();
     assert!(a.disallowed.is_some());
     let rep = report(&a.bytes);
     assert_eq!(rep.signatures[0].status, SigStatus::Valid);
@@ -484,7 +485,7 @@ fn fields_copied_to_other_pages_after_signing_are_reported_as_not_allowed() {
     ] {
         let mut p = Pdf::from_bytes(&s, None).unwrap();
         p.copy_fields_to_pages(&[t], &[1], same).unwrap();
-        let a = append_edits(&s, &p).unwrap();
+        let a = append_edits(&s, &p, None).unwrap();
         assert!(a.disallowed.is_some(), "same {same}");
         let rep = report(&a.bytes);
         assert_eq!(rep.signatures[0].status, SigStatus::Valid, "same {same}");
@@ -633,8 +634,152 @@ fn refuses_expired_ids() {
     );
 }
 
+const CIPHERS: [Cipher; 4] = [
+    Cipher::Rc4_40,
+    Cipher::Rc4_128,
+    Cipher::Aes128,
+    Cipher::Aes256,
+];
+
+/// `bytes` password-protected with `cipher`: opening with `open` ("" for a file that opens
+/// without a password, protected by its permissions password, "owner", alone), with
+/// `settings`.
+fn protect(bytes: &[u8], cipher: Cipher, open: &str, settings: Restrictions) -> Vec<u8> {
+    let mut p = Pdf::from_bytes(bytes, None).unwrap();
+    p.set_encryption(Some(Encryption {
+        user_password: open.into(),
+        owner_password: "owner".into(),
+        cipher,
+        restrictions: settings,
+    }));
+    p.to_bytes().unwrap()
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Keeps `bytes`, protected by [`protect`] with `open`, as seeds for the `sign` fuzz target,
+/// a first byte picking how it is signed (fuzz/fuzz_targets/sign.rs): with `open` (none for
+/// "") in a new box, and in its first signature field; with the permissions password,
+/// certified, a comment added first.
+fn sign_seeds(bytes: &[u8], open: &str) {
+    let password = u8::from(!open.is_empty());
+    for pick in [password, password + 3, 2 + 6 + 12] {
+        crate::common::seeds::seed("sign", &[&[pick][..], bytes].concat());
+    }
+}
+
+/// `bytes` has `n` signatures, read with `password`, each valid; the newest covers the
+/// whole file and reports no changes.
+#[track_caller]
+fn all_valid(bytes: &[u8], password: Option<&str>, n: usize) {
+    let rep = verify_signatures(bytes, password, &TrustList::default()).unwrap();
+    assert_eq!(rep.signatures.len(), n);
+    for s in &rep.signatures {
+        assert_eq!(s.status, SigStatus::Valid, "{:?}", s.status);
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+    }
+    let newest = rep.signatures.last().unwrap();
+    assert!(newest.covers_whole_file && newest.changes.is_empty());
+}
+
+/// A password-protected document is signed in a revision encrypted as the file is, so it
+/// keeps its protection: it opens with the same password, holds nothing of the signature's
+/// text in plain words, and stays protected when signed again and when edits are saved
+/// after; every signature stays valid (#251).
 #[test]
-fn refuses_encrypted_documents() {
+fn signs_protected_documents_keeping_their_protection() {
+    let form = form_doc(&[("Approver", None)], false);
+    for cipher in CIPHERS {
+        for open in ["open", ""] {
+            let password = Some(open).filter(|p| !p.is_empty());
+            let doc = protect(&form, cipher, open, Restrictions::default());
+            let r = SignRequest {
+                password,
+                reason: Some("Agreed in full".into()),
+                ..req(rsa(), field("Approver"))
+            };
+            let s = sign_document(&doc, None, &r)
+                .unwrap_or_else(|e| panic!("{cipher:?} {open:?}: {e:#}"));
+            sign_seeds(&doc, open);
+            sign_seeds(&s.bytes, open);
+            assert!(
+                s.bytes.starts_with(&doc) && !s.rewritten,
+                "{cipher:?} {open:?}"
+            );
+            assert!(!contains(&s.bytes[doc.len()..], b"Agreed in full"));
+            assert!(Pdf::from_bytes(&s.bytes, password).unwrap().encrypted());
+            if password.is_some() {
+                assert!(Pdf::from_bytes(&s.bytes, None).is_err(), "{cipher:?}");
+            }
+            all_valid(&s.bytes, password, 1);
+            let rep = verify_signatures(&s.bytes, password, &TrustList::default()).unwrap();
+            assert_eq!(rep.signatures[0].reason.as_deref(), Some("Agreed in full"));
+
+            let again = SignRequest {
+                password,
+                ..req(p256(), new_box(1))
+            };
+            let s2 = sign_document(&s.bytes, None, &again).unwrap();
+            all_valid(&s2.bytes, password, 2);
+            let mut p = Pdf::from_bytes(&s2.bytes, password).unwrap();
+            p.set_info(&Info {
+                title: Some("Contract".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let a = append_edits(&s2.bytes, &p, password).unwrap();
+            assert!(
+                a.objects > 0 && a.disallowed.is_none(),
+                "{cipher:?} {open:?}"
+            );
+            assert!(!contains(&a.bytes[s2.bytes.len()..], b"Contract"));
+            let back = Pdf::from_bytes(&a.bytes, password).unwrap();
+            assert_eq!(back.info().title.as_deref(), Some("Contract"));
+            let rep = verify_signatures(&a.bytes, password, &TrustList::default()).unwrap();
+            assert_eq!(rep.signatures.len(), 2);
+            assert!(rep.signatures.iter().all(|s| s.status == SigStatus::Valid));
+        }
+    }
+}
+
+/// A protected document that had no signatures, edited since it was opened and written out
+/// in full first (as the app signs such a one), keeps its protection too.
+#[test]
+fn a_protected_document_written_out_before_signing_keeps_its_protection() {
+    let doc = protect(&base_pdf(), Cipher::Aes256, "open", Restrictions::default());
+    let mut p = Pdf::from_bytes(&doc, Some("open")).unwrap();
+    p.set_info(&Info {
+        title: Some("Edited first".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let base = p.to_bytes_keeping_protection().unwrap();
+    let r = SignRequest {
+        password: Some("open"),
+        ..req(rsa(), new_box(0))
+    };
+    let s = sign_document(&base, None, &r).unwrap();
+    all_valid(&s.bytes, Some("open"), 1);
+    let back = Pdf::from_bytes(&s.bytes, Some("owner")).unwrap();
+    assert_eq!(back.info().title.as_deref(), Some("Edited first"));
+    assert!(Pdf::from_bytes(&s.bytes, None).is_err());
+}
+
+#[test]
+fn a_protected_document_needs_its_password_and_a_new_one_waits_for_a_save() {
+    let doc = protect(&base_pdf(), Cipher::Aes128, "open", Restrictions::default());
+    refused(
+        sign_document(&doc, None, &req(rsa(), new_box(0))),
+        "needs its password",
+    );
+    let wrong = SignRequest {
+        password: Some("closed"),
+        ..req(rsa(), new_box(0))
+    };
+    refused(sign_document(&doc, None, &wrong), "needs its password");
+    // A password set to be saved with: only writing the whole file can add it.
     let mut p = Pdf::from_bytes(&base_pdf(), None).unwrap();
     p.set_encryption(Some(Encryption {
         user_password: String::new(),
@@ -642,16 +787,76 @@ fn refuses_encrypted_documents() {
         cipher: Cipher::Aes128,
         restrictions: Restrictions::default(),
     }));
-    let enc = p.to_bytes().unwrap();
-    refused(
-        sign_document(&enc, None, &req(rsa(), new_box(0))),
-        "encrypted",
-    );
-    // An edited copy that would be saved encrypted is refused too.
     refused(
         sign_document(&base_pdf(), Some(&p), &req(rsa(), new_box(0))),
-        "encrypted",
+        "password is set",
     );
+}
+
+/// A protected document's own security settings bind when it was opened with its open
+/// password, or none: an empty signature field needs filling in forms allowed, a new box
+/// or a certification changes too, as Acrobat reads them; its permissions password lifts
+/// them (#251).
+#[test]
+fn a_protected_documents_settings_bind_unless_its_permissions_password_is_given() {
+    let form = form_doc(&[("Approver", None)], false);
+    let nothing = Restrictions {
+        modify: false,
+        annotate: false,
+        fill_forms: false,
+        ..Default::default()
+    };
+    let filling = Restrictions {
+        modify: false,
+        annotate: false,
+        ..Default::default()
+    };
+    let certify = |password| SignRequest {
+        password,
+        certify: Some(Permissions::FormFilling),
+        ..req(rsa(), field("Approver"))
+    };
+    for cipher in [Cipher::Rc4_128, Cipher::Aes128, Cipher::Aes256] {
+        let doc = protect(&form, cipher, "", nothing);
+        refused(
+            sign_document(&doc, None, &req(rsa(), field("Approver"))),
+            "don't allow signing its signature fields",
+        );
+        refused(
+            sign_document(&doc, None, &req(rsa(), new_box(1))),
+            "don't allow adding a signature box",
+        );
+        refused(sign_document(&doc, None, &certify(None)), "certifying it");
+        let opened = Pdf::from_bytes(&doc, None).unwrap();
+        assert!(signing_not_allowed(&opened, None, &field("Approver"), false).is_some());
+        assert!(signing_not_allowed(&opened, Some("owner"), &new_box(1), true).is_none());
+        let s = sign_document(&doc, None, &certify(Some("owner"))).unwrap();
+        all_valid(&s.bytes, None, 1);
+
+        let doc = protect(&form, cipher, "", filling);
+        all_valid(&sign(&doc, &req(rsa(), field("Approver"))).bytes, None, 1);
+        refused(
+            sign_document(&doc, None, &req(rsa(), new_box(1))),
+            "don't allow adding a signature box",
+        );
+    }
+    // 40-bit RC4's settings have no bit of their own for filling in forms: commenting
+    // allows it.
+    let doc = protect(&form, Cipher::Rc4_40, "", filling);
+    refused(
+        sign_document(&doc, None, &req(rsa(), field("Approver"))),
+        "signing its signature fields",
+    );
+    let commenting = Restrictions {
+        modify: false,
+        fill_forms: false,
+        ..Default::default()
+    };
+    let doc = protect(&form, Cipher::Rc4_40, "", commenting);
+    all_valid(&sign(&doc, &req(rsa(), field("Approver"))).bytes, None, 1);
+    // Unprotected documents have no settings to honour.
+    let plain = Pdf::from_bytes(&form, None).unwrap();
+    assert!(signing_not_allowed(&plain, None, &new_box(1), true).is_none());
 }
 
 #[test]
@@ -1310,7 +1515,7 @@ fn fields_are_drawn_before_signing_when_the_form_asks_readers_to() {
 fn save(bytes: &[u8], edit: impl FnOnce(&mut Pdf)) -> AppendedEdits {
     let mut p = Pdf::from_bytes(bytes, None).unwrap();
     edit(&mut p);
-    append_edits(bytes, &p).unwrap()
+    append_edits(bytes, &p, None).unwrap()
 }
 
 fn note(p: &mut Pdf) {
@@ -1329,7 +1534,7 @@ fn saving_without_changes_adds_nothing() {
     let mut p = Pdf::from_bytes(&s, None).unwrap();
     let copy = p.snapshot().unwrap();
     let back = Pdf::from_bytes(&copy, None).unwrap();
-    assert_eq!(append_edits(&s, &back).unwrap().objects, 0);
+    assert_eq!(append_edits(&s, &back, None).unwrap().objects, 0);
 }
 
 /// Removing the document information, a change to the trailer alone, is saved after what
@@ -1618,7 +1823,7 @@ fn a_signed_documents_fields_are_drawn_for_display_only() {
     let shown = p.app_snapshot().unwrap();
     assert!(widget(&shown, "Name").has(b"AP"));
     // Showing it changed nothing to save.
-    assert_eq!(append_edits(&s, &p).unwrap().objects, 0);
+    assert_eq!(append_edits(&s, &p, None).unwrap().objects, 0);
 }
 
 #[test]
@@ -1631,7 +1836,7 @@ fn a_deleted_comment_stays_deleted_without_being_written_again() {
             .unwrap(),
         1
     );
-    let b = append_edits(&a.bytes, &p).unwrap();
+    let b = append_edits(&a.bytes, &p, None).unwrap();
     assert!(b.disallowed.is_none());
     assert!(Pdf::from_bytes(&b.bytes, None)
         .unwrap()
@@ -1639,7 +1844,7 @@ fn a_deleted_comment_stays_deleted_without_being_written_again() {
         .iter()
         .all(|x| x.kind != AnnotKind::Note));
     // Saving the same document again adds nothing: the note was already written as gone.
-    assert_eq!(append_edits(&b.bytes, &p).unwrap().objects, 0);
+    assert_eq!(append_edits(&b.bytes, &p, None).unwrap().objects, 0);
 }
 
 #[test]
@@ -1653,17 +1858,18 @@ fn edits_that_cant_be_added_after_the_signatures_are_refused() {
         cipher: Cipher::Aes128,
         restrictions: Restrictions::default(),
     }));
-    refused(append_edits(&s, &p), "password");
-    // An encrypted signed file.
-    let enc = p.to_bytes().unwrap();
-    let opened = Pdf::from_bytes(&enc, Some("")).unwrap();
-    refused(append_edits(&enc, &opened), "encrypted");
+    refused(append_edits(&s, &p, None), "password");
+    // A protected signed file, without its password.
+    let enc = protect(&s, Cipher::Aes128, "open", Restrictions::default());
+    let mut opened = Pdf::from_bytes(&enc, Some("open")).unwrap();
+    note(&mut opened);
+    refused(append_edits(&enc, &opened, None), "needs its password");
     // A damaged one, unless nothing changed.
     let damaged = misplace_startxref(&sign(&table_pdf(), &req(rsa(), new_box(0))).bytes);
     let mut p = Pdf::from_bytes(&damaged, None).unwrap();
-    assert_eq!(append_edits(&damaged, &p).unwrap().bytes, damaged);
+    assert_eq!(append_edits(&damaged, &p, None).unwrap().bytes, damaged);
     note(&mut p);
-    refused(append_edits(&damaged, &p), "damaged");
+    refused(append_edits(&damaged, &p, None), "damaged");
     // Edits that take a signature away.
     let s = sign(
         &form_doc(&[("Approver", None)], false),
@@ -1672,7 +1878,7 @@ fn edits_that_cant_be_added_after_the_signatures_are_refused() {
     .bytes;
     let mut p = Pdf::from_bytes(&s, None).unwrap();
     p.flatten_form(None).unwrap();
-    refused(append_edits(&s, &p), "remove 1 of its signatures");
+    refused(append_edits(&s, &p, None), "remove 1 of its signatures");
 }
 
 /// A one-page document with an empty signature field, written by hand the way some
@@ -2035,7 +2241,7 @@ fn signed_hidden_content_cant_be_checked_or_added_to() {
         );
         let mut p = Pdf::from_bytes(&signed, None).unwrap();
         note(&mut p);
-        refused(append_edits(&signed, &p), "differently");
+        refused(append_edits(&signed, &p, None), "differently");
     }
 }
 
@@ -2091,7 +2297,7 @@ fn signatures_past_what_is_read_of_a_form_are_refused() {
         let checked = verify_signatures(&signed, None, &TrustList::default());
         let mut p = Pdf::from_bytes(&signed, None).unwrap();
         note(&mut p);
-        let saved = append_edits(&signed, &p);
+        let saved = append_edits(&signed, &p, None);
         let in_field = sign_document(&unsigned, None, &req(rsa(), field("s")));
         let in_box = sign_document(&unsigned, None, &req(rsa(), new_box(1)));
         if whole {
@@ -2177,43 +2383,163 @@ fn cross_check_with_pdfsig_and_openssl() {
             *count,
             "{name}: {text}"
         );
-        // OpenSSL checks the newest signature's CMS over its byte ranges.
-        let [_, b, c, d] = last_range(bytes);
-        let raw: Vec<u8> = bytes[b + 1..c - 1]
-            .chunks(2)
-            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
-            .collect();
-        let len = der_len(&raw);
-        assert!(
-            raw[len..].iter().all(|&x| x == 0),
-            "{name}: zero padding only"
-        );
-        std::fs::write(dir.join("sig.der"), &raw[..len]).unwrap();
-        std::fs::write(
-            dir.join("data.bin"),
-            [&bytes[..b], &bytes[c..c + d]].concat(),
-        )
-        .unwrap();
-        let ok = tool::output(
-            std::process::Command::new("openssl")
-                .args([
-                    "cms",
-                    "-verify",
-                    "-binary",
-                    "-noverify",
-                    "-inform",
-                    "DER",
-                    "-in",
-                ])
-                .arg(dir.join("sig.der"))
-                .arg("-content")
-                .arg(dir.join("data.bin"))
-                .args(["-out", "/dev/null"]),
-        )
-        .expect("openssl installed")
-        .status
-        .success();
-        assert!(ok, "{name}: openssl cms -verify failed");
+        openssl_verifies(&dir, bytes, name);
+    }
+}
+
+/// OpenSSL checks the newest signature's CMS in `bytes` over its byte ranges, with files
+/// in `dir`; `name` says which file fails.
+#[track_caller]
+fn openssl_verifies(dir: &tool::Scratch, bytes: &[u8], name: &str) {
+    let [_, b, c, d] = last_range(bytes);
+    let raw: Vec<u8> = bytes[b + 1..c - 1]
+        .chunks(2)
+        .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
+        .collect();
+    let len = der_len(&raw);
+    assert!(
+        raw[len..].iter().all(|&x| x == 0),
+        "{name}: zero padding only"
+    );
+    std::fs::write(dir.join("sig.der"), &raw[..len]).unwrap();
+    std::fs::write(
+        dir.join("data.bin"),
+        [&bytes[..b], &bytes[c..c + d]].concat(),
+    )
+    .unwrap();
+    let ok = tool::output(
+        std::process::Command::new("openssl")
+            .args([
+                "cms",
+                "-verify",
+                "-binary",
+                "-noverify",
+                "-inform",
+                "DER",
+                "-in",
+            ])
+            .arg(dir.join("sig.der"))
+            .arg("-content")
+            .arg(dir.join("data.bin"))
+            .args(["-out", "/dev/null"]),
+    )
+    .expect("openssl installed")
+    .status
+    .success();
+    assert!(ok, "{name}: openssl cms -verify failed");
+}
+
+/// Password-protected documents (#251), protected by LimarePDF and by qpdf with each
+/// cipher, with an open password and with only a permissions password: signed, signed
+/// again, then saved with a comment added, as poppler's pdfsig and pdftotext, qpdf and
+/// OpenSSL read each step. Each keeps the protection it had, its password opening it;
+/// every signature is valid, the newest covering the whole file until the comment is
+/// saved; qpdf finds no errors and, decrypting it, reads the reason and the comment; and
+/// OpenSSL checks the newest CMS:
+/// `cargo test -p limarepdf-core --test all -- --ignored signing::cross_check_protected`.
+#[test]
+#[ignore]
+fn cross_check_protected_documents_with_pdfsig_qpdf_and_openssl() {
+    use std::process::Command;
+    let dir = tool::Scratch::new("signing-protected");
+    let path = dir.join("doc.pdf");
+    let (plain, protected) = (dir.join("plain.pdf"), dir.join("qpdf.pdf"));
+    let mut text = Pdf::from_text("Protected needle", (300.0, 200.0)).unwrap();
+    let text = text.to_bytes().unwrap();
+    std::fs::write(&plain, &text).unwrap();
+    let ran = |c: &mut Command, at: &str| {
+        let out = tool::output(c).unwrap_or_else(|e| panic!("{at}: {e}"));
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{at}: {said}{errors}");
+        said
+    };
+    // Protected by qpdf: 40 and 128 bits with RC4 are weak, so qpdf has to be told.
+    let by_qpdf = |cipher: Cipher, open: &str| {
+        let (bits, aes) = match cipher {
+            Cipher::Rc4_40 => ("40", ""),
+            Cipher::Rc4_128 => ("128", "--use-aes=n"),
+            Cipher::Aes128 => ("128", "--use-aes=y"),
+            Cipher::Aes256 => ("256", ""),
+        };
+        let mut c = Command::new("qpdf");
+        c.args(["--allow-weak-crypto", "--encrypt", open, "owner", bits]);
+        c.args(Some(aes).filter(|a| !a.is_empty())).arg("--");
+        ran(c.arg(&plain).arg(&protected), "qpdf --encrypt");
+        std::fs::read(&protected).unwrap()
+    };
+    for cipher in CIPHERS {
+        for open in ["open", ""] {
+            let password = Some(open).filter(|p| !p.is_empty());
+            let made = [
+                (
+                    "LimarePDF",
+                    protect(&text, cipher, open, Restrictions::default()),
+                ),
+                ("qpdf", by_qpdf(cipher, open)),
+            ];
+            for (maker, doc) in made {
+                let at = format!("{maker}, {cipher:?}, {open:?}");
+                let signed = |bytes: &[u8], r: SignRequest| {
+                    let r = SignRequest { password, ..r };
+                    let s = sign_document(bytes, None, &r);
+                    s.unwrap_or_else(|e| panic!("{at}: {e:#}")).bytes
+                };
+                let reason = SignRequest {
+                    reason: Some("Agreed in full".into()),
+                    ..req(rsa(), new_box(0))
+                };
+                let once = signed(&doc, reason);
+                let twice = signed(&once, req(p384(), new_box(1)));
+                let mut p = Pdf::from_bytes(&twice, password).unwrap();
+                note(&mut p);
+                let saved = append_edits(&twice, &p, password);
+                let saved = saved.unwrap_or_else(|e| panic!("{at}: {e:#}")).bytes;
+                // qpdf with the password, reading `path`, writing what `to` names.
+                let qpdf = |args: &[&str], to: &[&std::path::Path], at: &str| {
+                    let mut c = Command::new("qpdf");
+                    c.arg(format!("--password={open}")).args(args).arg(&path);
+                    ran(c.args(to), at)
+                };
+                std::fs::write(&path, &doc).unwrap();
+                let protection = qpdf(&["--show-encryption"], &[], &at);
+                let steps = [
+                    ("signed", &once, 1, true),
+                    ("signed again", &twice, 2, true),
+                    ("saved", &saved, 2, false),
+                ];
+                for (step, bytes, count, whole) in steps {
+                    let at = format!("{at}, {step}");
+                    std::fs::write(&path, bytes).unwrap();
+                    let sigs = ran(Command::new("pdfsig").args(["-upw", open]).arg(&path), &at);
+                    let valid = sigs.matches("Signature Validation: Signature is Valid.");
+                    assert_eq!(valid.count(), count, "{at}: {sigs}");
+                    let wholly = sigs.matches("- Total document signed").count();
+                    assert_eq!(wholly, usize::from(whole), "{at}: {sigs}");
+                    let page = ran(
+                        Command::new("pdftotext")
+                            .args(["-upw", open])
+                            .arg(&path)
+                            .arg("-"),
+                        &at,
+                    );
+                    assert!(page.contains("Protected needle"), "{at}: {page:?}");
+                    let shown = qpdf(&["--show-encryption"], &[], &at);
+                    assert_eq!(shown, protection, "{at}");
+                    let checked = qpdf(&["--check"], &[], &at);
+                    let fine = checked.contains("No syntax or stream encoding errors");
+                    assert!(fine, "{at}: {checked}");
+                    let clear = dir.join("clear.pdf");
+                    let decrypt = ["--decrypt", "--qdf", "--object-streams=disable"];
+                    qpdf(&decrypt, &[clear.as_path()], &at);
+                    let read = std::fs::read(&clear).unwrap();
+                    assert!(contains(&read, b"Agreed in full"), "{at}: no reason");
+                    let commented = contains(&read, b"A comment");
+                    assert_eq!(commented, step == "saved", "{at}: the comment");
+                    openssl_verifies(&dir, bytes, &at);
+                }
+            }
+        }
     }
 }
 

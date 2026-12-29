@@ -140,7 +140,7 @@ fn save(p: &mut Pdf, original: &[u8], signed: bool) -> Result<(Vec<u8>, Option<S
     } else if p.repaired() {
         Some("written whole: it was repaired".to_string())
     } else {
-        match append_edits(original, p) {
+        match append_edits(original, p, None) {
             Ok(a) => return Ok((a.bytes, Some(APPENDED.into()))),
             Err(e) => Some(format!("written whole: adding a revision fails: {e:#}")),
         }

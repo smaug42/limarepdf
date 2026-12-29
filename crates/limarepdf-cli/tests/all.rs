@@ -32,5 +32,6 @@ mod sanitise;
 mod save_images;
 mod search;
 mod sign_picture;
+mod sign_protected;
 mod unwritable_settings;
 mod verify;

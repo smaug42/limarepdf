@@ -1332,8 +1332,10 @@ the last step (typing into a line again soon, a setting nudged again) merges its
 `Tab::restore` can't fail and reads nothing again, so what was read when the document was opened stays as it was:
 that it was protected, repaired or reads differently in other apps, lopdf's cross-reference data and encryption
 state. Before batch 43 Undo put a written-out copy in place with `Pdf::reopen`, a new reading, which read all of
-these afresh from a clean copy: a password-protected document came back as unprotected, so signing it was no
-longer refused (`undo_keeps_a_password_protected_document_protected`). Object numbers are never used again in a
+these afresh from a clean copy: a password-protected document came back as unprotected, so signing it would no
+longer keep its protection (`undo_keeps_a_password_protected_document_protected`). Only a save that writes the
+whole file forgets the protection (`Pdf::forget_protection`, in `app/save.rs`, with the tab's password), as the
+file it then follows has none (#251). Object numbers are never used again in a
 session: `restore` and `go_back` never lower `max_id`, so what the app keeps by object (a draft reply by its
 comment, the selection, pages) can't come to mean another object; stage 2's tests found an undone comment's number
 taken by a new object, which sent a draft reply to the wrong place. Writing a copy no longer changes the document
@@ -2848,7 +2850,8 @@ kind lopdf's writer changed: the document in memory keeps each object where it w
 CLI's later steps, the tab's own document when a copy wasn't handed over) find them, and Undo's `Before` compares
 like with like. Left as before: an encrypted document is written one object at a time (lopdf encrypts objects
 before its writer would pack them, so an object stream it made would go out in the clear; the merging runs on the
-copy encryption makes), a document whose XMP says `pdfaid:part` 1 with a table (`claims_pdfa1`; PDF/A-1 is PDF
+copy encryption makes; `Pdf::to_bytes_keeping_protection`, for signing a protected document written out in full
+first, encrypts so with the state it was read with, `Document::encrypt` rebuilding its dictionary from it, #251), a document whose XMP says `pdfaid:part` 1 with a table (`claims_pdfa1`; PDF/A-1 is PDF
 1.4; the part read by `metadata::pdfa_part` through the XML parser, whatever prefix or form the packet gives it,
 #255, the old byte search kept for packets that don't parse; the XMP decoded up to `MAX_XMP`, 4 MiB, and taken to
 say so when it is larger: S1-08, M-05, the user's choice;
@@ -3255,13 +3258,30 @@ changes, a signature that locked it); `check_rules` refuses with its words, and 
 signatures when Sign with digital ID or Certify is chosen, before the signing window opens. See
 [Digital signatures in depth](../signatures-in-depth.md#what-signing-does).
 
+A password-protected document (#251) is signed and saved in its own protection. `SignRequest::password` and
+`append_edits`' password open it (`incremental::open_base`, which says it needs its password rather than failing on
+the encrypted objects); `append_revision_with` hands lopdf's `IncrementalDocument` the base's `encryption_state`,
+which encrypts each object it appends with the file's key and puts `/Encrypt` back in the new trailer, while the
+signature dictionary's direct `/Contents` stays in the clear, as lopdf leaves it (`transform_dictionary`). Its
+strings are written in hexadecimal first (`doc::hex_strings`), as a whole encrypted write does (`fix_encrypted`),
+since lopdf writes ciphertext as is in a literal string. A changed first `/ID`, or an edit to the encryption
+dictionary, is refused, as either would change the key. A document with no signatures yet is written out with
+`to_bytes_keeping_protection` and signed. The file's security settings bind unless it was opened with its
+permissions password (`Pdf::is_permissions_password`, checked against the encryption dictionary rebuilt from lopdf's
+state with the file's `/ID`, as lopdf keeps no copy once it decrypts; `binding_permissions`), and
+`signing_not_allowed` reads them as Acrobat does: an empty field needs form filling (commenting for revision 2), a
+new box or a certification needs changes allowed too. `sign_at` refuses with its words after `check_rules`; the
+app asks for the permissions password before the signing window opens (`Dialog::PermissionsPassword`, kept as
+`Tab::password`), and the CLI before the ID's password. A password set to save with (`Pdf::encryption`) can't go
+into a revision, so signing refuses it (`PASSWORD_SET`) and `append_edits` leaves the save to a whole write.
+
 Saving a signed document (`sig_save.rs`, `append_edits`) uses the same writer without a signature: nothing is
 appended when no object changed; otherwise every signature is checked before and after, each must check as it did
 (a signature gone, as flattening the form makes it, is refused), and `sig_sign::newly_disallowed`, shared with
 signing, names the signers whose signature now reports a disallowed change it didn't report before. The app's
 `save_signed` (and the CLI's `save_edited`) call it for a document that had signatures when opened, with the bytes
-kept for the Digital signatures view as the base, and fall back to a full rewrite only after asking, with Save as…
-offered outside Save As (encrypted, password
+kept for the Digital signatures view as the base (and its password, `SigState::password`, for a protected one, which
+keeps its protection), and fall back to a full rewrite only after asking, with Save as… offered outside Save As (a password
 set, damaged, a read-back failure, or `Tab::scrubbed`: redactions applied or hidden information removed since the
 last save, tracked through undo and redo, since the signed version would keep what was removed). A signed
 document's fields are not drawn into it when it opens (`Tab::new`); the snapshots for display and printing draw

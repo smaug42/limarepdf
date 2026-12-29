@@ -605,12 +605,18 @@ enum Cmd {
     },
     /// Sign a PDF with your digital ID (see `limarepdf-cli id`), in an empty signature field or in a
     /// new box. The signature is added after the file's existing bytes, so earlier
-    /// signatures stay valid, and the signed copy is checked before it is written
+    /// signatures stay valid, and a password-protected input stays protected; the signed copy
+    /// is checked before it is written
     Sign {
         input: PathBuf,
         /// Where to save the signed copy
         #[arg(short, long)]
         output: PathBuf,
+        /// Password for an encrypted input: its open password, or its permissions password,
+        /// which also lifts its security settings (the ID's password is asked for, or read
+        /// with --password-file)
+        #[arg(long)]
+        password: Option<String>,
         /// The digital ID: its number or name in `limarepdf-cli id list`; default: the default ID
         #[arg(long)]
         id: Option<String>,
@@ -2800,7 +2806,7 @@ fn write_edited(io: &Io, pdf: &mut Pdf, original: &[u8], removes: bool) -> Resul
              still hold it"
         ))
     } else {
-        limarepdf_core::append_edits(original, pdf)
+        limarepdf_core::append_edits(original, pdf, password_for(&io.password))
     };
     match appended {
         Ok(a) => {
@@ -2841,8 +2847,14 @@ fn write_edited(io: &Io, pdf: &mut Pdf, original: &[u8], removes: bool) -> Resul
                 );
             }
             saved(pdf.save(&io.output))?;
+            // As every command writes it, but a signed input's changes added after it.
+            let unprotected = if pdf.encrypted() {
+                ", and it has no password"
+            } else {
+                ""
+            };
             eprintln!(
-                "warning: the whole file was written, so the signatures in {} are broken",
+                "warning: the whole file was written, so the signatures in {} are broken{unprotected}",
                 display_line(&io.output.display().to_string(), 300)
             );
         }
@@ -5326,6 +5338,7 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::Sign {
             input,
             output,
+            password: document_password,
             id,
             field,
             page,
@@ -5377,6 +5390,19 @@ fn run(cmd: Cmd) -> Result<()> {
             };
             let bytes =
                 std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            // The document's password and its own security settings, before the ID's
+            // password is asked for.
+            let document_password = password_for(&document_password);
+            let opened = Pdf::from_bytes(&bytes, document_password)?;
+            if let Some(why) = limarepdf_core::signing_not_allowed(
+                &opened,
+                document_password,
+                &place,
+                certify.is_some(),
+            ) {
+                bail!("{why}: give it with --password or --document-password-file");
+            }
+            drop(opened);
             let store = id_store(&folder)?;
             let chosen = match &id {
                 Some(which) => store.find(which)?,
@@ -5422,6 +5448,7 @@ fn run(cmd: Cmd) -> Result<()> {
                     lock_document,
                     art,
                     accept_disallowed: false,
+                    password: document_password,
                 },
             )?;
             saved(limarepdf_core::write_file(&output, &signed.bytes))?;

@@ -165,9 +165,9 @@ fn a_hundred_steps_are_kept() {
     assert!(snap(t) == kept[1], "not as after the last change");
 }
 
-/// A password-protected document stays known as protected through Undo and Redo: signing
-/// it is still refused, as before the change. Undo used to read a copy of the document
-/// again, which forgot that the file was encrypted.
+/// A password-protected document stays known as protected through Undo and Redo, with its
+/// password: signing it keeps the protection, as before the change (#251). Undo used to
+/// read a copy of the document again, which forgot that the file was encrypted.
 #[test]
 fn undo_keeps_a_password_protected_document_protected() {
     let ctx = egui::Context::default();
@@ -181,23 +181,31 @@ fn undo_keeps_a_password_protected_document_protected() {
     answer(&mut app, &ctx, "walrus", "Open");
     wait_for(&mut app, &ctx, |a| a.tabs.len() == 1);
     assert!(app.tabs[0].pdf.encrypted());
-    let refused = |app: &mut App, when: &str| {
+    // Sign with digital ID offers its place, and the file signed is written protected.
+    let kept = |app: &mut App, when: &str| {
         app.act(&ctx, Act::SignDigital);
-        let (title, text) = message(app);
-        assert_eq!(title, "Sign with digital ID", "{when}");
-        assert!(text.contains("can't sign encrypted"), "{when}: {text}");
-        app.dialog = Dialog::None;
+        assert!(matches!(app.dialog, Dialog::None), "{when}: refused");
+        assert_eq!(app.tabs[0].ed.tool, Tool::DigitalSign, "{when}");
+        app.tabs[0].ed.set_tool(Tool::Read);
+        let t = &app.tabs[0];
+        assert_eq!(t.password.as_deref(), Some("walrus"), "{when}");
+        let to_sign = t.pdf.clone().to_bytes_keeping_protection().unwrap();
+        assert!(
+            Pdf::from_bytes(&to_sign, None).is_err(),
+            "{when}: not protected"
+        );
+        assert!(Pdf::from_bytes(&to_sign, Some("walrus")).is_ok(), "{when}");
     };
-    refused(&mut app, "as opened");
+    kept(&mut app, "as opened");
     assert!(note(&mut app.tabs[0], &ctx, 0, (60.0, 60.0), "Private"));
     app.act(&ctx, Act::Undo);
     assert!(app.tabs[0].pdf.annotations().is_empty());
     assert!(app.tabs[0].pdf.encrypted(), "Undo forgot the password");
-    refused(&mut app, "after Undo");
+    kept(&mut app, "after Undo");
     app.act(&ctx, Act::Redo);
     assert_eq!(app.tabs[0].pdf.annotations().len(), 1);
     assert!(app.tabs[0].pdf.encrypted(), "Redo forgot the password");
-    refused(&mut app, "after Redo");
+    kept(&mut app, "after Redo");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -62,6 +62,10 @@ pub struct SignRequest<'a> {
     /// The caller showed the signer that their edits will show as disallowed changes to
     /// earlier signatures, and the signer went ahead. Without it, such signing is refused.
     pub accept_disallowed: bool,
+    /// The document's password, for a password-protected file: its open password, or its
+    /// permissions password, which also lifts its security settings (see
+    /// [`signing_not_allowed`]). The signed file keeps the protection (#251).
+    pub password: Option<&'a str>,
 }
 
 /// What signing at a place locks, as signing reads it from the document as edited (#429).
@@ -120,14 +124,16 @@ const NAME_STYLE: SignStyle = SignStyle::Caveat;
 const FONT: &str = "Helv";
 const ART: &str = "Sig";
 
-const ENCRYPTED: &str =
-    "LimarePDF can't sign encrypted (password-protected) documents; sign a copy \
-                         without the password instead";
+const PASSWORD_SET: &str =
+    "a password is set for it to be saved with, and signing adds to the file as it is now; \
+     save it with the password and sign the saved copy, or take the password off";
 
-/// Signs `original` (the file as it was opened) with the request's digital ID. `edited`
-/// is the document as edited since it was opened, if it was; its edits go into the same
-/// revision as the signature. The result has been checked as a signed file before it is
-/// returned; nothing is ever returned that didn't check.
+/// Signs `original` (the file as it was opened, read with the request's password when it
+/// is password-protected) with the request's digital ID. `edited` is the document as
+/// edited since it was opened, if it was; its edits go into the same revision as the
+/// signature. A protected file stays protected, its revision encrypted as the file is. The
+/// result has been checked as a signed file before it is returned; nothing is ever
+/// returned that didn't check.
 pub fn sign_document(
     original: &[u8],
     edited: Option<&Pdf>,
@@ -143,19 +149,16 @@ pub(crate) fn sign_at(
     now: DateTime<FixedOffset>,
 ) -> Result<SignedDocument> {
     check_id(&req.id.cert, now.with_timezone(&Utc))?;
-    let opened = Pdf::from_bytes(original, None).map_err(|e| {
-        // A password-protected document: the reason it can't be signed is the encryption.
-        if format!("{e:#}").contains("encrypted") {
-            anyhow!("{ENCRYPTED}")
-        } else {
-            e
-        }
-    })?;
-    if opened.encrypted() || edited.is_some_and(Pdf::encrypted) {
-        bail!("{ENCRYPTED}");
+    let opened = incremental::open_base(original, req.password)?;
+    if edited.is_some_and(|p| p.encryption.is_some()) {
+        bail!("{PASSWORD_SET}");
     }
-    let before = verify_signatures(original, None, &TrustList::default())?;
+    let before = verify_signatures(original, req.password, &TrustList::default())?;
     check_rules(&before, &opened, req)?;
+    if let Some(why) = signing_not_allowed(&opened, req.password, &req.place, req.certify.is_some())
+    {
+        bail!("{why}");
+    }
 
     let problem = incremental::base_problem(original, &opened);
     let mut pdf = edited.cloned().unwrap_or(opened);
@@ -167,8 +170,8 @@ pub(crate) fn sign_at(
                 "{why}, so LimarePDF can't add a signature without breaking the ones already in it"
             );
         }
-        base = std::borrow::Cow::Owned(pdf.to_bytes()?);
-        pdf = Pdf::from_bytes(&base, None)?;
+        base = std::borrow::Cow::Owned(pdf.to_bytes_keeping_protection()?);
+        pdf = Pdf::from_bytes(&base, req.password)?;
         rewritten = true;
     }
     // Read from the document as edited, so a lock just chosen is the one signed.
@@ -191,7 +194,7 @@ pub(crate) fn sign_at(
     let room = cms_write::signed_data(req.id, &[b""], now.with_timezone(&Utc))?.len() + ROOM_MARGIN;
     let (field, sig_id) = place_signature(&mut pdf, locks.field, req, room, now)?;
 
-    let appended = incremental::append_revision(&base, &pdf.doc)?;
+    let appended = incremental::append_revision_with(&base, &pdf.doc, req.password)?;
     let mut bytes = appended.bytes;
     let at = *appended
         .offsets
@@ -258,6 +261,36 @@ pub fn signing_refused(rep: &SignatureReport) -> Option<String> {
         .find(|s| s.locks.as_ref().is_some_and(FieldLock::locks_document))?;
     let why = "locked the document when signing, so it can't be signed again";
     Some(format!("{} {why}", signer_name(s)))
+}
+
+/// Why the security settings of the password-protected document `pdf` don't allow signing
+/// it at `place`, or certifying it, as signing refuses it; `None` when they do (#251). They
+/// bind only when it was opened with its open password, or none, rather than with its
+/// permissions password (`password`), which lifts them. As Acrobat reads them (ISO 32000-1,
+/// table 22): signing an empty signature field needs filling in forms allowed (or
+/// commenting, which allows it too); a new signature box or a certification needs changes
+/// allowed as well.
+pub fn signing_not_allowed(
+    pdf: &Pdf,
+    password: Option<&str>,
+    place: &SignPlace,
+    certify: bool,
+) -> Option<String> {
+    use lopdf::Permissions as P;
+    let (allowed, revision) = pdf.binding_permissions(password)?;
+    // Revision 2 has no separate bit for filling in forms: commenting covers it.
+    let fill = allowed.contains(P::ANNOTABLE) || (revision >= 3 && allowed.contains(P::FILLABLE));
+    let change = allowed.contains(P::MODIFIABLE) && allowed.contains(P::ANNOTABLE);
+    let what = match place {
+        _ if certify && !change => "certifying it",
+        SignPlace::NewBox { .. } if !change => "adding a signature box to it",
+        SignPlace::Field(_) if !fill => "signing its signature fields",
+        _ => return None,
+    };
+    Some(format!(
+        "the document's security settings don't allow {what}; its permissions password lifts \
+         them"
+    ))
 }
 
 fn check_rules(rep: &SignatureReport, pdf: &Pdf, req: &SignRequest) -> Result<()> {
@@ -828,7 +861,7 @@ fn self_check(
     if !bytes.starts_with(base) {
         return Err(fail("earlier bytes changed".into()));
     }
-    let after = verify_signatures(bytes, None, &TrustList::default())
+    let after = verify_signatures(bytes, req.password, &TrustList::default())
         .map_err(|e| fail(format!("{e:#}")))?;
     if after.signatures.len() != before.signatures.len() + 1 {
         return Err(fail("it doesn't have exactly one more signature".into()));

@@ -490,6 +490,20 @@ struct Opened {
     friendly_name: Option<String>,
 }
 
+/// The ID in `file` opened with `password`, for signing or exporting ([`IdStore::unlock`]);
+/// refused, like an import, when LimarePDF couldn't sign with it.
+pub(crate) fn unlocked(file: &[u8], password: &str) -> Result<UnlockedId> {
+    let opened = read_id(file, password)?;
+    if let Some(why) = signing_problem(&opened.cert) {
+        bail!("LimarePDF can't sign with this ID: {why}");
+    }
+    Ok(UnlockedId {
+        cert: opened.cert,
+        chain: opened.chain,
+        key: opened.key,
+    })
+}
+
 /// Opens a PKCS#12 file: exactly one private key, its certificate (found by checking a
 /// signature, not by labels), and the other certificates as its chain.
 fn read_id(file: &[u8], password: &str) -> Result<Opened> {
@@ -858,16 +872,7 @@ impl IdStore {
     /// when LimarePDF couldn't sign with it (a file put in the folder by hand isn't checked
     /// otherwise).
     pub fn unlock(&self, id: &DigitalId, password: &str) -> Result<UnlockedId> {
-        let bytes = read_file(&id.path)?;
-        let opened = read_id(&bytes, password)?;
-        if let Some(why) = signing_problem(&opened.cert) {
-            bail!("LimarePDF can't sign with this ID: {why}");
-        }
-        Ok(UnlockedId {
-            cert: opened.cert,
-            chain: opened.chain,
-            key: opened.key,
-        })
+        unlocked(&read_file(&id.path)?, password)
     }
 
     /// Deletes `id`'s file. This can't be undone: without a copy (exported `.p12`), the ID

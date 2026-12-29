@@ -17,7 +17,8 @@ hard link to another file gets a file of its own, and the other file keeps its b
 input, or `--document-password-file FILE` to read its password from the first line of a file: a password given
 with `--password` can be seen by other users of the computer while the command runs, and stays in the shell's
 history. Give one or the other, not both. Every command but `encrypt` writes its output without a password, so protect it again with
-`limarepdf-cli encrypt` if it needs one ([Properties and security](#properties-and-security)). A damaged input is
+`limarepdf-cli encrypt` if it needs one ([Properties and security](#properties-and-security)), except where it adds
+to a protected input: `sign`, and any command that changes a digitally signed one, keep its protection (below). A damaged input is
 repaired to read it, as in the app, and a note on stderr says so; some of its content may be missing ([details](rendering.md#damaged-files)). An input
 other PDF apps may show differently gets a note on stderr too
 ([details](rendering.md#files-other-apps-may-show-differently)).
@@ -25,10 +26,12 @@ other PDF apps may show differently gets a note on stderr too
 Where a command takes a number (a size, a place, an angle, an opacity), it takes one written in digits, with or
 without a sign and a decimal point; "NaN", "inf" and "infinity" are refused.
 
-A digitally signed input keeps its signatures: the changes are added after what was signed. When its signatures
+A digitally signed input keeps its signatures: the changes are added after what was signed, and a password-protected
+one keeps its protection, opening with the same passwords. When its signatures
 don't allow the changes, the command writes nothing unless `--accept-disallowed` is given (the signatures then
-report the changes). When the changes can't be added that way (a password set, an encrypted or damaged file,
-redaction), it writes nothing unless `--break-signatures` is given, which writes the whole file and breaks them.
+report the changes). When the changes can't be added that way (a password set, a damaged file,
+redaction), it writes nothing unless `--break-signatures` is given, which writes the whole file and breaks them;
+a protected input's whole file is written without its protection, as every command writes one.
 `limarepdf-cli sanitise` takes `--break-signatures` too. See
 [Saving a signed document](signatures-in-depth.md#saving-a-signed-document-in-detail).
 
@@ -354,13 +357,18 @@ name, such as `jane-doe`), the name in its certificate, or its SHA-256 fingerpri
 | `limarepdf-cli sign in.pdf -o signed.pdf --page 1 --rect 50,700,200,60 --certify forms` | Certify the document as its author: `no-changes`, `forms` (others may fill in and sign) or `comments` (and comment). Only before anyone signs |
 | `limarepdf-cli sign in.pdf -o signed.pdf --field Director --lock-document` | Lock the document after signing, as Acrobat's "Lock document after signing": every field locked and no changes allowed after, so nobody can sign it again. Only the last signature: refused while another signature field is empty, and with `--certify` |
 | `limarepdf-cli sign in.pdf -o signed.pdf --field Approver --id work` | Sign with another ID than the default |
+| `limarepdf-cli sign locked.pdf -o signed.pdf --field Approver --document-password-file pw.txt` | Sign a password-protected document, its password read from the first line of `pw.txt` (or given with `--password`); the signed file keeps the protection |
 | `limarepdf-cli sign in.pdf -o signed.pdf --field Approver --image signature.png` | Show a picture of your handwritten signature beside the text, instead of your name in handwriting (`--style 1` to `4` picks the handwriting). The paper around the ink is made transparent |
 | `limarepdf-cli sign in.pdf -o signed.pdf --field Approver --image sheet.jpg --crop 900,2400,1700,2700` | Use only part of the picture: its left, top, right and bottom edges in the picture's pixels, counted from its top left as it is shown (an image viewer shows them), such as the signature on a photo of a whole sheet |
 
 `limarepdf-cli sign` asks for the ID's password (or reads it with `--password-file FILE`) and takes `--id-folder` like
 `limarepdf-cli id`. The signature is added after the file's existing bytes, so earlier signatures stay valid, and the signed
-copy is checked before it is written; the ID used becomes the default. It refuses expired IDs, encrypted documents,
-and what the document's certification or an earlier signer's lock doesn't allow, saying why. See
+copy is checked before it is written; the ID used becomes the default. It refuses expired IDs, and what the
+document's certification or an earlier signer's lock doesn't allow, saying why. A password-protected input is read
+with its open password or its permissions password, and the signed copy keeps its protection: the same passwords
+open it, with the same permissions. When those permissions don't allow signing as asked (a new box, or
+`--certify`, needs changes allowed; an empty field, filling in forms), only the permissions password signs it, and
+without it `sign` says so before asking for the ID's password. See
 [Signing in depth](signatures-in-depth.md#signing-in-detail).
 
 ## Properties and security

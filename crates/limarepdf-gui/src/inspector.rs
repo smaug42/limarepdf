@@ -1134,6 +1134,13 @@ fn split_ui(ui: &mut Ui, f: &mut Forms, busy: bool) -> bool {
         .clicked()
 }
 
+/// Whether saving tab `t` adds the edits after what was signed, rather than writing the whole
+/// file: a signed document's file, not repaired or a recovered copy, with nothing removed
+/// for good since it was opened or saved.
+fn appends(t: &Tab) -> bool {
+    t.signed && !t.repaired && t.recovered.is_none() && !t.scrubbed
+}
+
 /// What the document is: its pages and their paper, how it is protected (as it will be
 /// saved), and its form fields and digital signatures when it has them; a hybrid form's
 /// XFA part, kept for Adobe Reader or removed and why; a form made for Adobe Reader alone,
@@ -1142,7 +1149,10 @@ pub fn document_facts(t: &Tab, unit: Unit) -> Vec<(&'static str, String)> {
     let security = match &t.encryption {
         Some(e) if !e.user_password.is_empty() => "Open password",
         Some(_) => "Permissions password",
-        // Opened protected: saving removes it unless it is set again, as its notice says.
+        // Opened protected: saving removes it unless it is set again, as its notice says;
+        // a signed document's saves add to its file, keeping it, unless they must write
+        // the whole file (#251).
+        None if t.pdf.doc.was_encrypted() && appends(t) => "Kept on save",
         None if t.pdf.doc.was_encrypted() => "Removed on save",
         None => "None",
     };

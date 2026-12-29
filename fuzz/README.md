@@ -23,6 +23,7 @@ development.
 | `images` | Any bytes imported as a picture page (PNG, JPEG, TIFF) |
 | `verify` | Any bytes opened as a PDF and its signatures checked as the app checks them, then against a trust list of the test certificates |
 | `signature` | Any bytes as a signature's `/Contents`, in a one-page PDF signed over the rest; the first byte picks the `/SubFilter` (CMS, a timestamp token, or PKCS#1 beside a test certificate) |
+| `sign` | Any bytes signed as a PDF with the RSA test ID, as the app signs one (#251); the first byte picks the password it is read with (none, or the open or permissions password core's signing tests protect their seeds with), a new box or its first signature field, whether it is certified, and whether a comment is added before signing. Signed, it must open with the same password, and a comment is saved after the signature |
 | `trustfiles` | Any text read as a trust list (`trust.txt`), saved and read again: the same certificates trusted, in the same roles |
 | `pkcs12` | Any bytes read as a digital ID file (PKCS#12), with the test IDs' passwords; the first byte picks one |
 | `ipp` | Any bytes read as the printing service's answer (IPP), and its paper sizes and margins as printing reads them |

@@ -147,7 +147,16 @@ goes back fewer steps. The latest change can always be undone. See [Undo](gui.md
 A protected document is saved without its password unless you set it again: a notice says so when it opens. Set
 it with **Protect > Passwords**, which opens Password security in the inspector, before saving (see
 [Save a protected document](security.md#save-a-protected-document-and-keep-it-protected)). If you saved over the
-file already, set the password and save again.
+file already, set the password and save again. A digitally signed protected document keeps its password when saved,
+unless the whole file had to be written again, which breaks the signatures; LimarePDF asks first and says the
+password goes too.
+
+### Signing asks for the permissions password
+
+The document's permissions don't allow signing it as you chose: signing an empty signature field needs filling in
+forms allowed, and a new signature box or certifying needs changes allowed. Its permissions password, from whoever
+protected it, lifts them; the signed file keeps them (see
+[Sign a protected document](security.md#sign-a-protected-document)). Its open password isn't enough.
 
 ### "The file was saved, but your system couldn't confirm it is safely on disk"
 

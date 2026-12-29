@@ -264,17 +264,29 @@ pub fn detect(pdf: &Pdf, bytes: Option<u64>) -> Vec<Banner> {
         ));
     }
     if pdf.doc.was_encrypted() {
-        v.push(Banner::plain(
-            Kind::Protected,
-            if pdf.password_needed() {
-                "This document was password-protected. Saving removes the protection unless \
-                 you set it again."
-            } else {
+        let (what, it) = if pdf.password_needed() {
+            ("This document was password-protected.", "the protection")
+        } else {
+            (
                 "This document opens without a password, but it has a permissions password, \
-                 which can limit printing, copying or changing it. Saving removes that password \
-                 unless you set it again."
-            },
-        ));
+                 which can limit printing, copying or changing it.",
+                "that password",
+            )
+        };
+        // Signing keeps the protection, and so do a signed document's saves, which add to
+        // its file (#251).
+        let saving = if pdf.signature_count() > 0 {
+            format!(
+                "Saving keeps {it}, as your changes are added after what was signed; only \
+                 writing the whole file again, which breaks the signatures, removes it."
+            )
+        } else {
+            format!(
+                "Saving removes {it} unless you set it again; signing it with a digital ID \
+                 keeps it."
+            )
+        };
+        v.push(Banner::plain(Kind::Protected, format!("{what} {saving}")));
     }
     let xfa = pdf.xfa_only();
     if xfa {

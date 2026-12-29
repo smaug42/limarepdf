@@ -26,17 +26,39 @@ pub(crate) struct Appended {
 /// file's `/XRefStm`, which belongs to the section it was in).
 const TRAILER_KEYS: [&[u8]; 3] = [b"Root", b"Info", b"ID"];
 
-/// `original` (the file as it was opened, unencrypted) with a revision appended holding
-/// every object of `edited` that differs from it, and `edited`'s trailer. Objects the edits
-/// deleted are written as `null` when something still refers to them, so they read as
-/// gone. A change to the trailer alone appends a revision with no objects. When nothing
-/// differs, nothing is appended: the result is `original` with no offsets.
+/// [`append_revision_with`] for a file that opens without a password.
+#[cfg(test)]
 pub(crate) fn append_revision(original: &[u8], edited: &Document) -> Result<Appended> {
-    let opened = Pdf::from_bytes(original, None)?;
+    append_revision_with(original, edited, None)
+}
+
+/// `original` (the file as it was opened, read with `password` when it is encrypted) with
+/// a revision appended holding every object of `edited` that differs from it, and
+/// `edited`'s trailer. Objects the edits deleted are written as `null` when something still
+/// refers to them, so they read as gone. A change to the trailer alone appends a revision
+/// with no objects. When nothing differs, nothing is appended: the result is `original`
+/// with no offsets.
+///
+/// An encrypted file keeps its protection: lopdf encrypts the new revision with the file's
+/// own key and names its encryption dictionary in the new trailer, and a signature's
+/// `/Contents` is left as written, as the standard has it (ISO 32000-1, 7.6.2). Its strings
+/// are written in hexadecimal, as in a whole encrypted save (`fix_encrypted`). The file
+/// identifier, which its keys are made from, and its encryption dictionary can't change.
+pub(crate) fn append_revision_with(
+    original: &[u8],
+    edited: &Document,
+    password: Option<&str>,
+) -> Result<Appended> {
+    let opened = open_base(original, password)?;
     let problem = base_problem(original, &opened);
     let base = opened.doc;
-    if base.encryption_state.is_some() || base.trailer.has(b"Encrypt") {
-        bail!("LimarePDF can't add to encrypted documents");
+    // lopdf keeps the encryption dictionary in the trailer only when it couldn't decrypt.
+    if base.trailer.has(b"Encrypt") {
+        bail!("the document is encrypted, and LimarePDF needs its password to add to it");
+    }
+    let encryption = base.encryption_state.as_ref();
+    if encryption.is_some() && first_id(&edited.trailer) != first_id(&base.trailer) {
+        bail!("the file identifier changed, and an encrypted file's keys are made from it");
     }
     let startxref = base.xref_start;
     if !edited.trailer.has(b"Root") {
@@ -85,6 +107,15 @@ pub(crate) fn append_revision(original: &[u8], edited: &Document) -> Result<Appe
     if let Some(why) = problem {
         bail!("{why}");
     }
+    if let Some(state) = encryption {
+        if state
+            .encrypt_object_id()
+            .is_some_and(|id| changed.contains_key(&id))
+        {
+            bail!("the edits change the document's encryption dictionary");
+        }
+        changed.values_mut().for_each(crate::doc::hex_strings);
+    }
     let written: Vec<ObjectId> = changed.keys().copied().collect();
     let top = written.iter().map(|id| id.0).max().unwrap_or(0);
 
@@ -122,7 +153,7 @@ pub(crate) fn append_revision(original: &[u8], edited: &Document) -> Result<Appe
         return Err(lost("earlier bytes changed".into()));
     }
     let offsets = sig_changes::check_appended(&bytes, original.len(), &written).map_err(lost)?;
-    let back = Pdf::from_bytes(&bytes, None).map_err(|e| lost(format!("{e:#}")))?;
+    let back = Pdf::from_bytes(&bytes, password).map_err(|e| lost(format!("{e:#}")))?;
     if let Some(why) = back.differs {
         return Err(lost(format!(
             "other PDF apps may read it differently: {why}"
@@ -148,6 +179,33 @@ pub(crate) fn append_revision(original: &[u8], edited: &Document) -> Result<Appe
         }
     }
     Ok(Appended { bytes, offsets })
+}
+
+/// The file a revision is added to, `original`, read with `password` when it is encrypted.
+/// Without the right one, the error says the password is needed.
+pub(crate) fn open_base(original: &[u8], password: Option<&str>) -> Result<Pdf> {
+    Pdf::from_bytes(original, password).map_err(|e| {
+        if e.downcast_ref::<crate::NeedsPassword>().is_some() {
+            anyhow!(
+                "the document is password-protected, and LimarePDF needs its password to add \
+                 to it"
+            )
+        } else {
+            e
+        }
+    })
+}
+
+/// The first string of a trailer's `/ID`, which an encrypted file's keys are made from.
+fn first_id(trailer: &Dictionary) -> Option<&[u8]> {
+    trailer
+        .get(b"ID")
+        .ok()?
+        .as_array()
+        .ok()?
+        .first()?
+        .as_str()
+        .ok()
 }
 
 /// Whether the dictionaries `a` and `b` hold the same `key`, or both lack it.
@@ -248,7 +306,7 @@ fn referenced(doc: &Document) -> HashSet<ObjectId> {
 const MAX_DEPTH: usize = 256;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use lopdf::{dictionary, StringFormat};
 
@@ -312,6 +370,122 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// [`base`] protected with `cipher`, opening with the password `open` ("" for a file that
+    /// opens without one, protected by its permissions password, "owner", alone).
+    pub(crate) fn protected(cipher: crate::Cipher, open: &str) -> Vec<u8> {
+        protected_with(cipher, open, Default::default())
+    }
+
+    /// [`protected`], with these security settings.
+    pub(crate) fn protected_with(
+        cipher: crate::Cipher,
+        open: &str,
+        restrictions: crate::Restrictions,
+    ) -> Vec<u8> {
+        let mut p = Pdf::from_bytes(&base(), None).unwrap();
+        p.set_encryption(Some(crate::Encryption {
+            user_password: open.into(),
+            owner_password: "owner".into(),
+            cipher,
+            restrictions,
+        }));
+        p.to_bytes().unwrap()
+    }
+
+    pub(crate) const CIPHERS: [crate::Cipher; 4] = [
+        crate::Cipher::Rc4_40,
+        crate::Cipher::Rc4_128,
+        crate::Cipher::Aes128,
+        crate::Cipher::Aes256,
+    ];
+
+    fn contains(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// An encrypted file's new revision is encrypted with the file's own key, so the file
+    /// keeps its protection: it opens as before, reads back as edited, and holds nothing of
+    /// the edit in plain text (#251).
+    #[test]
+    fn an_encrypted_file_gets_an_encrypted_revision() {
+        for cipher in CIPHERS {
+            let original = protected(cipher, "");
+            let mut p = Pdf::from_bytes(&original, None).unwrap();
+            let page = p.page_ids()[0];
+            p.doc
+                .get_dictionary_mut(page)
+                .unwrap()
+                .set("UserUnit", Object::Real(1.0));
+            let note = p
+                .doc
+                .add_object(dictionary! { "Note" => Object::string_literal("A plain note") });
+            let out =
+                append_revision(&original, &p.doc).unwrap_or_else(|e| panic!("{cipher:?}: {e:#}"));
+            assert!(out.bytes.starts_with(&original), "{cipher:?}");
+            let added = &out.bytes[original.len()..];
+            assert!(!contains(added, b"A plain note"), "{cipher:?}");
+            assert!(contains(added, b"/Encrypt"), "{cipher:?}");
+            let back = Pdf::from_bytes(&out.bytes, None).unwrap();
+            assert!(back.encrypted(), "{cipher:?}");
+            let read = |id| back.doc.get_dictionary(id).unwrap();
+            assert_eq!(
+                read(note).get(b"Note").unwrap().as_str().unwrap(),
+                b"A plain note"
+            );
+            assert_eq!(
+                read(page).get(b"UserUnit").unwrap().as_float().unwrap(),
+                1.0
+            );
+        }
+    }
+
+    /// A file with an open password is added to with it, or with its permissions password,
+    /// which opens it too; without either, nothing is (#251).
+    #[test]
+    fn an_encrypted_file_is_added_to_with_its_password() {
+        for cipher in CIPHERS {
+            let original = protected(cipher, "open sesame");
+            let e = append_revision(&original, &Pdf::new().doc)
+                .err()
+                .expect("refused");
+            assert!(format!("{e:#}").contains("needs its password"), "{e:#}");
+            for password in ["open sesame", "owner"] {
+                let mut p = Pdf::from_bytes(&original, Some(password)).unwrap();
+                let page = p.page_ids()[0];
+                p.doc
+                    .get_dictionary_mut(page)
+                    .unwrap()
+                    .set("UserUnit", Object::Real(1.5));
+                let out = append_revision_with(&original, &p.doc, Some(password))
+                    .unwrap_or_else(|e| panic!("{cipher:?} {password}: {e:#}"));
+                for open in ["open sesame", "owner"] {
+                    let back = Pdf::from_bytes(&out.bytes, Some(open)).unwrap();
+                    let unit = back.doc.get_dictionary(page).unwrap().get(b"UserUnit");
+                    assert_eq!(unit.unwrap().as_float().unwrap(), 1.5, "{cipher:?} {open}");
+                }
+                let e = Pdf::from_bytes(&out.bytes, None)
+                    .err()
+                    .expect("still protected");
+                assert!(e.downcast_ref::<crate::NeedsPassword>().is_some(), "{e:#}");
+            }
+        }
+    }
+
+    /// An encrypted file's keys are made from its identifier, so a revision giving another
+    /// would make the file unreadable: refused.
+    #[test]
+    fn an_encrypted_file_keeps_its_identifier() {
+        let original = protected(crate::Cipher::Aes128, "");
+        let mut p = Pdf::from_bytes(&original, None).unwrap();
+        let id = Object::String(
+            b"0123456789abcdef".to_vec(),
+            lopdf::StringFormat::Hexadecimal,
+        );
+        p.doc.trailer.set("ID", vec![id.clone(), id]);
+        let e = append_revision(&original, &p.doc).err().expect("refused");
+        assert!(format!("{e:#}").contains("identifier"), "{e:#}");
     }
 
     #[test]

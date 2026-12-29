@@ -399,16 +399,35 @@ impl Pdf {
     /// cross-reference stream (ENH-19). An encrypted document's objects are written one by
     /// one, as lopdf can't encrypt an object stream it makes, and a document claiming PDF/A-1
     /// keeps the layout of PDF 1.4. The document is left as it was, its unused objects
-    /// removed and its streams compressed.
+    /// removed and its streams compressed. A document read from a password-protected file is
+    /// written without the protection, unless a password is set to be saved
+    /// ([`Pdf::set_encryption`]); [`Pdf::to_bytes_keeping_protection`] keeps it.
     fn write_to<W: Write>(&mut self, w: &mut W) -> Result<()> {
+        self.write_with(w, false)
+    }
+
+    /// [`Pdf::to_bytes`], keeping the protection of the password-protected file this was
+    /// read from when no password is set to be saved: written encrypted with the file's own
+    /// key and settings, and its identifier, so the same passwords open it, with the same
+    /// permissions (#251). Signing writes a protected document so, where a save writes it
+    /// without the protection (docs/security.md).
+    pub fn to_bytes_keeping_protection(&mut self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.write_with(&mut out, true)?;
+        Ok(out)
+    }
+
+    /// [`Pdf::write_to`]; with `keep`, keeping the opened file's protection.
+    fn write_with<W: Write>(&mut self, w: &mut W, keep: bool) -> Result<()> {
         self.doc.prune_objects();
         crate::metadata::keep_plain(&mut self.doc);
         self.doc.compress();
         // Not written: Reader usage rights, which a whole save breaks.
         let rights = self.take_rights();
-        let written = match &self.encryption {
+        let kept = (self.doc.encryption_state.clone()).filter(|_| keep);
+        let written = match (&self.encryption, kept) {
             // Encryption must be the last step: compressing ciphertext would corrupt streams.
-            Some(enc) => (|| {
+            (Some(enc), _) => (|| {
                 let mut d = self.doc.clone();
                 // A copy: nothing to put back.
                 crate::compact::merge_identical(&mut d);
@@ -420,11 +439,20 @@ impl Pdf {
                 }
                 let state = enc.state(&d)?;
                 d.encrypt(&state)?;
-                fix_encrypted(&mut d, enc.cipher);
+                fix_encrypted(&mut d, enc.cipher == crate::Cipher::Aes256);
                 d.save_to(w)?;
                 Ok(())
             })(),
-            None => self.write_compact(w),
+            // The file's own: its keys were made from its identifier, which stays as it is.
+            (None, Some(state)) => (|| {
+                let mut d = self.doc.clone();
+                crate::compact::merge_identical(&mut d);
+                d.encrypt(&state)?;
+                fix_encrypted(&mut d, state.version() >= 5);
+                d.save_to(w)?;
+                Ok(())
+            })(),
+            (None, None) => self.write_compact(w),
         };
         self.put_rights(rights);
         written
@@ -565,6 +593,14 @@ impl Pdf {
         self.encryption.is_some()
             || self.doc.encryption_state.is_some()
             || self.doc.trailer.has(b"Encrypt")
+    }
+
+    /// Forgets the protection the document was read with, once the file it was read from
+    /// has been replaced by one written without it (a whole save): signing it, or writing
+    /// it again, then keeps no protection but a password set to save it with (#251).
+    pub fn forget_protection(&mut self) {
+        self.doc.encryption_state = None;
+        self.password_needed = false;
     }
 
     /// Serialise without pruning, compressing or encrypting, for copies where speed matters
@@ -1609,16 +1645,16 @@ pub(crate) fn encode_text(s: &str) -> Vec<u8> {
 /// - Strings become hexadecimal. Ciphertext and password hashes are binary, and hayro before
 ///   0.9 read two line feeds in a row inside a literal string as one, so about one file in
 ///   2,500 failed its password check there. Hexadecimal is safe from any reader with that slip.
-/// - AES-256 gets `/Length 256`, which lopdf leaves out; without it poppler uses a short
-///   key and shows the pages as garbage.
-fn fix_encrypted(d: &mut Document, cipher: crate::Cipher) {
+/// - AES-256 (`aes256`) gets `/Length 256`, which lopdf leaves out; without it poppler uses
+///   a short key and shows the pages as garbage.
+fn fix_encrypted(d: &mut Document, aes256: bool) {
     for o in d.objects.values_mut() {
         hex_strings(o);
     }
     for (_, o) in d.trailer.iter_mut() {
         hex_strings(o);
     }
-    if cipher == crate::Cipher::Aes256 {
+    if aes256 {
         let id = d.trailer.get(b"Encrypt").and_then(Object::as_reference);
         let dict = match id {
             Ok(id) => d.get_dictionary_mut(id).ok(),
@@ -1634,7 +1670,8 @@ fn fix_encrypted(d: &mut Document, cipher: crate::Cipher) {
     }
 }
 
-fn hex_strings(o: &mut Object) {
+/// Every string in `o` to be written in hexadecimal (see [`fix_encrypted`]).
+pub(crate) fn hex_strings(o: &mut Object) {
     match o {
         Object::String(_, f) => *f = lopdf::StringFormat::Hexadecimal,
         Object::Array(a) => a.iter_mut().for_each(hex_strings),

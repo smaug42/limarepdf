@@ -88,7 +88,6 @@ Small or medium additions that build on what LimarePDF already has:
 - Exporting digital IDs in the older 3DES form with less password stretching, for software that can't read LimarePDF's
   AES-256 exports (S; only if testing with Acrobat shows it is needed, as an explicit option with a warning)
 - Exporting certificates as PEM as well as DER `.cer` (S)
-- Signing encrypted documents (M)
 - Checking signatures on Brainpool curves, used by some European ID cards, and P-521 (S each; the `bp256`,
   `bp384` or `p521` crates, new dependencies)
 - Remove signatures (S)

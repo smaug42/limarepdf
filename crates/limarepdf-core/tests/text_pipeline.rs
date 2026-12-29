@@ -138,6 +138,7 @@ fn signed_page() -> Pdf {
         lock_document: false,
         art: None,
         accept_disallowed: false,
+        password: None,
     };
     let signed = sign_document(&page().to_bytes().unwrap(), None, &r).unwrap();
     let mut p = Pdf::from_bytes(&signed.bytes, None).unwrap();

@@ -1187,6 +1187,8 @@ pub struct Input {
     pub edited: Option<Pdf>,
     /// The signer's saved fill-and-sign signature and its picture's bytes, for the look.
     pub art: Option<(Saved, Vec<u8>)>,
+    /// The password `base` was read with, for a password-protected file (#251).
+    pub password: Option<String>,
 }
 
 /// A document signed in memory, not yet saved: the app asks where, then hands it to
@@ -1223,6 +1225,9 @@ pub struct Signed {
     /// Why the ID used couldn't be kept as the default for signing next time, if it
     /// couldn't: to follow "but".
     pub default_unsaved: Option<String>,
+    /// The password the document was signed with, for a password-protected one: the signed
+    /// file keeps the protection, so it opens with it (#251).
+    pub password: Option<String>,
 }
 
 /// What the signing window did this frame.
@@ -1432,6 +1437,7 @@ impl SignWindow {
                     lock_document,
                     art: art.as_ref().map(|(s, b)| s.art(b)),
                     accept_disallowed,
+                    password: input.password.as_deref(),
                 },
             )?;
             let signed = Signed {
@@ -1446,6 +1452,7 @@ impl SignWindow {
                 locked: lock_document,
                 confirmed: false,
                 default_unsaved: None,
+                password: input.password,
             };
             Ok(Unsaved { signed, store, id })
         })));
@@ -1917,6 +1924,7 @@ mod tests {
             base: Arc::from(base),
             edited,
             art: None,
+            password: None,
         }
     }
 
