@@ -264,6 +264,13 @@
   `crop --rect`, `stamp --at` and `--scale`, `watermark --opacity`, `--rotation` and `--size`, and others took
   them as numbers and wrote them into the file, which other apps then couldn't read: a page with no size, or a
   number they didn't know.
+- Ticking a checkbox or choosing a radio button whose "on" name in the file isn't plain text (a name written in
+  Latin-1, as some older forms have) writes that name as the file has it. Before, it was written back changed, to
+  a name the button doesn't have, so other apps showed the box empty though LimarePDF showed it ticked.
+- Filling a form with the values it already has keeps the same button chosen. Before, a ticked checkbox whose
+  boxes have different names had its first box ticked in place of the one that was, and of two radio buttons
+  showing the same words the first was chosen in place of the second; so giving a form back its own exported
+  values moved the choice.
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the

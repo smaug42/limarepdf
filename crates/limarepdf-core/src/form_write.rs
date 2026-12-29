@@ -724,6 +724,13 @@ impl Pdf {
         out
     }
 
+    /// The state a checkbox or a group of radio buttons has now: its own `/V`, a name, as the
+    /// file has it.
+    fn button_value(&self, field: ObjectId) -> Option<&[u8]> {
+        let v = self.doc.get_dictionary(field).ok()?.get(b"V").ok()?;
+        self.doc.dereference(v).ok()?.1.as_name().ok()
+    }
+
     /// What writing `value` in the field changes: its value, its widgets' states and
     /// drawings. Fails, having changed nothing, when it can't be written in full.
     pub(crate) fn stage_value(
@@ -743,7 +750,6 @@ impl Pdf {
             states: Vec::new(),
             drawings: Vec::new(),
         };
-        let name = |n: &str| Some(Object::Name(n.as_bytes().to_vec()));
         match (&field.kind, value) {
             (FieldKind::Text { password, .. }, FieldValue::Text(t)) => {
                 // A password is never kept in the file. An empty string, not a missing
@@ -753,49 +759,67 @@ impl Pdf {
                 s.entries.push((b"V", Some(v)));
             }
             (FieldKind::Check, FieldValue::Check(on)) => {
-                let on_name = node
-                    .widgets
-                    .iter()
-                    .find_map(|&w| self.on_state(w))
-                    .unwrap_or_else(|| "Yes".into());
-                s.entries
-                    .push((b"V", name(if *on { &on_name } else { "Off" })));
+                // States are named by their bytes, as the file has them: a name that isn't
+                // UTF-8 read as text and written back would name a state that isn't there.
+                let mut states = node.widgets.iter().filter_map(|&w| self.on_state_name(w));
+                // The state the field has now, when it is one of its widgets': ticking a
+                // field that is ticked keeps the box that is ticked, where its boxes are
+                // named apart.
+                let now = self.button_value(node.id);
+                let on_name: Vec<u8> = match now {
+                    Some(now) if states.clone().any(|s| s == now) => now.to_vec(),
+                    _ => states
+                        .next()
+                        .map_or_else(|| b"Yes".to_vec(), <[u8]>::to_vec),
+                };
+                let v = if *on {
+                    on_name.clone()
+                } else {
+                    b"Off".to_vec()
+                };
+                s.entries.push((b"V", Some(Object::Name(v))));
                 for &w in &node.widgets {
                     // A widget without drawings gets them, its on state named as drawn.
                     let state = if self.has_appearance(w) {
-                        self.on_state(w)
+                        self.on_state_name(w).map(<[u8]>::to_vec)
                     } else {
                         let check = self.stage_check(node, w)?;
                         let state = check.state.clone();
                         s.checks.push(check);
-                        Some(state)
+                        Some(state.into_bytes())
                     };
                     let state = state.filter(|s| *on && *s == on_name);
-                    let state = state.unwrap_or_else(|| "Off".into());
-                    s.states.push((w, state.into_bytes()));
+                    s.states.push((w, state.unwrap_or_else(|| b"Off".to_vec())));
                 }
             }
             (FieldKind::Radio, FieldValue::Choice(chosen)) => {
                 let target = chosen.first();
-                let states: Vec<(ObjectId, Option<String>)> = node
-                    .widgets
-                    .iter()
-                    .map(|&w| (w, self.on_state(w)))
+                // By their bytes, as for a checkbox.
+                let states: Vec<(ObjectId, Option<Vec<u8>>)> = (node.widgets.iter())
+                    .map(|&w| (w, self.on_state_name(w).map(<[u8]>::to_vec)))
                     .collect();
+                let exports = |s: &[u8]| button_export(&String::from_utf8_lossy(s), &node.opt);
+                // Of the buttons that export the value asked for, the one chosen now, or else
+                // the first: two buttons may show the same words, and choosing the words
+                // again keeps the button.
+                let now = self.button_value(node.id);
                 let on = target.and_then(|t| {
-                    states
-                        .iter()
-                        .filter_map(|(_, s)| s.as_ref())
-                        .find(|s| button_export(s, &node.opt) == *t)
-                        .cloned()
+                    let mut fit = (states.iter().filter_map(|(_, s)| s.as_ref()))
+                        .filter(|s| exports(s) == *t);
+                    let first = fit.next()?;
+                    let kept = std::iter::once(first)
+                        .chain(fit)
+                        .find(|s| Some(s.as_slice()) == now);
+                    Some(kept.unwrap_or(first).clone())
                 });
-                s.entries.push((b"V", name(on.as_deref().unwrap_or("Off"))));
+                let v = on.clone().unwrap_or_else(|| b"Off".to_vec());
+                s.entries.push((b"V", Some(Object::Name(v))));
                 for (w, st) in states {
                     let state = match (&on, st) {
                         (Some(on), Some(st)) if *on == st => st,
-                        _ => "Off".into(),
+                        _ => b"Off".to_vec(),
                     };
-                    s.states.push((w, state.into_bytes()));
+                    s.states.push((w, state));
                 }
             }
             (FieldKind::Choice { multi, .. }, FieldValue::Choice(chosen)) => {

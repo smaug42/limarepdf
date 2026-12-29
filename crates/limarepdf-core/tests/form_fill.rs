@@ -1363,3 +1363,149 @@ fn cross_check_formatted_values_with_poppler_and_qpdf() {
     assert_eq!(value("amount"), "1234.5");
     assert_eq!(value("when"), "2026-12-9");
 }
+
+/// A button's widget with the states `on` and `Off`, showing `now`.
+fn button(on: &[u8], now: &[u8], x: f32) -> Dictionary {
+    let mut n = Dictionary::new();
+    n.set(on.to_vec(), Object::Null);
+    n.set("Off", Object::Null);
+    dictionary! {
+        "AP" => dictionary! { "N" => n }, "AS" => Object::Name(now.to_vec()),
+        "Rect" => rect(x, 10.0, 12.0, 12.0),
+    }
+}
+
+/// The one object of `p` with a field's name (`/T`): the field these tests make.
+fn named(p: &Pdf) -> ObjectId {
+    let has = |o: &Object| o.as_dict().is_ok_and(|d| d.has(b"T"));
+    let mut ids = p
+        .doc
+        .objects
+        .iter()
+        .filter(|(_, o)| has(o))
+        .map(|(id, _)| *id);
+    let id = ids.next().expect("a field");
+    assert!(ids.next().is_none(), "more than one field");
+    id
+}
+
+/// The names `/V` of `field` and `/AS` of each of `widgets` hold.
+fn button_names(p: &Pdf, field: ObjectId, widgets: &[ObjectId]) -> Vec<Vec<u8>> {
+    let name = |id: ObjectId, key: &[u8]| {
+        let d = p.doc.get_dictionary(id).unwrap();
+        d.get(key).unwrap().as_name().unwrap().to_vec()
+    };
+    (std::iter::once(name(field, b"V")))
+        .chain(widgets.iter().map(|&w| name(w, b"AS")))
+        .collect()
+}
+
+/// A checkbox whose on state is named in Latin-1 (`/Gew#E4hlt`), not UTF-8, is ticked by
+/// that name, byte for byte. Before, the name was read as text and written back as
+/// `/Gew#EF#BF#BDhlt`, a state the box doesn't have, so other apps drew it empty.
+#[test]
+fn a_button_state_that_isnt_text_is_written_as_the_file_names_it() {
+    let on = b"Gew\xE4hlt";
+    let mut p = page();
+    let ids = form(
+        &mut p,
+        vec![merge(
+            dictionary! { "FT" => "Btn", "T" => text("lat") },
+            button(on, b"Off", 10.0),
+        )],
+    );
+    p.set_field("lat", FieldValue::Check(true)).unwrap();
+    assert_eq!(button_names(&p, ids[0], &ids), [on.to_vec(), on.to_vec()]);
+    let mut again = reopened(&mut p);
+    assert_eq!(again.form_fields()[0].value, FieldValue::Check(true));
+    again.set_field("lat", FieldValue::Check(false)).unwrap();
+    let off = b"Off".to_vec();
+    let ids = [named(&again)];
+    assert_eq!(button_names(&again, ids[0], &ids), [off.clone(), off]);
+
+    // A group of radio buttons the same.
+    let mut p = page();
+    form(&mut p, Vec::new());
+    let parent = dictionary! { "FT" => "Btn", "Ff" => 1 << 15, "T" => text("pick"), "V" => "Off" };
+    let kids = family(
+        &mut p,
+        parent,
+        vec![button(on, b"Off", 10.0), button(b"Other", b"Off", 30.0)],
+    );
+    let group = named(&p);
+    let label = String::from_utf8_lossy(on).into_owned();
+    p.set_field("pick", FieldValue::Choice(vec![label]))
+        .unwrap();
+    assert_eq!(
+        button_names(&p, group, &kids),
+        [on.to_vec(), on.to_vec(), b"Off".to_vec()]
+    );
+}
+
+/// Ticking a checkbox that is ticked keeps the box that is ticked, where the field's boxes
+/// are named apart (`/A` and `/B`, the field holding `/B`): before, the field's first box
+/// was ticked in its place, so a form filled with the values it gave moved the tick.
+#[test]
+fn ticking_a_ticked_checkbox_keeps_its_box() {
+    let mut p = page();
+    form(&mut p, Vec::new());
+    let parent = dictionary! { "FT" => "Btn", "T" => text("box"), "V" => "B" };
+    let kids = family(
+        &mut p,
+        parent,
+        vec![button(b"A", b"Off", 10.0), button(b"B", b"B", 30.0)],
+    );
+    let field = named(&p);
+    assert_eq!(p.form_fields()[0].value, FieldValue::Check(true));
+    p.set_field("box", FieldValue::Check(true)).unwrap();
+    let names = |v: [&str; 3]| v.map(|n| n.as_bytes().to_vec());
+    assert_eq!(button_names(&p, field, &kids), names(["B", "Off", "B"]));
+    // Unticked and ticked again, with nothing to keep, it is the first, as before.
+    p.set_field("box", FieldValue::Check(false)).unwrap();
+    assert_eq!(button_names(&p, field, &kids), names(["Off", "Off", "Off"]));
+    p.set_field("box", FieldValue::Check(true)).unwrap();
+    assert_eq!(button_names(&p, field, &kids), names(["A", "A", "Off"]));
+}
+
+/// Two radio buttons that show the same words: choosing the words the chosen one shows
+/// keeps it chosen. Before, the first button showing them was chosen in its place.
+#[test]
+fn choosing_what_a_radio_button_shows_keeps_that_button() {
+    let mut p = page();
+    form(&mut p, Vec::new());
+    let parent = dictionary! {
+        "FT" => "Btn", "Ff" => 1 << 15, "T" => text("twin"), "V" => "1",
+        "Opt" => vec![text("same"), text("same"), text("other")],
+    };
+    let kids = family(
+        &mut p,
+        parent,
+        vec![
+            button(b"0", b"Off", 10.0),
+            button(b"1", b"1", 30.0),
+            button(b"2", b"Off", 50.0),
+        ],
+    );
+    let field = named(&p);
+    let shown = p.form_fields()[0].value.clone();
+    assert_eq!(shown, FieldValue::Choice(vec!["same".into()]));
+    p.set_field("twin", shown).unwrap();
+    let names = |v: [&str; 4]| v.map(|n| n.as_bytes().to_vec());
+    assert_eq!(
+        button_names(&p, field, &kids),
+        names(["1", "Off", "1", "Off"])
+    );
+    // Another value, then the shared words again: the first that shows them, as before.
+    p.set_field("twin", FieldValue::Choice(vec!["other".into()]))
+        .unwrap();
+    assert_eq!(
+        button_names(&p, field, &kids),
+        names(["2", "Off", "Off", "2"])
+    );
+    p.set_field("twin", FieldValue::Choice(vec!["same".into()]))
+        .unwrap();
+    assert_eq!(
+        button_names(&p, field, &kids),
+        names(["0", "0", "Off", "Off"])
+    );
+}
