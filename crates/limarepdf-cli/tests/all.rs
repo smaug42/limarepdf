@@ -5,7 +5,9 @@
 
 mod annotations;
 mod bookmarks;
+mod encrypt;
 mod escapes;
+mod finite_numbers;
 mod flatten;
 mod form;
 mod input_kept;

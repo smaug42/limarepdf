@@ -153,13 +153,16 @@ pub(crate) fn swaps(doc: &Document, checked: &mut Checked) -> Vec<(ObjectId, Obj
     let mut contents = BTreeSet::new();
     let pages: Vec<ObjectId> = crate::doc::page_tree(doc).collect();
     let mut kept = BTreeSet::new();
+    let mut unmarked = BTreeMap::new();
     for (&id, o) in &doc.objects {
         match o {
             Object::Stream(s) => match s.dict.get(b"Subtype").and_then(Object::as_name) {
-                Ok(b"Image")
-                    if large(doc, &s.dict) && !checked.fine(id, s, || !unfillable(doc, s)) =>
-                {
-                    out.insert(id, Object::Stream(broken()));
+                Ok(b"Image") => {
+                    if large(doc, &s.dict) && !checked.fine(id, s, || !unfillable(doc, s)) {
+                        out.insert(id, Object::Stream(broken()));
+                    }
+                    // hayro draws whatever stream a picture names as its mask.
+                    unmarked.extend(masks(doc, s).filter(|(_, m)| !is_picture(m)));
                 }
                 Ok(b"Form") => {
                     contents.insert(id);
@@ -187,6 +190,11 @@ pub(crate) fn swaps(doc: &Document, checked: &mut Checked) -> Vec<(ObjectId, Obj
                 }
             }
             _ => {}
+        }
+    }
+    for (id, s) in unmarked {
+        if large(doc, &s.dict) && !checked.fine(id, s, || !unfillable(doc, s)) {
+            out.insert(id, Object::Stream(broken()));
         }
     }
     if !kept.is_empty() {
@@ -819,11 +827,41 @@ pub(crate) fn int(doc: &Document, d: &Dictionary, key: &[u8]) -> Option<i64> {
     doc.dereference(d.get(key).ok()?).ok()?.1.as_i64().ok()
 }
 
-/// A picture's stated width and height, from its dictionary `d`.
-fn stated(doc: &Document, d: &Dictionary) -> Option<(u64, u64)> {
-    let w = u64::try_from(int(doc, d, b"Width")?).ok()?;
-    let h = u64::try_from(int(doc, d, b"Height")?).ok()?;
-    Some((w, h))
+/// A picture's stated width and height, from its dictionary `d`, as large as hayro could
+/// read them: it reads `/W` and `/H` before `/Width` and `/Height`, in a picture object as in
+/// an inline image, so the larger of each pair; and it takes a real number for the whole
+/// number before it.
+pub(crate) fn stated(doc: &Document, d: &Dictionary) -> Option<(u64, u64)> {
+    let side = |long: &[u8], short: &[u8]| {
+        let of = |key: &[u8]| match doc.dereference(d.get(key).ok()?).ok()?.1 {
+            Object::Integer(i) => u64::try_from(*i).ok(),
+            Object::Real(r) => u64::try_from(*r as i64).ok(),
+            _ => None,
+        };
+        of(long).max(of(short))
+    };
+    Some((side(b"Width", b"W")?, side(b"Height", b"H")?))
+}
+
+/// The streams that mask picture `s`, as hayro reads them: its `/SMask`, and a `/Mask` that
+/// is a stream, not a range of colours; marked as pictures or not.
+pub(crate) fn masks<'a>(
+    doc: &'a Document,
+    s: &Stream,
+) -> impl Iterator<Item = (ObjectId, &'a Stream)> {
+    let mask = |key: &[u8]| {
+        let id = s.dict.get(key).and_then(Object::as_reference).ok()?;
+        Some((id, doc.get_object(id).and_then(Object::as_stream).ok()?))
+    };
+    [mask(b"SMask"), mask(b"Mask")].into_iter().flatten()
+}
+
+/// Whether stream `s` is marked as a picture object.
+fn is_picture(s: &Stream) -> bool {
+    matches!(
+        s.dict.get(b"Subtype").and_then(Object::as_name),
+        Ok(b"Image")
+    )
 }
 
 /// Whether a picture states more than [`LARGE`] pixels: only those are checked further.

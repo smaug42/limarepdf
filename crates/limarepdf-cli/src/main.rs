@@ -175,7 +175,7 @@ enum Cmd {
         #[command(flatten)]
         io: Io,
         /// Percent of a page that may differ from its background (0 = nothing at all)
-        #[arg(long, default_value_t = limarepdf_core::BLANK_TOLERANCE)]
+        #[arg(long, default_value_t = limarepdf_core::BLANK_TOLERANCE, value_parser = finite)]
         tolerance: f32,
     },
     /// Rotate pages clockwise by 90, 180 or 270
@@ -193,9 +193,9 @@ enum Cmd {
         io: Io,
         #[arg(long)]
         after: usize,
-        #[arg(long, default_value_t = 612.0)]
+        #[arg(long, default_value_t = 612.0, value_parser = finite)]
         width: f32,
-        #[arg(long, default_value_t = 792.0)]
+        #[arg(long, default_value_t = 792.0, value_parser = finite)]
         height: f32,
     },
     /// Make a PDF with one page per image (PNG, JPEG, TIFF; every page of a TIFF)
@@ -391,14 +391,14 @@ enum Cmd {
         #[arg(long, default_value = "all")]
         pages: String,
         /// Font size of text
-        #[arg(long, default_value_t = 96.0, conflicts_with = "image")]
+        #[arg(long, default_value_t = 96.0, conflicts_with = "image", value_parser = finite)]
         size: f32,
         /// Picture size, as a percentage of the page it fits inside
-        #[arg(long, default_value_t = 50.0, conflicts_with = "text")]
+        #[arg(long, default_value_t = 50.0, conflicts_with = "text", value_parser = finite)]
         scale: f32,
-        #[arg(long, default_value_t = 0.25)]
+        #[arg(long, default_value_t = 0.25, value_parser = finite)]
         opacity: f32,
-        #[arg(long, default_value_t = 45.0)]
+        #[arg(long, default_value_t = 45.0, value_parser = finite)]
         rotation: f32,
         /// Put the watermark behind the page content
         #[arg(long)]
@@ -504,7 +504,7 @@ enum Cmd {
         #[arg(long)]
         at: Option<String>,
         /// Size, as a percentage of the stamp's own size
-        #[arg(long, default_value_t = 100.0)]
+        #[arg(long, default_value_t = 100.0, value_parser = finite)]
         scale: f32,
         /// Add a line with the author's name and today's date; under a signature, the
         /// date only
@@ -532,7 +532,7 @@ enum Cmd {
         footer_center: Option<String>,
         #[arg(long)]
         footer_right: Option<String>,
-        #[arg(long, default_value_t = 10.0)]
+        #[arg(long, default_value_t = 10.0, value_parser = finite)]
         size: f32,
     },
     /// Bates-number the pages
@@ -554,10 +554,12 @@ enum Cmd {
     Encrypt {
         #[command(flatten)]
         io: Io,
+        /// Needed to open the document
         #[arg(long, default_value = "")]
         user_password: String,
+        /// Needed to change the permissions; left out, a random one nobody is told is used
         #[arg(long)]
-        owner_password: String,
+        owner_password: Option<String>,
         #[arg(long, value_enum, default_value = "aes256")]
         cipher: CipherArg,
         #[arg(long)]
@@ -1201,10 +1203,31 @@ fn parse_paper(s: &str) -> std::result::Result<(f32, f32), String> {
     })
 }
 
+/// What was given where a number goes isn't one.
+#[derive(Debug)]
+struct NotANumber(String);
+
+impl std::fmt::Display for NotANumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "\"{}\" isn't a number", display_line(&self.0, 60))
+    }
+}
+
+impl std::error::Error for NotANumber {}
+
+/// A number given on the command line. Rust reads "NaN", "inf" and "infinity" as numbers
+/// too, which measure nothing and can't be written in a PDF, so they are refused here.
+fn finite(s: &str) -> std::result::Result<f32, NotANumber> {
+    match s.trim().parse::<f32>() {
+        Ok(v) if v.is_finite() => Ok(v),
+        _ => Err(NotANumber(s.to_string())),
+    }
+}
+
 /// Margins in points: one number for every side, or four, top,right,bottom,left.
 fn parse_margins(s: &str) -> std::result::Result<[f32; 4], String> {
     let bad = || "expected one number of points, or four: top,right,bottom,left".to_string();
-    let v: Vec<f32> = (s.split(',').map(|x| x.trim().parse::<f32>()))
+    let v: Vec<f32> = (s.split(',').map(finite))
         .collect::<std::result::Result<_, _>>()
         .map_err(|_| bad())?;
     match v[..] {
@@ -1850,6 +1873,7 @@ fn add_report(filled: Result<FillReport>, all: &mut FillReport) -> Result<()> {
     };
     all.filled += report.filled;
     all.kept += report.kept;
+    all.same += report.same;
     all.not_found.extend(report.not_found);
     all.not_filled.extend(report.not_filled);
     // Each filling works the form out again: the last to name a field says what it holds.
@@ -2001,7 +2025,7 @@ fn form_fill(
     }
     save_edited(io, &mut pdf, &original, false)?;
     out!(
-        "filled {} field(s){}{}; wrote {}",
+        "filled {} field(s){}{}{}; wrote {}",
         report.filled,
         if flatten {
             " and flattened the form"
@@ -2010,6 +2034,14 @@ fn form_fill(
         },
         if report.kept > 0 {
             format!("; left {} read-only field(s) as they were", report.kept)
+        } else {
+            String::new()
+        },
+        if report.same > 0 {
+            format!(
+                "; left {} field(s) as they were, holding already what they were given",
+                report.same
+            )
         } else {
             String::new()
         },
@@ -2835,7 +2867,7 @@ fn parse_area(a: &str) -> Result<(usize, [f32; 4])> {
     let page: usize = page.trim().parse().with_context(bad)?;
     let v: Vec<f32> = rect
         .split(',')
-        .map(|x| x.trim().parse())
+        .map(finite)
         .collect::<Result<_, _>>()
         .with_context(bad)?;
     let finite = v.iter().all(|x| x.is_finite());
@@ -3666,7 +3698,7 @@ fn picture_part(crop: &str, bytes: &[u8]) -> Result<[f32; 4]> {
     let bad = || format!("--crop {crop:?} should be L,T,R,B in the picture's pixels");
     let v: Vec<f32> = crop
         .split(',')
-        .map(|x| x.trim().parse())
+        .map(finite)
         .collect::<Result<_, _>>()
         .with_context(bad)?;
     let [l, t, r, b] = v[..] else {
@@ -4544,12 +4576,24 @@ fn run(cmd: Cmd) -> Result<()> {
                 drawn.push(name);
             }
             let mut m = docs.remove(0);
+            // The file is written whole, so the first input's signatures can't cover it
+            // either: they are drawn onto its pages as the later inputs' are, not left as
+            // signatures that would then read as broken.
+            let first_drawn = m.draw_signatures()?;
             let joined = m.append(docs)?;
             m.stamp_modified()?;
             saved(m.save(&output))?;
             out!("wrote {} ({} pages)", output.display(), m.page_count());
             for name in drawn {
                 out!("drew the form fields of {name} onto its pages");
+            }
+            if !first_drawn.is_empty() {
+                out!(
+                    "drew the signed signature fields of {} onto its pages, as a signature \
+                     covers only its own file: {}",
+                    names[0],
+                    limarepdf_core::quoted_list(&first_drawn)
+                );
             }
             for (name, j) in names.iter().skip(1).zip(&joined) {
                 if !j.renamed.is_empty() {
@@ -4875,7 +4919,7 @@ fn run(cmd: Cmd) -> Result<()> {
         Cmd::Crop { io, page, rect } => run_edit(&io, |p| {
             let v: Vec<f32> = rect
                 .split(',')
-                .map(|x| x.trim().parse())
+                .map(finite)
                 .collect::<Result<_, _>>()
                 .context("--rect needs four numbers: left,bottom,right,top")?;
             if v.len() != 4 {
@@ -5099,7 +5143,7 @@ fn run(cmd: Cmd) -> Result<()> {
             let at = match at {
                 Some(s) => {
                     let (x, y) = s.split_once(',').context("--at takes X,Y")?;
-                    Some((x.trim().parse::<f32>()?, y.trim().parse::<f32>()?))
+                    Some((finite(x)?, finite(y)?))
                 }
                 None => None,
             };
@@ -5179,25 +5223,38 @@ fn run(cmd: Cmd) -> Result<()> {
             no_print,
             no_copy,
             no_modify,
-        } => run_edit(&io, |p| {
-            p.set_encryption(Some(Encryption {
-                user_password,
-                owner_password,
-                cipher: match cipher {
-                    CipherArg::Rc4_40 => Cipher::Rc4_40,
-                    CipherArg::Rc4_128 => Cipher::Rc4_128,
-                    CipherArg::Aes128 => Cipher::Aes128,
-                    CipherArg::Aes256 => Cipher::Aes256,
-                },
-                restrictions: Restrictions {
-                    print: !no_print,
-                    copy: !no_copy,
-                    modify: !no_modify,
-                    ..Default::default()
-                },
-            }));
-            Ok(())
-        })?,
+        } => {
+            let restrictions = Restrictions {
+                print: !no_print,
+                copy: !no_copy,
+                modify: !no_modify,
+                ..Default::default()
+            };
+            // Core writes a random permissions password for an empty one, which is right for
+            // one left out. One given empty asks for what can't be had: permissions
+            // withdrawn that the empty password gives back.
+            if owner_password.as_deref() == Some("") && restrictions != Restrictions::default() {
+                bail!(
+                    "an empty --owner-password would let anyone put back what the --no-… \
+                     options withdraw: give a password, or leave --owner-password out, and a \
+                     random one nobody is told is used"
+                );
+            }
+            run_edit(&io, |p| {
+                p.set_encryption(Some(Encryption {
+                    user_password,
+                    owner_password: owner_password.unwrap_or_default(),
+                    cipher: match cipher {
+                        CipherArg::Rc4_40 => Cipher::Rc4_40,
+                        CipherArg::Rc4_128 => Cipher::Rc4_128,
+                        CipherArg::Aes128 => Cipher::Aes128,
+                        CipherArg::Aes256 => Cipher::Aes256,
+                    },
+                    restrictions,
+                }));
+                Ok(())
+            })?
+        }
         Cmd::Decrypt { io } => run_edit(&io, |_| Ok(()))?,
         Cmd::Verify {
             input,
@@ -5289,7 +5346,7 @@ fn run(cmd: Cmd) -> Result<()> {
                     let bad = || format!("--rect {rect:?} should be X,Y,W,H");
                     let v: Vec<f32> = rect
                         .split(',')
-                        .map(|x| x.trim().parse())
+                        .map(finite)
                         .collect::<Result<_, _>>()
                         .with_context(bad)?;
                     if page == 0 || v.len() != 4 {
