@@ -165,7 +165,10 @@ For each area:
   (JPEG 2000, JBIG2, CMYK JPEG, some unusual formats) are removed whole, and the report counts them.
 - **Drawings**: the parts of a drawing mostly under the area are removed. Lines and fills that only cross the
   area's edge (a table border, a coloured background) are kept but cut out of the area. Colour gradients are cut
-  out the same way.
+  out the same way. A drawing that is also the outline everything after it is kept inside (a clip) is redacted
+  the same way, and what is left of it stays the outline. If a drawing under an area is broken off before it is
+  painted (a file written wrongly, which readers still draw), LimarePDF can't tell what is painted there and
+  refuses, changing nothing ("a shape under a mark on this page is broken off before it is painted").
 - **Grouped content** that several pages share (a logo, a header) is redacted inside, on this page only; other pages
   keep it as it was.
 - **Comments, links and form fields** touching the area are removed, with the replies to them. A removed field loses
@@ -258,10 +261,13 @@ What is ticked at first:
 - **JavaScript and actions that run by themselves:** document scripts, actions run on opening, closing, saving or
   printing, form field scripts (formatting, checking, calculating), and actions that launch programs, send form data,
   import data or open attached files, wherever they are: also when they follow an ordinary action, in a list
-  written into it or stored apart (a link that opens a web page and then runs a script loses only the script).
+  written into it or stored apart (a link that opens a web page and then runs a script loses only the script),
+  and however the file says what kind of action each is; an action that holds a script goes whatever kind it says.
   Ordinary links to pages and web addresses stay. A form with both XFA and ordinary fields loses its XFA part (it
   holds scripts); a form made only for Adobe Reader (XFA only) keeps it.
-- **Attached files:** files attached to the document or to comments. When a comment holding a file is still kept
+- **Attached files:** files attached to the document or to comments, and files the document holds another way:
+  a file an action opens, starts or imports, or a film a page plays, kept inside the document, and files
+  associated with a part of it. Such an action or film stays, naming its file, without the file. When a comment holding a file is still kept
   another way, as when the tag tree points at it, the command stops with a message saying what, and changes
   nothing (as for redaction); leave attached files out to remove the rest.
 - **Hidden layers and their content:** the content of layers that are switched off is deleted, and so is content
@@ -300,7 +306,9 @@ What is ticked at first:
 Not ticked at first, as they are often wanted:
 
 - **Comments and markup** (redaction marks stay), every one, also on a page with more than the 10,000 the app
-  shows, with the replies to them, and what only their drawings drew. Attached files are removed in the same way.
+  shows, with the replies to them, and what only their drawings drew; also a comment LimarePDF can't show and
+  doesn't list, because the file gives it no place on the page or names its kind in a way LimarePDF doesn't read
+  elsewhere, which another PDF reader may show. Attached files are removed in the same way.
   When a removed comment is still kept another way, as when a tagged document's tags point at it, the command
   stops with a message saying what, and changes nothing (as for redaction); leave comments out to remove the
   rest.
@@ -334,7 +342,10 @@ of the file aren't kept in it.
   starts a longer one, say), and text holding a code its font's character map leaves out. LimarePDF draws such a
   code as one byte, so the characters after it can show elsewhere than other readers put them; the piece goes when
   the area covers it in either place.
-- Text set in vertical writing, and text and pictures inside tiling patterns, aren't redacted.
+- Text set in vertical writing (down its column) is removed a whole piece at a time too, when the area is over any
+  of its column or within the text's size of it, as each character's place in the column isn't worked out.
+  Searching still measures such text as if it ran across, so mark it by drawing an area over it.
+- Text and pictures inside tiling patterns aren't redacted.
 - A picture drawn at an angle (not a quarter turn) is blacked out over a rectangle in the picture that holds the
   whole area, so a little more than the area can go black.
 - Saving a JPEG picture again loses a little quality across the whole picture.

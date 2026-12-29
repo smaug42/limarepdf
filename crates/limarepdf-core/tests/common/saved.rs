@@ -272,7 +272,11 @@ impl Saved {
         for (id, o) in &self.doc.objects {
             let at = format!("object {} {}", id.0, id.1);
             each_dict(o, &at, 0, &mut |path, d| {
-                let s = d.get(b"S").and_then(|o| o.as_name()).unwrap_or(b"");
+                // The kind as a reader finds it: also a name stored apart (`/S 9 0 R`).
+                let s = (d.get(b"S").ok())
+                    .and_then(|o| self.doc.dereference(o).ok())
+                    .and_then(|(_, o)| o.as_name().ok())
+                    .unwrap_or(b"");
                 if ACTIVE.contains(&s) {
                     out.push(format!("{path}: /S /{}", String::from_utf8_lossy(s)));
                 } else if d.has(b"JS") {
@@ -292,6 +296,43 @@ impl Saved {
             .is_some_and(|n| n.has(b"JavaScript"));
         if js {
             out.push("the catalog's /Names /JavaScript".into());
+        }
+        out
+    }
+
+    /// Everything that holds or lists an attached file, anywhere in the file, direct or not:
+    /// a file specification holding a file (`/EF`, `/RF`), an embedded file's data, files
+    /// associated with something (`/AF`) and a file attachment; and the catalog's list of
+    /// attached files and its collection.
+    pub fn attached_files(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (id, o) in &self.doc.objects {
+            let at = format!("object {} {}", id.0, id.1);
+            each_dict(o, &at, 0, &mut |path, d| {
+                for key in ["EF", "RF", "AF"] {
+                    if d.has(key.as_bytes()) {
+                        out.push(format!("{path}: /{key}"));
+                    }
+                }
+                let name = |key: &[u8]| {
+                    let o = self.doc.dereference(d.get(key).ok()?).ok()?.1;
+                    o.as_name().ok()
+                };
+                if name(b"Type") == Some(b"EmbeddedFile") {
+                    out.push(format!("{path}: an embedded file"));
+                }
+                if name(b"Subtype") == Some(b"FileAttachment") {
+                    out.push(format!("{path}: a file attachment"));
+                }
+            });
+        }
+        let catalog = self.doc.catalog().ok();
+        let names = (catalog.and_then(|c| c.get(b"Names").ok())).and_then(|o| self.dict(o));
+        if names.is_some_and(|n| n.has(b"EmbeddedFiles")) {
+            out.push("the catalog's /Names /EmbeddedFiles".into());
+        }
+        if catalog.is_some_and(|c| c.has(b"Collection")) {
+            out.push("the catalog's /Collection".into());
         }
         out
     }

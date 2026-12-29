@@ -4016,3 +4016,325 @@ fn a_blacked_out_picture_s_alternate_version_or_soft_mask_something_else_points_
     }
     all_refused(cases);
 }
+
+const ZEBRA_LINE: &str = "30 100 Td (Name: Zebra Quokka here) Tj";
+
+/// The marks over "Zebra Quokka" where [`ZEBRA_LINE`] puts it in `/F1` at 20 pt.
+fn zebra_marks() -> Vec<(usize, [f32; 4])> {
+    let twin = make(&[&format!("BT /F1 20 Tf {ZEBRA_LINE} ET")]);
+    let marks = twin.find_redaction_marks("zebra quokka").unwrap();
+    assert_eq!(marks.len(), 1);
+    marks
+}
+
+/// A page drawing [`ZEBRA_LINE`] in Helvetica at 20 pt set by a graphics state dictionary
+/// (`/GS1 gs`, its `/Font`), with no `Tf`.
+fn font_from_a_graphics_state() -> Pdf {
+    let mut p = make(&[&format!("BT /GS1 gs {ZEBRA_LINE} ET")]);
+    let font = helvetica_of(&p);
+    let state = dictionary! { "Font" => vec![font, 20.into()] };
+    add_res(
+        &mut p,
+        0,
+        dictionary! { "ExtGState" => dictionary! { "GS1" => state } },
+    );
+    p
+}
+
+/// A page setting `/F1` at 20 pt and then drawing a form whose content is [`ZEBRA_LINE`] with
+/// no `Tf` of its own: a form is drawn in the graphics state it is drawn from, font and all.
+fn font_from_the_page_in_a_form() -> Pdf {
+    let mut p = make(&["/F1 20 Tf q /Fm1 Do Q"]);
+    let fm = form_with(&mut p, &format!("BT {ZEBRA_LINE} ET"), None);
+    add_res(
+        &mut p,
+        0,
+        dictionary! { "XObject" => dictionary! { "Fm1" => fm } },
+    );
+    p
+}
+
+/// Text is read, and so redacted, in the font in effect however it was set: by a graphics
+/// state dictionary, or before the form the text is in was drawn (the December 2026 review's
+/// S1: such text had no size for redaction, so an area over it removed nothing, and the check
+/// afterwards, reading the same way, passed).
+#[test]
+fn text_in_a_font_set_outside_its_content_s_tf_goes() {
+    let cases = [
+        ("a graphics state", font_from_a_graphics_state()),
+        ("the page, in a form", font_from_the_page_in_a_form()),
+    ];
+    for (what, mut p) in cases {
+        common::seeds::pdf(&p);
+        let before = p.page_text(0);
+        assert!(before.contains("Zebra Quokka"), "{what}: {before}");
+        let found = p.find_redaction_marks("zebra quokka").unwrap();
+        assert!(near(found[0].1, zebra_marks()[0].1), "{what}: {found:?}");
+
+        let rep = p.redact(&zebra_marks()).unwrap();
+        assert!(rep.left.is_empty(), "{what}: {:?}", rep.left);
+        assert_eq!(rep.pages[0].chars, 12, "{what}");
+        let text = p.page_text(0);
+        assert!(
+            text.contains("Name:") && text.contains("here"),
+            "{what}: {text}"
+        );
+        assert!(!text.to_lowercase().contains("zebra"), "{what}: {text}");
+        let saved = Saved::of(&mut p);
+        saved.assert_gone(&["Zebra", "Quokka", "ebra", "uokk"]);
+        saved.assert_kept(&["Name:", "here"]);
+    }
+}
+
+/// Poppler, reading on its own, finds the text before and not after:
+/// `cargo test -p limarepdf-core --test all -- --ignored redact::cross_check_text_in_a_font`.
+#[test]
+#[ignore]
+fn cross_check_text_in_a_font_set_outside_its_content_s_tf_with_poppler() {
+    let cases = [
+        ("a graphics state", font_from_a_graphics_state()),
+        ("the page, in a form", font_from_the_page_in_a_form()),
+    ];
+    for (what, mut p) in cases {
+        let before = tools::pdftotext(&p.to_bytes().unwrap());
+        assert!(before.contains("Zebra Quokka"), "{what}: {before}");
+        p.redact(&zebra_marks()).unwrap();
+        let after = tools::pdftotext(&p.to_bytes().unwrap());
+        assert!(
+            after.contains("Name:") && after.contains("here"),
+            "{what}: {after}"
+        );
+        for gone in ["Zebra", "Quokka", "ebra", "uokk"] {
+            assert!(!after.contains(gone), "{what}: {after}");
+        }
+    }
+}
+
+/// A page showing `content` with `/F2`, a Type 0 font that writes downwards (`Identity-V`),
+/// its two-byte codes their letters' Unicode values: no widths, so every character moves
+/// down by its size.
+fn written_downwards(content: &str) -> Pdf {
+    let mut p = make(&[content]);
+    let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         /CMapName /Adobe-Identity-UCS def /CMapType 2 def \
+         1 begincodespacerange <0000> <FFFF> endcodespacerange \
+         1 beginbfrange <0041> <005A> <0041> endbfrange \
+         endcmap CMapName currentdict /CMap defineresource pop end end";
+    let map = p
+        .doc
+        .add_object(Stream::new(Dictionary::new(), map.as_bytes().to_vec()));
+    let desc = p.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "Downwards",
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("Identity"),
+            "Supplement" => 0,
+        },
+        "DW" => 1000,
+    });
+    let font = p.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "Downwards",
+        "Encoding" => "Identity-V", "DescendantFonts" => vec![desc.into()],
+        "ToUnicode" => map,
+    });
+    let page = p.page_ids()[0];
+    p.doc.get_dictionary_mut(page).unwrap().set(
+        "Resources",
+        dictionary! { "Font" => dictionary! { "F2" => font } },
+    );
+    p
+}
+
+/// "TOPSECRET" down a column from the point (150, 180) at 20 pt, so over y 20 to 200 from the
+/// page's top, then "OK" down another column from (50, 180).
+fn two_columns() -> Pdf {
+    written_downwards(
+        "BT /F2 20 Tf 150 180 Td <0054004F0050005300450043005200450054> Tj \
+         1 0 0 1 50 180 Tm <004F004B> Tj ET",
+    )
+}
+
+/// A mark across the first column's fourth and fifth letters only.
+const IN_THE_COLUMN: (usize, [f32; 4]) = (0, [135.0, 85.0, 165.0, 115.0]);
+
+/// Text written downwards is under a mark where it is drawn, down its column, not along the
+/// line as if it ran across (the December 2026 review's S2: a mark over a whole column
+/// removed two letters of eleven, and the check passed). Which letter is where isn't worked
+/// out: a string any of which may be under a mark goes whole, keeping its advance.
+#[test]
+fn text_written_downwards_goes_with_its_whole_string() {
+    let mut p = two_columns();
+    common::seeds::pdf(&p);
+    let rep = p.redact(&[IN_THE_COLUMN]).unwrap();
+    assert!(rep.left.is_empty(), "{:?}", rep.left);
+    assert_eq!(rep.pages[0].chars, 9);
+    // The other column's string stays, and the first's advance is kept: nine characters of
+    // a thousandth of the size each, down.
+    assert_eq!(strings_shown(&p), vec![vec![0, 0x4F, 0, 0x4B]]);
+    let c = content(&p, 0);
+    assert!(c.contains("[9000"), "{c}");
+    let saved = Saved::of(&mut p);
+    saved.assert_gone(&["TOPSECRET", "<0054004F0050005300450043005200450054>"]);
+}
+
+/// A mark where the column would be if it ran across (to the right of where it starts)
+/// removes nothing of it.
+#[test]
+fn text_written_downwards_is_not_taken_from_beside_its_column() {
+    let mut p = two_columns();
+    let beside = (0, [200.0, 5.0, 290.0, 35.0]);
+    // Whether redaction refuses here (its check reads the column as if it ran across) or
+    // not, nothing of the column goes.
+    let _ = p.redact(&[beside]);
+    assert_eq!(strings_shown(&p).len(), 2);
+}
+
+/// Poppler, reading on its own, finds the column before and not after:
+/// `cargo test -p limarepdf-core --test all -- --ignored redact::cross_check_text_written`.
+#[test]
+#[ignore]
+fn cross_check_text_written_downwards_with_poppler() {
+    let letters = |bytes: &[u8]| -> String {
+        (tools::pdftotext(bytes).chars())
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    let mut p = two_columns();
+    let before = letters(&p.to_bytes().unwrap());
+    assert!(
+        before.contains("TOPSECRET") && before.contains("OK"),
+        "{before}"
+    );
+    p.redact(&[IN_THE_COLUMN]).unwrap();
+    let after = letters(&p.to_bytes().unwrap());
+    assert_eq!(after, "OK");
+}
+
+/// Page 1's path-building operators with their numbers, as written.
+fn shapes(p: &Pdf) -> Vec<String> {
+    (Content::decode(content(p, 0).as_bytes())
+        .unwrap()
+        .operations
+        .iter())
+    .filter(|o| matches!(o.operator.as_str(), "m" | "l" | "re"))
+    .map(|o| {
+        let n: Vec<String> = (o.operands.iter())
+            .map(|x| x.as_float().unwrap().to_string())
+            .collect();
+        format!("{} {}", n.join(" "), o.operator)
+    })
+    .collect()
+}
+
+/// A mark over user space x 100 to 200, y 50 to 90, and a little round it.
+const OVER_THE_SHAPE: (usize, [f32; 4]) = (0, [90.0, 100.0, 210.0, 160.0]);
+
+/// A shape that is painted and made the clip in one go (`W f`, `W* S`) is painted all the
+/// same: under a mark it goes, as any painted shape does (the December 2026 review's S3: it
+/// was kept whole as "only a clip"). What is drawn afterwards inside its clip stays inside:
+/// with the shape gone, nothing of it shows.
+#[test]
+fn a_shape_painted_and_clipped_to_under_a_mark_goes() {
+    for paint in ["W f", "W* f", "W S", "W* B"] {
+        // A red shape, also the clip for a green fill of the whole page; a blue square apart.
+        let mut p = make(&[&format!(
+            "q 1 0 0 rg 100 50 m 200 50 l 200 90 l 100 90 l h {paint} \
+             0 1 0 rg 0 0 300 200 re f Q 0 0 1 rg 20 20 30 30 re f"
+        )]);
+        common::seeds::pdf(&p);
+        let rep = p.redact(&[OVER_THE_SHAPE]).unwrap();
+        assert_eq!(rep.pages[0].paths, 1, "{paint}");
+        let left = shapes(&p);
+        assert!(!left.iter().any(|s| s == "200 90 l"), "{paint}: {left:?}");
+        assert!(
+            left.iter().any(|s| s == "20 20 30 30 re"),
+            "{paint}: {left:?}"
+        );
+        // The green fill stays clipped away: the page is white beside the mark, and the
+        // blue square is where it was (displayed y runs down).
+        let img = drawn(&mut p, 0);
+        assert_eq!(img.px(250, 30), [255, 255, 255], "{paint}");
+        assert_eq!(img.px(150, 130), [0, 0, 0], "{paint}: the mark is black");
+        let blue = img.px(35, 165);
+        assert!(blue[2] > 200 && blue[0] < 60, "{paint}: {blue:?}");
+    }
+}
+
+/// A shape painted and clipped to that no mark touches stays as it was written.
+#[test]
+fn a_shape_painted_and_clipped_to_away_from_the_marks_stays() {
+    let mut p = make(&["q 1 0 0 rg 100 50 m 200 50 l 200 90 l 100 90 l h W f Q"]);
+    let before = shapes(&p);
+    let rep = p.redact(&[(0, [10.0, 10.0, 40.0, 40.0])]).unwrap();
+    assert_eq!((rep.pages[0].paths, rep.pages[0].clipped), (0, 0));
+    assert_eq!(shapes(&p)[..before.len()], before[..]);
+    assert!(content(&p, 0).contains("W\nf"), "{}", content(&p, 0));
+}
+
+/// Readers paint a shape though something that isn't part of it was written between its
+/// outline and its painting (a line width, a colour): under a mark it goes all the same
+/// (S3: the outline was written out as never painted, and the painting kept).
+#[test]
+fn a_shape_with_a_setting_written_before_its_painting_goes() {
+    for between in ["0.5 w", "1 0 0 rg", "1 J [3] 0 d"] {
+        let mut p = make(&[&format!(
+            "100 50 100 40 re {between} f 0 0 1 rg 20 20 30 30 re f"
+        )]);
+        common::seeds::pdf(&p);
+        let rep = p.redact(&[OVER_THE_SHAPE]).unwrap();
+        assert_eq!(rep.pages[0].paths, 1, "{between}");
+        assert_eq!(shapes(&p)[0], "20 20 30 30 re", "{between}");
+    }
+}
+
+/// What else is written between a shape's outline and its painting may change where the
+/// shape is painted (a transform, a saved state): when the outline is under a mark,
+/// redaction can't tell what is painted there, and refuses with nothing changed.
+#[test]
+fn a_shape_under_a_mark_broken_off_before_its_painting_is_refused() {
+    for between in ["1 0 0 1 5 5 cm", "q", "BT ET"] {
+        let mut p = make(&[&format!("100 50 100 40 re {between} f")]);
+        let before = p.state_before();
+        let e = p.redact(&[OVER_THE_SHAPE]).unwrap_err();
+        assert!(
+            e.to_string().contains("before it is painted"),
+            "{between}: {e}"
+        );
+        assert!(p.state_since(&before).is_empty(), "{between}");
+        // Away from the marks it is none of redaction's business.
+        p.redact(&[(0, [10.0, 10.0, 40.0, 40.0])]).unwrap();
+    }
+}
+
+/// Poppler doesn't draw a shape painted and clipped to once it is redacted, and still keeps
+/// what followed inside the clip it left: the saved page is the mark's black where the red
+/// shape was, white beside it, where the green fill was clipped away before too, and blue
+/// where the square apart is. Before, the red shape was still in the file under the fill.
+/// Opt-in: needs `pdftoppm`. Run with
+/// `cargo test -p limarepdf-core --test all -- --ignored redact::cross_check_a_shape`.
+#[test]
+#[ignore]
+fn cross_check_a_shape_painted_and_clipped_to_with_poppler() {
+    let mut p = make(&["q 1 0 0 rg 100 50 m 200 50 l 200 90 l 100 90 l h W f \
+         0 1 0 rg 0 0 300 200 re f Q 0 0 1 rg 20 20 30 30 re f"]);
+    let before = tools::pdftoppm(&p.to_bytes().unwrap());
+    assert_eq!(
+        before.px(150, 130),
+        [0, 255, 0],
+        "the fill, clipped to the shape"
+    );
+    p.redact(&[OVER_THE_SHAPE]).unwrap();
+    let saved = Saved::of(&mut p);
+    assert!(
+        !shapes(&Pdf::from_bytes(&saved.bytes, None).unwrap())
+            .iter()
+            .any(|s| s == "200 90 l"),
+        "the shape is still in the saved file"
+    );
+    let after = tools::pdftoppm(&saved.bytes);
+    assert_eq!(after.px(150, 130), [0, 0, 0], "the mark");
+    assert_eq!(after.px(250, 30), [255, 255, 255]);
+    assert_eq!(after.px(150, 180), [255, 255, 255]);
+    let blue = after.px(35, 165);
+    assert!(blue[2] > 200 && blue[0] < 60, "{blue:?}");
+}

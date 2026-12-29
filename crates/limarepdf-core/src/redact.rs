@@ -238,6 +238,31 @@ fn char_under(b: [f32; 4], marks: &[[f32; 4]]) -> bool {
     b.iter().all(|x| x.is_finite()) && share_under(b, marks) >= CHAR_SHARE
 }
 
+/// The operators that set how a shape is painted without moving its outline: a reader keeps
+/// the outline through them.
+const SETTINGS: [&str; 20] = [
+    "w", "J", "j", "M", "d", "ri", "i", "gs", "g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc",
+    "scn", "SC", "SCN",
+];
+
+/// The box round the outline `path` builds, drawn with `ctm`.
+fn outline(path: &[Operation], ctm: M) -> [f32; 4] {
+    let mut pts = Vec::new();
+    for o in path {
+        let v = nums(o);
+        match o.operator.as_str() {
+            "re" if v.len() == 4 => pts.extend([
+                (v[0], v[1]),
+                (v[0] + v[2], v[1]),
+                (v[0] + v[2], v[1] + v[3]),
+                (v[0], v[1] + v[3]),
+            ]),
+            _ => pts.extend(v.as_chunks::<2>().0.iter().map(|&[x, y]| (x, y))),
+        }
+    }
+    mx::aabb(pts.into_iter().map(|(x, y)| apply(ctm, x, y)))
+}
+
 fn nums(op: &Operation) -> Vec<f32> {
     op.operands
         .iter()
@@ -289,7 +314,11 @@ fn fold(s: &str) -> String {
 struct Gs {
     ctm: M,
     lw: f32,
+    /// The font's name in the content's resources, and its entry in the `/Font` resource or
+    /// graphics state dictionary that set it: the entry is what a form drawn afterwards is
+    /// drawn in, whatever its own resources call by the name.
     font: Vec<u8>,
+    font_obj: Option<Object>,
     size: f32,
     tc: f32,
     tw: f32,
@@ -304,6 +333,7 @@ impl Gs {
             ctm,
             lw: 1.0,
             font: Vec::new(),
+            font_obj: None,
             size: 0.0,
             tc: 0.0,
             tw: 0.0,
@@ -460,12 +490,14 @@ impl<'a> Redactor<'a> {
         out
     }
 
-    /// Redact one content stream drawn with `res` from the transform `ctm`.
+    /// Redact one content stream drawn with `res` from the graphics state `start`: a page's
+    /// starts new at its transform, a form's is the state it is drawn in at the form's
+    /// transform, text state and all.
     fn content(
         &mut self,
         data: &[u8],
         res: &Dictionary,
-        ctm: M,
+        start: Gs,
         nesting: usize,
     ) -> Result<Rewritten> {
         let (data, inline) = crate::inline::extract(data)
@@ -479,12 +511,13 @@ impl<'a> Redactor<'a> {
         let mut xobjs = pdf.resolved_dict(res.get(b"XObject").ok());
         let props = pdf.resolved_dict(res.get(b"Properties").ok());
         let spaces = pdf.resolved_dict(res.get(b"ColorSpace").ok());
+        let states = pdf.resolved_dict(res.get(b"ExtGState").ok());
         let mut font_cache: HashMap<Vec<u8>, Option<FontCtx>> = HashMap::new();
 
         let mut out: Vec<Operation> = Vec::with_capacity(ops.len());
         let mut changed = false;
         let mut stack: Vec<Gs> = Vec::new();
-        let mut gs = Gs::new(ctm);
+        let mut gs = start;
         let (mut tm, mut tlm) = (mx::ID, mx::ID);
         let mut path: Vec<Operation> = Vec::new();
         let mut clip = false;
@@ -514,9 +547,22 @@ impl<'a> Redactor<'a> {
                 clip = false;
                 continue;
             }
-            // Anything else ends a path that was never painted (not valid, kept as it is).
-            out.append(&mut path);
-            clip = false;
+            // Readers keep a shape's outline until something paints it, whatever is written
+            // between. A setting that doesn't move the outline (a width, a dash, a colour, a
+            // graphics state) is written out ahead of it, and the outline waits for its
+            // painting. Anything else may change where it is painted (a transform, a saved
+            // state, text): such an outline is written out as it is, and when it is under a
+            // mark, what is painted there can't be told, so redaction refuses.
+            if !path.is_empty() && !SETTINGS.contains(&name.as_str()) {
+                if self.hit(outline(&path, gs.ctm)) {
+                    bail!(
+                        "a shape under a mark on this page is broken off before it is painted \
+                         (by \"{name}\"), so what is painted there can't be told"
+                    );
+                }
+                out.append(&mut path);
+                clip = false;
+            }
             match name.as_str() {
                 "q" => stack.push(gs.clone()),
                 "Q" => {
@@ -533,9 +579,30 @@ impl<'a> Redactor<'a> {
                 "Tf" => {
                     if let Some(Object::Name(nm)) = o.operands.first() {
                         gs.font = nm.clone();
+                        gs.font_obj = fonts.get(nm).ok().cloned();
                     }
                     if let Some(s) = o.operands.get(1).and_then(|x| x.as_float().ok()) {
                         gs.size = s;
+                    }
+                }
+                // A graphics state dictionary sets a font and its size too (`/Font [font
+                // size]`), and a line width.
+                "gs" => {
+                    let named = o.operands.first().and_then(|x| x.as_name().ok());
+                    let d = pdf.resolved_dict(named.and_then(|nm| states.get(nm).ok()));
+                    let get = |k: &[u8]| {
+                        (d.get(k).ok()).map(|x| pdf.doc.dereference(x).map_or(x, |(_, x)| x))
+                    };
+                    if let Some(Object::Array(a)) = get(b"Font") {
+                        let size = a.get(1).and_then(|x| x.as_float().ok());
+                        if let (Some(font), Some(size)) = (a.first(), size) {
+                            gs.font = Vec::new();
+                            gs.font_obj = Some(font.clone());
+                            gs.size = size;
+                        }
+                    }
+                    if let Some(w) = get(b"LW").and_then(|x| x.as_float().ok()) {
+                        gs.lw = w;
                     }
                 }
                 "Tc" if !v.is_empty() => gs.tc = v[0],
@@ -559,10 +626,17 @@ impl<'a> Redactor<'a> {
                     tm = tlm;
                 }
                 "Tj" | "TJ" | "'" | "\"" => {
+                    let by_ref = (gs.font_obj.as_ref()).and_then(|o| o.as_reference().ok());
+                    let name = gs.font.clone();
                     let font = font_cache
-                        .entry(gs.font.clone())
+                        .entry(crate::fonts::cache_key(&gs.font, gs.font_obj.as_ref()))
                         .or_insert_with(|| {
-                            let d = fonts.get(&gs.font).ok()?;
+                            // A font kept by reference is read from the document, whatever set it; one
+                            // written into the resources is found there by its name.
+                            let d = match by_ref {
+                                Some(id) => pdf.doc.get_object(id).ok()?,
+                                None => fonts.get(&name).ok()?,
+                            };
                             let (_, d) = pdf.doc.dereference(d).ok()?;
                             d.as_dict().ok().map(|d| FontCtx::new(&pdf.doc, d))
                         })
@@ -668,7 +742,11 @@ impl<'a> Redactor<'a> {
                                 let again = id.is_some() && self.forms.contains(&id);
                                 let redone = if nesting < crate::MAX_FORM_NESTING && !again {
                                     self.forms.push(id);
-                                    let redone = self.form(s, &res, fctm, nesting + 1);
+                                    let within = Gs {
+                                        ctm: fctm,
+                                        ..gs.clone()
+                                    };
+                                    let redone = self.form(s, &res, within, nesting + 1);
                                     self.forms.pop();
                                     redone?
                                 } else {
@@ -771,14 +849,14 @@ impl<'a> Redactor<'a> {
         })
     }
 
-    /// Redact inside a form XObject drawn with `ctm`. `Ok(None)`: the form can't be read
+    /// Redact inside a form XObject drawn in the state `start`. `Ok(None)`: the form can't be read
     /// (so it has to go whole); `Ok(Some(None))`: nothing in it was under a mark;
     /// `Ok(Some(Some(id)))`: the redacted copy. Refused past the page's budget.
     fn form(
         &mut self,
         s: &Stream,
         res: &Dictionary,
-        ctm: M,
+        start: Gs,
         nesting: usize,
     ) -> Result<Option<Option<ObjectId>>> {
         self.work.take(1)?;
@@ -791,7 +869,7 @@ impl<'a> Redactor<'a> {
             .get(b"Resources")
             .ok()
             .map(|o| self.pdf.resolved_dict(Some(o)));
-        let inner = match self.content(&data, own.as_ref().unwrap_or(res), ctm, nesting) {
+        let inner = match self.content(&data, own.as_ref().unwrap_or(res), start, nesting) {
             Ok(r) => r,
             Err(e) if refused(&e) => return Err(e),
             Err(_) => return Ok(None),
@@ -831,9 +909,25 @@ impl<'a> Redactor<'a> {
         clip: bool,
         g: &Gs,
     ) -> bool {
-        // A clipping path only limits what is drawn: it is left as it is.
-        if clip || paint.operator == "n" || path.is_empty() {
+        // A clipping path that paints nothing only limits what is drawn: it is left as it
+        // is.
+        if paint.operator == "n" || path.is_empty() {
             out.extend(path);
+            out.push(paint);
+            return false;
+        }
+        // One that is painted too (`W f`) is redacted as painted, and what is left of it is
+        // then made the clip, so what is drawn afterwards stays inside it.
+        let whole = path.clone();
+        let clips: Vec<Operation> = (path.iter())
+            .filter(|o| matches!(o.operator.as_str(), "W" | "W*"))
+            .cloned()
+            .collect();
+        let path: Vec<Operation> = (path.into_iter())
+            .filter(|o| !matches!(o.operator.as_str(), "W" | "W*"))
+            .collect();
+        if path.is_empty() {
+            out.extend(whole);
             out.push(paint);
             return false;
         }
@@ -857,20 +951,7 @@ impl<'a> Redactor<'a> {
         let boxes: Vec<[f32; 4]> = subs
             .iter()
             .map(|s| {
-                let mut pts = Vec::new();
-                for o in s {
-                    let v = nums(o);
-                    match o.operator.as_str() {
-                        "re" if v.len() == 4 => pts.extend([
-                            (v[0], v[1]),
-                            (v[0] + v[2], v[1]),
-                            (v[0] + v[2], v[1] + v[3]),
-                            (v[0], v[1] + v[3]),
-                        ]),
-                        _ => pts.extend(v.as_chunks::<2>().0.iter().map(|&[x, y]| (x, y))),
-                    }
-                }
-                let b = mx::aabb(pts.into_iter().map(|(x, y)| apply(c, x, y)));
+                let b = outline(s, c);
                 [b[0] - sw, b[1] - sw, b[2] + sw, b[3] + sw]
             })
             .collect();
@@ -898,12 +979,26 @@ impl<'a> Redactor<'a> {
             }
         }
         if removed == 0 && crossing.is_none() {
-            out.extend(keep.into_iter().flatten());
+            out.extend(whole);
             out.push(paint);
             return false;
         }
         self.out.paths += removed;
+        // What is left, made the clip once it is painted: with nothing left, an empty clip,
+        // as what went was all that anything drawn afterwards could show in.
+        let reclip = |out: &mut Vec<Operation>, keep: &[Vec<Operation>]| {
+            if !clip {
+                return;
+            }
+            if keep.is_empty() {
+                out.push(op("re", vec![r(0.0), r(0.0), r(0.0), r(0.0)]));
+            }
+            out.extend(keep.iter().flatten().cloned());
+            out.extend(clips.iter().cloned());
+            out.push(op("n", vec![]));
+        };
         if keep.is_empty() {
+            reclip(out, &keep);
             return true;
         }
         // `s` and `b` close the last sub-path; if it went, nothing else is to be closed.
@@ -918,20 +1013,21 @@ impl<'a> Redactor<'a> {
                 paint = op(n, vec![]);
             }
         }
-        let clips = crossing
+        let cut = crossing
             .map(|b| self.clip_out(c, Some(b)))
             .unwrap_or_default();
-        let wrap = !clips.is_empty();
+        let wrap = !cut.is_empty();
         if wrap {
             self.out.clipped += 1;
             out.push(op("q", vec![]));
-            out.extend(clips);
+            out.extend(cut);
         }
-        out.extend(keep.into_iter().flatten());
+        out.extend(keep.iter().flatten().cloned());
         out.push(paint);
         if wrap {
             out.push(op("Q", vec![]));
         }
+        reclip(out, &keep);
         true
     }
 
@@ -989,6 +1085,47 @@ impl<'a> Redactor<'a> {
                 .any(|it| matches!(it, Object::String(s, _) if !f.drawn_alike(s)))
         });
         let known = font.is_some_and(|f| f.codes_known) && drawn.is_none();
+
+        // Writing downwards: each character moves along its column, not along the line.
+        // Which is where isn't worked out (a font's `/W2` may place each its own way), so if
+        // any of the show may be under a mark, all of it goes, keeping its advance. The box
+        // reaches as far as the farthest-moving character would take the show, a size more
+        // at each end, and a size to each side of the column.
+        if let Some(f) = font.filter(|f| f.vertical) {
+            let (mut down, mut reach) = (0.0f32, 0.0f32);
+            let mut texts: Vec<String> = Vec::new();
+            for it in &items {
+                match it {
+                    Object::String(s, _) => {
+                        for (code, space, raw) in f.codes(s) {
+                            let extra = g.tc + if space { g.tw } else { 0.0 };
+                            down += f.down / 1000.0 * tfs + extra;
+                            reach += f.down_most / 1000.0 * tfs.abs() + extra.abs();
+                            texts.push(f.decode_code(code, raw));
+                        }
+                    }
+                    x => {
+                        let n = x.as_float().unwrap_or(0.0) / 1000.0 * tfs;
+                        down -= n;
+                        reach += n.abs();
+                    }
+                }
+            }
+            *tm = mul(mx::translate(0.0, down), start);
+            let pad = tfs.abs();
+            let side = pad * th.abs().max(1.0);
+            let b = norm([-side, -reach - pad, side, reach + pad]);
+            if texts.is_empty() || !self.hit(mx::transform_rect(m, b)) {
+                return None;
+            }
+            for t in &texts {
+                self.removed_char(t);
+            }
+            if tfs.abs() > 1e-6 {
+                lead.push(op("TJ", vec![Object::Array(vec![r(-down / tfs * 1000.0)])]));
+            }
+            return Some(lead);
+        }
 
         // Each character code: its bytes, its text, where it starts and how far it moves.
         struct Code {
@@ -1365,7 +1502,7 @@ impl Pdf {
             let res = self.resolved_dict(self.inherited(page, b"Resources").as_ref());
             let text = texts.remove(&p).unwrap_or_default();
             let mut rd = Redactor::new(self, areas.clone(), std::mem::take(&mut uses));
-            let done = rd.content(&data, &res, mx::ID, 0)?;
+            let done = rd.content(&data, &res, Gs::new(mx::ID), 0)?;
             let Redactor {
                 added,
                 dropped: gone,

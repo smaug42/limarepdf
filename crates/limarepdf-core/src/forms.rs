@@ -980,8 +980,9 @@ impl Pdf {
         Some(String::from_utf8_lossy(name).into_owned())
     }
 
-    /// [`Pdf::on_state`], as the file has it.
-    fn on_state_name(&self, widget: ObjectId) -> Option<&[u8]> {
+    /// [`Pdf::on_state`], as the file has it: the bytes a value or a state naming it must
+    /// have, which aren't always text (a name written in Latin-1, say).
+    pub(crate) fn on_state_name(&self, widget: ObjectId) -> Option<&[u8]> {
         self.doc
             .get_dictionary(widget)
             .ok()?

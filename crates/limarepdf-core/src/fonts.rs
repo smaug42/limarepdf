@@ -124,6 +124,18 @@ const MAX_CID: u32 = 0xFFFF;
 /// Most widths a `/W` array may set, counting repeats: four times every CID.
 const MAX_W_STEPS: usize = 4 << 16;
 
+/// A key for the font a text state draws in: `font` is its entry in a `/Font` resource or in a
+/// graphics state dictionary's `/Font`, `name` what its content calls it. A font kept by
+/// reference has one key wherever it is drawn from, so a form drawn in the font of what draws
+/// it finds that font, whatever its own resources call by the name.
+pub(crate) fn cache_key(name: &[u8], font: Option<&Object>) -> Vec<u8> {
+    match font {
+        Some(Object::Reference(id)) => format!("\0{} {}", id.0, id.1).into_bytes(),
+        Some(_) => [b"\0direct ", name].concat(),
+        None => b"\0none".to_vec(),
+    }
+}
+
 pub(crate) struct FontCtx<'a> {
     pub type0: bool,
     pub base: String,
@@ -177,8 +189,14 @@ pub(crate) struct FontCtx<'a> {
     /// two-byte Unicode.
     pub codes_known: bool,
     /// A Type 0 font that writes downwards (its CMap's `/WMode` 1, or a predefined `-V`
-    /// one). Its text is still measured as if it ran across.
+    /// one). Its text is still measured as if it ran across, except by redaction.
     pub vertical: bool,
+    /// For a font that writes downwards: how far a character moves along its column, in
+    /// thousandths of the text size (the second number of the font's `/DW2`; -1000, down by
+    /// the size, when it has none), and the farthest any one character moves, either way
+    /// (`/W2` gives some their own).
+    pub down: f32,
+    pub down_most: f32,
 }
 
 fn f(doc: &Document, o: &Object) -> Option<f32> {
@@ -882,6 +900,8 @@ impl<'a> FontCtx<'a> {
                 || enc_name.as_deref().is_some_and(|n| {
                     n.starts_with("Identity-") || n.contains("UCS2") || n.contains("UTF16")
                 }),
+            down: -1000.0,
+            down_most: 1000.0,
             vertical: type0
                 && match &enc_name {
                     Some(n) => n.ends_with("-V"),
@@ -922,6 +942,37 @@ impl<'a> FontCtx<'a> {
             if let Some(d) = desc {
                 if let Some(v) = d.get(b"DW").ok().and_then(|o| f(doc, o)) {
                     ctx.dw = v;
+                }
+                let list = |k: &[u8]| {
+                    (d.get(k).ok())
+                        .and_then(|o| doc.dereference(o).ok())
+                        .and_then(|(_, o)| o.as_array().ok())
+                };
+                if let Some(v) = list(b"DW2").and_then(|a| f(doc, a.get(1)?)) {
+                    if v.is_finite() {
+                        ctx.down = v;
+                    }
+                }
+                ctx.down_most = ctx.down.abs();
+                // `/W2`: `c [w1 vx vy ...]` or `first last w1 vx vy`.
+                if let Some(a) = list(b"W2") {
+                    let mut i = 0;
+                    while i + 1 < a.len() {
+                        let own = doc.dereference(&a[i + 1]).ok().map(|(_, o)| o);
+                        let moves: Vec<f32> = match own.and_then(|o| o.as_array().ok()) {
+                            Some(each) => {
+                                i += 2;
+                                (each.iter().step_by(3)).filter_map(|o| f(doc, o)).collect()
+                            }
+                            None => {
+                                i += 5;
+                                (a.get(i - 3).and_then(|o| f(doc, o)).into_iter()).collect()
+                            }
+                        };
+                        for v in moves.into_iter().filter(|v| v.is_finite()) {
+                            ctx.down_most = ctx.down_most.max(v.abs());
+                        }
+                    }
                 }
                 if let Some(w) = d
                     .get(b"W")

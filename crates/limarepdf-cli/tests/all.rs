@@ -5,7 +5,9 @@
 
 mod annotations;
 mod bookmarks;
+mod encrypt;
 mod escapes;
+mod finite_numbers;
 mod flatten;
 mod form;
 mod input_kept;
@@ -19,6 +21,7 @@ mod ocr;
 mod output;
 mod panics;
 mod papers_win;
+mod password_file;
 mod print;
 mod redact;
 mod reduce;

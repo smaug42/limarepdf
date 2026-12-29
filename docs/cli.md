@@ -14,11 +14,16 @@ input, even with `--overwrite`. No other file a command reads is written over ei
 picture, password file, form values, trust list, certificate or digital ID is refused the same way. The result
 is written whole or not at all: it goes to a new file that is then put in place in one step, so a name that is a
 hard link to another file gets a file of its own, and the other file keeps its bytes. Add `--password` to open a protected
-input. Every command but `encrypt` writes its output without a password, so protect it again with
+input, or `--document-password-file FILE` to read its password from the first line of a file: a password given
+with `--password` can be seen by other users of the computer while the command runs, and stays in the shell's
+history. Give one or the other, not both. Every command but `encrypt` writes its output without a password, so protect it again with
 `limarepdf-cli encrypt` if it needs one ([Properties and security](#properties-and-security)). A damaged input is
 repaired to read it, as in the app, and a note on stderr says so; some of its content may be missing ([details](rendering.md#damaged-files)). An input
 other PDF apps may show differently gets a note on stderr too
 ([details](rendering.md#files-other-apps-may-show-differently)).
+
+Where a command takes a number (a size, a place, an angle, an opacity), it takes one written in digits, with or
+without a sign and a decimal point; "NaN", "inf" and "infinity" are refused.
 
 A digitally signed input keeps its signatures: the changes are added after what was signed. When its signatures
 don't allow the changes, the command writes nothing unless `--accept-disallowed` is given (the signatures then
@@ -154,7 +159,7 @@ warning: 2 annotation(s) LimarePDF can't draw were left as they were (pages 3, 7
 | `limarepdf-cli crop in.pdf -o out.pdf --page 1 --rect 50,600,400,780` | Set a page's crop box in points: left, bottom, right, top |
 | `limarepdf-cli trim-margins in.pdf -o out.pdf --pages all` | Crop pages to what is drawn on them, with a little room round it, and list them. A blank page, or one with something it can't draw (so where that ends isn't known), is left as it was, and listed |
 | `limarepdf-cli resize in.pdf -o out.pdf --paper A4` | Make pages a paper size, their content scaled to fit it, keeping its proportions, and centred ([Resize pages](organising-pages.md#resize-pages)). `--paper` is Letter, Legal, Tabloid, Executive, A3, A4, A5 or B5, in any case, or a width and height with their unit: `8.5x11in`, `210x297mm`, `612x792` (points). `--pages` (default all); `--orientation` auto (as each page is shown, the default), portrait or landscape; `--margins` in points, one number for every side or four, top,right,bottom,left; `--keep-size` keeps the content at its size, centred, and lists the pages whose content passes the paper's edges |
-| `limarepdf-cli merge a.pdf b.pdf -o out.pdf` | Join PDFs in the order given. Each file's bookmarks are kept, one file's after another's, and so are the places they name for their links (a name an earlier file used is renamed, `intro-2`). Every file's form fields stay fillable, with their answers: a later file's field named as an earlier file's is renamed (`Name-2`, with the scripts of its own file that name it), and a signed signature field of a later file is drawn onto its page, as a signature covers only its own file; both are listed. A form made for Adobe Reader alone (XFA) after the first is refused. `--flatten-forms` draws the form fields of the later files onto their pages with their answers instead (they can no longer be filled in), as the fields of files after a first that is made for Adobe Reader alone must be; there an answer LimarePDF can't draw stops it, naming the field |
+| `limarepdf-cli merge a.pdf b.pdf -o out.pdf` | Join PDFs in the order given. Each file's bookmarks are kept, one file's after another's, and so are the places they name for their links (a name an earlier file used is renamed, `intro-2`). Every file's form fields stay fillable, with their answers: a later file's field named as an earlier file's is renamed (`Name-2`, with the scripts of its own file that name it), and a signed signature field, of the first file as of a later one, is drawn onto its page, as a signature covers only its own file and the result is a new one; both are listed. A form made for Adobe Reader alone (XFA) after the first is refused. `--flatten-forms` draws the form fields of the later files onto their pages with their answers instead (they can no longer be filled in), as the fields of files after a first that is made for Adobe Reader alone must be; there an answer LimarePDF can't draw stops it, naming the field |
 | `limarepdf-cli split big.pdf --every 50 --out-dir parts` | Split into files of N pages: `parts/big-001.pdf`, … |
 | `limarepdf-cli split big.pdf --bookmarks --out-dir parts` | Split where the top-level bookmarks go: `parts/big-002 Introduction.pdf`, … Pages before the first bookmark go in a file of their own. `--bookmarks 2` also splits at the bookmarks one level down |
 

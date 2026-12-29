@@ -4,6 +4,9 @@
 
 ### Added
 
+- `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
+  first line of a file. `--password` puts it on the command line, where other users of the computer can see it
+  while the command runs and where the shell's history keeps it.
 - Put objects in front of others or behind them: **Edit > Order ▾**, beside Align objects, has **Bring to front**,
   **Bring forward**, **Send backward** and **Send to back**, as in Word and PowerPoint, also in ☰ > Edit > Order,
   the right-click menu of selected objects, the command search and PowerPoint's keys (Ctrl+Shift+], Ctrl+], Ctrl+[
@@ -197,6 +200,96 @@
 
 ### Fixed
 
+- Saving over a document keeps its group and its extended attributes as well as its permissions (Linux and
+  macOS). Before, the saved file got the group new files get, so with permissions that let the group read, a
+  document shared with one group became readable by another; on Linux its access control list was dropped, and
+  on macOS its tags and its download record. Where the group or the access control list can't be kept, the
+  saved file gives its group no access. An access control list on macOS still isn't kept.
+- Flattening a form that another app filled in and left for the next app to draw (`/NeedAppearances`) no longer
+  puts a field's old drawing on the page when LimarePDF can't draw its value (Hebrew or Arabic, or a value longer
+  than the field allows). Before, it flattened what the field showed before it was filled, said the field was
+  flattened, and the value was gone. Now it stops and names the fields, changing nothing, as it does for a value
+  with no drawing; `form flatten` on the command line and Print's question do the same.
+- Remove hidden information now removes a script or other action that runs by itself when the file stores the
+  action's kind apart from the action, which PDF readers follow, and an action holding a script whatever kind it
+  says it is. Before, such scripts, and actions that launch programs, send form data, import data or open
+  attached files written so, stayed in the file, though LimarePDF said scripts were removed
+  ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
+- Remove hidden information now removes the comments and the files attached to a page that LimarePDF can't show
+  and doesn't list: those the file gives no place on the page, and those whose kind the file stores apart from
+  them, which other PDF readers follow. Before, they stayed in the file with their text and their files, and
+  weren't counted ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
+- Remove hidden information now removes the files a document holds another way than attached to it or to a
+  comment: the file an action opens, starts or imports, or a film a page plays, kept inside the document, files
+  that go with such a file, and files associated with a part of the document that isn't an object of its own.
+  Before, those files stayed in the saved file, though LimarePDF said attached files were removed. The action or
+  film stays, naming its file ([Removing hidden information](docs/redaction.md#removing-hidden-information)).
+- A date field whose format has many day, month, hour, minute or second tokens in a row no longer takes longer
+  and longer to read what is typed: a form could set a format of a few dozen tokens that took seconds for each
+  value, and one of a few more that never finished, each token being read as one digit or as two in every
+  combination. The same dates are read as before
+  ([Numbers, dates and checked fields](docs/forms.md#numbers-dates-and-checked-fields)).
+- A picture's mask that isn't marked as a picture is checked like one as pages are drawn: a mask of a few bytes
+  that claims a huge size is left out and reported as a picture that couldn't be shown. Before, only streams
+  marked `/Subtype /Image` were checked, and the renderer set aside what such a mask asked for.
+- A picture that states its size twice, a small one under `/Width` and `/Height` and a huge one under the short
+  names `/W` and `/H`, or that states it in real numbers, is checked by the size the renderer reads. Before, such
+  a picture with a few bytes of data got past the check that keeps a damaged or hostile file from asking for
+  gigabytes as its pages are drawn, and past the size a picture may have to be saved
+  ([Pictures](docs/export-and-printing.md#pictures)).
+- Saving a picture whose mask claims to be far larger than the picture is refused before any memory is set aside
+  for it: a mask may have at most 268 million pixels and 65,536 a side, as the picture may, and its data must
+  come near filling the size it states. Before, **Save image as…**, **Save all images…**, copying the picture and
+  `limarepdf-cli save-images` set aside what the mask's stated width and height asked for, which a few bytes in
+  a damaged or hostile file could make gigabytes ([Pictures](docs/export-and-printing.md#pictures)).
+- Checking a signature reports data added after the signed version when it is closed with a second pointer back
+  to that version's own cross-reference section. Such data is no revision of the document, so readers skip it,
+  and LimarePDF reported the document as not changed since it was signed, though the file was no longer the one
+  signed. Data added without such a pointer was already reported
+  ([Digital signatures in depth](docs/signatures-in-depth.md)).
+- A document protected without a Permissions password gets a long random one, which LimarePDF neither shows nor
+  keeps, so what is unticked under Allow holds for everyone who opens it. Before, an Open password alone was
+  written as the Permissions password too, so whoever opened the document was its owner, whom the permissions
+  don't bind; and with neither password, or from `limarepdf-cli encrypt --owner-password ""`, the empty password
+  was written, which made everyone the owner and also opened a document that had an Open password
+  ([Protect a document](docs/security.md#protect-a-document)).
+- **Reduce file size**, with Delete cropped areas of pictures, no longer stops with an error on a document whose
+  clipped or cropped picture claims a size of more pixels than can be counted (2⁴⁰ a side, say): the picture is
+  kept as one whose data can't be read, as other pictures of an impossible size are, and the rest are reduced
+  ([Reduce file size](docs/gui.md#reduce-file-size)).
+- `limarepdf-cli merge` draws a digitally signed first input's signature onto its page and says so, as it does
+  for the later inputs. Before, the first input's signature field was carried into the output, which is a new
+  file the signature doesn't cover: nothing was said, and checking the output reported the signature as broken.
+- `limarepdf-cli` refuses "NaN", "inf" and "infinity" where a number goes. Before, `insert-blank --width NaN`,
+  `crop --rect`, `stamp --at` and `--scale`, `watermark --opacity`, `--rotation` and `--size`, and others took
+  them as numbers and wrote them into the file, which other apps then couldn't read: a page with no size, or a
+  number they didn't know.
+- Ticking a checkbox or choosing a radio button whose "on" name in the file isn't plain text (a name written in
+  Latin-1, as some older forms have) writes that name as the file has it. Before, it was written back changed, to
+  a name the button doesn't have, so other apps showed the box empty though LimarePDF showed it ticked.
+- Filling a form with the values it already has keeps the same button chosen. Before, a ticked checkbox whose
+  boxes have different names had its first box ticked in place of the one that was, and of two radio buttons
+  showing the same words the first was chosen in place of the second; so giving a form back its own exported
+  values moved the choice.
+- A form takes back its own values from a data file (`form fill --values`, Import form data) also where a field
+  holds a value it wouldn't take now, such as a text longer than the field allows that another app left there.
+  Before, the form's own exported data was refused for that field and nothing was filled in. The field is left
+  as it is, and the report counts it; another value that doesn't suit the field is still refused.
+- Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
+  state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
+  such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
+  same way and passed, and the text stayed in the file under the fill; marks found by searching refused instead
+  ("a mark has no size"). Reading, searching and the text command now find such text where it is drawn, too.
+- Redaction removes a drawing that is painted and made the clip in one step (`W f`, `W* B` and the like), and
+  what is left of it stays the clip. Before, any drawing with a clip in it was left as it was, so one painted under
+  an area stayed in the file under the fill. A drawing with a width, dash, colour or graphics state written
+  between its outline and its painting is redacted too; before, it was taken as never painted and kept. One
+  broken off by anything else (a transform, a saved state, text) can't be followed, and when it is under an area
+  redaction now refuses, changing nothing, instead of leaving it.
+- Redaction removes text set in vertical writing: an area over any of a column takes the whole piece of text it
+  belongs to, keeping the place of what follows. Before, such text was measured as if it ran across from where
+  its column starts, so an area over the column removed little or nothing of it and the check afterwards passed,
+  while an area beside it could take letters that weren't there.
 - A save keeps a document's XMP metadata uncompressed, as PDF/A asks; before, every save compressed it. And a
   PDF/A-1 document whose metadata gives its PDF/A part with another prefix, or as an element, is saved as PDF 1.4
   allows, without packing objects as PDF 1.5 does (#255).
