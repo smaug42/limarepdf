@@ -2810,6 +2810,11 @@ main's run 52473641314, on x64 and Arm64, with another process holding the short
 had made it, not letting it be deleted: main's check failed as on CI, Scoop's "being used by another process" and
 the shortcut left, and this one waited 9 s on Arm64 and 9.25 s on x64, then passed, nothing left.
 
+On main's run 52461213548 (2026-12-29) the Arm64 check's download of winget got GitHub's "Unicorn!" error page in
+place of the file, an HTTP error. The check's downloads now try an HTTP error again, up to three times, 5 s apart,
+each file still checked against its checksum. In the same trial, from a server answering 503 twice before the file,
+main's download stopped at the first 503 and this one got the file in 10 s.
+
 The Visual C++ runtime (#324; 2026-11-26). `check-package.py --self-test` (22 cases) reads the DLLs of made-up
 Windows programs, with an import table and a delay-load table: one importing `VCRUNTIME140.dll`, or delay-loading
 `msvcp140.dll`, is reported; one needing only Windows's DLLs (`KERNEL32.dll`, `ucrtbase.dll`,

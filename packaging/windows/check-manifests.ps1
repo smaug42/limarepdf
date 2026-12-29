@@ -43,8 +43,9 @@ function Installed($count) {
   $found = @(Get-ItemProperty $uninstall -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'LimarePDF')
   if ($found.Count -ne $count) { throw "$($found.Count) LimarePDF installed, not $count" }
 }
+# GitHub can answer with an error page for a moment ("Unicorn!"): an HTTP error is tried again, up to three times.
 function Download($url, $file, $sha256) {
-  Invoke-WebRequest $url -OutFile $file
+  Invoke-WebRequest $url -OutFile $file -MaximumRetryCount 3 -RetryIntervalSec 5
   if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $sha256) { throw "$url isn't the one expected" }
 }
 # The programs in a folder are this architecture's zip's, and the command line runs, saying this version.
