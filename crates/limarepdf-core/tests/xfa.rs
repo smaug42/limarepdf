@@ -1408,6 +1408,10 @@ fn many(n: usize) -> (String, String, String) {
     (template, data, format!("form1[0].S[0].A[{}]", n - 1))
 }
 
+/// How long the huge forms below may take. The old code was still filling one after five
+/// minutes; CI's Intel Mac once took 14.5 seconds for what took under 10 on the run before.
+const AT_ONCE: Duration = Duration::from_secs(60);
+
 /// Each field of a name takes the next value of its name in the data: found at once, not by
 /// looking through those taken before it, which took hours for a form of 200,000.
 #[test]
@@ -1426,11 +1430,7 @@ fn fields_of_one_name_by_the_hundred_thousand_are_bound_at_once() {
     (p.doc.get_dictionary_mut(f).unwrap()).set("XFA", xfa);
     let start = Instant::now();
     p.set_field(&last, t("last")).unwrap();
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        start.elapsed()
-    );
+    assert!(start.elapsed() < AT_ONCE, "{:?}", start.elapsed());
     assert!(p.has_xfa(), "{:?}", p.xfa_removed());
     assert!(data(&p).ends_with("<A/><A>last</A></S></form1></xfa:data></xfa:datasets>"));
 }
@@ -1450,11 +1450,7 @@ fn answers_past_those_listed_are_left_out() {
         let p = xfa_only(&packets);
         let start = Instant::now();
         let got = p.xfa_answers().unwrap();
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < AT_ONCE, "{:?}", start.elapsed());
         assert!(got.cut);
         assert_eq!(got.answers.len(), 10_000);
     }

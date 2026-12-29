@@ -336,10 +336,10 @@
   data…, Gather form data… and `limarepdf-cli form fill --values`, and Gather form data… reads an FDF file with
   `%PDF-` in a value. Before, they were refused as a damaged FDF file or left out as PDF documents that couldn't
   be opened, even files LimarePDF had exported.
-- The D-Bus library LimarePDF reads the desktop's accent colour with is updated (`zbus` 6.9), which fixes a flaw
-  that let one message stop it reading the bus (RUSTSEC-2026-0724). The accessibility library of the window's
-  toolkit has an older `zbus` with the same flaw, and no fixed one exists yet: on Linux, a program in your session
-  could cut LimarePDF off from screen readers, and nothing more.
+- The D-Bus library LimarePDF reads the desktop's accent colour with is updated (`zbus` 6.9), and so is the older
+  one the window's toolkit uses for screen readers (`zbus` 5.19.1). Both fix a flaw that let one message stop them
+  reading the bus (RUSTSEC-2026-0724): on Linux, a program in your session could stop LimarePDF following the
+  accent colour, or cut it off from screen readers.
 
 ## [0.16.0] - 2026-12-14
 
