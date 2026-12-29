@@ -790,6 +790,10 @@ impl Pdf {
             .take(4)
             .map(|x| self.num(x))
             .collect::<Option<_>>()?;
+        // A number too long to hold is read as infinity: such a rectangle is nowhere.
+        if !v.iter().all(|x| x.is_finite()) {
+            return None;
+        }
         Some([
             v[0].min(v[2]),
             v[1].min(v[3]),

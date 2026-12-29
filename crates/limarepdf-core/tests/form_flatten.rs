@@ -1028,3 +1028,75 @@ fn cross_check_appended_answers_with_poppler() {
         "{text}"
     );
 }
+
+/// The numbers flattening wrote into the first page's content, with what isn't one.
+fn not_numbers(p: &Pdf) -> Vec<String> {
+    let content = p.doc.get_page_content(p.page_ids()[0]);
+    String::from_utf8_lossy(&content)
+        .split_ascii_whitespace()
+        .filter(|w| ["inf", "-inf", "NaN"].contains(w))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A widget whose `/Rect` gives a number too long to hold (46 digits, read as infinity) has
+/// no place on the page: flattening wrote "inf" and "NaN" into the page's content, which no
+/// reader takes. Its field isn't drawn, and the other is, where it was.
+#[test]
+fn flattening_writes_no_number_a_page_cant_hold() {
+    let (mut p, ids) = doc(vec![
+        widget(dictionary! {
+            "FT" => "Tx", "T" => text("far"), "Rect" => rect(10.0, 150.0, 150.0, 20.0),
+        }),
+        widget(dictionary! {
+            "FT" => "Tx", "T" => text("near"), "Rect" => rect(10.0, 20.0, 150.0, 20.0),
+        }),
+    ]);
+    p.set_field("far", FieldValue::Text("MMMM".into())).unwrap();
+    p.set_field("near", FieldValue::Text("MMMM".into()))
+        .unwrap();
+    p.refresh_appearances();
+    // As the file's "9999…9" (46 digits) is read.
+    let far: Vec<Object> = vec![10.into(), 150.into(), f32::INFINITY.into(), 170.into()];
+    let d = p.doc.get_dictionary_mut(ids[0]).unwrap();
+    d.set("Rect", far);
+
+    p.flatten_form(None).unwrap();
+    assert_eq!(not_numbers(&p), Vec::<String>::new());
+    assert!(p.form_fields().is_empty());
+
+    let mut q = Pdf::from_bytes(&p.to_bytes().unwrap(), None).unwrap();
+    let drawn = ink(&mut q, 0).expect("the other field is drawn");
+    assert!(drawn[1] >= 155 && drawn[3] <= 185, "{drawn:?}");
+}
+
+/// The same for a drawing whose own `/Matrix` gives such a number: it can't be placed, so
+/// the field is drawn anew.
+#[test]
+fn flattening_draws_anew_a_drawing_turned_by_a_number_a_page_cant_hold() {
+    let (mut p, ids) = doc(vec![widget(dictionary! {
+        "FT" => "Tx", "T" => text("name"), "Rect" => rect(10.0, 20.0, 150.0, 20.0),
+    })]);
+    p.set_field("name", FieldValue::Text("MMMM".into()))
+        .unwrap();
+    p.refresh_appearances();
+    let d = p.doc.get_dictionary(ids[0]).unwrap();
+    let ap = d.get(b"AP").unwrap().as_dict().unwrap();
+    let ap = ap.get(b"N").unwrap().as_reference().unwrap();
+    let s = p.doc.get_object_mut(ap).unwrap().as_stream_mut().unwrap();
+    let m: Vec<Object> = vec![
+        f32::INFINITY.into(),
+        0.into(),
+        0.into(),
+        1.into(),
+        0.into(),
+        0.into(),
+    ];
+    s.dict.set("Matrix", m);
+
+    p.flatten_form(None).unwrap();
+    assert_eq!(not_numbers(&p), Vec::<String>::new());
+    let mut q = Pdf::from_bytes(&p.to_bytes().unwrap(), None).unwrap();
+    let drawn = ink(&mut q, 0).expect("the field is drawn");
+    assert!(drawn[1] >= 155 && drawn[3] <= 185, "{drawn:?}");
+}

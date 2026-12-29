@@ -275,6 +275,11 @@
   holds a value it wouldn't take now, such as a text longer than the field allows that another app left there.
   Before, the form's own exported data was refused for that field and nothing was filled in. The field is left
   as it is, and the report counts it; another value that doesn't suit the field is still refused.
+- Flattening a form writes no "inf" or "NaN" into a page. A field's box or its drawing's matrix can hold a
+  number too long to read (46 digits, say), which is read as infinity; before, the page's content got "inf" and
+  "NaN" where numbers go, and other readers stop reading the page there. A field with such a box is nowhere on
+  the page and isn't drawn; a drawing with such a matrix is drawn anew. Other places a rectangle is read from a
+  file take one with such a number as no rectangle, too.
 - Redaction removes text drawn in a font that its own content didn't set with `Tf`: a font set by a graphics
   state (`gs`, its `/Font`), and the font of the page or drawing a grouped drawing (a form) is drawn from. Before,
   such text had no size for LimarePDF, so an area drawn over it removed nothing, the check afterwards read it the
