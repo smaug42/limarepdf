@@ -221,7 +221,8 @@ comment or a filled-in field shows as an allowed change.
   for an encrypted document or one you set a password for, or a damaged one, for example), it says why and asks
   before writing the whole file instead (*Break the signatures?*), which breaks every signature in the saved copy.
 
-Either way, Save as a new file keeps the signed original as it is.
+Either way, **Save as…** in the question saves a new file instead and keeps the signed original as it is; asked
+during Save As, the question doesn't offer it.
 
 **What you delete stays in the signed version.** A comment you delete, a page you remove, a value you overwrite:
 the version that was signed still holds it, and anyone with the file can open that version. To remove something for

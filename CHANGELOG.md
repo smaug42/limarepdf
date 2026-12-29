@@ -200,6 +200,9 @@
 
 ### Fixed
 
+- The questions before saving a signed document (*Break the signatures?* and *Save changes the signers didn't
+  allow?*) have a **Save as…** button for the new file their text suggests, and during Save As no longer suggest
+  one ([Saving a signed document](docs/signatures.md#saving-a-signed-document)).
 - Saving over a document keeps its group and its extended attributes as well as its permissions (Linux and
   macOS). Before, the saved file got the group new files get, so with permissions that let the group read, a
   document shared with one group became readable by another; on Linux its access control list was dropped, and

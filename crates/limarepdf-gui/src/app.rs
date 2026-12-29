@@ -8494,40 +8494,56 @@ impl App {
             },
             Dialog::ConfirmSaveSigned(asked, as_new, why) => {
                 let as_new = *as_new;
-                match dlg::confirm(
+                let mut text = String::from(
+                    "This document is digitally signed, and saving your changes writes the \
+                     whole file again, so the saved copy's signatures will show as invalid in \
+                     every reader.",
+                );
+                // Saving as a new file keeps the signed original already.
+                if !as_new {
+                    text.push_str(" Save as a new file to keep the signed original.");
+                }
+                match dlg::confirm_or(
                     ctx,
-                    Ask::new(
-                        "Break the signatures?",
-                        "This document is digitally signed, and saving your changes writes the \
-                         whole file again, so the saved copy's signatures will show as invalid \
-                         in every reader. Save as a new file to keep the signed original.",
-                        Btn::danger("Save anyway"),
-                    )
-                    .file(file)
-                    .details(&format!(
-                        "LimarePDF can't add your changes after what was signed: {}.",
-                        limarepdf_core::display_line(why, 300)
-                    )),
+                    Ask::new("Break the signatures?", &text, Btn::danger("Save anyway"))
+                        .file(file)
+                        .details(&format!(
+                            "LimarePDF can't add your changes after what was signed: {}.",
+                            limarepdf_core::display_line(why, 300)
+                        )),
+                    (!as_new).then(|| Btn::primary("Save as…")),
                 ) {
-                    Outcome::Apply => {
+                    Choice::First => {
+                        if self.still(asked) {
+                            self.save_now(ctx, true);
+                        }
+                        done = true;
+                    }
+                    Choice::Second => {
                         if self.still(asked) {
                             self.save_now(ctx, as_new);
                         }
                         done = true;
                     }
-                    Outcome::Cancel => done = true,
-                    Outcome::Open => {}
+                    Choice::Cancel => done = true,
+                    Choice::Open => {}
                 }
             }
             Dialog::ConfirmSaveDisallowed(s) => {
-                match dlg::confirm(
+                let mut text = String::from(
+                    "Your changes are ones this document's signatures don't allow. The \
+                     signatures stay valid for what was signed, but anyone who checks them \
+                     will be told about these changes.",
+                );
+                // Saving as a new file keeps the signed original already.
+                if !s.as_new {
+                    text.push_str(" Save as a new file to keep the signed original as it is.");
+                }
+                let answer = dlg::confirm_or(
                     ctx,
                     Ask::new(
                         "Save changes the signers didn't allow?",
-                        "Your changes are ones this document's signatures don't allow. The \
-                         signatures stay valid for what was signed, but anyone who checks them \
-                         will be told about these changes. Save as a new file to keep the \
-                         signed original as it is.",
+                        &text,
                         Btn::danger("Save anyway"),
                     )
                     .file(file)
@@ -8535,9 +8551,11 @@ impl App {
                         "What checking the signatures will report:\n{}",
                         digital::disallowed_list(&s.disallowed)
                     )),
-                ) {
-                    Outcome::Apply => {
-                        let as_new = s.as_new;
+                    (!s.as_new).then(|| Btn::primary("Save as…")),
+                );
+                match answer {
+                    Choice::First | Choice::Second => {
+                        let as_new = s.as_new || answer == Choice::First;
                         match self.tabs.iter().position(|t| t.id == s.asked.tab) {
                             // Closed meanwhile: says so.
                             None => {
@@ -8556,8 +8574,8 @@ impl App {
                         }
                         done = true;
                     }
-                    Outcome::Cancel => done = true,
-                    Outcome::Open => {}
+                    Choice::Cancel => done = true,
+                    Choice::Open => {}
                 }
             }
             Dialog::Print(asked, s) => match dlg::print(ctx, s) {
@@ -18181,7 +18199,7 @@ mod tests {
             ),
             6 => (
                 "Break the signatures?".into(),
-                vec!["Details", "Save anyway", "Cancel"],
+                vec!["Details", "Save as…", "Save anyway", "Cancel"],
                 Dialog::ConfirmSaveSigned(app.asked(), false, long.into()),
             ),
             7 => (
@@ -18191,7 +18209,7 @@ mod tests {
             ),
             8 => (
                 "Save changes the signers didn't allow?".into(),
-                vec!["Details", "Save anyway", "Cancel"],
+                vec!["Details", "Save as…", "Save anyway", "Cancel"],
                 Dialog::ConfirmSaveDisallowed(Box::new(SaveDisallowed {
                     as_new: false,
                     asked: app.asked(),

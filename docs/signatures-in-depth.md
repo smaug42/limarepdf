@@ -423,6 +423,9 @@ something for good, use Redact or Remove hidden information, which write the who
 **Form fields are shown, not redrawn.** When a signed form has fields without a drawing of their own, LimarePDF draws them
 on screen and in print but doesn't write those drawings into the document, so saving adds only what you changed.
 
+**The question offers Save as…**, to save a new file instead and keep the signed original as it is; asked during
+Save As, it doesn't.
+
 ### From the command line
 
 Every command that edits a document (`limarepdf-cli set-info`, `limarepdf-cli stamp`, `limarepdf-cli form fill`,

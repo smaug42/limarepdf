@@ -2562,9 +2562,23 @@ impl<'a> Ask<'a> {
 }
 
 pub fn confirm(ctx: &Context, a: Ask) -> Outcome {
+    match confirm_or(ctx, a, None) {
+        Choice::Second => Outcome::Apply,
+        Choice::First | Choice::Cancel => Outcome::Cancel,
+        Choice::Open => Outcome::Open,
+    }
+}
+
+/// [`confirm`], with a safer way to do it offered first when there is one (`first`, the
+/// button Enter presses): [`Choice::First`] for that, [`Choice::Second`] for the question's
+/// own action.
+pub fn confirm_or(ctx: &Context, a: Ask, first: Option<Btn>) -> Choice {
     let shell = Shell::new(a.title).file(a.file);
-    let buttons = [a.yes, Btn::cancel()];
-    let (out, esc) = answered(ctx, shell, &buttons, Some(1), |ui| {
+    let offered = first.is_some();
+    let mut buttons: Vec<Btn> = first.into_iter().collect();
+    buttons.extend([a.yes, Btn::cancel()]);
+    let cancel = buttons.len() - 1;
+    let (out, esc) = answered(ctx, shell, &buttons, Some(cancel), |ui| {
         ui.add(egui::Label::new(a.text).wrap());
         if let Some(d) = a.details {
             ui.add_space(4.0);
@@ -2574,10 +2588,11 @@ pub fn confirm(ctx: &Context, a: Ask) -> Outcome {
         }
     });
     match out {
-        _ if esc => Outcome::Cancel,
-        Some(0) => Outcome::Apply,
-        Some(_) => Outcome::Cancel,
-        None => Outcome::Open,
+        _ if esc => Choice::Cancel,
+        Some(i) if i == cancel => Choice::Cancel,
+        Some(0) if offered => Choice::First,
+        Some(_) => Choice::Second,
+        None => Choice::Open,
     }
 }
 
