@@ -58,7 +58,7 @@ with Acrobat are still to be tested.
 
 ## What doesn't work yet
 
-Things you would expect an everyday PDF editor to do that LimarePDF doesn't yet, as of 0.12. Each is removed from
+Things you would expect an everyday PDF editor to do that LimarePDF doesn't yet, as of 0.16. Each is removed from
 this list once it works. The feature table below has the details.
 
 **Typing and editing text**
@@ -386,7 +386,7 @@ available.
   were, a glyph wanted for a second text going to another font object of the face.
 - Interface text that Inter lacks (Chinese, Japanese, Korean, emoji) is drawn in the installed faces LimarePDF
   writes those in, read at start on another thread (ENH-33); until they are read, such text shows as boxes. egui
-  shapes interface and typed text itself (harfrust 0.12, no language), so right-to-left scripts show left to right,
+  shapes interface and typed text itself (harfrust 0.15, no language), so right-to-left scripts show left to right,
   their letters joined, where a font has them.
 - Headers, footers and watermarks are added to the page content. They are not annotations, and no command removes
   one from all its pages later: Undo takes it back until the document is closed (also after saving), and on each

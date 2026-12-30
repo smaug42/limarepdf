@@ -88,10 +88,11 @@ Every open document is judged again as soon as the list changes.
 - **A timestamp authority:** when a signature has a timestamp whose authority isn't trusted, LimarePDF shows the
   signer's own claimed time instead. **Trust the timestamp authority…** in Details trusts the authority that made the
   timestamp, after the same fingerprint check, so its time is used as the signing time.
-- **A certificate someone sent you** (`.cer`, `.crt`, `.pem`, or `.p7c` as Acrobat exports it): choose **Forms and
-  sign > Digital signature > Trusted certificates…** (also ☰ > Forms and sign > Digital signature >
-  Trusted certificates…, and at the bottom of the Digital signatures view), then **Add certificate file…**.
-  It is added as a signer unless you choose certificate authority, which only an authority's certificate allows.
+- **A certificate someone sent you** (`.cer`, `.crt`, `.pem` or `.der`, or `.p7c` or `.p7b` as Acrobat exports it):
+  choose **Forms and sign > Digital signature > Trusted certificates…** (also ☰ > Forms and sign > Digital
+  signature > Trusted certificates…, and at the bottom of the Digital signatures view), then
+  **Add certificate file…**. It is added as a signer unless you choose certificate authority, which only an
+  authority's certificate allows.
 - **Stop trusting:** in **Trusted certificates…**, press **Remove…** beside the entry, then **Stop trusting**.
 
 Trust settings affect LimarePDF only: trusting someone in LimarePDF doesn't change Acrobat or any other program.

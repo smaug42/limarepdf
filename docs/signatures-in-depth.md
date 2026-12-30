@@ -574,7 +574,9 @@ would ask, the command writes nothing and says why, and a flag goes ahead:
 
 - `--accept-disallowed` saves even when the signatures don't allow the changes;
 - `--break-signatures` writes the whole file when the changes can't be added after what was signed (the cases
-  above), which breaks the signatures. `limarepdf-cli redact` and `limarepdf-cli sanitise` always need it on a signed input.
+  above), which breaks the signatures. `limarepdf-cli redact` and `limarepdf-cli sanitise` always need it on a
+  signed input, except `redact --mark-only`, whose marks are added after what was signed, and `sanitise --list`,
+  which writes nothing.
 
 ```
 limarepdf-cli form fill signed.pdf -o filled.pdf --set Name="Jane Doe"

@@ -871,8 +871,8 @@ detail is in [How it is built](developer/architecture.md#content-editing).
   drawn inside such a clip; inline images; and anything it couldn't draw again looking as it did. A tagged
   object keeps its place in what screen readers read; in a PDF without tags, apps that read text in the order the
   page draws it read a line you move in its new place.
-- Comments and markup don't snap, to objects, the grid or guides, and can't be aligned (they are selected one at a
-  time). Objects are lined up on one page at a time.
+- Comments and markup don't snap, to objects, the grid or guides, and can't be aligned, even several selected
+  together. Objects are lined up on one page at a time.
 - Guides are placed, moved and removed with the pointer only: the keyboard doesn't reach them, though a screen
   reader names each. The grid is drawn on every page from its own corner, not across facing pages.
 - Moving an object does not move links or annotations over it.

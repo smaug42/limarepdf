@@ -283,7 +283,8 @@ On the command line: `limarepdf-cli save-images in.pdf --out-dir pictures` (see 
 
 ☰ > Export > **Export text…** (or the command search, Ctrl+Shift+P or ⌘⇧P) writes every page's text to a
 `.txt` file, with pages separated by form feeds, as pdftotext does. On the command line, `limarepdf-cli text`
-prints it. How the text is read, and its limits: [How text is read](reading-and-finding.md#how-text-is-read).
+prints it, with a `--- page N ---` line before each page in place of the form feeds. How the text is read, and its
+limits: [How text is read](reading-and-finding.md#how-text-is-read).
 
 Word, Excel and CSV export are not available.
 

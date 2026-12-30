@@ -35,10 +35,11 @@ points, half an inch, at first). The text is black Helvetica.
 Bates numbers give every page of a set of documents its own number, such as `ACME-000123`. Tick **Bates
 numbering**, then set:
 
-- **Prefix** and **Suffix:** text before and after the number.
+- **Prefix** and **Suffix:** text before and after the number (`limarepdf-cli bates --prefix` and `--suffix`).
 - **Digits:** how many digits the number has, with zeros in front (6 at first, up to 12; `limarepdf-cli bates
   --digits` takes up to 20).
-- **Start:** the first page's number (1 at first). The numbers count the pages in the Pages box, from the first.
+- **Start:** the first page's number (1 at first, up to 999999999; `limarepdf-cli bates --start` takes larger
+  ones). The numbers count the pages in the Pages box, from the first.
 
 Put `{bates}` where the number goes; without it, the number goes at the bottom right. Numbers go up to
 18446744073709551615; a set that would go past it is refused, changing nothing.
@@ -118,7 +119,7 @@ The inspector offers:
   elsewhere). Picking a colour also recolours the picked wording of your own. The last five wordings are remembered
   with their colours (right-click one to take it off the list). The wording takes the characters header text
   does; what LimarePDF can't write (Hebrew, Arabic and so on) isn't typed, and the pane says why.
-- **Pictures:** **Choose a picture…** takes a PNG or JPEG file; it is put down with its longer side 160 points.
+- **Pictures:** **Choose a picture…** takes a PNG, JPEG or TIFF file; it is put down with its longer side 160 points.
   The last five pictures are remembered by where they are (right-click one to take it off the list). Transparent
   parts of a PNG stay transparent.
 

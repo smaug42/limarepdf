@@ -35,15 +35,16 @@ From a terminal, `limarepdf report.pdf --page 3` opens a document at page 3.
    one says why it can't be used just now. Greyed buttons marked **Planned** show features still to come. Prefer
    fewer buttons? **Minimal**, at the right end of the tabs, puts one quiet row in place of the band, with
    **Tools** for the rest ([The Minimal interface](gui.md#the-minimal-interface)); **Full** brings the band back.
-2. **The left side** shows the page thumbnails, and a strip of icons for Pages, Search results, Bookmarks, Comments
-   and Digital signatures. Click an icon to open that view; click it again to fold the panel away.
+2. **The left side** shows the page thumbnails, and a strip of icons for Pages, Search results, Bookmarks, Comments,
+   Form fields, Spelling and Digital signatures. Click an icon to open that view; click it again to fold the
+   panel away.
 3. **The middle** shows the pages. Scroll with the mouse wheel or touchpad. Ctrl+scroll, Ctrl+= (or Ctrl and +)
    and Ctrl+- zoom, and Ctrl+0 fits the pages to the window's width again.
 4. **The right side** is the inspector, which shows the options for whatever you have selected.
-5. **The bottom bar** shows what is selected and messages, and at the right the page you are on, **Page view**
-   and **Organise pages** (the pages as they read, or all of them as cards), then − and + with a zoom slider
-   between them, and the zoom, which opens a menu of zoom and page layout (one column, two pages side by side, or
-   one page at a time).
+5. **The bottom bar** shows what is selected and messages, and at the right the page you are on,
+   **Show planned features** (in the Full interface), **Page view** and **Organise pages** (the pages as they read,
+   or all of them as cards), then − and + with a zoom slider between them, and the zoom, which opens a menu of zoom
+   and page layout (one column, two pages side by side, or one page at a time).
 
 Notices above the pages tell you about the document when it opens: that it is a form, a scan without text,
 digitally signed, damaged and repaired, and so on. Each has a button for what to do about it, and × to dismiss it.

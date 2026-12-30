@@ -135,7 +135,8 @@ Organise are selected there. The bar is set with the mouse only: from the keyboa
 
 - **A blank page:** **Insert > Blank page**, **Pages > Insert pages > Insert blank page** (or ☰ > Pages > Insert
   blank page) inserts one the size of the page before it. For another size, select the page to insert after, open **Insert blank page** in the
-  inspector, pick Letter, A4 or Legal (or type a width and height in points), and press **Insert after page N**.
+  inspector, pick Letter, A4 or Legal (or type a width and height, in the units set in Settings), and press
+  **Insert after page N**.
 - **Pictures:** **Insert images…** (in **Pages > Insert pages**) adds PNG, JPEG or TIFF pictures, one page each
   (see [Scans and OCR](scanning-and-ocr.md#importing-images)).
 - **Other PDFs:** **Insert PDF pages…** (**Insert > Pages from PDF…**, or in **Pages > Insert pages**, ☰ > Pages or
@@ -274,13 +275,15 @@ numbered apart from the rest. They don't change what is printed on the pages.
 1. Select the first page to number, or go to it, and choose **Pages > Page labels** (or ☰ > Pages > Page
    labels…). **Page labels** opens in the inspector. (With pages selected, it is also under **Page properties**
    there.)
-2. Pick a style, an optional prefix, and the number to start at.
+2. Pick a style, an optional prefix, and the number to start at. **Prefix only**, the last style, labels the pages
+   with the prefix alone, without a number.
 3. Close the tool with the × at the top of the inspector.
 
 The numbering runs to the next labelled range, and each change applies at once. Page labels shows the numbering
 the page has now. When a document has labels, the status bar shows the label with the page's place, such as
 "Page i (3 of 477)", and the thumbnails, Organise's cards, search results and new bookmarks use the labels. Labels
-stay with their pages when pages are deleted or moved.
+stay with their pages when pages are deleted or moved. When a document has labels, Page labels also has
+**Remove all page labels**, which takes them all away.
 
 To have LimarePDF number every document's pages 1, 2, 3 from the first page instead, turn off View > Show > **Use
 the document's page labels** (also in ☰ > View > Show). The labels stay in the document, and the status bar still
