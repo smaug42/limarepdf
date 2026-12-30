@@ -20,11 +20,6 @@ ignore = [
     # Unmaintained, with no known vulnerability: limarepdf-core's dates and lopdf's default
     # `chrono-clock` feature. It goes when core moves to jiff (lopdf has a `jiff` feature).
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no vulnerability; to go when core moves to jiff" },
-    # zbus 5 before 5.19.1, and 6 before 6.9, stops reading a connection at a header field it
-    # doesn't know. LimarePDF's own zbus is 6.9; eframe's AccessKit (accesskit_unix and atspi need
-    # 5.x) has 5.19.1, fixed by its release notes, but the advisory lists only 6.9 as fixed until
-    # rustsec/advisory-db#3841 is merged. It goes then.
-    { id = "RUSTSEC-2026-0724", reason = "AccessKit's zbus 5.19.1 is fixed; the advisory doesn't list it yet" },
 ]
 
 # The licences of what LimarePDF builds and ships. A crate under any other licence fails the check

@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [open, content, draw, redact, readers, form_detect, form_data, form_scripts, xfa, xmp, patterns, merge, images, verify, signature, sign, trustfiles, pkcs12, ipp]
+        target: [open, content, draw, redact, readers, form_detect, form_data, form_scripts, xfa, xmp, patterns, merge, images, verify, signature, sign, trustfiles, pkcs12, ipp, timestamp_reply]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

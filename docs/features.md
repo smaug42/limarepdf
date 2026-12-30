@@ -70,8 +70,9 @@ source.
 - **Keep your work safe:** undo and redo your changes, and recovery copies bring back your recent unsaved work
   after a crash.
 - **Work from the command line:** `limarepdf-cli` does most of this in scripts and batches.
-- **Private by design:** no accounts, no licence checks, no tracking. The network is used only to print, and a web
-  link opens in your browser only after asking.
+- **Private by design:** no accounts, no licence checks, no tracking. The network is used only to print and, when
+  you sign with a [timestamp](signatures.md#timestamps), to ask the timestamp server you set (it is sent a digest,
+  nothing of the document); a web link opens in your browser only after asking.
 
 LimarePDF is young and growing quickly. For the details of what works today and what doesn't yet, see
 [Features and status](developer/feature-status.md).

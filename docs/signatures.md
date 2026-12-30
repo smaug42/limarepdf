@@ -206,6 +206,34 @@ window pick from the **Others may** list: **Make no changes**, **Fill in forms a
 and add comments**. A document can be certified only before anyone signs it, as in Acrobat. After a certification,
 LimarePDF signs only in the signature fields the document already has, and not at all when it allows no changes.
 
+### Timestamps
+
+Without a timestamp, a signature's time is your computer's clock, which anyone can set. A timestamp server
+(a timestamp authority) vouches for the time instead: as you sign, it signs the time together with a digest of your
+signature, and that goes into the signature.
+
+1. In **Settings > Signing**, type the server's address in **Timestamp server**. LimarePDF has none set at first.
+   Public servers that answer plain HTTP include DigiCert's `http://timestamp.digicert.com` and Sectigo's
+   `http://timestamp.sectigo.com`; your organization may have its own. Each has its own terms of use.
+2. The signing window then shows **Add a timestamp from** *the server*, ticked. It stays as you leave it, the next
+   time too.
+3. **Sign…** (or **Certify…**) asks the server as it signs, and the window says so meanwhile.
+
+What the server gets is the digest of your signature and a random number, nothing of the document, its name or
+yours (it sees your network address, as any server you connect to does). LimarePDF asks it over plain HTTP only. What
+it answers is signed by the authority, and LimarePDF checks it before using it, so nothing is lost: a changed answer
+doesn't check. An `https://` address is refused, saying so in Settings, and LimarePDF doesn't follow a server that
+sends it elsewhere, but says where it was sent. It connects straight to the server, never through a proxy, so a network
+that allows only a proxy can't reach one. It waits 30 seconds at most.
+
+When no timestamp comes (the server can't be reached, refuses, answers with something that doesn't check or
+doesn't answer in time), nothing is signed and the window says why. **Sign without timestamp** signs straight
+away with your computer's time; **Cancel** goes back to the window with the reason at its end. The command line
+fails instead, saying why (`sign --timestamp`, [From the command line](#from-the-command-line)).
+
+Anyone checking the signature, in LimarePDF too, sees the server's time once they trust its authority
+([Trusting signers](#trusting-signers)); until then they see your computer's time, as with no timestamp.
+
 What LimarePDF writes when it signs, and the document's rules it follows: [Signing in
 depth](signatures-in-depth.md#signing-in-detail).
 
@@ -268,8 +296,8 @@ The ones you are most likely to meet:
 - Revocation (whether a certificate was withdrawn) isn't checked: LimarePDF doesn't go online to check signatures.
 - Changes after signing are judged strictly where Acrobat's exact behaviour isn't documented, so LimarePDF may
   refuse changes Acrobat accepts. A refused change is listed by name, so you can judge it.
-- Signatures LimarePDF makes carry no timestamp from a timestamp authority, so their signing time is your
-  computer's claim.
+- A timestamp server is asked straight, never through a proxy, and over plain HTTP only
+  ([Timestamps](#timestamps)); without a timestamp, a signature's time is your computer's claim.
 - Digital IDs on smart cards and USB tokens, and those kept in the Windows certificate store or the macOS Keychain,
   can't be used directly: export them as a `.p12` or `.pfx` file (if the card or store allows it) and import that.
 - A forgotten password can't be recovered, by LimarePDF or anyone: make a new ID, and give the people who trusted the

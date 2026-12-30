@@ -133,6 +133,9 @@ added on top of it, so the signed version can always be taken out again.
 
 **Thumbnail.** A small picture of a page, in the Pages view on the left.
 
+**Timestamp.** A time vouched for by a timestamp authority (a timestamp server), signed by it, so that a signature's
+time doesn't rest on the signer's clock. LimarePDF can ask one as you sign ([Timestamps](signatures.md#timestamps)).
+
 **Trust list.** The signers and certificate authorities you have told LimarePDF to trust. Only signatures from
 them show as trusted.
 

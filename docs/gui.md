@@ -805,6 +805,8 @@ menus and the command band where they were.
   guides](content-editing.md#rulers-grid-and-guides)).
 - **Editing:** editing page text a paragraph at a time, Snap to objects, your name and the date on stamps, Check
   spelling as you type, the spelling language, and Add a dictionary… ([Checking spelling](spelling.md)).
+- **Signing:** the **Timestamp server** signatures can get a timestamp from, by its `http://` address (empty for
+  none, as at first); an address that can't be used is said under it ([Timestamps](signatures.md#timestamps)).
 
 The app uses the Inter font and Phosphor icons. It also includes the Liberation fonts, which have the widths of
 Helvetica, Times and Courier, to show text in its own look while it is typed on the page and to write characters

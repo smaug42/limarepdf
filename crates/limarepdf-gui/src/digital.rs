@@ -15,7 +15,8 @@ use crate::theme;
 use eframe::egui::{self, Context, RichText, Ui};
 use limarepdf_core::{
     display_line, DigitalId, DisallowedChanges, FieldLock, IdList, IdStore, LockAction, NewId, Pdf,
-    Permissions, SignLocks, SignPlace, SignRequest, WrongPassword,
+    Permissions, SignLocks, SignPlace, SignRequest, TimestampFailed, TimestampServer,
+    WrongPassword,
 };
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -1274,6 +1275,17 @@ pub struct SignWindow {
     accept_disallowed: bool,
     /// Signing was refused for that reason: the question shown.
     disallowed: Option<String>,
+    /// The timestamp server set in Settings, when its address can be used (#249).
+    timestamp: Option<TimestampServer>,
+    /// Ask it for a timestamp: the tick box, which Settings keeps as it was left.
+    pub use_timestamp: bool,
+    /// No timestamp could be had, so nothing was signed: the question offering to sign
+    /// without one.
+    no_timestamp: Option<String>,
+    /// The signing about to start goes without a timestamp, as the signer chose just now.
+    skip_timestamp: bool,
+    /// The server the signing under way asks, for the busy text.
+    asking: Option<String>,
     /// A problem with the password, shown under it: missing, wrong, or to be typed again.
     field_error: Option<(Field, String)>,
     /// A problem with signing itself, shown at the form's end (the app sets some too).
@@ -1315,6 +1327,11 @@ impl SignWindow {
             use_saved: has_saved,
             accept_disallowed: false,
             disallowed: None,
+            timestamp: None,
+            use_timestamp: false,
+            no_timestamp: None,
+            skip_timestamp: false,
+            asking: None,
             field_error: None,
             error: None,
             task: None,
@@ -1329,6 +1346,19 @@ impl SignWindow {
     pub fn with_locks(mut self, locks: SignLocks) -> Self {
         self.locks = locks;
         self
+    }
+
+    /// The timestamp server set in Settings, if its address can be used, and whether the
+    /// tick box asking it starts ticked, as it was last left (#249).
+    pub fn with_timestamp(mut self, server: Option<TimestampServer>, ticked: bool) -> Self {
+        self.timestamp = server;
+        self.use_timestamp = ticked;
+        self
+    }
+
+    /// The tick box asking for a timestamp, when a server is set: what Settings keeps.
+    pub fn timestamp_ticked(&self) -> Option<bool> {
+        self.timestamp.is_some().then_some(self.use_timestamp)
     }
 
     /// Whether the window offers to lock the document (#429): not when certifying, nor when
@@ -1403,6 +1433,14 @@ impl SignWindow {
         SignOut::Go
     }
 
+    /// No timestamp could be had, and the signer chose to sign without one: signed again at
+    /// once, this time only, the tick box left as it is (#249).
+    fn sign_without_timestamp(&mut self) -> SignOut {
+        self.no_timestamp = None;
+        self.skip_timestamp = true;
+        SignOut::Go
+    }
+
     /// Unlocks the ID and signs in memory in the background, with what the window holds;
     /// once signed, [`Self::ui`] gives [`SignOut::Save`] (#451). The password stays typed.
     pub fn start(&mut self, ctx: &Context, input: Input) {
@@ -1420,6 +1458,10 @@ impl SignWindow {
         let place = self.place.clone();
         let accept_disallowed = self.accept_disallowed;
         let art = if self.use_saved { input.art } else { None };
+        let ask = self.use_timestamp && !std::mem::take(&mut self.skip_timestamp);
+        let timestamp = self.timestamp.clone().filter(|_| ask);
+        self.asking = timestamp.as_ref().map(|t| display_line(t.host(), 60));
+        self.no_timestamp = None;
         self.error = None;
         self.field_error = None;
         self.task = Some(SignTask::Signing(spawn(ctx, move || {
@@ -1438,6 +1480,7 @@ impl SignWindow {
                     art: art.as_ref().map(|(s, b)| s.art(b)),
                     accept_disallowed,
                     password: input.password.as_deref(),
+                    timestamp: timestamp.as_ref(),
                 },
             )?;
             let signed = Signed {
@@ -1520,6 +1563,10 @@ impl SignWindow {
         };
         match e.downcast_ref::<DisallowedChanges>() {
             Some(d) => self.disallowed = Some(disallowed_text(d)),
+            // Offered to sign without one (#249).
+            None if e.downcast_ref::<TimestampFailed>().is_some() => {
+                self.no_timestamp = Some(sentence(&e));
+            }
             // The ID has a password, and none was typed.
             None if wrong_password(&e) && self.no_password => {
                 let missing = "Type the ID's password.";
@@ -1562,18 +1609,46 @@ impl SignWindow {
             self.password.0.is_empty() && self.reason.is_empty() && self.location.is_empty();
         // Where the signature goes, under the title.
         let place = capital(&self.where_text);
-        let busy = match &self.task {
-            Some(SignTask::Signing(_)) if self.certify => Some("Certifying…"),
-            Some(SignTask::Signing(_)) => Some("Signing…"),
-            Some(SignTask::Saving(_)) => Some("Saving…"),
-            None => None,
+        let doing = if self.certify {
+            "Certifying"
+        } else {
+            "Signing"
+        };
+        let busy = match (&self.task, &self.asking) {
+            (Some(SignTask::Signing(_)), Some(server)) => {
+                Some(format!("{doing} and asking {server} for a timestamp…"))
+            }
+            (Some(SignTask::Signing(_)), None) => Some(format!("{doing}…")),
+            (Some(SignTask::Saving(_)), _) => Some("Saving…".to_string()),
+            (None, _) => None,
         };
         let (_, esc) = window(title, "digital sign")
             .file(Some(&place))
             .esc(empty && busy.is_none() && !saving)
             .show(ctx, |ui| {
-                if let Some(what) = busy {
+                if let Some(what) = &busy {
                     busy_ui(ui, what);
+                    return;
+                }
+                if let Some(why) = self.no_timestamp.clone() {
+                    dialogs::content(ui, |ui| {
+                        ui.add(egui::Label::new(why).wrap());
+                        ui.add_space(dialogs::FIELD_GAP);
+                        ui.add(
+                            egui::Label::new(
+                                "You can sign without a timestamp: the signing time is then your \
+                                 computer's.",
+                            )
+                            .wrap(),
+                        );
+                    });
+                    let buttons = [Btn::primary("Sign without timestamp"), Btn::cancel()];
+                    match dialogs::footer(ui, None, &buttons) {
+                        Some(0) => out = self.sign_without_timestamp(),
+                        // Back to the form, the problem said at its end.
+                        Some(_) => self.error = self.no_timestamp.take(),
+                        None => {}
+                    }
                     return;
                 }
                 if let Some(q) = self.disallowed.clone() {
@@ -1709,16 +1784,9 @@ impl SignWindow {
         }
         if self.certify {
             ui.add_space(dialogs::FIELD_GAP);
-            ui.add(
-                egui::Label::new(
-                    "Certifying marks you as the document's author. Readers are told of any \
-                     change beyond what you allow.",
-                )
-                .wrap(),
-            );
-            ui.add_space(dialogs::FIELD_GAP);
-            // A list rather than three choices one under another, so Certify fits where Sign
-            // does (PB-10).
+            // A list rather than three choices one under another, and what certifying means
+            // said at the foot, so Certify fits where Sign does (PB-10), a timestamp offered
+            // too (#249).
             let choices = [
                 (Permissions::NoChanges, "Make no changes"),
                 (Permissions::FormFilling, "Fill in forms and sign"),
@@ -1754,6 +1822,14 @@ impl SignWindow {
                      nobody can sign the document again",
                 );
         }
+        // A timestamp from the server set in Settings (#249).
+        if let Some(t) = &self.timestamp {
+            let text = format!("Add a timestamp from {}", display_line(t.host(), 40));
+            ui.checkbox(&mut self.use_timestamp, text).on_hover_text(
+                "The timestamp server vouches for when you signed, whatever your computer's \
+                 clock says. It is sent the signature's digest, nothing of the document.",
+            );
+        }
         ui.add_enabled_ui(self.has_saved, |ui| {
             ui.checkbox(
                 &mut self.use_saved,
@@ -1764,17 +1840,17 @@ impl SignWindow {
                      in handwriting.",
             );
         });
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "The signature covers this document with every change made to it so far. \
-                     It is saved as a new file, which then opens in place of this one.",
-                )
-                .small()
-                .weak(),
+        let covers = "The signature covers this document with every change made to it so far. \
+                      It is saved as a new file, which then opens in place of this one.";
+        let foot = if self.certify {
+            format!(
+                "Certifying marks you as the document's author. Readers are told of any change \
+                 beyond what you allow. {covers}"
             )
-            .wrap(),
-        );
+        } else {
+            covers.to_string()
+        };
+        ui.add(egui::Label::new(RichText::new(foot).small().weak()).wrap());
         error(ui, &self.error);
     }
 }
@@ -2320,6 +2396,93 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #249: with a timestamp server set, the tick box names it and the signed copy carries
+    /// its timestamp, the busy text saying it is asked. When none can be had the window
+    /// says why and offers to sign without one, which signs at once with none, the tick box
+    /// left ticked; each fits. With no server set there is no tick box.
+    #[test]
+    fn a_timestamp_is_asked_for_and_signing_without_one_offered_when_none_comes() {
+        use crate::dialogs::{drawn_window, fits, unclear_names};
+        use limarepdf_core::timestamp_seam::{Answer, StandIn};
+        let tick_box = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+            tree.nodes.iter().find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::CheckBox && n.label() == Some(label))
+                    .then(|| n.is_disabled())
+            })
+        };
+        let (mut w, dir) = window("timestamp");
+        let (_, tree) = drawn(&mut w);
+        let offers = |tree: &egui::accesskit::TreeUpdate| {
+            (tree.nodes.iter()).any(|(_, n)| n.label().is_some_and(|l| l.contains("timestamp")))
+        };
+        assert!(!offers(&tree), "no server set");
+        assert_eq!(w.timestamp_ticked(), None);
+
+        let authority = StandIn::start(vec![Answer::Grant, Answer::Refuse, Answer::Grant]);
+        let server = TimestampServer::parse(&authority.address()).unwrap();
+        w = w.with_timestamp(Some(server), true);
+        let (_, tree) = drawn(&mut w);
+        let named = "Add a timestamp from 127.0.0.1";
+        assert_eq!(tick_box(&tree, named), Some(false), "offered");
+        let mut doc = Pdf::from_text("Hello", (612.0, 792.0)).unwrap();
+        let base = doc.to_bytes().unwrap();
+        let stamped = |bytes: &[u8]| {
+            let rep = limarepdf_core::verify_signatures(
+                bytes,
+                None,
+                &limarepdf_core::TrustList::default(),
+            )
+            .unwrap();
+            assert_eq!(rep.signatures[0].status, limarepdf_core::SigStatus::Valid);
+            rep.signatures[0].timestamp.is_some()
+        };
+        let first = dir.join("first.pdf");
+        let SignOut::Done(s) = sign(&mut w, &base, None, &first) else {
+            panic!("not signed: {:?}", w.error);
+        };
+        assert!(stamped(&s.bytes));
+
+        // Refused: asked before the file is, then signed at once without one.
+        let second = dir.join("second.pdf");
+        let asked = sign(&mut w, &base, None, &second);
+        assert!(matches!(asked, SignOut::Open), "the file was asked for");
+        let why = w.no_timestamp.clone().expect("the question");
+        assert!(
+            why.starts_with(
+                "No timestamp could be had, so nothing was signed: the timestamp server \
+                 127.0.0.1 refused to give a timestamp"
+            ),
+            "{why}"
+        );
+        assert!(!second.exists());
+        let size = egui::vec2(400.0, 300.0);
+        let (tree, window) = drawn_window(size, |ctx| {
+            w.ui(ctx);
+        });
+        fits(&tree, window, size, &["Sign without timestamp", "Cancel"]).unwrap();
+        assert_eq!(unclear_names(&tree), [""; 0]);
+        assert!(matches!(w.sign_without_timestamp(), SignOut::Go));
+        let signed = signed_to(&mut w, input(&base, None), &second, None);
+        let SignOut::Done(s2) = signed else {
+            panic!("not signed: {:?} {:?}", w.error, w.field_error);
+        };
+        assert!(!stamped(&s2.bytes));
+        assert_eq!(w.timestamp_ticked(), Some(true), "left ticked");
+        assert_eq!(authority.requests().len(), 2, "asked once each time");
+
+        // While it is asked, the busy text says so.
+        let (_tx, rx) = channel();
+        w.task = Some(SignTask::Signing(rx));
+        w.asking = Some("127.0.0.1".into());
+        let (tree, _) = drawn_window(size, |ctx| {
+            w.ui(ctx);
+        });
+        let busy = "Signing and asking 127.0.0.1 for a timestamp…";
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == Some(busy)));
+        w.task = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn passwords_are_overwritten() {
         let mut s = String::from("correct horse");
@@ -2674,8 +2837,9 @@ mod tests {
 
     /// PB-10: Sign and Certify fit a 1200 × 800 window without scrolling, with a
     /// self-issued ID's note, and Sign with a field's lock said and Lock the document
-    /// after signing (#429): the last line is as far above the buttons in each, as when it
-    /// fits (squeezed into a scrolling area, it comes closer).
+    /// after signing (#429), each with and without a timestamp offered (#249): the last line
+    /// is as far above the buttons in each, as when it fits (squeezed into a scrolling area,
+    /// it comes closer).
     #[test]
     fn sign_and_certify_fit_800_points_high() {
         use crate::dialogs::drawn_window;
@@ -2688,9 +2852,14 @@ mod tests {
             fields: names,
             permissions: Some(Permissions::FormFilling),
         };
-        for (certify, lock) in [(false, None), (false, Some(lock)), (true, None)] {
-            w.certify = certify;
-            w.locks.field = lock;
+        let server = TimestampServer::parse("http://timestamp.digicert.com").ok();
+        let cases = [(false, None), (false, Some(lock)), (true, None)];
+        for ((certify, lock), timestamp) in
+            cases.iter().flat_map(|c| [(c, None), (c, server.clone())])
+        {
+            w.certify = *certify;
+            w.locks.field = lock.clone();
+            w.timestamp = timestamp;
             let (tree, _) = drawn_window(egui::vec2(1200.0, 800.0), |ctx| {
                 w.ui(ctx);
             });

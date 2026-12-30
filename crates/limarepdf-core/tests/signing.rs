@@ -7,18 +7,24 @@
 // lopdf's page list, of files made here (clippy.toml).
 #![allow(clippy::disallowed_methods)]
 
+use crate::common::saved::Saved;
 use crate::common::tool;
 use crate::sigkit;
 
+use limarepdf_core::timestamp_seam::{Answer, StandIn};
 use limarepdf_core::{
     append_edits, sign_document, sign_locks, signing_not_allowed, signing_refused,
     verify_signatures, AnnotKind, AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges,
     Encryption, FieldLock, FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField,
     NewId, Pdf, Permissions, Restrictions, ReviewState, Shape, ShapeLook, SigKind, SigStatus,
     SignArt, SignLocks, SignPlace, SignRequest, SignRole, SignStyle, SignatureReport,
-    SignedDocument, Stamp, StampPlace, TextStyle, Trust, TrustList, TrustRole, UnlockedId,
+    SignedDocument, Stamp, StampPlace, TextStyle, TimestampFailed, TimestampServer, Trust,
+    TrustList, TrustRole, UnlockedId,
 };
-use lopdf::{dictionary, Dictionary, Object, ObjectId};
+use lopdf::{
+    dictionary, Dictionary, Document, EncryptionState, EncryptionVersion, Object, ObjectId, Stream,
+    StringFormat,
+};
 use sigkit::*;
 use std::sync::OnceLock;
 
@@ -88,6 +94,7 @@ fn req(id: &UnlockedId, place: SignPlace) -> SignRequest<'_> {
         art: None,
         accept_disallowed: false,
         password: None,
+        timestamp: None,
     }
 }
 
@@ -708,7 +715,9 @@ fn signs_protected_documents_keeping_their_protection() {
                 s.bytes.starts_with(&doc) && !s.rewritten,
                 "{cipher:?} {open:?}"
             );
-            assert!(!contains(&s.bytes[doc.len()..], b"Agreed in full"));
+            let saved = Saved::protected(s.bytes.clone(), password);
+            saved.assert_not_in_the_clear(&["Agreed in full", "Approver"]);
+            saved.assert_kept(&["Agreed in full", "Approver"]);
             assert!(Pdf::from_bytes(&s.bytes, password).unwrap().encrypted());
             if password.is_some() {
                 assert!(Pdf::from_bytes(&s.bytes, None).is_err(), "{cipher:?}");
@@ -734,7 +743,9 @@ fn signs_protected_documents_keeping_their_protection() {
                 a.objects > 0 && a.disallowed.is_none(),
                 "{cipher:?} {open:?}"
             );
-            assert!(!contains(&a.bytes[s2.bytes.len()..], b"Contract"));
+            let saved = Saved::protected(a.bytes.clone(), password);
+            saved.assert_not_in_the_clear(&["Contract", "Agreed in full", "Approver"]);
+            saved.assert_kept(&["Contract"]);
             let back = Pdf::from_bytes(&a.bytes, password).unwrap();
             assert_eq!(back.info().title.as_deref(), Some("Contract"));
             let rep = verify_signatures(&a.bytes, password, &TrustList::default()).unwrap();
@@ -762,9 +773,371 @@ fn a_protected_document_written_out_before_signing_keeps_its_protection() {
     };
     let s = sign_document(&base, None, &r).unwrap();
     all_valid(&s.bytes, Some("open"), 1);
+    let saved = Saved::protected(s.bytes.clone(), Some("open"));
+    saved.assert_not_in_the_clear(&["Edited first"]);
+    saved.assert_kept(&["Edited first"]);
     let back = Pdf::from_bytes(&s.bytes, Some("owner")).unwrap();
     assert_eq!(back.info().title.as_deref(), Some("Edited first"));
     assert!(Pdf::from_bytes(&s.bytes, None).is_err());
+}
+
+/// [`form_doc`] with a signature field "Approver", the line "Body text" on its page and the
+/// title "Plain title" (in the XMP as well as the document information): a string, a stream
+/// and metadata, each of which a protected file encrypts, to look for.
+fn marked_form() -> Vec<u8> {
+    let mut p = Pdf::from_bytes(&form_doc(&[("Approver", None)], false), None).unwrap();
+    p.set_info(&Info {
+        title: Some("Plain title".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let doc = &mut p.doc;
+    let page = doc.page_iter().next().unwrap();
+    let text = b"BT /Helv 10 Tf 20 100 Td (Body text) Tj ET".to_vec();
+    let text = doc.add_object(Stream::new(Dictionary::new(), text));
+    doc.get_dictionary_mut(page).unwrap().set("Contents", text);
+    p.snapshot().unwrap()
+}
+
+/// The encryption `cipher` gives `doc` (whose identifier its keys are made from), opening
+/// with `open` and the permissions password "owner", with nothing restricted; with AES, its
+/// metadata encrypted or left in the clear as `metadata` says.
+fn encryption(doc: &Document, cipher: Cipher, open: &str, metadata: bool) -> EncryptionState {
+    use lopdf::encryption::crypt_filters::{Aes128CryptFilter, Aes256CryptFilter, CryptFilter};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    let permissions = lopdf::Permissions::all();
+    let filters = |f: Arc<dyn CryptFilter>| BTreeMap::from([(b"StdCF".to_vec(), f)]);
+    let version = match cipher {
+        Cipher::Rc4_40 => EncryptionVersion::V1 {
+            document: doc,
+            owner_password: "owner",
+            user_password: open,
+            permissions,
+        },
+        Cipher::Rc4_128 => EncryptionVersion::V2 {
+            document: doc,
+            owner_password: "owner",
+            user_password: open,
+            key_length: 128,
+            permissions,
+        },
+        Cipher::Aes128 => EncryptionVersion::V4 {
+            document: doc,
+            encrypt_metadata: metadata,
+            crypt_filters: filters(Arc::new(Aes128CryptFilter)),
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner",
+            user_password: open,
+            permissions,
+        },
+        Cipher::Aes256 => EncryptionVersion::V5 {
+            encrypt_metadata: metadata,
+            crypt_filters: filters(Arc::new(Aes256CryptFilter)),
+            file_encryption_key: &[7; 32],
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner",
+            user_password: open,
+            permissions,
+        },
+    };
+    EncryptionState::try_from(version).unwrap()
+}
+
+/// A file identifier for the files made here, which their keys are made from.
+fn file_id() -> Object {
+    let id = Object::String(b"limarepdf-test-id".to_vec(), StringFormat::Hexadecimal);
+    vec![id.clone(), id].into()
+}
+
+/// `bytes` password-protected with `cipher` (AES), opening with `open`, its metadata left
+/// in the clear (`/EncryptMetadata false`), as other apps may write a file and LimarePDF
+/// never does; strings in hexadecimal, as LimarePDF writes ciphertext.
+fn with_metadata_in_the_clear(bytes: &[u8], cipher: Cipher, open: &str) -> Vec<u8> {
+    let mut d = Document::load_mem(bytes).unwrap();
+    d.trailer.set("ID", file_id());
+    let state = encryption(&d, cipher, open, false);
+    d.encrypt(&state).unwrap();
+    fn hex(o: &mut Object) {
+        match o {
+            Object::String(_, f) => *f = StringFormat::Hexadecimal,
+            Object::Array(a) => a.iter_mut().for_each(hex),
+            Object::Dictionary(d) => d.iter_mut().for_each(|(_, v)| hex(v)),
+            Object::Stream(s) => s.dict.iter_mut().for_each(|(_, v)| hex(v)),
+            _ => {}
+        }
+    }
+    d.objects.values_mut().for_each(hex);
+    let mut out = Vec::new();
+    d.save_to(&mut out).unwrap();
+    out
+}
+
+/// `bytes` password-protected with `cipher`, opening with `open`, as other apps write such a
+/// file and LimarePDF never does (lopdf can't encrypt an object stream it makes): every
+/// object but the streams packed into one object stream, encrypted as a whole; the streams
+/// each encrypted beside it; the encryption dictionary, and a cross-reference stream naming
+/// it, in the clear.
+fn packed_and_protected(bytes: &[u8], cipher: Cipher, open: &str) -> Vec<u8> {
+    use std::io::Write;
+    let mut d = Document::load_mem(bytes).unwrap();
+    d.trailer.set("ID", file_id());
+    let state = encryption(&d, cipher, open, true);
+    let (stm, enc, xref) = (d.max_id + 1, d.max_id + 2, d.max_id + 3);
+    let mut out = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
+    // Each object's cross-reference entry: its kind and two fields (`/W [1 4 2]`).
+    type Entries = std::collections::BTreeMap<u32, (u8, u32, u16)>;
+    let mut entries = Entries::from([(0, (0, 0, 65535))]);
+    let put = |out: &mut Vec<u8>, entries: &mut Entries, id: ObjectId, mut o: Object| {
+        lopdf::encryption::encrypt_object(&state, id, &mut o).unwrap();
+        let s = o.as_stream_mut().unwrap();
+        s.dict.set("Length", s.content.len() as i64);
+        entries.insert(id.0, (1, out.len() as u32, id.1));
+        out.extend_from_slice(format!("{} {} obj\n", id.0, id.1).as_bytes());
+        write_pdf(out, &Object::Dictionary(s.dict.clone()));
+        out.extend_from_slice(b"\nstream\n");
+        out.extend_from_slice(&s.content);
+        out.extend_from_slice(b"\nendstream\nendobj\n");
+    };
+    let (mut head, mut body, mut n) = (Vec::new(), Vec::new(), 0);
+    for (id, o) in d.objects.iter().filter(|(_, o)| o.as_stream().is_err()) {
+        head.extend_from_slice(format!("{} {} ", id.0, body.len()).as_bytes());
+        write_pdf(&mut body, o);
+        body.push(b'\n');
+        entries.insert(id.0, (2, stm, n));
+        n += 1;
+    }
+    let first = head.len() as i64;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&[head, body].concat()).unwrap();
+    let packed = Stream::new(
+        dictionary! {
+            "Type" => "ObjStm", "N" => i64::from(n), "First" => first, "Filter" => "FlateDecode",
+        },
+        z.finish().unwrap(),
+    );
+    put(&mut out, &mut entries, (stm, 0), Object::Stream(packed));
+    for (id, o) in d.objects.iter().filter(|(_, o)| o.as_stream().is_ok()) {
+        put(&mut out, &mut entries, *id, o.clone());
+    }
+    entries.insert(enc, (1, out.len() as u32, 0));
+    out.extend_from_slice(format!("{enc} 0 obj\n").as_bytes());
+    write_pdf(&mut out, &Object::Dictionary(state.encode().unwrap()));
+    out.extend_from_slice(b"\nendobj\n");
+    let at = out.len();
+    entries.insert(xref, (1, at as u32, 0));
+    let mut rows = Vec::new();
+    for n in 0..=xref {
+        let (kind, f1, f2) = entries.get(&n).copied().unwrap_or((0, 0, 0));
+        rows.push(kind);
+        rows.extend_from_slice(&f1.to_be_bytes());
+        rows.extend_from_slice(&f2.to_be_bytes());
+    }
+    let size = i64::from(xref + 1);
+    let mut dict = dictionary! {
+        "Type" => "XRef", "Size" => size, "Index" => vec![0.into(), size.into()],
+        "W" => vec![1.into(), 4.into(), 2.into()], "Root" => d.trailer.get(b"Root").unwrap().clone(),
+        "ID" => file_id(), "Encrypt" => (enc, 0), "Length" => rows.len() as i64,
+    };
+    if let Ok(info) = d.trailer.get(b"Info") {
+        dict.set("Info", info.clone());
+    }
+    out.extend_from_slice(format!("{xref} 0 obj\n").as_bytes());
+    write_pdf(&mut out, &Object::Dictionary(dict));
+    out.extend_from_slice(b"\nstream\n");
+    out.extend_from_slice(&rows);
+    out.extend_from_slice(b"\nendstream\nendobj\n");
+    out.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
+    out
+}
+
+/// `o` written as PDF, strings in hexadecimal: enough for the objects made here. A stream
+/// is written by its caller.
+fn write_pdf(out: &mut Vec<u8>, o: &Object) {
+    let name = |out: &mut Vec<u8>, n: &[u8]| {
+        out.push(b'/');
+        for &c in n {
+            if c.is_ascii_graphic() && !b"()<>[]{}/%#".contains(&c) {
+                out.push(c);
+            } else {
+                out.extend_from_slice(format!("#{c:02x}").as_bytes());
+            }
+        }
+    };
+    match o {
+        Object::Null => out.extend_from_slice(b"null"),
+        Object::Boolean(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        Object::Integer(i) => out.extend_from_slice(i.to_string().as_bytes()),
+        Object::Real(r) => out.extend_from_slice(r.to_string().as_bytes()),
+        Object::Name(n) => name(out, n),
+        Object::String(s, _) => {
+            out.push(b'<');
+            s.iter()
+                .for_each(|b| out.extend_from_slice(format!("{b:02x}").as_bytes()));
+            out.push(b'>');
+        }
+        Object::Array(a) => {
+            out.push(b'[');
+            for x in a {
+                write_pdf(out, x);
+                out.push(b' ');
+            }
+            out.push(b']');
+        }
+        Object::Dictionary(d) => {
+            out.extend_from_slice(b"<<");
+            for (k, v) in d.iter() {
+                name(out, k);
+                out.push(b' ');
+                write_pdf(out, v);
+                out.push(b' ');
+            }
+            out.extend_from_slice(b">>");
+        }
+        Object::Reference((n, g)) => out.extend_from_slice(format!("{n} {g} R").as_bytes()),
+        Object::Stream(_) => panic!("a stream is written by its caller"),
+    }
+}
+
+/// The XMP and the document information of `s` as the file writes them, raw: a protected
+/// file's encrypted unless left in the clear.
+fn metadata_as_written(s: &Saved) -> (Vec<u8>, Vec<u8>) {
+    let catalog = s.doc.catalog().unwrap();
+    let xmp = catalog.get(b"Metadata").unwrap().as_reference().unwrap();
+    let info = s.doc.trailer.get(b"Info").unwrap().as_reference().unwrap();
+    let raw = |id| s.raw_object(id).unwrap().to_vec();
+    (raw(xmp), raw(info))
+}
+
+/// A protected document whose metadata is in the clear (`/EncryptMetadata false`) is signed,
+/// edited, and written out whole before signing (as the app signs such a document when it
+/// was edited first), keeping it so: the XMP, which changes with the title, stays readable
+/// without the password, and everything else, the title's other copy too, is encrypted;
+/// every signature stays valid (#251).
+#[test]
+fn a_protected_documents_metadata_left_in_the_clear_stays_so_when_signed_and_edited() {
+    let form = marked_form();
+    for cipher in [Cipher::Aes128, Cipher::Aes256] {
+        for open in ["open", ""] {
+            let password = Some(open).filter(|p| !p.is_empty());
+            let doc = with_metadata_in_the_clear(&form, cipher, open);
+            // The shape: the XMP in the clear, the information's title not.
+            let (xmp, info) = metadata_as_written(&Saved::protected(doc.clone(), password));
+            assert!(contains(&xmp, b"Plain title") && !contains(&info, b"Plain title"));
+            sign_seeds(&doc, open);
+            let r = SignRequest {
+                password,
+                reason: Some("Agreed in full".into()),
+                ..req(rsa(), field("Approver"))
+            };
+            let s = sign_document(&doc, None, &r)
+                .unwrap_or_else(|e| panic!("{cipher:?} {open:?}: {e:#}"));
+            sign_seeds(&s.bytes, open);
+            assert!(s.bytes.starts_with(&doc) && !s.rewritten);
+            all_valid(&s.bytes, password, 1);
+            let saved = Saved::protected(s.bytes.clone(), password);
+            saved.assert_not_in_the_clear(&["Agreed in full", "Approver", "Body text"]);
+            saved.assert_kept(&["Agreed in full", "Approver", "Body text"]);
+
+            let mut p = Pdf::from_bytes(&s.bytes, password).unwrap();
+            p.set_info(&Info {
+                title: Some("Contract".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let a = append_edits(&s.bytes, &p, password).unwrap();
+            assert!(a.objects > 0 && a.disallowed.is_none());
+            let saved = Saved::protected(a.bytes.clone(), password);
+            let (xmp, info) = metadata_as_written(&saved);
+            assert!(contains(&xmp, b"Contract"), "{cipher:?} {open:?}");
+            assert!(!contains(&info, b"Contract"), "{cipher:?} {open:?}");
+            saved.assert_not_in_the_clear(&["Agreed in full", "Approver", "Body text"]);
+            saved.assert_kept(&["Contract"]);
+            let back = Pdf::from_bytes(&a.bytes, password).unwrap();
+            assert_eq!(back.info().title.as_deref(), Some("Contract"));
+            let rep = verify_signatures(&a.bytes, password, &TrustList::default()).unwrap();
+            assert_eq!(rep.signatures[0].status, SigStatus::Valid);
+
+            let mut p = Pdf::from_bytes(&doc, password).unwrap();
+            p.set_info(&Info {
+                title: Some("Edited first".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let whole = p.to_bytes_keeping_protection().unwrap();
+            let s = sign_document(&whole, None, &r).unwrap();
+            all_valid(&s.bytes, password, 1);
+            let saved = Saved::protected(s.bytes.clone(), password);
+            let (xmp, info) = metadata_as_written(&saved);
+            assert!(contains(&xmp, b"Edited first"), "{cipher:?} {open:?}");
+            assert!(!contains(&info, b"Edited first"), "{cipher:?} {open:?}");
+            saved.assert_not_in_the_clear(&["Agreed in full", "Approver", "Body text"]);
+        }
+    }
+}
+
+/// A protected document packed in object streams, as other apps write one, is signed and
+/// edited keeping its protection: each revision added is encrypted beside the encrypted
+/// object stream, and every signature stays valid (#251).
+#[test]
+fn a_protected_document_packed_in_object_streams_is_signed_keeping_its_protection() {
+    let form = marked_form();
+    let marks = ["Approver", "Body text", "Plain title"];
+    for cipher in CIPHERS {
+        for open in ["open", ""] {
+            let password = Some(open).filter(|p| !p.is_empty());
+            let doc = packed_and_protected(&form, cipher, open);
+            // The shape: no cross-reference table, the objects packed, all of it encrypted.
+            assert!(!contains(&doc, b"\nxref\n") && contains(&doc, b"/ObjStm"));
+            let base = Saved::protected(doc.clone(), password);
+            base.assert_not_in_the_clear(&marks);
+            base.assert_kept(&marks);
+            sign_seeds(&doc, open);
+            let r = SignRequest {
+                password,
+                reason: Some("Agreed in full".into()),
+                ..req(rsa(), field("Approver"))
+            };
+            let s = sign_document(&doc, None, &r)
+                .unwrap_or_else(|e| panic!("{cipher:?} {open:?}: {e:#}"));
+            sign_seeds(&s.bytes, open);
+            assert!(s.bytes.starts_with(&doc) && !s.rewritten);
+            all_valid(&s.bytes, password, 1);
+            let saved = Saved::protected(s.bytes.clone(), password);
+            saved.assert_not_in_the_clear(&marks);
+            saved.assert_not_in_the_clear(&["Agreed in full"]);
+            saved.assert_kept(&["Agreed in full"]);
+
+            let mut p = Pdf::from_bytes(&s.bytes, password).unwrap();
+            p.set_info(&Info {
+                title: Some("Contract".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let a = append_edits(&s.bytes, &p, password).unwrap();
+            assert!(a.objects > 0 && a.disallowed.is_none());
+            let again = SignRequest {
+                password,
+                ..req(p256(), new_box(1))
+            };
+            let s2 = sign_document(&a.bytes, None, &again).unwrap();
+            let rep = verify_signatures(&s2.bytes, password, &TrustList::default()).unwrap();
+            assert_eq!(rep.signatures.len(), 2);
+            assert!(rep.signatures.iter().all(|s| s.status == SigStatus::Valid));
+            assert!(rep.signatures[1].covers_whole_file);
+            let saved = Saved::protected(s2.bytes.clone(), password);
+            saved.assert_not_in_the_clear(&marks);
+            saved.assert_not_in_the_clear(&["Agreed in full", "Contract"]);
+            saved.assert_kept(&["Contract"]);
+            let back = Pdf::from_bytes(&s2.bytes, password).unwrap();
+            assert_eq!(back.info().title.as_deref(), Some("Contract"));
+            if password.is_some() {
+                assert!(Pdf::from_bytes(&s2.bytes, None).is_err(), "{cipher:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -2577,6 +2950,199 @@ fn cross_check_hidden_content_with_poppler() {
                 .count(),
             1,
             "{hide:?}: {sigs}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------- timestamps (#249)
+
+/// A stand-in timestamp authority answering with `answers`, and the server it is, as a
+/// signer sets it.
+fn authority(answers: Vec<Answer>) -> (StandIn, TimestampServer) {
+    let s = StandIn::start(answers);
+    let server = TimestampServer::parse(&s.address()).unwrap();
+    (s, server)
+}
+
+/// The elements of `b`, DER one after another: each one's tag, its contents and the whole.
+fn elements(mut b: &[u8]) -> Vec<(u8, &[u8], &[u8])> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let head = if b[1] < 0x80 {
+            2
+        } else {
+            2 + usize::from(b[1] & 0x7f)
+        };
+        let len = der_len(b);
+        out.push((b[0], &b[head..len], &b[..len]));
+        b = &b[len..];
+    }
+    out
+}
+
+/// Keeps what the stand-in was asked the `n`th time and answered as seeds for the
+/// `timestamp_reply` fuzz target, with `value`, the signature value asked for
+/// (`StandIn::fuzz_inputs`, fuzz/README.md).
+fn seed_reply(stand_in: &StandIn, n: usize, value: &[u8]) {
+    for input in stand_in.fuzz_inputs(n, value) {
+        crate::common::seeds::seed("timestamp_reply", &input);
+    }
+}
+
+/// The newest signature's value in `bytes` and the timestamp token its CMS carries.
+fn value_and_token(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let [_, b, c, _] = last_range(bytes);
+    let raw: Vec<u8> = bytes[b + 1..c - 1]
+        .chunks(2)
+        .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
+        .collect();
+    let info = elements(elements(&raw[..der_len(&raw)])[0].1);
+    let signed_data = elements(elements(info[1].1)[0].1);
+    let signer = elements(elements(signed_data.last().unwrap().1)[0].1);
+    let value = signer.iter().find(|e| e.0 == 0x04).unwrap().1.to_vec();
+    let unsigned = signer.iter().find(|e| e.0 == 0xa1).expect("a timestamp");
+    let attr = elements(elements(unsigned.1)[0].1);
+    (value, elements(attr[1].1)[0].2.to_vec())
+}
+
+/// A signature asked to be timestamped carries the authority's token over its value: it
+/// stays valid with nothing to warn of, shows the authority's time, and stays so as more
+/// signatures are added. The authority is sent the digest of the value and a number,
+/// nothing of the document.
+#[test]
+fn a_signature_is_timestamped_by_the_server_set() {
+    let (stand_in, server) = authority(vec![Answer::Grant]);
+    let mut bytes = base_pdf();
+    for (n, id) in [rsa(), p256(), p384()].into_iter().enumerate() {
+        let r = SignRequest {
+            timestamp: Some(&server),
+            ..req(id, new_box(n))
+        };
+        let before = chrono::Utc::now() - chrono::Duration::seconds(1);
+        bytes = sign(&bytes, &r).bytes;
+        let after = chrono::Utc::now() + chrono::Duration::seconds(1);
+        all_valid(&bytes, None, n + 1);
+        let rep = report(&bytes);
+        for (k, s) in rep.signatures.iter().enumerate() {
+            let ts = s
+                .timestamp
+                .as_ref()
+                .unwrap_or_else(|| panic!("{n} {k}: timestamped"));
+            assert_eq!(
+                ts.authority.display_name(),
+                "LimarePDF stand-in timestamp authority"
+            );
+        }
+        let ts = rep.signatures.last().unwrap().timestamp.as_ref().unwrap();
+        assert!((before..after).contains(&ts.time.to_utc()), "{}", ts.time);
+        let (value, _) = value_and_token(&bytes);
+        let asked = &stand_in.requests()[n];
+        assert!(asked.windows(32).any(|w| w == Hash::Sha256.of(&[&value])));
+        assert!(asked.len() < 80, "{} bytes asked", asked.len());
+        seed_reply(&stand_in, n, &value);
+    }
+}
+
+/// A token larger than the room kept for it is asked for again with room for it, over the
+/// new signature's value; the signature holds the second token, and checks.
+#[test]
+fn a_timestamp_larger_than_its_room_is_asked_for_again() {
+    let (stand_in, server) = authority(vec![Answer::GrantCarrying(50)]);
+    let r = SignRequest {
+        timestamp: Some(&server),
+        ..req(rsa(), new_box(0))
+    };
+    let signed = sign(&base_pdf(), &r);
+    all_valid(&signed.bytes, None, 1);
+    let asked = stand_in.requests();
+    assert_eq!(asked.len(), 2);
+    assert_ne!(asked[0], asked[1]);
+    let (value, token) = value_and_token(&signed.bytes);
+    assert!(token.len() > 16 << 10, "{} bytes", token.len());
+    let rep = report(&signed.bytes);
+    let ts = rep.signatures[0].timestamp.as_ref().unwrap();
+    assert_eq!(ts.certificates.len(), 51);
+    // Only the second was asked over the value the signature holds.
+    seed_reply(&stand_in, 1, &value);
+}
+
+/// When no timestamp can be had nothing is signed, and the error, a [`TimestampFailed`],
+/// says why.
+#[test]
+fn without_a_timestamp_nothing_is_signed() {
+    let (stand_in, server) = authority(vec![Answer::Refuse]);
+    let r = SignRequest {
+        timestamp: Some(&server),
+        ..req(rsa(), new_box(0))
+    };
+    let e = sign_document(&base_pdf(), None, &r).unwrap_err();
+    seed_reply(&stand_in, 0, &[]);
+    let failed = e
+        .downcast_ref::<TimestampFailed>()
+        .expect("a TimestampFailed");
+    assert_eq!(failed.server, "127.0.0.1");
+    assert_eq!(
+        e.to_string(),
+        "no timestamp could be had, so nothing was signed: the timestamp server 127.0.0.1 \
+         refused to give a timestamp: request not accepted; it doesn't take the digest used"
+    );
+}
+
+/// OpenSSL checks the token in timestamped signatures as RFC 3161's (`openssl ts -verify`,
+/// trusting the stand-in authority), and Poppler still finds them valid.
+#[test]
+#[ignore]
+fn cross_check_timestamps_with_openssl_and_pdfsig() {
+    let dir = tool::Scratch::new("signing-timestamps");
+    let (_stand_in, server) = authority(vec![Answer::Grant]);
+    for (name, id) in [("rsa", rsa()), ("p256", p256())] {
+        let r = SignRequest {
+            timestamp: Some(&server),
+            ..req(id, new_box(0))
+        };
+        let bytes = sign(&base_pdf(), &r).bytes;
+        let path = dir.join(format!("{name}.pdf"));
+        std::fs::write(&path, &bytes).unwrap();
+        let out = tool::output(std::process::Command::new("pdfsig").arg(&path))
+            .expect("pdfsig installed");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("Signature Validation: Signature is Valid."),
+            "{name}: {text}"
+        );
+        openssl_verifies(&dir, &bytes, name);
+
+        let (value, token) = value_and_token(&bytes);
+        let rep = report(&bytes);
+        let authority = &rep.signatures[0].timestamp.as_ref().unwrap().authority;
+        std::fs::write(dir.join("value.bin"), &value).unwrap();
+        std::fs::write(dir.join("token.der"), &token).unwrap();
+        std::fs::write(dir.join("tsa.der"), &authority.der).unwrap();
+        let openssl = |args: &[&str]| {
+            let mut cmd = std::process::Command::new("openssl");
+            cmd.current_dir(dir.path()).args(args);
+            tool::output(&mut cmd).expect("openssl installed")
+        };
+        let pem = openssl(&[
+            "x509", "-inform", "DER", "-in", "tsa.der", "-out", "tsa.pem",
+        ]);
+        assert!(pem.status.success());
+        let out = openssl(&[
+            "ts",
+            "-verify",
+            "-data",
+            "value.bin",
+            "-in",
+            "token.der",
+            "-token_in",
+            "-CAfile",
+            "tsa.pem",
+        ]);
+        let said = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && said.contains("Verification: OK"),
+            "{name}: {said}"
         );
     }
 }

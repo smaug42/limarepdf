@@ -22,9 +22,10 @@ use crate::layout::Setter;
 use crate::matrix as mx;
 use crate::sig_verify::{empty_signature_fields, Lexer, Tok};
 use crate::sign::{signature_art, typed_signature};
+use crate::tsa;
 use crate::{
     verify_signatures, FieldLock, FontChoice, InkColor, Pdf, Permissions, Result, SigKind,
-    SigStatus, SignArt, SignRole, SignStyle, SignatureReport, TrustList,
+    SigStatus, SignArt, SignRole, SignStyle, SignatureReport, TimestampServer, TrustList,
 };
 use anyhow::{anyhow, bail, Context};
 use chrono::{DateTime, FixedOffset, Utc};
@@ -66,6 +67,10 @@ pub struct SignRequest<'a> {
     /// permissions password, which also lifts its security settings (see
     /// [`signing_not_allowed`]). The signed file keeps the protection (#251).
     pub password: Option<&'a str>,
+    /// A timestamp authority to ask for a timestamp over the signature (#249), which then
+    /// shows when it was signed whatever the signer's clock says. When none can be had,
+    /// nothing is signed: the error is a [`TimestampFailed`](crate::TimestampFailed).
+    pub timestamp: Option<&'a TimestampServer>,
 }
 
 /// What signing at a place locks, as signing reads it from the document as edited (#429).
@@ -118,6 +123,12 @@ pub const MIN_SIGNATURE_BOX: f32 = 12.0;
 /// Room left in `/Contents` beyond a trial signature's size, for ECDSA values a few bytes
 /// longer than the trial's.
 const ROOM_MARGIN: usize = 256;
+/// Room kept in `/Contents` for a timestamp token: real authorities' are 3 to 8 KB with
+/// their certificates. One larger is asked for again, with room for it.
+const TOKEN_ROOM: usize = 16 << 10;
+/// Room left beyond such a token when it is asked for again, as the next may be a little
+/// longer.
+const TOKEN_SLACK: usize = 1 << 10;
 /// The handwriting a name is written in when the signer gives no signature of their own.
 const NAME_STYLE: SignStyle = SignStyle::Caveat;
 /// The appearance's resource names.
@@ -191,39 +202,58 @@ pub(crate) fn sign_at(
         settle_appearances(&mut pdf)?;
         pdf.finish_signing()?
     };
-    let room = cms_write::signed_data(req.id, &[b""], now.with_timezone(&Utc))?.len() + ROOM_MARGIN;
-    let (field, sig_id) = place_signature(&mut pdf, locks.field, req, room, now)?;
-
-    let appended = incremental::append_revision_with(&base, &pdf.doc, req.password)?;
-    let mut bytes = appended.bytes;
-    let at = *appended
-        .offsets
-        .get(&sig_id)
-        .context("the signature wasn't written")?;
-    let spots = placeholders(&bytes, at, sig_id, room)
-        .context("the signature's placeholders weren't found where they were written")?;
-    let (b, c) = (spots.contents.0, spots.contents.1);
-    let range = format!("0 {b} {c} {}", bytes.len() - c);
-    let slot = spots.byte_range.1 - spots.byte_range.0 - 2;
-    if range.len() > slot {
-        bail!("the file is too large to sign");
+    let utc = now.with_timezone(&Utc);
+    let mut room = cms_write::signed_data(req.id, &[b""], utc)?.len() + ROOM_MARGIN;
+    if req.timestamp.is_some() {
+        room += TOKEN_ROOM;
     }
-    bytes[spots.byte_range.0 + 1..spots.byte_range.1 - 1]
-        .copy_from_slice(format!("{range:<slot$}").as_bytes());
-    let cms = cms_write::signed_data(req.id, &[&bytes[..b], &bytes[c..]], now.with_timezone(&Utc))?;
-    if cms.len() > room {
-        bail!("the signature came out larger than the room kept for it");
-    }
-    let hex: String = cms.iter().map(|x| format!("{x:02X}")).collect();
-    bytes[b + 1..b + 1 + hex.len()].copy_from_slice(hex.as_bytes());
+    // The document before the signature goes in, for a token too large for its room.
+    let mut again = req.timestamp.map(|_| pdf.clone());
+    loop {
+        let (field, sig_id) = place_signature(&mut pdf, locks.field.clone(), req, room, now)?;
+        let appended = incremental::append_revision_with(&base, &pdf.doc, req.password)?;
+        let mut bytes = appended.bytes;
+        let at = *appended
+            .offsets
+            .get(&sig_id)
+            .context("the signature wasn't written")?;
+        let spots = placeholders(&bytes, at, sig_id, room)
+            .context("the signature's placeholders weren't found where they were written")?;
+        let (b, c) = (spots.contents.0, spots.contents.1);
+        let range = format!("0 {b} {c} {}", bytes.len() - c);
+        let slot = spots.byte_range.1 - spots.byte_range.0 - 2;
+        if range.len() > slot {
+            bail!("the file is too large to sign");
+        }
+        bytes[spots.byte_range.0 + 1..spots.byte_range.1 - 1]
+            .copy_from_slice(format!("{range:<slot$}").as_bytes());
+        let signed = cms_write::sign(req.id, &[&bytes[..b], &bytes[c..]], utc)?;
+        let token = match req.timestamp {
+            Some(server) => Some(tsa::timestamp(server, signed.value())?),
+            None => None,
+        };
+        let cms = signed.finish(token.as_deref());
+        if cms.len() > room {
+            match again.take().filter(|_| token.is_some()) {
+                Some(before_signature) => {
+                    pdf = before_signature;
+                    room = cms.len() + TOKEN_SLACK;
+                    continue;
+                }
+                None => bail!("the signature came out larger than the room kept for it"),
+            }
+        }
+        let hex: String = cms.iter().map(|x| format!("{x:02X}")).collect();
+        bytes[b + 1..b + 1 + hex.len()].copy_from_slice(hex.as_bytes());
 
-    self_check(&base, &bytes, &before, &field, req)?;
-    Ok(SignedDocument {
-        bytes,
-        field,
-        finished_items,
-        rewritten,
-    })
+        self_check(&base, &bytes, &before, &field, req)?;
+        return Ok(SignedDocument {
+            bytes,
+            field,
+            finished_items,
+            rewritten,
+        });
+    }
 }
 
 /// LimarePDF signs only with an ID valid at the signing time.

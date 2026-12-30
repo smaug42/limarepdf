@@ -2344,6 +2344,8 @@ pub struct Prefs {
     /// The spelling languages' names, and which is chosen.
     pub languages: Vec<String>,
     pub language: usize,
+    /// The timestamp server's address, as typed (#249); empty for none.
+    pub timestamp_server: String,
 }
 
 /// What the Settings window asks of the app beyond its choices.
@@ -2391,9 +2393,9 @@ fn tick(ui: &mut Ui, on: &mut bool, act: crate::actions::Act) {
     ui.checkbox(on, named(act));
 }
 
-/// Settings: General (your name, the documents folder, recovery copies), Appearance, Pages
-/// and Editing. Each change takes effect at once, as the menus' do, so there is only
-/// Close.
+/// Settings: General (your name, the documents folder, recovery copies), Appearance, Pages,
+/// Rulers and grid, Editing and Signing (the timestamp server). Each change takes effect at
+/// once, as the menus' do, so there is only Close.
 pub fn settings(ctx: &Context, p: &mut Prefs) -> SettingsOut {
     use crate::actions::Act;
     use crate::settings::{Accent, Layout, PageLook};
@@ -2508,6 +2510,34 @@ pub fn settings(ctx: &Context, p: &mut Prefs) -> SettingsOut {
                 ui.add_space(FIELD_GAP);
                 if ui.button(named(Act::AddDictionary)).clicked() {
                     out = SettingsOut::AddDictionary;
+                }
+            });
+            // #249: the server the signing window offers a timestamp from.
+            group(ui, "Signing", |ui| {
+                let r = field(ui, "Timestamp server", |ui| {
+                    let edit = egui::TextEdit::singleline(&mut p.timestamp_server)
+                        .hint_text("None")
+                        .desired_width(f32::INFINITY);
+                    ui.add(theme::field(edit))
+                });
+                let address = p.timestamp_server.trim();
+                let problem = (!address.is_empty())
+                    .then(|| limarepdf_core::TimestampServer::parse(address).err())
+                    .flatten();
+                match problem {
+                    Some(e) => {
+                        let why = format!("{e:#}.");
+                        r.ctx
+                            .accesskit_node_builder(r.id, |n| n.set_description(why.as_str()));
+                        let text = RichText::new(&why).color(ui.visuals().error_fg_color);
+                        ui.add(egui::Label::new(text).wrap());
+                    }
+                    None => {
+                        let note = "Signing can add a timestamp from it, showing when you signed \
+                                    whatever this computer's clock says. Its http:// address, \
+                                    such as http://timestamp.digicert.com.";
+                        ui.add(egui::Label::new(RichText::new(note).small().weak()).wrap());
+                    }
                 }
             });
         });

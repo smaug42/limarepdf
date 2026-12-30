@@ -63,6 +63,7 @@ fuzz_target!(|data: &[u8]| {
         art: None,
         accept_disallowed: false,
         password,
+        timestamp: None,
     };
     let Ok(signed) = sign_document(file, edited.as_ref(), &req) else {
         return;

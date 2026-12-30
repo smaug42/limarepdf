@@ -33,5 +33,6 @@ mod save_images;
 mod search;
 mod sign_picture;
 mod sign_protected;
+mod sign_timestamp;
 mod unwritable_settings;
 mod verify;

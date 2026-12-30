@@ -126,6 +126,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "timestamp_reply"
+path = "fuzz_targets/timestamp_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "xfa"
 path = "fuzz_targets/xfa.rs"
 test = false

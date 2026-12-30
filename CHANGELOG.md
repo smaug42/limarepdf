@@ -12,6 +12,13 @@
   permissions password is asked for before the signing window opens, and `sign` says so before asking for the ID's
   password. Before, protected documents couldn't be signed at all
   ([Sign a protected document](docs/security.md#sign-a-protected-document)) (#251).
+- Timestamps when signing: set a timestamp server in **Settings > Signing** (none is set at first), and the
+  signing window offers **Add a timestamp from** it, kept as you leave it; `limarepdf-cli sign --timestamp URL` does
+  the same. The server, a timestamp authority, vouches for when you signed, whatever your computer's clock says. It
+  is sent only the signature's digest and a random number, over plain HTTP (what it answers is signed), and its
+  answer is checked as checking a signature would before it goes in. When no timestamp comes, nothing is signed:
+  the app says why and offers to sign without one, and the command line fails, saying why. Before, a signature's
+  time was always your computer's ([Timestamps](docs/signatures.md#timestamps)) (#249).
 - `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
   first line of a file. `--password` puts it on the command line, where other users of the computer can see it
   while the command runs and where the shell's history keeps it.
@@ -355,10 +362,11 @@
   data…, Gather form data… and `limarepdf-cli form fill --values`, and Gather form data… reads an FDF file with
   `%PDF-` in a value. Before, they were refused as a damaged FDF file or left out as PDF documents that couldn't
   be opened, even files LimarePDF had exported.
-- The D-Bus library LimarePDF reads the desktop's accent colour with is updated (`zbus` 6.9), and so is the older
-  one the window's toolkit uses for screen readers (`zbus` 5.19.1). Both fix a flaw that let one message stop them
-  reading the bus (RUSTSEC-2026-0724): on Linux, a program in your session could stop LimarePDF following the
-  accent colour, or cut it off from screen readers.
+- The D-Bus library LimarePDF reads the desktop's accent colour with is updated (`zbus` 6.11), and so is the older
+  one the window's toolkit uses for screen readers (`zbus` 5.19.2, with `zvariant` 5.15.2). They fix flaws that let
+  one message stop them reading the bus, crash them or make them use up memory (RUSTSEC-2026-0724,
+  RUSTSEC-2026-0740, RUSTSEC-2026-0741): on Linux, a program in your session could stop LimarePDF following the
+  accent colour, cut it off from screen readers or make it use gigabytes of memory.
 
 ## [0.16.0] - 2026-12-14
 

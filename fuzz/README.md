@@ -27,14 +27,15 @@ development.
 | `trustfiles` | Any text read as a trust list (`trust.txt`), saved and read again: the same certificates trusted, in the same roles |
 | `pkcs12` | Any bytes read as a digital ID file (PKCS#12), with the test IDs' passwords; the first byte picks one |
 | `ipp` | Any bytes read as the printing service's answer (IPP), and its paper sizes and margins as printing reads them |
+| `timestamp_reply` | Any bytes read as a timestamp server's answer, as signing reads it (#249): an 8-byte nonce, the signature value asked for (its length in 2 bytes, then the value) and the answer. That is read as HTTP (by its length, in chunks or to the end), its reply and the token it grants checked against the value and nonce; then as a bare reply and as a bare token, so that what changes inside them isn't first refused for HTTP's lengths. Core's timestamp tests seed it with what the stand-in timestamp server answered them |
 
-`pkcs12`, `ipp`, `form_scripts` and `xfa` reach core's readers through `fuzz_seam` (core's `lib.rs`), built only with
-`--cfg fuzzing`, as `cargo fuzz` builds; never in the app. Under it a digital ID's key derivation stops at 10,000
-iterations (the test IDs take 6,144 at most), so each run stays short; the integrity check is never skipped, so the
-fuzzer reaches what lies past it through the test IDs as they are. Under it too, `form_detect` draws the page in at
-most 200,000 pixels to look for its blanks, not 8 million (`MOST_PIXELS` in `form_detect.rs`), the way a page 40
-times the size is drawn: libFuzzer follows every comparison the pixels go through, so a page drawn as usual takes
-seconds, and this one about a fifth of a second.
+`pkcs12`, `ipp`, `timestamp_reply`, `form_scripts` and `xfa` reach core's readers through `fuzz_seam` (core's `lib.rs`),
+built only with `--cfg fuzzing`, as `cargo fuzz` builds; never in the app. Under it a digital ID's key derivation
+stops at 10,000 iterations (the test IDs take 6,144 at most), so each run stays short; the integrity check is never
+skipped, so the fuzzer reaches what lies past it through the test IDs as they are. Under it too, `form_detect` draws
+the page in at most 200,000 pixels to look for its blanks, not 8 million (`MOST_PIXELS` in `form_detect.rs`), the
+way a page 40 times the size is drawn: libFuzzer follows every comparison the pixels go through, so a page drawn as
+usual takes seconds, and this one about a fifth of a second.
 
 ## Running
 

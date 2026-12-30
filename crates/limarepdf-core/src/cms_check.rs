@@ -1110,6 +1110,9 @@ pub(crate) struct Stamp {
     pub authority: Cert,
     /// Every certificate the timestamp carries, the authority's among them.
     pub certs: Vec<Cert>,
+    /// The nonce the TSTInfo holds, as written (a DER INTEGER), if it holds one: the one
+    /// its request sent, when LimarePDF asked for it (`tsa.rs`).
+    pub nonce: Option<Vec<u8>>,
 }
 
 /// Checks a timestamp token over `data` (in pieces): the authority's signature over its
@@ -1123,11 +1126,12 @@ pub(crate) fn check_timestamp(token: &[u8], data: &[&[u8]]) -> Check<Stamp> {
         return cant("the timestamp holds no timestamp information");
     };
     let signed = check_signer(&sd, &[info], oid::TST_INFO)?;
-    let (alg, imprint, time) = (|| -> Result<(Oid, Vec<u8>, DateTime<FixedOffset>)> {
+    type Read = (Oid, Vec<u8>, DateTime<FixedOffset>, Option<Vec<u8>>);
+    let (alg, imprint, time, nonce) = (|| -> Result<Read> {
         let kids = Tlv::read_all(info)?
             .expect(asn1::SEQUENCE, "TSTInfo")?
             .children()?;
-        let [_version, _policy, imprint, _serial, gen_time, ..] = &kids[..] else {
+        let [_version, _policy, imprint, _serial, gen_time, rest @ ..] = &kids[..] else {
             bail!("TSTInfo is too short");
         };
         let mi = imprint
@@ -1137,7 +1141,10 @@ pub(crate) fn check_timestamp(token: &[u8], data: &[&[u8]]) -> Check<Stamp> {
             bail!("malformed message imprint");
         };
         let time = gen_time.expect(asn1::GENERALIZED_TIME, "time")?.time()?;
-        Ok((AlgId::parse(*alg)?.oid, hash.octets()?, time))
+        // After the time: the accuracy (a SEQUENCE) and ordering (a BOOLEAN), then the
+        // nonce, the only INTEGER, each optional.
+        let nonce = (rest.iter().find(|t| t.tag == asn1::INTEGER)).map(|t| t.raw.to_vec());
+        Ok((AlgId::parse(*alg)?.oid, hash.octets()?, time, nonce))
     })()
     .map_err(malformed)?;
     let digest = DigestAlg::from_oid(alg)?;
@@ -1150,6 +1157,7 @@ pub(crate) fn check_timestamp(token: &[u8], data: &[&[u8]]) -> Check<Stamp> {
         sig_digest: signed.digest,
         authority: sd.certs[signed.cert].clone(),
         certs: sd.certs,
+        nonce,
     })
 }
 

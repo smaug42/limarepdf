@@ -106,7 +106,8 @@ then Help and **Settings…**, where what is set for every document is in one pl
 ## Good to know
 
 - **Privacy:** LimarePDF works on your computer. It connects to the network only to print to a network printer or
-  print server. A link to a website asks first, then opens in your browser.
+  print server, and to the timestamp server you set, if you do, as you sign ([Timestamps](signatures.md#timestamps):
+  it is sent a digest, nothing of the document). A link to a website asks first, then opens in your browser.
 - **An early version:** LimarePDF is being tested, mostly on Linux so far. Before relying on a feature, check
   [what doesn't work yet](developer/feature-status.md#what-doesnt-work-yet), and keep a copy of important
   documents.

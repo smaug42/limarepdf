@@ -23,7 +23,8 @@
 
 use limarepdf_core::Pdf;
 use lopdf::content::Content;
-use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use lopdf::xref::XrefEntry;
+use lopdf::{Dictionary, Document, EncryptionState, LoadOptions, Object, ObjectId, Stream};
 use std::cell::Cell;
 use std::collections::HashSet;
 
@@ -68,8 +69,15 @@ pub struct Saved {
     /// The strings each segment that reads as content shows, with its byte offset.
     shown: Vec<(usize, Vec<Vec<u8>>)>,
     /// Segments whose filters the checker doesn't decode (pictures), with their offsets and
-    /// filters: what a marker search can't see into.
+    /// filters: what a marker search can't see into. In a password-protected file, the
+    /// encrypted ones too ("encrypted"), whose data is searched decrypted.
     pub opaque: Vec<(usize, String)>,
+    /// For a password-protected file ([`Saved::protected`]): each segment that doesn't
+    /// decode as it is, decrypted with the file's key and decoded, with its byte offset.
+    /// Empty for a file that isn't protected.
+    decrypted: Vec<(usize, Vec<u8>)>,
+    /// The strings each decrypted segment that reads as content shows.
+    decrypted_shown: Vec<(usize, Vec<Vec<u8>>)>,
 }
 
 impl Saved {
@@ -80,7 +88,7 @@ impl Saved {
 
     pub fn new(bytes: Vec<u8>) -> Self {
         dump(&bytes);
-        check_xref(&bytes);
+        check_xref(&bytes, None);
         let doc = Document::load_mem(&bytes).expect("the saved file loads");
         let (segments, opaque) = segments(&bytes);
         let shown = shown(&segments);
@@ -90,13 +98,80 @@ impl Saved {
             segments,
             shown,
             opaque,
+            decrypted: Vec::new(),
+            decrypted_shown: Vec::new(),
+        }
+    }
+
+    /// A password-protected file, read with `password` (`None` for one that opens without
+    /// a password). What anyone finds in it without the password is its raw bytes and the
+    /// segments that decode as they are ([`Saved::places_in_the_clear`]); [`Saved::places`]
+    /// adds what it holds decrypted: each segment that doesn't decode as it is, decrypted
+    /// with the file's key under the object number its `obj` line gives, and every object
+    /// as the password reads it. A Flate segment that decodes neither way is a failure, as
+    /// in [`Saved::new`]; so is a cross-reference entry its object stream, decrypted, doesn't
+    /// hold.
+    pub fn protected(bytes: Vec<u8>, password: Option<&str>) -> Self {
+        dump(&bytes);
+        let options = password.map_or_else(LoadOptions::default, LoadOptions::with_password);
+        let doc = Document::load_mem_with_options(&bytes, options)
+            .expect("the saved file loads with its password");
+        let state = (doc.encryption_state.clone()).expect("the saved file is password-protected");
+        check_xref(&bytes, Some(&state));
+        let (segments, opaque, decrypted) = protected_segments(&bytes, &state);
+        let decrypted_shown = shown(&decrypted);
+        let shown = shown(&segments);
+        Self {
+            bytes,
+            doc,
+            segments,
+            shown,
+            opaque,
+            decrypted,
+            decrypted_shown,
         }
     }
 
     /// Every place `needle` is in the file: in its raw bytes, in a decoded stream segment, in a
-    /// string the segment shows as content, or in a string or a name of an object (escapes
-    /// undone).
+    /// string the segment shows as content, the same in a decrypted segment of a protected
+    /// file, or in a string or a name of an object (escapes undone; a protected file's as its
+    /// password reads them).
     pub fn places(&self, needle: &str) -> Vec<String> {
+        let forms = forms(needle);
+        let mut out = self.places_in_the_clear(needle);
+        for (at, data) in &self.decrypted {
+            if forms.iter().any(|f| contains(data, f)) {
+                out.push(format!("stream at {at}, decrypted and decoded"));
+            }
+        }
+        for (at, strings) in &self.decrypted_shown {
+            if strings.iter().any(|s| forms.iter().any(|f| contains(s, f))) {
+                out.push(format!(
+                    "stream at {at}, decrypted, a string in its content"
+                ));
+            }
+        }
+        for (id, o) in &self.doc.objects {
+            let mut hit = false;
+            each_string(o, 0, &mut |s| hit |= forms.iter().any(|f| contains(s, f)));
+            if hit {
+                out.push(format!("a string in object {} {}", id.0, id.1));
+            }
+            // Names and keys as read (`#xx` undone), which the raw bytes may not hold as such.
+            let mut hit = false;
+            each_name(o, 0, &mut |n| hit |= forms.iter().any(|f| contains(n, f)));
+            if hit {
+                out.push(format!("a name in object {} {}", id.0, id.1));
+            }
+        }
+        out
+    }
+
+    /// The places of [`Saved::places`] where anyone finds `needle` without a protected
+    /// file's password: its raw bytes, the segments that decode as they are, and the strings
+    /// those show. In a file that isn't protected, every place but objects' escaped strings
+    /// and names.
+    pub fn places_in_the_clear(&self, needle: &str) -> Vec<String> {
         let forms = forms(needle);
         let mut out = Vec::new();
         for f in &forms {
@@ -114,20 +189,36 @@ impl Saved {
                 out.push(format!("stream at {at}, a string in its content"));
             }
         }
-        for (id, o) in &self.doc.objects {
-            let mut hit = false;
-            each_string(o, 0, &mut |s| hit |= forms.iter().any(|f| contains(s, f)));
-            if hit {
-                out.push(format!("a string in object {} {}", id.0, id.1));
-            }
-            // Names and keys as read (`#xx` undone), which the raw bytes may not hold as such.
-            let mut hit = false;
-            each_name(o, 0, &mut |n| hit |= forms.iter().any(|f| contains(n, f)));
-            if hit {
-                out.push(format!("a name in object {} {}", id.0, id.1));
-            }
-        }
         out
+    }
+
+    /// Panics, listing every place, when any of `needles` can be found in a protected file
+    /// without its password ([`Saved::places_in_the_clear`]).
+    pub fn assert_not_in_the_clear(&self, needles: &[&str]) {
+        let found: Vec<String> = (needles.iter())
+            .flat_map(|n| {
+                (self.places_in_the_clear(n).into_iter()).map(move |p| format!("{n}: {p}"))
+            })
+            .collect();
+        assert!(
+            found.is_empty(),
+            "readable without the password:\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// Object `id` as the file writes it at its newest cross-reference entry, up to its
+    /// `endobj`: raw, so encrypted in a protected file unless exempt. `None` for an object
+    /// packed in an object stream, or one the file doesn't list.
+    pub fn raw_object(&self, id: ObjectId) -> Option<&[u8]> {
+        match self.doc.reference_table.get(id.0)? {
+            XrefEntry::Normal { offset, .. } => {
+                let at = *offset as usize;
+                let end = find_from(&self.bytes, b"endobj", at)?;
+                Some(&self.bytes[at..end])
+            }
+            _ => None,
+        }
     }
 
     /// Panics, listing every place, when any of `needles` is still in the file.
@@ -598,6 +689,105 @@ fn decoded(s: &Stream) -> Vec<u8> {
 fn segments(b: &[u8]) -> (Vec<(usize, Vec<u8>)>, Vec<(usize, String)>) {
     let mut out = Vec::new();
     let mut opaque = Vec::new();
+    for s in raw_segments(b) {
+        match s.filters.as_slice() {
+            [] => out.push((s.at, s.data.to_vec())),
+            ["FlateDecode"] => out.push((s.at, inflate(s.at, s.data))),
+            other => opaque.push((s.at, other.join(" "))),
+        }
+    }
+    (out, opaque)
+}
+
+/// [`segments`] for a protected file, and the decrypted ones: a segment that decodes as it
+/// is, as there; a Flate one that doesn't is listed as opaque ("encrypted"), decrypted with
+/// `state` under the object number its `obj` line gives and decoded, a failure when it
+/// can't be. An unfiltered one is both: as it is, and decrypted when it decrypts (a
+/// cross-reference stream, or metadata left in the clear, doesn't).
+#[allow(clippy::type_complexity)]
+fn protected_segments(
+    b: &[u8],
+    state: &EncryptionState,
+) -> (
+    Vec<(usize, Vec<u8>)>,
+    Vec<(usize, String)>,
+    Vec<(usize, Vec<u8>)>,
+) {
+    let (mut clear, mut opaque, mut decrypted) = (Vec::new(), Vec::new(), Vec::new());
+    for s in raw_segments(b) {
+        match s.filters.as_slice() {
+            [] => clear.push((s.at, s.data.to_vec())),
+            ["FlateDecode"] => match inflated(s.data) {
+                Ok(d) => {
+                    clear.push((s.at, d));
+                    continue;
+                }
+                Err(_) => opaque.push((s.at, "encrypted".to_owned())),
+            },
+            other => {
+                opaque.push((s.at, other.join(" ")));
+                continue;
+            }
+        }
+        let id = (s.id).unwrap_or_else(|| panic!("the stream at byte {} has no `obj` line", s.at));
+        match (decrypt(state, id, s.stored), s.filters.as_slice()) {
+            (Some(d), ["FlateDecode"]) => decrypted.push((s.at, inflate(s.at, &d))),
+            (Some(d), _) => decrypted.push((s.at, d)),
+            (None, ["FlateDecode"]) => {
+                panic!(
+                    "the stream at byte {} decodes neither as it is nor decrypted",
+                    s.at
+                )
+            }
+            (None, _) => {}
+        }
+    }
+    (clear, opaque, decrypted)
+}
+
+/// Of a segment's `data` (up to `endstream`), the bytes stored: as many as its dictionary
+/// `head` gives as a direct `/Length`, else without the end of line before `endstream`.
+fn stored<'a>(head: &str, data: &'a [u8]) -> &'a [u8] {
+    let length = head.find("/Length").and_then(|k| {
+        let mut words =
+            head[k + 7..].split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>');
+        let n: usize = words.find(|w| !w.is_empty())?.parse().ok()?;
+        // `n 0 R` is a reference, not the length.
+        let indirect = words.filter(|w| !w.is_empty()).nth(1) == Some("R");
+        (!indirect && n <= data.len()).then_some(n)
+    });
+    match length {
+        Some(n) => &data[..n],
+        None => (data.strip_suffix(b"\r\n"))
+            .or_else(|| data.strip_suffix(b"\n"))
+            .or_else(|| data.strip_suffix(b"\r"))
+            .unwrap_or(data),
+    }
+}
+
+/// `data`, the stored bytes of object `id`'s stream in a protected file, decrypted with the
+/// file's key (its default stream filter); `None` when it doesn't decrypt.
+fn decrypt(state: &EncryptionState, id: ObjectId, data: &[u8]) -> Option<Vec<u8>> {
+    let mut o = Object::Stream(Stream::new(Dictionary::new(), data.to_vec()));
+    lopdf::encryption::decrypt_object(state, id, &mut o).ok()?;
+    Some(o.as_stream().ok()?.content.clone())
+}
+
+/// A `stream` segment of the file, found by its keywords: where `stream` is, the object its
+/// `obj` line names, its data, the bytes of it stored ([`stored`]), and the filters its
+/// dictionary names.
+struct Segment<'a> {
+    at: usize,
+    id: Option<ObjectId>,
+    data: &'a [u8],
+    stored: &'a [u8],
+    filters: Vec<&'static str>,
+}
+
+/// Every `stream` segment in the file by its keywords alone, reachable or not, with the
+/// data up to the next `endstream` (more than `/Length` says, never less).
+fn raw_segments(b: &[u8]) -> Vec<Segment<'_>> {
+    let mut out = Vec::new();
     let mut i = 0;
     while let Some(k) = find_from(b, b"stream", i) {
         i = k + 6;
@@ -611,12 +801,10 @@ fn segments(b: &[u8]) -> (Vec<(usize, Vec<u8>)>, Vec<(usize, String)>) {
         };
         let end = find_from(b, b"endstream", start).unwrap_or(b.len());
         let data = &b[start..end];
-        let head = b[..k]
-            .windows(3)
-            .rposition(|w| w == b"obj")
-            .map_or(&b[..k], |p| &b[p..k]);
+        let obj = b[..k].windows(3).rposition(|w| w == b"obj");
+        let head = obj.map_or(&b[..k], |p| &b[p..k]);
         let head = String::from_utf8_lossy(head);
-        let filters: Vec<&str> = [
+        let filters: Vec<&'static str> = [
             "FlateDecode",
             "DCTDecode",
             "JPXDecode",
@@ -631,14 +819,26 @@ fn segments(b: &[u8]) -> (Vec<(usize, Vec<u8>)>, Vec<(usize, String)>) {
         .into_iter()
         .filter(|f| head.contains(&format!("/{f}")))
         .collect();
-        match filters.as_slice() {
-            [] => out.push((k, data.to_vec())),
-            ["FlateDecode"] => out.push((k, inflate(k, data))),
-            other => opaque.push((k, other.join(" "))),
-        }
+        let id = obj.and_then(|p| object_id_before(b, p));
+        out.push(Segment {
+            at: k,
+            id,
+            data,
+            stored: stored(&head, data),
+            filters,
+        });
         i = end;
     }
-    (out, opaque)
+    out
+}
+
+/// The object number and generation of the `N G obj` whose `obj` is at byte `obj`.
+fn object_id_before(b: &[u8], obj: usize) -> Option<ObjectId> {
+    let before = String::from_utf8_lossy(&b[obj.saturating_sub(24)..obj]);
+    let mut words = before.split_ascii_whitespace().rev();
+    let generation = words.next()?.parse().ok()?;
+    let number = words.next()?.parse().ok()?;
+    Some((number, generation))
 }
 
 /// For each segment that reads as content, the strings it shows, escapes undone: every string
@@ -674,11 +874,15 @@ fn shown(segments: &[(usize, Vec<u8>)]) -> Vec<(usize, Vec<Vec<u8>>)> {
 /// what decodes up to a fault rather than an error, so it isn't used here. A wrong checksum
 /// is read past, as other readers do; data that stops short or is damaged is a failure.
 fn inflate(at: usize, z: &[u8]) -> Vec<u8> {
+    inflated(z).unwrap_or_else(|why| panic!("the stream at byte {at} {why}"))
+}
+
+/// [`inflate`]'s work: the data decoded, or what is wrong with it.
+fn inflated(z: &[u8]) -> Result<Vec<u8>, String> {
     use flate2::{Decompress, FlushDecompress, Status};
-    assert!(
-        z.len() >= 2 && z[0] & 0x0f == 8 && (u16::from(z[0]) << 8 | u16::from(z[1])) % 31 == 0,
-        "the stream at byte {at} has no zlib header"
-    );
+    if !(z.len() >= 2 && z[0] & 0x0f == 8 && (u16::from(z[0]) << 8 | u16::from(z[1])) % 31 == 0) {
+        return Err("has no zlib header".into());
+    }
     let body = &z[2..];
     let mut d = Decompress::new(false);
     let mut out = Vec::with_capacity(body.len() * 4 + 1024);
@@ -687,21 +891,21 @@ fn inflate(at: usize, z: &[u8]) -> Vec<u8> {
         let (used, made) = (d.total_in(), d.total_out());
         let status = d
             .decompress_vec(&body[used as usize..], &mut out, FlushDecompress::None)
-            .unwrap_or_else(|e| panic!("the stream at byte {at} doesn't decode: {e}"));
+            .map_err(|e| format!("doesn't decode: {e}"))?;
         if status == Status::StreamEnd {
-            return out;
+            return Ok(out);
         }
-        assert!(
-            d.total_in() != used || d.total_out() != made,
-            "the stream at byte {at} stops short"
-        );
+        if d.total_in() == used && d.total_out() == made {
+            return Err("stops short".into());
+        }
     }
 }
 
 /// Check the file's last cross-reference section, a table or an uncompressed stream:
 /// `startxref` points at it, and every entry in use points at its object's `N G obj`. Then
-/// lopdf read the file by it, not by a scan.
-fn check_xref(b: &[u8]) {
+/// lopdf read the file by it, not by a scan. A protected file's object streams are
+/// decrypted with `state` to be read.
+fn check_xref(b: &[u8], state: Option<&EncryptionState>) {
     let s = b
         .windows(9)
         .rposition(|w| w == b"startxref")
@@ -762,7 +966,7 @@ fn check_xref(b: &[u8]) {
                 match kind {
                     1 => {
                         points_at(offset, pair[0] + k, gen);
-                        offsets.insert(pair[0] + k, offset);
+                        offsets.insert(pair[0] + k, (offset, gen));
                     }
                     2 => packed.push((pair[0] + k, offset, gen)),
                     _ => {}
@@ -771,10 +975,11 @@ fn check_xref(b: &[u8]) {
             }
         }
         for (n, container, place) in packed {
-            let at = *offsets
+            let (at, gen) = *offsets
                 .get(&container)
                 .unwrap_or_else(|| panic!("object {n}'s object stream {container} isn't listed"));
-            check_packed(b, at, n, place);
+            let decrypt_with = state.map(|s| (s, (container as u32, gen as u16)));
+            check_packed(b, at, n, place, decrypt_with);
         }
         return;
     }
@@ -807,8 +1012,15 @@ fn check_xref(b: &[u8]) {
 
 /// Check that the object stream at byte `at` holds object `n` in place `place`: its
 /// dictionary says `/Type /ObjStm`, and its header (`/First` bytes of number pairs, Flate
-/// decoded when it says so) names `n` there.
-fn check_packed(b: &[u8], at: usize, n: usize, place: usize) {
+/// decoded when it says so, decrypted first with the key and object number given for a
+/// protected file) names `n` there.
+fn check_packed(
+    b: &[u8],
+    at: usize,
+    n: usize,
+    place: usize,
+    decrypt_with: Option<(&EncryptionState, ObjectId)>,
+) {
     let data = find_from(b, b"stream", at).expect("the object stream's data");
     let dict = String::from_utf8_lossy(&b[at..data]).into_owned();
     assert!(
@@ -820,10 +1032,16 @@ fn check_packed(b: &[u8], at: usize, n: usize, place: usize) {
         _ => data + 7,
     };
     let end = find_from(b, b"endstream", start).expect("the object stream's end");
+    let body = match decrypt_with {
+        // Encrypted as a whole, with the object stream's own key.
+        Some((state, id)) => decrypt(state, id, stored(&dict, &b[start..end]))
+            .unwrap_or_else(|| panic!("object {n}'s object stream doesn't decrypt")),
+        None => b[start..end].to_vec(),
+    };
     let body = if dict.contains("/FlateDecode") {
-        inflate(at, &b[start..end])
+        inflate(at, &body)
     } else {
-        b[start..end].to_vec()
+        body
     };
     let first = dict.find("/First").expect("the object stream's /First") + 6;
     let first: usize = dict[first..]
