@@ -663,6 +663,12 @@ enum Cmd {
         /// Apple, 4 Zeyada
         #[arg(long, conflicts_with = "image", default_value_t = 1)]
         style: u8,
+        /// Have this timestamp server stamp the signature, so it shows when you signed whatever
+        /// your computer's clock says: the server's http:// address, such as
+        /// http://timestamp.digicert.com. It is sent the signature's digest, nothing of the
+        /// document. If no timestamp can be had, nothing is signed
+        #[arg(long, value_name = "URL")]
+        timestamp: Option<String>,
         /// Read the ID's password from the first line of this file instead of asking
         #[arg(long, value_name = "FILE")]
         password_file: Option<PathBuf>,
@@ -5350,9 +5356,13 @@ fn run(cmd: Cmd) -> Result<()> {
             image,
             crop,
             style,
+            timestamp,
             password_file,
             folder,
         } => {
+            let timestamp = (timestamp.as_deref())
+                .map(limarepdf_core::TimestampServer::parse)
+                .transpose()?;
             let place = match (field, page, rect) {
                 (Some(name), _, _) => SignPlace::Field(name),
                 (None, Some(page), Some(rect)) => {
@@ -5449,7 +5459,7 @@ fn run(cmd: Cmd) -> Result<()> {
                     art,
                     accept_disallowed: false,
                     password: document_password,
-                    timestamp: None,
+                    timestamp: timestamp.as_ref(),
                 },
             )?;
             saved(limarepdf_core::write_file(&output, &signed.bytes))?;
@@ -5465,8 +5475,15 @@ fn run(cmd: Cmd) -> Result<()> {
             } else {
                 ""
             };
+            let stamped = match &timestamp {
+                Some(s) => format!(
+                    ", with a timestamp from {}",
+                    limarepdf_core::display_line(s.host(), 80)
+                ),
+                None => String::new(),
+            };
             out!(
-                "{what} as \"{label}\" in the field \"{}\"{locked}; wrote {}.",
+                "{what} as \"{label}\" in the field \"{}\"{locked}{stamped}; wrote {}.",
                 limarepdf_core::display_line(&signed.field, 80),
                 output.display()
             );
