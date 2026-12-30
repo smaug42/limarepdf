@@ -323,6 +323,28 @@ fn check_token(
     Ok(())
 }
 
+/// What the `timestamp_reply` fuzz target reads (#249): `data` is a request's nonce (8
+/// bytes, big-endian), the signature value it asked for (its length in 2 bytes, then the
+/// value) and what came back. That is read as an HTTP answer, its reply and the token it
+/// grants checked as signing checks them; then as a bare reply and as a bare token, so that
+/// what changes inside them isn't first refused for HTTP's lengths. Gives what the HTTP
+/// answer's token checked to, `None` when it granted none, for the tests that the target's
+/// seeds go as far as signing does.
+#[cfg(any(fuzzing, test))]
+pub(crate) fn fuzz_reply(data: &[u8]) -> Option<std::result::Result<(), String>> {
+    let (nonce, rest) = data.split_first_chunk::<8>()?;
+    let (len, rest) = rest.split_first_chunk::<2>()?;
+    let (value, answer) = rest.split_at_checked(usize::from(u16::from_be_bytes(*len)))?;
+    let nonce = u64::from_be_bytes(*nonce);
+    let who = "the timestamp server fuzz.example";
+    if let Ok(token) = granted(who, answer) {
+        let _ = check_token(who, &token, value, nonce);
+    }
+    let _ = check_token(who, answer, value, nonce);
+    let token = token_in(who, &http::read_answer(who, answer).ok()?).ok()?;
+    Some(check_token(who, &token, value, nonce))
+}
+
 /// A stand-in timestamp authority for tests (core's own, and the app's and the command
 /// line's through the `test-seams` feature): an HTTP server on 127.0.0.1 answering
 /// timestamp requests as it is told, with tokens it signs with a key made as it starts.
@@ -371,6 +393,7 @@ pub mod timestamp_seam {
     pub struct StandIn {
         port: u16,
         heard: Arc<Mutex<Vec<Vec<u8>>>>,
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
@@ -382,11 +405,12 @@ pub mod timestamp_seam {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let port = listener.local_addr().unwrap().port();
             let heard = Arc::new(Mutex::new(Vec::new()));
+            let sent = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
             let mut authority =
                 stand_in_authority("LimarePDF stand-in timestamp authority", true).unwrap();
             let signer = stand_in_authority("LimarePDF stand-in signer", false).unwrap();
-            let (h, s) = (heard.clone(), stop.clone());
+            let (h, a, s) = (heard.clone(), sent.clone(), stop.clone());
             let thread = std::thread::spawn(move || {
                 for (n, conn) in listener.incoming().enumerate() {
                     if s.load(Ordering::SeqCst) {
@@ -407,12 +431,15 @@ pub mod timestamp_seam {
                         break;
                     }
                     let reply = answer_for(&answer, &body, &mut authority, &signer, n as u64);
+                    // Kept first, so that it is there once the answer is read.
+                    a.lock().unwrap().push(reply.clone());
                     let _ = conn.write_all(&reply);
                 }
             });
             StandIn {
                 port,
                 heard,
+                sent,
                 stop,
                 thread: Some(thread),
             }
@@ -426,6 +453,33 @@ pub mod timestamp_seam {
         /// The bodies of the requests it was sent, in order.
         pub fn requests(&self) -> Vec<Vec<u8>> {
             self.heard.lock().unwrap().clone()
+        }
+
+        /// The whole HTTP answers it sent, in order: one for each request it answered.
+        pub fn replies(&self) -> Vec<Vec<u8>> {
+            self.sent.lock().unwrap().clone()
+        }
+
+        /// The `timestamp_reply` fuzz target's inputs for the `n`th request and the answer it
+        /// was sent, with `value`, the signature value asked for: the request's nonce, the
+        /// value's length and the value (as `fuzz_reply` reads them), then the whole answer,
+        /// the reply in it, and the token in that, when there is one.
+        pub fn fuzz_inputs(&self, n: usize, value: &[u8]) -> Vec<Vec<u8>> {
+            let (asked, answer) = (&self.requests()[n], &self.replies()[n]);
+            // TimeStampReq: its version and imprint, then the nonce.
+            let kids = Tlv::read_all(asked).unwrap().children().unwrap();
+            let nonce = kids[2..].iter().find(|t| t.tag == asn1::INTEGER);
+            let nonce = nonce.unwrap().uint().unwrap().to_be_bytes();
+            let length = u16::try_from(value.len()).unwrap().to_be_bytes();
+            let head = [&nonce[..], &length, value].concat();
+            let mut kept = vec![answer.clone()];
+            if let Some(at) = answer.windows(4).position(|w| w == b"\r\n\r\n") {
+                let body = &answer[at + 4..];
+                kept.push(body.to_vec());
+                let parts = Tlv::read_all(body).and_then(|t| t.children());
+                kept.extend(parts.ok().and_then(|p| Some(p.get(1)?.raw.to_vec())));
+            }
+            kept.iter().map(|k| [&head[..], k].concat()).collect()
         }
     }
 
@@ -754,6 +808,37 @@ mod tests {
             got.starts_with(&format!("{who}'s answer isn't a timestamp (")),
             "{got}"
         );
+    }
+
+    /// The stand-in's answers as the `timestamp_reply` fuzz target's inputs (its seeds) go as
+    /// far as signing reads them: a granted token through every check, one that fails a check
+    /// to it, and the other answers no further than signing goes.
+    #[test]
+    fn the_fuzz_targets_inputs_go_as_far_as_signing() {
+        let first = |a: Answer| {
+            let (_, s) = ask(vec![a], LIMIT);
+            let inputs = s.fuzz_inputs(0, VALUE);
+            (fuzz_reply(&inputs[0]), inputs.len())
+        };
+        for a in [
+            Answer::Grant,
+            Answer::GrantChunked,
+            Answer::GrantCarrying(3),
+        ] {
+            assert_eq!(first(a.clone()).0, Some(Ok(())), "{a:?}");
+        }
+        // The whole answer, the reply in it, the token in that.
+        assert_eq!(first(Answer::Grant).1, 3);
+        for a in [
+            Answer::WrongImprint,
+            Answer::WrongNonce,
+            Answer::NotForTimestamps,
+        ] {
+            assert!(matches!(first(a.clone()).0, Some(Err(_))), "{a:?}");
+        }
+        for a in [Answer::Refuse, Answer::Status(500), Answer::Junk] {
+            assert_eq!(first(a.clone()).0, None, "{a:?}");
+        }
     }
 
     /// A server that never answers is given up on at the limit, and one that isn't there

@@ -278,8 +278,9 @@ pub use xfa::{XfaAnswer, XfaAnswers, XfaKind};
 pub type Result<T> = anyhow::Result<T>;
 
 /// The readers fuzz/'s targets reach that aren't public: digital ID files, the printing
-/// service's answers, form fields' scripts and hybrid forms' XFA parts; and an ID to sign
-/// with. Built only with `--cfg fuzzing`, as `cargo fuzz` builds; never in the app.
+/// service's answers, timestamp servers' answers, form fields' scripts and hybrid forms' XFA
+/// parts; and an ID to sign with. Built only with `--cfg fuzzing`, as `cargo fuzz` builds;
+/// never in the app.
 #[cfg(fuzzing)]
 pub mod fuzz_seam {
     /// Reads a digital ID file as LimarePDF does: its certificates without the password, as
@@ -301,6 +302,13 @@ pub mod fuzz_seam {
         if let Ok(answer) = crate::ipp::read_answer(data) {
             let _ = crate::paper::from_ipp(&answer.printer);
         }
+    }
+
+    /// Reads a timestamp server's answer to a request as signing reads it, the token it
+    /// grants checked (#249): `data` is the request's nonce, the signature value it asked
+    /// for and the answer, as `tsa.rs`'s `fuzz_reply` says.
+    pub fn timestamp_reply(data: &[u8]) {
+        let _ = crate::tsa::fuzz_reply(data);
     }
 
     /// Reads a text field's format, keystroke, validate and calculate scripts as LimarePDF

@@ -11,7 +11,8 @@ data=../crates/limarepdf-core/tests/data
 signatures="$data/signatures/pyhanko $data/signatures/node-signpdf"
 mkdir -p corpus/open corpus/readers corpus/merge corpus/content corpus/draw corpus/images \
     corpus/verify corpus/signature corpus/trustfiles corpus/pkcs12 corpus/ipp corpus/form_scripts \
-    corpus/form_detect corpus/xfa corpus/patterns corpus/redact corpus/xmp corpus/sign
+    corpus/form_detect corpus/xfa corpus/patterns corpus/redact corpus/xmp corpus/sign \
+    corpus/timestamp_reply
 
 for target in open readers merge form_detect; do
     # shellcheck disable=SC2086 # $signatures is two folders

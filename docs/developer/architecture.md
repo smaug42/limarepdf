@@ -3290,7 +3290,10 @@ redirect isn't followed, and every failure is a `TimestampFailed`, after which n
 sign without a timestamp and the CLI fails. A token larger than its room is asked for again once, with the document
 as it was before the signature went in and room for it. Tests use `tsa::timestamp_seam` (the `test-seams`
 feature): a stand-in authority on 127.0.0.1 that signs its tokens with a P-256 key and a certificate
-`ids::stand_in_authority` makes as it starts, through `cms_write::encapsulated`, and answers as each test tells it.
+`ids::stand_in_authority` makes as it starts, through `cms_write::encapsulated`, and answers as each test tells it,
+keeping what it was asked and answered. Those answers seed the `timestamp_reply` fuzz target, which reaches
+`tsa::fuzz_reply` through `fuzz_seam` and reads any bytes as an answer to a request of a given nonce and value:
+as HTTP, then as a bare reply and a bare token.
 
 Saving a signed document (`sig_save.rs`, `append_edits`) uses the same writer without a signature: nothing is
 appended when no object changed; otherwise every signature is checked before and after, each must check as it did

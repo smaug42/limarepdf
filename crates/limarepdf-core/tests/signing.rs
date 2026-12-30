@@ -2980,6 +2980,15 @@ fn elements(mut b: &[u8]) -> Vec<(u8, &[u8], &[u8])> {
     out
 }
 
+/// Keeps what the stand-in was asked the `n`th time and answered as seeds for the
+/// `timestamp_reply` fuzz target, with `value`, the signature value asked for
+/// (`StandIn::fuzz_inputs`, fuzz/README.md).
+fn seed_reply(stand_in: &StandIn, n: usize, value: &[u8]) {
+    for input in stand_in.fuzz_inputs(n, value) {
+        crate::common::seeds::seed("timestamp_reply", &input);
+    }
+}
+
 /// The newest signature's value in `bytes` and the timestamp token its CMS carries.
 fn value_and_token(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let [_, b, c, _] = last_range(bytes);
@@ -3030,6 +3039,7 @@ fn a_signature_is_timestamped_by_the_server_set() {
         let asked = &stand_in.requests()[n];
         assert!(asked.windows(32).any(|w| w == Hash::Sha256.of(&[&value])));
         assert!(asked.len() < 80, "{} bytes asked", asked.len());
+        seed_reply(&stand_in, n, &value);
     }
 }
 
@@ -3047,23 +3057,26 @@ fn a_timestamp_larger_than_its_room_is_asked_for_again() {
     let asked = stand_in.requests();
     assert_eq!(asked.len(), 2);
     assert_ne!(asked[0], asked[1]);
-    let (_, token) = value_and_token(&signed.bytes);
+    let (value, token) = value_and_token(&signed.bytes);
     assert!(token.len() > 16 << 10, "{} bytes", token.len());
     let rep = report(&signed.bytes);
     let ts = rep.signatures[0].timestamp.as_ref().unwrap();
     assert_eq!(ts.certificates.len(), 51);
+    // Only the second was asked over the value the signature holds.
+    seed_reply(&stand_in, 1, &value);
 }
 
 /// When no timestamp can be had nothing is signed, and the error, a [`TimestampFailed`],
 /// says why.
 #[test]
 fn without_a_timestamp_nothing_is_signed() {
-    let (_stand_in, server) = authority(vec![Answer::Refuse]);
+    let (stand_in, server) = authority(vec![Answer::Refuse]);
     let r = SignRequest {
         timestamp: Some(&server),
         ..req(rsa(), new_box(0))
     };
     let e = sign_document(&base_pdf(), None, &r).unwrap_err();
+    seed_reply(&stand_in, 0, &[]);
     let failed = e
         .downcast_ref::<TimestampFailed>()
         .expect("a TimestampFailed");
