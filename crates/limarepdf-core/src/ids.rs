@@ -557,6 +557,21 @@ pub(crate) fn stand_in_authority(name: &str, for_timestamps: bool) -> Result<Unl
     })
 }
 
+/// An ID of the P-256 key `key` and its certificate `cert`, issued under `chain`, for the
+/// tests' stand-in certificate authorities ([`crate::revocation_seam`]).
+#[cfg(any(test, feature = "test-seams"))]
+pub(crate) fn stand_in_id(
+    key: p256::ecdsa::SigningKey,
+    cert: CertInfo,
+    chain: Vec<CertInfo>,
+) -> UnlockedId {
+    UnlockedId {
+        cert,
+        chain,
+        key: Key::P256(key),
+    }
+}
+
 // ------------------------------------------------------------------ reading IDs
 
 /// An ID file's contents, opened with its password.

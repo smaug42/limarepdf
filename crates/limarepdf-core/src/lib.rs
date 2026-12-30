@@ -107,6 +107,9 @@ mod repair;
 mod resize;
 mod retained;
 mod review;
+mod revocation;
+#[cfg(any(test, feature = "test-seams"))]
+pub mod revocation_seam;
 mod rewrap;
 mod sanitise;
 mod scan;
@@ -235,6 +238,10 @@ pub use reduce::{
 };
 pub use resize::{ContentFit, PaperWay, Resize, Resized, PAPER_SIDES};
 pub use review::{ReviewState, Status};
+pub use revocation::{
+    AnswerInfo, AnswerKind, CertRevocation, OnlineAnswers, RevocationCheck, RevocationStatus,
+    Revoked,
+};
 pub use rewrap::{
     DocWords, Hyphen, LineEndHyphen, Paragraph, ParagraphPiece, ParagraphSetting, SetLine,
     SetParagraph,
@@ -278,9 +285,9 @@ pub use xfa::{XfaAnswer, XfaAnswers, XfaKind};
 pub type Result<T> = anyhow::Result<T>;
 
 /// The readers fuzz/'s targets reach that aren't public: digital ID files, the printing
-/// service's answers, timestamp servers' answers, form fields' scripts and hybrid forms' XFA
-/// parts; and an ID to sign with. Built only with `--cfg fuzzing`, as `cargo fuzz` builds;
-/// never in the app.
+/// service's answers, timestamp servers' answers, answers saying whether certificates were
+/// withdrawn, form fields' scripts and hybrid forms' XFA parts; and an ID to sign with. Built
+/// only with `--cfg fuzzing`, as `cargo fuzz` builds; never in the app.
 #[cfg(fuzzing)]
 pub mod fuzz_seam {
     /// Reads a digital ID file as LimarePDF does: its certificates without the password, as
@@ -309,6 +316,14 @@ pub mod fuzz_seam {
     /// for and the answer, as `tsa.rs`'s `fuzz_reply` says.
     pub fn timestamp_reply(data: &[u8]) {
         let _ = crate::tsa::fuzz_reply(data);
+    }
+
+    /// Reads an answer saying whether a certificate was withdrawn as checking signatures
+    /// reads one (#252): as an OCSP answer, a revocation list and the places signatures carry
+    /// them, checked for a certificate and its issuer's, as `revocation.rs`'s `fuzz_answer`
+    /// says.
+    pub fn revocation_answer(data: &[u8]) {
+        let _ = crate::revocation::fuzz_answer(data);
     }
 
     /// Reads a text field's format, keystroke, validate and calculate scripts as LimarePDF

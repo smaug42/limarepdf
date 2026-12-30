@@ -9,6 +9,7 @@
 use crate::cms_check::{self, oid, Cert, CertInfo, DigestAlg, Fail, SignedData};
 use crate::doc::encode_text;
 use crate::forms::{FieldKind, Node};
+use crate::revocation::{self, Answers, OnlineAnswers, RevocationCheck};
 use crate::sig_changes::{self, Change, Drawings};
 use crate::trust::{self, Purpose, Trust, TrustList};
 use crate::{Pdf, Result};
@@ -27,17 +28,31 @@ pub struct SignatureReport {
     pub empty_fields: Vec<EmptySignatureField>,
     /// The size of the checked file in bytes.
     pub file_len: usize,
-    /// Certificates in the document's validation data (`/DSS`), which help build chains
-    /// to a trusted authority but are never trusted for being there.
+    /// Certificates in the document's validation data (`/DSS`, its `/VRI` entries too),
+    /// which help build chains to a trusted authority but are never trusted for being there.
     pub validation_certs: Vec<CertInfo>,
+    /// The answers saying whether certificates were withdrawn that the document holds: its
+    /// validation data's and those its signatures and timestamps carry.
+    pub(crate) answers: Answers,
+    /// What asking online found ([`SignatureReport::ask_online`]), kept with the open
+    /// document and never written into it.
+    pub(crate) online: OnlineAnswers,
 }
 
 impl SignatureReport {
     /// Decides, for every valid signature and its embedded timestamp, whether the signer
-    /// is someone `list` trusts ([`DigitalSignature::trust`], [`Timestamp::trust`]). An
-    /// embedded timestamp's time becomes the signing time only when its authority is
-    /// trusted; otherwise the signer's own time is used ([`DigitalSignature::time`]).
-    /// [`verify_signatures`] does this already; call it again when the list changes.
+    /// is someone `list` trusts ([`DigitalSignature::trust`], [`Timestamp::trust`]), and for
+    /// each trusted one whether its certificates were withdrawn by their issuers
+    /// ([`DigitalSignature::revocation`], [`Timestamp::revocation`]; `revocation.rs`): one
+    /// withdrawn too early makes the signer untrusted. An embedded timestamp's time becomes
+    /// the signing time only when its authority is trusted; otherwise the signer's own time
+    /// is used ([`DigitalSignature::time`]). [`verify_signatures`] does this already; call
+    /// it again when the list changes.
+    ///
+    /// Withdrawals are checked at the earliest trusted timestamp showing the signature
+    /// existed: its own embedded one, or a later document timestamp covering it, so the
+    /// signatures are judged latest first. A timestamp's own time doesn't vouch for its
+    /// authority; a later trusted timestamp, or the time of checking, does.
     pub fn apply_trust(&mut self, list: &TrustList) {
         let parse = |certs: &[CertInfo]| -> Vec<Cert> {
             certs
@@ -45,7 +60,8 @@ impl SignatureReport {
                 .filter_map(|c| Cert::parse(&c.der).ok())
                 .collect()
         };
-        let extra = parse(&self.validation_certs);
+        let mut extra = parse(&self.validation_certs);
+        extra.extend(self.online.certs());
         let judge = |signer: &CertInfo, carried: &[CertInfo], at: DateTime<Utc>, p: Purpose| {
             let Ok(signer) = Cert::parse(&signer.der) else {
                 return Trust::Unknown("the signer's certificate can't be read".into());
@@ -54,15 +70,33 @@ impl SignatureReport {
             pool.extend(extra.iter().cloned());
             trust::evaluate(list, &signer, &pool, at, p)
         };
+        let answers = revocation::Pool::new(&self.answers, &self.online, self.pool_certs());
         let now = Utc::now();
-        for s in &mut self.signatures {
+        // The trusted document timestamps judged so far: where the first range of each one's
+        // signed version ends (it covers everything before), and its time.
+        let mut proofs: Vec<(usize, DateTime<Utc>)> = Vec::new();
+        for s in self.signatures.iter_mut().rev() {
             s.trust = None;
+            s.revocation = None;
+            if let Some(ts) = &mut s.timestamp {
+                ts.trust = None;
+                ts.revocation = None;
+            }
             if s.status != SigStatus::Valid {
                 continue;
             }
+            // The earliest trusted document timestamp covering the version this one signed.
+            let covered = (s.signed_len).and_then(|end| {
+                let later = proofs.iter().filter(|(b, _)| end <= *b);
+                later.map(|(_, t)| *t).min()
+            });
             if let Some(ts) = &mut s.timestamp {
                 let at = ts.time.with_timezone(&Utc);
-                let trust = judge(&ts.authority, &ts.certificates, at, Purpose::Timestamping);
+                let mut trust = judge(&ts.authority, &ts.certificates, at, Purpose::Timestamping);
+                let check = revocation::check_chain(&answers, &trust, covered, now);
+                if let Some(why) = check.as_ref().and_then(RevocationCheck::failure) {
+                    trust = Trust::Failed(why);
+                }
                 // The timestamp's time counts only when its authority is trusted.
                 s.time = if trust.is_trusted() {
                     Some(SigningTime {
@@ -73,6 +107,7 @@ impl SignatureReport {
                     s.signer_time
                 };
                 ts.trust = Some(trust);
+                ts.revocation = check;
                 validity_warning(s);
             }
             let Some(signer) = &s.signer else {
@@ -84,7 +119,16 @@ impl SignatureReport {
             };
             // Certificates are checked at the signing time; with none given, now.
             let at = s.time.map_or(now, |t| t.time.with_timezone(&Utc));
-            let trust = judge(signer, &s.certificates, at, purpose);
+            let mut trust = judge(signer, &s.certificates, at, purpose);
+            // A signature's own trusted timestamp shows when it existed; a document
+            // timestamp's own time doesn't vouch for itself.
+            let stamped = (s.kind != SigKind::DocumentTimestamp)
+                && s.time.is_some_and(|t| t.source == TimeSource::Timestamp);
+            let proof = stamped.then_some(at).into_iter().chain(covered).min();
+            let check = revocation::check_chain(&answers, &trust, proof, now);
+            if let Some(why) = check.as_ref().and_then(RevocationCheck::failure) {
+                trust = Trust::Failed(why);
+            }
             if s.kind == SigKind::DocumentTimestamp {
                 if let Some(t) = &mut s.time {
                     t.source = if trust.is_trusted() {
@@ -93,9 +137,51 @@ impl SignatureReport {
                         TimeSource::UnconfirmedTimestamp
                     };
                 }
+                if let (true, Some([_, b, _, _]), Some(t)) =
+                    (trust.is_trusted(), s.byte_range, s.time)
+                {
+                    proofs.push((b, t.time.with_timezone(&Utc)));
+                }
             }
             s.trust = Some(trust);
+            s.revocation = check;
         }
+    }
+
+    /// Asks the servers the certificates name whether they were withdrawn, as the user asked:
+    /// for each certificate of a trusted chain no answer in the document covers, its OCSP
+    /// server, else its certificate revocation list; and for signers nothing trusted vouches
+    /// for, their issuers' missing certificates. Over plain HTTP, no proxy, each server at
+    /// most 30 seconds; what each is sent is a certificate's serial number and the digests of
+    /// its issuer's name and key, or a plain request for a list or a certificate, nothing of
+    /// the document. Blocks: run it off the UI thread. Nothing is written into the document;
+    /// [`add_online`](Self::add_online) takes in what it found.
+    pub fn ask_online(&self, list: &TrustList) -> OnlineAnswers {
+        revocation::ask(self, list, revocation::LIMIT)
+    }
+
+    /// Takes in what [`ask_online`](Self::ask_online) found (for this document, or the
+    /// same one checked before) and decides trust again with it.
+    pub fn add_online(&mut self, online: OnlineAnswers, list: &TrustList) {
+        self.online.merge(online);
+        self.apply_trust(list);
+    }
+
+    /// What asking online found so far, to carry to a later check of the same document.
+    pub fn online_answers(&self) -> &OnlineAnswers {
+        &self.online
+    }
+
+    /// Every certificate the document holds or asking online gave: its validation data's,
+    /// and those its signatures and timestamps carry.
+    pub(crate) fn pool_certs(&self) -> Vec<Cert> {
+        let infos = (self.validation_certs.iter()).chain(self.signatures.iter().flat_map(|s| {
+            let stamp = s.timestamp.iter().flat_map(|t| &t.certificates);
+            s.certificates.iter().chain(stamp)
+        }));
+        let mut out: Vec<Cert> = infos.filter_map(|c| Cert::parse(&c.der).ok()).collect();
+        out.extend(self.online.certs());
+        out
     }
 
     /// True when the document has signatures and every one checked as valid with a
@@ -244,6 +330,9 @@ pub struct DigitalSignature {
     /// Whether the signer is someone the trust list vouches for; `None` unless the
     /// signature checked as valid.
     pub trust: Option<Trust>,
+    /// Whether the certificates of the signer's chain were withdrawn by their issuers;
+    /// `None` unless the trust list vouches for the signer.
+    pub revocation: Option<RevocationCheck>,
     /// The signer's name, reason, location and contact details as the signature
     /// dictionary gives them: claims by the signer, not checked by anyone.
     pub name: Option<String>,
@@ -353,6 +442,9 @@ pub struct Timestamp {
     pub certificates: Vec<CertInfo>,
     /// Whether the trust list vouches for the timestamp authority; `None` until judged.
     pub trust: Option<Trust>,
+    /// Whether the certificates of the authority's chain were withdrawn by their issuers;
+    /// `None` unless the trust list vouches for the authority.
+    pub revocation: Option<RevocationCheck>,
 }
 
 /// Fields locked by a signature (or to be locked when an empty field is signed).
@@ -570,9 +662,11 @@ pub fn verify_signatures(
         .flat_map(|(_, fields)| fields.iter().map(|&(_, id)| id))
         .collect();
     let mut versions = Versions::new(bytes, password, &pdf);
+    let mut answers = Answers::default();
+    answers.add_document(&pdf);
     let mut signatures: Vec<DigitalSignature> = groups
         .into_iter()
-        .map(|(place, fields)| check_one(&pdf, &mut versions, place, fields))
+        .map(|(place, fields)| check_one(&pdf, &mut versions, &mut answers, place, fields))
         .collect();
     signatures.sort_by_key(|s| match s.byte_range {
         Some([_, _, c, d]) => (false, c + d),
@@ -612,38 +706,40 @@ pub fn verify_signatures(
         empty_fields,
         file_len: bytes.len(),
         validation_certs: validation_certs(&pdf),
+        answers,
+        online: OnlineAnswers::default(),
     };
     report.apply_trust(trust);
     Ok(report)
 }
 
-/// The most certificates read from the document's validation data.
-const MAX_VALIDATION_CERTS: usize = 1000;
+/// The most of the validation data's certificates read, together.
+const MAX_VALIDATION_BYTES: usize = 64 << 20;
 
-/// The certificates in the document's validation data (`/DSS /Certs`); unreadable ones
-/// are left out.
+/// The certificates in the document's validation data (`/DSS /Certs`, and those its `/VRI`
+/// entries list), each once; unreadable ones are left out.
 fn validation_certs(pdf: &Pdf) -> Vec<CertInfo> {
-    let resolve = |o: &Object| pdf.doc.dereference(o).ok().map(|(_, o)| o.clone());
-    let certs = pdf
-        .doc
-        .catalog()
-        .ok()
-        .and_then(|c| resolve(c.get(b"DSS").ok()?))
-        .and_then(|d| resolve(d.as_dict().ok()?.get(b"Certs").ok()?));
-    let Some(Object::Array(certs)) = certs else {
+    let Some(dss) = revocation::dss(pdf) else {
         return Vec::new();
     };
-    certs
-        .iter()
-        .take(MAX_VALIDATION_CERTS)
-        .filter_map(|o| {
-            let Object::Stream(s) = resolve(o)? else {
-                return None;
+    let mut lists: Vec<Object> = dss.get(b"Certs").ok().cloned().into_iter().collect();
+    for vri in revocation::vri_entries(pdf, &dss) {
+        lists.extend(vri.get(b"Cert").ok().cloned());
+    }
+    let mut read = revocation::Streams::new(1 << 20, MAX_VALIDATION_BYTES);
+    let mut out: Vec<CertInfo> = Vec::new();
+    for list in &lists {
+        for data in read.of(pdf, list) {
+            let Ok(c) = Cert::parse(&data) else {
+                continue;
             };
-            let data = s.get_plain_content_with_limit(1 << 20).ok()?;
-            Cert::parse(&data).ok().map(|c| c.info())
-        })
-        .collect()
+            let c = c.info();
+            if !out.iter().any(|o| o.sha256 == c.sha256) {
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 /// Where a signature dictionary is.
@@ -747,6 +843,7 @@ pub(crate) fn too_many_versions() -> String {
 fn check_one(
     pdf: &Pdf,
     versions: &mut Versions,
+    answers: &mut Answers,
     place: Place,
     fields: Vec<(crate::Field, ObjectId)>,
 ) -> DigitalSignature {
@@ -767,6 +864,7 @@ fn check_one(
         signer: None,
         certificates: Vec::new(),
         trust: None,
+        revocation: None,
         name: None,
         reason: None,
         location: None,
@@ -783,7 +881,7 @@ fn check_one(
     if fields.len() > 1 {
         s.warnings.push(SigWarning::SharedByFields);
     }
-    if let Err(f) = check_into(pdf, versions, place, &nodes, &mut s) {
+    if let Err(f) = check_into(pdf, versions, answers, place, &nodes, &mut s) {
         s.status = match f {
             Fail::Broken(why) => SigStatus::Broken(why),
             Fail::CantCheck(why) => SigStatus::CantCheck(why),
@@ -824,6 +922,7 @@ const MOVED: &str =
 fn check_into(
     pdf: &Pdf,
     versions: &mut Versions,
+    answers: &mut Answers,
     place: Place,
     nodes: &[ObjectId],
     s: &mut DigitalSignature,
@@ -958,6 +1057,11 @@ fn check_into(
                 ranges.to_vec()
             };
             let signer = cms_check::check_signer(&sd, &signed_part, oid::DATA)?;
+            // Answers count only for what their issuers signed, wherever they are found.
+            answers.add_choices(&sd.revocation_info);
+            if let Some(a) = &signer.archive {
+                answers.add_archive(a);
+            }
             // `adbe.pkcs7.sha1` digests the document with SHA-1, whatever the signer uses.
             s.digest = Some(match s.sub_filter.as_str() {
                 "adbe.pkcs7.sha1" => DigestAlg::Sha1.name(),
@@ -990,6 +1094,10 @@ fn check_into(
         }
         "ETSI.RFC3161" => {
             let stamp = cms_check::check_timestamp(value, &ranges)?;
+            answers.add_choices(&stamp.revocation_info);
+            if let Some(a) = &stamp.archive {
+                answers.add_archive(a);
+            }
             s.digest = Some(stamp.digest.name());
             s.signature_digest = Some(stamp.sig_digest.name());
             s.algorithm = Some("RFC 3161 timestamp");
@@ -1022,6 +1130,10 @@ fn check_into(
     if let Some((token, sig_value)) = stamp_token {
         match cms_check::check_timestamp(&token, &[&sig_value]) {
             Ok(st) => {
+                answers.add_choices(&st.revocation_info);
+                if let Some(a) = &st.archive {
+                    answers.add_archive(a);
+                }
                 if let Some(why) = Purpose::Timestamping.leaf_use_problem(&st.authority) {
                     s.warnings.push(SigWarning::NotATimestampAuthority(why));
                 }
@@ -1046,6 +1158,7 @@ fn check_into(
                     authority: st.authority.info(),
                     certificates: st.certs.iter().map(Cert::info).collect(),
                     trust: None,
+                    revocation: None,
                 });
             }
             Err(Fail::Broken(why) | Fail::CantCheck(why)) => {

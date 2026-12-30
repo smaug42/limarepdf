@@ -8,7 +8,7 @@
 
 use crate::asn1::{self, der_octets, der_oid, der_seq, der_uint, Tlv};
 use crate::cms_check::{self, oid, DigestAlg, Fail};
-use crate::http::{self, Server};
+use crate::http;
 use crate::trust::Purpose;
 use crate::Result;
 use anyhow::anyhow;
@@ -46,10 +46,7 @@ impl std::error::Error for TimestampFailed {}
 /// A timestamp server, read from the address the signer set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimestampServer {
-    host: String,
-    port: u16,
-    /// The path asked, with its query if it has one; `/` at least.
-    path: String,
+    at: http::Address,
 }
 
 impl TimestampServer {
@@ -57,90 +54,44 @@ impl TimestampServer {
     /// `http://`. An HTTPS address, another kind, a user name, no host or a port that isn't
     /// one are refused, saying why.
     pub fn parse(address: &str) -> Result<TimestampServer> {
-        let a = address.trim();
-        let rest = match a.split_once("://") {
-            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
-            Some((scheme, _)) if scheme.eq_ignore_ascii_case("https") => {
-                return Err(anyhow!(
-                    "LimarePDF asks timestamp servers over plain HTTP only (what they answer is \
-                     signed, so nothing is lost): give the server's http:// address"
-                ))
-            }
-            Some((scheme, _)) => {
-                return Err(anyhow!(
-                    "“{}” isn't a timestamp server's address: it should start with http://",
-                    crate::display_line(scheme, 40)
-                ))
-            }
-            None => a,
-        };
-        let (authority, path) = match rest.find(['/', '?']) {
-            Some(at) => (&rest[..at], &rest[at..]),
-            None => (rest, "/"),
-        };
-        let path = if path.starts_with('?') {
-            format!("/{path}")
-        } else {
-            path.to_string()
-        };
-        if authority.contains('@') {
-            return Err(anyhow!(
+        use http::NotAsked;
+        let at = http::Address::parse(address, true).map_err(|n| match n {
+            NotAsked::Https => anyhow!(
+                "LimarePDF asks timestamp servers over plain HTTP only (what they answer is \
+                 signed, so nothing is lost): give the server's http:// address"
+            ),
+            NotAsked::Scheme(scheme) => anyhow!(
+                "“{}” isn't a timestamp server's address: it should start with http://",
+                crate::display_line(&scheme, 40)
+            ),
+            NotAsked::UserName => anyhow!(
                 "LimarePDF can't sign in to timestamp servers: give an address without a user name"
-            ));
-        }
-        let (host, port) = match authority.strip_prefix('[') {
-            Some(v6) => match v6.split_once(']') {
-                Some((h, p)) => (h, p.strip_prefix(':')),
-                None => (v6, None),
-            },
-            None => match authority.rsplit_once(':') {
-                Some((h, p)) if !h.contains(':') => (h, Some(p)),
-                _ => (authority, None),
-            },
-        };
-        if host.is_empty()
-            || host.contains(char::is_whitespace)
-            || path.contains(char::is_whitespace)
-        {
-            return Err(anyhow!(
+            ),
+            NotAsked::Unreadable => anyhow!(
                 "“{}” isn't a timestamp server's address",
-                crate::display_line(a, 80)
-            ));
-        }
-        let port = match port {
-            None => 80,
-            Some(p) => p.parse().ok().filter(|&p: &u16| p > 0).ok_or_else(|| {
-                anyhow!(
-                    "“{}” isn't a port number, in the timestamp server's address",
-                    crate::display_line(p, 20)
-                )
-            })?,
-        };
-        Ok(TimestampServer {
-            host: host.to_string(),
-            port,
-            path,
-        })
+                crate::display_line(address.trim(), 80)
+            ),
+            NotAsked::Port(p) => anyhow!(
+                "“{}” isn't a port number, in the timestamp server's address",
+                crate::display_line(&p, 20)
+            ),
+        })?;
+        Ok(TimestampServer { at })
     }
 
     /// The server's host, as messages and the signing window name it.
     pub fn host(&self) -> &str {
-        &self.host
+        &self.at.host
     }
 
     /// The address written in full, `http://` and all.
     pub fn address(&self) -> String {
-        let port = if self.port == 80 {
-            String::new()
-        } else {
-            format!(":{}", self.port)
-        };
-        format!("http://{}{port}{}", http::bracketed(&self.host), self.path)
+        self.at.written()
     }
 
     /// The server as messages name it.
     fn who(&self) -> String {
-        format!("the timestamp server {}", self.host)
+        format!("the timestamp server {}", self.at.host)
     }
 }
 
@@ -154,7 +105,7 @@ pub(crate) fn timestamp(server: &TimestampServer, value: &[u8]) -> Result<Vec<u8
 fn timestamp_within(server: &TimestampServer, value: &[u8], limit: Duration) -> Result<Vec<u8>> {
     let failed = |why: String| {
         anyhow::Error::new(TimestampFailed {
-            server: server.host.clone(),
+            server: server.at.host.clone(),
             why,
         })
     };
@@ -162,8 +113,8 @@ fn timestamp_within(server: &TimestampServer, value: &[u8], limit: Duration) -> 
     let who = server.who();
     let answer = http::post(&http::Post {
         who: &who,
-        server: &Server::Host(server.host.clone(), server.port),
-        path: &server.path,
+        server: &server.at.server(),
+        path: &server.at.path,
         content_type: QUERY,
         body: &request(value, nonce),
         limit,
@@ -630,7 +581,10 @@ mod tests {
 
     #[test]
     fn addresses_are_read_as_plain_http() {
-        let s = |a: &str| (TimestampServer::parse(a).ok()).map(|s| (s.host, s.port, s.path));
+        let s = |a: &str| {
+            let at = TimestampServer::parse(a).ok()?.at;
+            Some((at.host, at.port, at.path))
+        };
         let ok = |h: &str, p: u16, path: &str| Some((h.to_string(), p, path.to_string()));
         assert_eq!(
             s("http://timestamp.digicert.com"),

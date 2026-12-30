@@ -383,6 +383,10 @@ pub struct Cms {
     pub ber: bool,
     /// Flip a bit of the signature value.
     pub corrupt: bool,
+    /// RFC 5652's revocation information (`RevocationInfoChoice`s, each as written).
+    pub revocation_info: Vec<Vec<u8>>,
+    /// Acrobat's `adbe-revocationInfoArchival` signed attribute, its value as written.
+    pub archive: Option<Vec<u8>>,
 }
 
 impl Default for Cms {
@@ -411,6 +415,8 @@ impl Default for Cms {
             timestamp_digests: StampDigests::default(),
             ber: false,
             corrupt: false,
+            revocation_info: Vec::new(),
+            archive: None,
         }
     }
 }
@@ -504,6 +510,9 @@ fn signer_info(signer: &Id, message: &[&[u8]], o: &Cms) -> Vec<u8> {
         let id = seq(&[&octets(&Hash::Sha256.of(&[&c]))]);
         attrs.push(attr(SIGNING_CERT_V2, &seq(&[&seq(&[&id])])));
     }
+    if let Some(a) = &o.archive {
+        attrs.push(attr("1.2.840.113583.1.1.8", a));
+    }
     let signed_set = if o.unsorted {
         // Reverse DER order: messageDigest before contentType and so on.
         let mut v = attrs.clone();
@@ -580,6 +589,9 @@ pub fn cms(signer: &Id, message: &[&[u8]], o: &Cms) -> Vec<u8> {
     let mut sd: Vec<Vec<u8>> = vec![int(1), set(&[&o.hash.alg()]), encap];
     if !certs.is_empty() {
         sd.push(ctx(0, &certs.concat()));
+    }
+    if !o.revocation_info.is_empty() {
+        sd.push(ctx(1, &o.revocation_info.concat()));
     }
     sd.push(set(&infos.iter().map(Vec::as_slice).collect::<Vec<_>>()));
     let sd: Vec<&[u8]> = sd.iter().map(Vec::as_slice).collect();

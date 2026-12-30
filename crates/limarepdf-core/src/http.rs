@@ -1,6 +1,9 @@
 //! A small HTTP/1.1 client of LimarePDF's own, on the standard library alone: one request
-//! posted, and its answer read whole within a deadline and up to a size. The printing
-//! service is asked through it (`ipp.rs`), over CUPS's own socket or its port.
+//! posted or one address fetched, and its answer read whole within a deadline and up to a
+//! size, redirects not followed. The printing service is asked through it (`ipp.rs`), over
+//! CUPS's own socket or its port; timestamp servers (`tsa.rs`) and the servers that say
+//! whether certificates were withdrawn (`revocation.rs`), over plain HTTP at the addresses
+//! [`Address`] reads.
 
 use crate::Result;
 use anyhow::{anyhow, bail};
@@ -24,6 +27,100 @@ impl Server {
             Server::Socket(_) => "localhost".to_string(),
             Server::Host(h, p) => format!("{}:{p}", bracketed(h)),
         }
+    }
+}
+
+/// An `http://` address: a host, a port and the path asked there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Address {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    /// The path asked, with its query if it has one; `/` at least.
+    pub(crate) path: String,
+}
+
+/// Why an address isn't one LimarePDF asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NotAsked {
+    /// An `https://` address: LimarePDF asks over plain HTTP only.
+    Https,
+    /// Another kind of address, with what it starts with (empty when it names none).
+    Scheme(String),
+    /// A user name in it.
+    UserName,
+    /// No host, or a space in it.
+    Unreadable,
+    /// A port that isn't one, as written.
+    Port(String),
+}
+
+impl Address {
+    /// Reads `address`: `http://host[:port][/path]`, or, with `bare`, also the host and path
+    /// without `http://`.
+    pub(crate) fn parse(address: &str, bare: bool) -> std::result::Result<Address, NotAsked> {
+        let a = address.trim();
+        let rest = match a.split_once("://") {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
+            Some((scheme, _)) if scheme.eq_ignore_ascii_case("https") => {
+                return Err(NotAsked::Https)
+            }
+            Some((scheme, _)) => return Err(NotAsked::Scheme(scheme.to_string())),
+            None if bare => a,
+            None => return Err(NotAsked::Scheme(String::new())),
+        };
+        let (authority, path) = match rest.find(['/', '?']) {
+            Some(at) => (&rest[..at], &rest[at..]),
+            None => (rest, "/"),
+        };
+        let path = if path.starts_with('?') {
+            format!("/{path}")
+        } else {
+            path.to_string()
+        };
+        if authority.contains('@') {
+            return Err(NotAsked::UserName);
+        }
+        let (host, port) = match authority.strip_prefix('[') {
+            Some(v6) => match v6.split_once(']') {
+                Some((h, p)) => (h, p.strip_prefix(':')),
+                None => (v6, None),
+            },
+            None => match authority.rsplit_once(':') {
+                Some((h, p)) if !h.contains(':') => (h, Some(p)),
+                _ => (authority, None),
+            },
+        };
+        if host.is_empty()
+            || host.contains(char::is_whitespace)
+            || path.contains(char::is_whitespace)
+        {
+            return Err(NotAsked::Unreadable);
+        }
+        let port = match port {
+            None => 80,
+            Some(p) => (p.parse().ok().filter(|&p: &u16| p > 0))
+                .ok_or_else(|| NotAsked::Port(p.to_string()))?,
+        };
+        Ok(Address {
+            host: host.to_string(),
+            port,
+            path,
+        })
+    }
+
+    /// The server it names.
+    pub(crate) fn server(&self) -> Server {
+        Server::Host(self.host.clone(), self.port)
+    }
+
+    /// The address written in full, `http://` and all.
+    pub(crate) fn written(&self) -> String {
+        let port = if self.port == 80 {
+            String::new()
+        } else {
+            format!(":{}", self.port)
+        };
+        format!("http://{}{port}{}", bracketed(&self.host), self.path)
     }
 }
 
@@ -144,10 +241,6 @@ impl Write for Conn {
 
 /// Posts `p`'s body and returns the answer, whatever its status, all within its limit.
 pub(crate) fn post(p: &Post) -> Result<Answer> {
-    let who = p.who;
-    let deadline = Instant::now() + p.limit;
-    let left = || deadline.saturating_duration_since(Instant::now());
-    let too_slow = || anyhow!("{who} didn't answer within {} seconds", p.limit.as_secs());
     let head = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n",
@@ -156,14 +249,53 @@ pub(crate) fn post(p: &Post) -> Result<Answer> {
         p.content_type,
         p.body.len()
     );
-    let mut conn = Conn::open(who, p.server, p.limit)?;
+    exchange(p.who, p.server, &head, p.body, p.limit, p.most)
+}
+
+/// An address to fetch what is at, and how its answer is waited for.
+pub(crate) struct Get<'a> {
+    /// Who answers, as messages name it.
+    pub(crate) who: &'a str,
+    pub(crate) server: &'a Server,
+    pub(crate) path: &'a str,
+    /// The time the whole exchange may take, connecting included.
+    pub(crate) limit: Duration,
+    /// The longest answer read, its head included.
+    pub(crate) most: usize,
+}
+
+/// Fetches what is at `g`'s path and returns the answer, whatever its status (a redirect
+/// isn't followed), all within its limit.
+pub(crate) fn get(g: &Get) -> Result<Answer> {
+    let head = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        g.path,
+        g.server.host_header()
+    );
+    exchange(g.who, g.server, &head, &[], g.limit, g.most)
+}
+
+/// Sends `head` and `body` to `server` and reads the answer whole, all within `limit` and
+/// up to `most` bytes.
+fn exchange(
+    who: &str,
+    server: &Server,
+    head: &str,
+    body: &[u8],
+    limit: Duration,
+    most: usize,
+) -> Result<Answer> {
+    let deadline = Instant::now() + limit;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let too_slow = || anyhow!("{who} didn't answer within {} seconds", limit.as_secs());
+    let mut conn = Conn::open(who, server, limit)?;
     let lost = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => too_slow(),
         _ => anyhow!("{who} stopped answering: {e}"),
     };
     conn.wait_at_most(left()).map_err(lost)?;
     conn.write_all(head.as_bytes()).map_err(lost)?;
-    conn.write_all(p.body).map_err(lost)?;
+    conn.write_all(body).map_err(lost)?;
     let mut reply = Vec::new();
     let mut buf = [0u8; 16 << 10];
     loop {
@@ -186,7 +318,7 @@ pub(crate) fn post(p: &Post) -> Result<Answer> {
             break;
         }
         reply.extend_from_slice(&buf[..n]);
-        if reply.len() > p.most {
+        if reply.len() > most {
             bail!("{who}'s answer is too long");
         }
     }

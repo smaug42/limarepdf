@@ -1069,6 +1069,14 @@ group = "G6"
 needs = ["pdftoppm"]
 
 [[test]]
+name = "signature_revocation::cross_check_answers_with_openssl"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/signature_revocation.rs"
+group = "G6"
+needs = ["openssl"]
+
+[[test]]
 name = "signature_trust::cross_check_with_openssl"
 crate = "limarepdf-core"
 target = "--test all"
