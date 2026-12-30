@@ -538,7 +538,14 @@ signature field, certified or not, with a comment added first or not, then opens
 password and saves a comment after the signature, found nothing (509 inputs, about 2 a second, as each is written
 whole or in part, signed and checked). Its first try stopped before any input: a stored ID is written with
 LimarePDF's own password stretching, more than a fuzzing build reads, so the target opens the test ID through
-`fuzz_seam::unlocked_id`, as unlocking a stored one does, without storing it.
+`fuzz_seam::unlocked_id`, as unlocking a stored one does, without storing it. The timestamp answers target's first
+run (#249, 2026-12-30, on d990fdf with the change, in the `fuzz` workflow started by hand on the branch, as this
+computer hadn't the memory for the fuzz build; nightly 2026-12-29, cargo-fuzz 0.13.2 and the same limits, seeded
+with the 14 inputs `signing.rs`'s timestamp tests write: the stand-in's grants for RSA, P-256 and P-384 signatures
+and one too large for its room, and a refusal, each as the HTTP answer, the reply in it and any token in that):
+`timestamp_reply`, which reads any bytes as a request's nonce, the signature value asked for and the server's answer,
+and checks the answer, its reply and its token as signing does, found nothing (573,043 inputs). The other nineteen
+targets found nothing in the same run.
 
 The desktop app's startup and responsiveness figures in
 [Performance](performance.md#startup-and-responsiveness) (REL-07) come from the app's
