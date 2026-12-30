@@ -3239,7 +3239,7 @@ mod tests {
         let (said, text) = w.note.clone().unwrap();
         assert_eq!(said, Said::Done, "{text}");
         // The way there, as the menus have it.
-        let way = "Forms and sign > Digital signatures > Trusted certificates… > Add certificate \
+        let way = "Forms and sign > Digital signature > Trusted certificates… > Add certificate \
                    file…";
         assert!(text.contains(way), "{text}");
         let _ = std::fs::remove_dir_all(&dir);

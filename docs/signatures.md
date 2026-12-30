@@ -42,10 +42,10 @@ depth](signatures-in-depth.md#checking-a-signed-pdf).
 ## Sign with a digital ID
 
 1. The first time, make a digital ID: **Forms and sign > Digital signature > Digital IDs…** (or ☰ >
-   Forms and sign > Digital signatures > Digital IDs…), then **Create…** (or **Import…** one you have). See
+   Forms and sign > Digital signature > Digital IDs…), then **Create…** (or **Import…** one you have). See
    [Digital IDs](#digital-ids).
 2. Choose **Forms and sign > Digital signature > Sign with digital ID…** (or ☰ > Forms and sign >
-   Digital signatures > Sign with digital ID…).
+   Digital signature > Sign with digital ID…).
 3. Click an empty signature field, or drag a box where the signature goes.
 4. Pick your digital ID, type its password, and press **Sign…**.
 5. Once it is signed, choose where to save the signed copy. It opens in place of the document.
@@ -89,7 +89,7 @@ Every open document is judged again as soon as the list changes.
   signer's own claimed time instead. **Trust the timestamp authority…** in Details trusts the authority that made the
   timestamp, after the same fingerprint check, so its time is used as the signing time.
 - **A certificate someone sent you** (`.cer`, `.crt`, `.pem`, or `.p7c` as Acrobat exports it): choose **Forms and
-  sign > Digital signature > Trusted certificates…** (also ☰ > Forms and sign > Digital signatures >
+  sign > Digital signature > Trusted certificates…** (also ☰ > Forms and sign > Digital signature >
   Trusted certificates…, and at the bottom of the Digital signatures view), then **Add certificate file…**.
   It is added as a signer unless you choose certificate authority, which only an authority's certificate allows.
 - **Stop trusting:** in **Trusted certificates…**, press **Remove…** beside the entry, then **Stop trusting**.
@@ -119,7 +119,7 @@ it, was withdrawn, and the **Revocation** group in Details has a line for each:
 
 The answers come first from the document: those the signer's software put into the signature, and those added for
 long-term checking. To ask the servers the certificates name, press **Check online** in Details, or choose **Forms
-and sign > Digital signature > Check signatures online** (also ☰ > Forms and sign > Digital signatures). The
+and sign > Digital signature > Check signatures online** (also ☰ > Forms and sign > Digital signature). The
 Digital signatures view says *Asking the certificates' servers…* meanwhile, and the status bar says what came of it.
 Only which certificates LimarePDF asks about is sent, nothing of the document; it asks over plain HTTP only, straight
 to each server, never through a proxy, and waits 30 seconds at most for each. What the servers answer is kept while
@@ -132,7 +132,7 @@ How the answers are judged, and what is asked: [Revocation in depth](signatures-
 A digital ID is what you sign with: a private key, which stays secret, and a certificate naming you, which goes
 into every signature you make. LimarePDF keeps your IDs, each protected by its own password. You make, import,
 export and remove them in the **Digital IDs** window: **Forms and sign > Digital signature > Digital IDs…** (or ☰ >
-Forms and sign > Digital signatures > Digital IDs…). Pick an ID there to see its certificate, key, validity
+Forms and sign > Digital signature > Digital IDs…). Pick an ID there to see its certificate, key, validity
 and SHA-256 fingerprint.
 
 ### Making a digital ID
@@ -192,7 +192,7 @@ written without it). A password-protected document keeps its protection when sig
 for its permissions password first ([Sign a protected document](security.md#sign-a-protected-document)).
 
 1. Choose **Forms and sign > Digital signature > Sign with digital ID…** (or ☰ > Forms and sign >
-   Digital signatures > Sign with digital ID…), or **Certify…** in the same menus to [certify](#certifying) the
+   Digital signature > Sign with digital ID…), or **Certify…** in the same menus to [certify](#certifying) the
    document (only before anyone has signed it).
 2. Click an empty signature field on the page, or drag a box where the signature goes (at least 12 points each
    way). The pane also lists the document's empty signature fields to pick from (those its pages show). Esc, or

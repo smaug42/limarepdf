@@ -12905,11 +12905,15 @@ mod tests {
             .flatten()
             .find(|n| n.to_lowercase().contains("digital") && *n != "Digital signatures");
         assert_eq!(digital, None);
-        // Signing and certifying are still in Forms and sign > Digital signatures.
+        // The view of the signatures is in a submenu of another name, not "Digital
+        // signatures" twice.
+        let view = ["Forms and sign", "Digital signature", "Digital signatures"];
+        assert_eq!(menu::path(Act::Signatures).unwrap(), view);
+        // Signing and certifying are still in Forms and sign > Digital signature.
         for act in [Act::SignDigital, Act::Certify] {
             let a = actions::get(act);
             let path = menu::path(act).unwrap();
-            assert_eq!(path, ["Forms and sign", "Digital signatures", a.label]);
+            assert_eq!(path, ["Forms and sign", "Digital signature", a.label]);
             app.act(&ctx, act);
             assert_eq!(app.tabs[0].ed.tool, Tool::DigitalSign);
             assert_eq!(app.tabs[0].ed.digital_certify, act == Act::Certify);
@@ -19894,7 +19898,7 @@ mod tests {
         }
     }
 
-    /// A password set to apply when the document is saved (Document > Password security).
+    /// A password set to apply when the document is saved (Protect > Password security…).
     fn password() -> Option<Encryption> {
         Some(Encryption {
             user_password: "u".into(),

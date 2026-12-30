@@ -25,7 +25,7 @@ With one signature the banner gives its result in a sentence, such as "Not chang
 can't confirm who Jane Doe is."; with several it sums them up. A certified document's banner starts with who
 certified it and what the certification allows. The banner's **Signatures** button opens the **Digital signatures** view of
 the side panel (also its icon on the left, **Forms and sign > Digital signature > Digital signatures**, or ☰ >
-Forms and sign > Digital signatures > Digital signatures).
+Forms and sign > Digital signature > Digital signatures).
 
 The Digital signatures view lists the signatures in the order they were made. For each: what it is and who made it (click to
 go to it on the page), its result in a sentence, the changes made after it (those the signer didn't allow in red;
@@ -261,7 +261,7 @@ counts whenever it was made.
 ### Asking online
 
 LimarePDF asks the servers only when you ask it to: **Check online** in Details, **Check signatures online** in
-**Forms and sign > Digital signature** (also ☰ > Forms and sign > Digital signatures, and the command search), or
+**Forms and sign > Digital signature** (also ☰ > Forms and sign > Digital signature, and the command search), or
 `limarepdf-cli verify --online`. In the app the Digital signatures view and Details say *Asking the certificates'
 servers…* meanwhile, and the status bar says what came of it.
 

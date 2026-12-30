@@ -383,10 +383,10 @@ fn refuses_values_that_dont_fit() {
         err(p.set_field("pick", FieldValue::Choice(vec!["b".into()]))).contains("isn't one of")
     );
     assert!(err(p.set_field("go", FieldValue::None)).contains("push button"));
-    // A signature field points to signing (BUG-33).
+    // A signature field points to signing (BUG-33), by the way the app's menus have it.
     let sig = err(p.set_field("sig", t("x")));
     assert!(
-        sig.contains("Document > Digital signatures > Sign with digital ID")
+        sig.contains("Forms and sign > Digital signature > Sign with digital ID…")
             && sig.contains("`limarepdf-cli sign --field \"sig\"`"),
         "{sig}"
     );

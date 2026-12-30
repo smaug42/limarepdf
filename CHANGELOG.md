@@ -200,6 +200,8 @@
 
 - The command that shows the Digital signatures view is named **Digital signatures**, as the view is, in View's
   Side panel ▾, Forms and sign > Digital signature and the command search (it was *Signatures in this document*).
+  The ☰ menu's submenu holding it is **Digital signature** too, as in the band, so the way there doesn't name
+  Digital signatures twice (it was *Digital signatures*).
 
 - What you copied last, in LimarePDF or another app, is what Paste pastes, as in a word processor: text or a
   picture copied in another app after pages, form fields or objects in LimarePDF is pasted as it would be, and
