@@ -397,6 +397,11 @@ pub struct Settings {
     /// The folder Open and Save As start in, set in Settings (ENH-49), as Word's default
     /// file location; `None` for the one the system's chooser last used.
     pub folder: Option<PathBuf>,
+    /// The timestamp server set in Settings (#249), as typed; empty for none.
+    pub timestamp_server: String,
+    /// The signing window's tick box asking it for a timestamp, as it was last left: on
+    /// until it is unticked.
+    pub timestamp_signatures: bool,
     /// The window's size in points when it isn't maximized, and whether it was maximized,
     /// when the app last closed.
     pub window: [f32; 2],
@@ -683,6 +688,8 @@ impl Settings {
             ocr_fonts: limarepdf_core::EditableFonts::Any,
             accent: Accent::Desktop,
             folder: None,
+            timestamp_server: String::new(),
+            timestamp_signatures: true,
             window: WINDOW_DEFAULT,
             window_maximized: false,
             file,
@@ -825,6 +832,8 @@ impl Settings {
                 "print_borders" => s.print_per_sheet.borders = value == "true",
                 "print_booklet" => s.print_booklet = value == "true",
                 "copy_fields_separate" => s.copy_fields_separate = value == "true",
+                "timestamp_server" => s.timestamp_server = value.to_string(),
+                "timestamp_signatures" => s.timestamp_signatures = value != "false",
                 "form_data_format" => {
                     use limarepdf_core::DataFormat;
                     s.form_data_format =
@@ -1188,6 +1197,11 @@ impl Settings {
         if let Some(folder) = &self.folder {
             text += &format!("documents_folder = {}\n", folder.display());
         }
+        let server = one_line(&self.timestamp_server);
+        if !server.is_empty() {
+            text += &format!("timestamp_server = {server}\n");
+        }
+        text += &format!("timestamp_signatures = {}\n", self.timestamp_signatures);
         if let Some(printer) = &self.print_printer {
             let printer = printer.lines().next().unwrap_or("").trim();
             if !printer.is_empty() {
@@ -1739,6 +1753,28 @@ mod tests {
         assert_eq!(s.folder, Some(PathBuf::from("/home/me/My documents")));
         std::fs::write(&f, "documents_folder = \n").unwrap();
         assert_eq!(Settings::from_file(Some(f)).folder, None);
+    }
+
+    /// The timestamp server (#249), none at first, and the signing window's tick box, on
+    /// until it is left unticked.
+    #[test]
+    fn the_timestamp_server_and_its_tick_box_are_remembered() {
+        let f = file("timestamp");
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert_eq!(
+            (s.timestamp_server.as_str(), s.timestamp_signatures),
+            ("", true)
+        );
+        s.timestamp_server = "http://timestamp.example/tsr\nsecond line".into();
+        s.timestamp_signatures = false;
+        s.save();
+        let mut s = Settings::from_file(Some(f.clone()));
+        assert_eq!(s.timestamp_server, "http://timestamp.example/tsr");
+        assert!(!s.timestamp_signatures);
+        s.timestamp_server.clear();
+        s.save();
+        let s = Settings::from_file(Some(f));
+        assert_eq!(s.timestamp_server, "");
     }
 
     #[test]

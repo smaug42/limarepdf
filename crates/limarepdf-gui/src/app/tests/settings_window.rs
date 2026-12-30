@@ -164,6 +164,59 @@ fn each_change_takes_effect_at_once_and_is_kept() {
     assert!(p.compact && !p.planned);
 }
 
+/// #249: Signing's Timestamp server is kept without spaces around it, an address that can't
+/// be used is said under it, and the signing window offers a timestamp from a server that
+/// can, its tick box kept as it is left.
+#[test]
+fn the_timestamp_server_is_kept_and_offered_when_signing() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    theme::install(&ctx);
+    let (mut app, file) = settings_app("settings-timestamp");
+    app.act(&ctx, Act::Settings);
+    let tree = frame(&mut app, &ctx);
+    assert!(node(&tree, "Timestamp server").is_some());
+    let says = |tree: &egui::accesskit::TreeUpdate, part: &str| {
+        (tree.nodes.iter()).any(|(_, n)| n.value().is_some_and(|v| v.contains(part)))
+    };
+    assert!(says(&tree, "http://timestamp.digicert.com"), "the note");
+    prefs(&mut app).timestamp_server = " https://tsa.example/tsr ".into();
+    frame(&mut app, &ctx);
+    let tree = frame(&mut app, &ctx);
+    assert!(says(&tree, "plain HTTP only"), "the problem said");
+    assert_eq!(app.settings.timestamp_server, "https://tsa.example/tsr");
+
+    // One that can't be used offers no timestamp; one that can does, ticked.
+    let mut pdf = Pdf::new();
+    pdf.insert_blank(0, 612.0, 792.0).unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    let place = || SignPlace::NewBox {
+        page: 0,
+        rect: [72.0, 72.0, 272.0, 132.0],
+    };
+    app.sign_window_at(place(), false);
+    assert_eq!(app.sign_window.take().unwrap().timestamp_ticked(), None);
+    prefs(&mut app).timestamp_server = "http://127.0.0.1:9/tsr".into();
+    frame(&mut app, &ctx);
+    click(&mut app, &ctx, "Close");
+    assert_eq!(
+        Settings::from_file(Some(file.clone())).timestamp_server,
+        "http://127.0.0.1:9/tsr"
+    );
+    app.sign_window_at(place(), false);
+    let w = app.sign_window.as_mut().unwrap();
+    assert_eq!(w.timestamp_ticked(), Some(true));
+    w.use_timestamp = false;
+    let mut drawn = ctx.run_ui(egui::RawInput::default(), |ui| {
+        app.digital_windows(ui.ctx())
+    });
+    // Nothing draws the frame: its font atlas upload is dropped on purpose.
+    drawn.textures_delta.clear();
+    assert!(app.sign_window.is_some());
+    assert!(!app.settings.timestamp_signatures);
+    assert!(!Settings::from_file(Some(file)).timestamp_signatures);
+}
+
 /// #450: Settings' Page layout is the one new documents open in. A document in front with
 /// its own opening view (Single page), or one set to another in View, doesn't make it so
 /// when something else changes in the window; changing it there changes the default and

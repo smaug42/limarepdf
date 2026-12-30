@@ -2457,8 +2457,12 @@ impl App {
         // As signing reads them, from the document as edited (#429). A form too complex to
         // read fully says so when signed.
         let locks = limarepdf_core::sign_locks(&t.pdf, &place).unwrap_or_default();
-        let w = SignWindow::new(t.id, t.revision, place, where_text, certify, has_saved);
-        self.sign_window = Some(w.with_locks(locks));
+        // An address Settings says can't be used offers no timestamp (#249).
+        let server = limarepdf_core::TimestampServer::parse(&self.settings.timestamp_server).ok();
+        let w = SignWindow::new(t.id, t.revision, place, where_text, certify, has_saved)
+            .with_locks(locks)
+            .with_timestamp(server, self.settings.timestamp_signatures);
+        self.sign_window = Some(w);
     }
 
     /// The signing window and the Digital IDs window, while open. The IDs window, opened from
@@ -2498,7 +2502,15 @@ impl App {
             return;
         };
         let signing = w.busy();
-        match w.ui(ctx) {
+        let out = w.ui(ctx);
+        // The timestamp tick box stays as it was left (#249).
+        if let Some(ticked) = w.timestamp_ticked() {
+            if ticked != self.settings.timestamp_signatures {
+                self.settings.timestamp_signatures = ticked;
+                self.settings.save();
+            }
+        }
+        match out {
             SignOut::Open => {
                 if signing && !w.busy() {
                     self.signing_stopped();
@@ -6142,16 +6154,19 @@ impl App {
             stamp_name_date: s.stamp_name_date,
             languages,
             language,
+            timestamp_server: s.timestamp_server.clone(),
         }
     }
 
     /// Takes what differs in the Settings window's `p` from the settings as they are
     /// (`was`), as the menus' commands take it, open documents included; with no document
-    /// open too. The name is taken without spaces around it.
+    /// open too. The name and the timestamp server are taken without spaces around them.
     fn apply_prefs(&mut self, ctx: &egui::Context, was: &dlg::Prefs, p: &dlg::Prefs) {
         let name = p.name.trim();
+        let server = p.timestamp_server.trim();
         let same = dlg::Prefs {
             name: name.to_string(),
+            timestamp_server: server.to_string(),
             ..p.clone()
         };
         if same == *was {
@@ -6217,6 +6232,7 @@ impl App {
         }
         s.spelling = p.spelling;
         s.stamp_name_date = p.stamp_name_date;
+        server.clone_into(&mut s.timestamp_server);
         for t in &mut self.tabs {
             t.use_labels = p.page_labels;
             t.ed.form.highlight = p.fields;
@@ -18823,9 +18839,10 @@ mod tests {
                 assert_eq!(dlg::unclear_names(&tree), [""; 0], "{at}");
 
                 let mut reached = Vec::new();
-                // Settings' twenty choices come before its Close.
+                // Settings' twenty-odd choices, the timestamp server last (#249), come before
+                // its Close.
                 let presses = match app.dialog {
-                    Dialog::Settings(_) => 30,
+                    Dialog::Settings(_) => 34,
                     _ => buttons.len() + 12,
                 };
                 for _ in 0..presses {
