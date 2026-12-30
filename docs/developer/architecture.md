@@ -2603,7 +2603,10 @@ A printer's paper sizes (ENH-14's stage 1) come from `print::papers` as a `Paper
 a label such as "Letter (8.5 × 11 in)", the size in points, the margins when known) and the default. On Linux and
 macOS `paper::cups_papers` asks CUPS over IPP with LimarePDF's own client (`ipp.rs`: one Get-Printer-Attributes
 request, IPP/1.1, over HTTP to the server `CUPS_SERVER` or `client.conf` names, else CUPS's local socket, else
-`localhost:631`; the answer read whole, collections nested at most 8 deep, at most 16 MiB). `media-supported`'s
+`localhost:631`; the answer read whole, collections nested at most 8 deep, at most 16 MiB). The HTTP is
+`http.rs`'s, on the standard library alone: one POST over a local socket or TCP, the answer read whole by its
+length, in chunks or to the end within the caller's deadline and size, its messages naming who answers; `ipp.rs`
+takes only a 200's body. `media-supported`'s
 PWG names give the sizes and labels (`paper::pwg_label`), each taking the size and margins of the nearest
 `media-col-database` entry within a millimetre, the bordered one where a size is borderless too (a PPD queue's
 sizes are the PPD's own, A4 210.06 × 296.93 mm); custom sizes and the duplex variants CUPS lists as custom are

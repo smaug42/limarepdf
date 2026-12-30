@@ -3,23 +3,18 @@
 //! CUPS-Get-Printers and CUPS-Get-Default, sent over HTTP to CUPS's own socket or its port,
 //! encoded and read here (RFC 8010). Used on Linux and macOS for the printer's paper sizes
 //! and margins, which `lpoptions` doesn't give, and to list the printers at once, where
-//! `lpstat` waits for those the network announces.
+//! `lpstat` waits for those the network announces. The HTTP it goes over is `http.rs`'s.
 #![cfg_attr(windows, allow(dead_code))]
 
+pub(crate) use crate::http::Server;
+use crate::http::{self, bracketed};
 use crate::Result;
 use anyhow::{anyhow, bail};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// Where the printing service listens.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Server {
-    /// A local socket, as CUPS's own.
-    Socket(PathBuf),
-    /// A host and its port.
-    Host(String, u16),
-}
+/// Who answers, as messages name it.
+const WHO: &str = "the printing service";
 
 /// An attribute's name and values.
 pub(crate) type Attribute = (String, Vec<Value>);
@@ -382,15 +377,6 @@ pub(crate) fn cups_printers(
     Ok((listed, default))
 }
 
-/// `h` as it goes in a URI or a Host header: an IPv6 address in brackets.
-fn bracketed(h: &str) -> String {
-    if h.contains(':') {
-        format!("[{h}]")
-    } else {
-        h.to_string()
-    }
-}
-
 /// `s` as it goes in a URI's path: letters, digits and `-._~` as they are, the rest as
 /// `%XX` bytes.
 fn escaped(s: &str) -> String {
@@ -405,192 +391,39 @@ fn escaped(s: &str) -> String {
     out
 }
 
-/// A connection to the printing service.
-enum Conn {
-    #[cfg(unix)]
-    Socket(std::os::unix::net::UnixStream),
-    Tcp(std::net::TcpStream),
-}
-
-impl Conn {
-    fn open(server: &Server, limit: Duration) -> Result<Conn> {
-        let cannot = |e: std::io::Error| anyhow!("cannot reach the printing service: {e}");
-        match server {
-            #[cfg(unix)]
-            Server::Socket(p) => Ok(Conn::Socket(
-                std::os::unix::net::UnixStream::connect(p).map_err(cannot)?,
-            )),
-            #[cfg(not(unix))]
-            Server::Socket(_) => bail!("cannot reach the printing service: no local sockets here"),
-            Server::Host(h, port) => {
-                use std::net::ToSocketAddrs;
-                let addrs = (h.as_str(), *port).to_socket_addrs().map_err(cannot)?;
-                let mut last = None;
-                for a in addrs {
-                    match std::net::TcpStream::connect_timeout(&a, limit) {
-                        Ok(s) => return Ok(Conn::Tcp(s)),
-                        Err(e) => last = Some(e),
-                    }
-                }
-                Err(cannot(last.unwrap_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::NotFound, "no address")
-                })))
-            }
-        }
-    }
-    /// Waits on each read and write for at most `d`.
-    fn wait_at_most(&self, d: Duration) -> std::io::Result<()> {
-        let d = Some(d.max(Duration::from_millis(1)));
-        match self {
-            #[cfg(unix)]
-            Conn::Socket(s) => s.set_read_timeout(d).and(s.set_write_timeout(d)),
-            Conn::Tcp(s) => s.set_read_timeout(d).and(s.set_write_timeout(d)),
-        }
-    }
-}
-
-impl Read for Conn {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            #[cfg(unix)]
-            Conn::Socket(s) => s.read(buf),
-            Conn::Tcp(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for Conn {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self {
-            #[cfg(unix)]
-            Conn::Socket(s) => s.write(buf),
-            Conn::Tcp(s) => s.write(buf),
-        }
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            #[cfg(unix)]
-            Conn::Socket(s) => s.flush(),
-            Conn::Tcp(s) => s.flush(),
-        }
-    }
-}
-
 /// Posts the IPP request `body` to `path` on `server` and returns the IPP answer, all
 /// within `limit`.
 fn post(server: &Server, path: &str, body: &[u8], limit: Duration) -> Result<Vec<u8>> {
-    let deadline = Instant::now() + limit;
-    let left = || deadline.saturating_duration_since(Instant::now());
-    let too_slow = || {
-        anyhow!(
-            "the printing service didn't answer within {} seconds",
-            limit.as_secs()
-        )
-    };
-    let host = match server {
-        Server::Socket(_) => "localhost".to_string(),
-        Server::Host(h, p) => format!("{}:{p}", bracketed(h)),
-    };
-    let head = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/ipp\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let mut conn = Conn::open(server, limit)?;
-    let lost = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => too_slow(),
-        _ => anyhow!("the printing service stopped answering: {e}"),
-    };
-    conn.wait_at_most(left()).map_err(lost)?;
-    conn.write_all(head.as_bytes()).map_err(lost)?;
-    conn.write_all(body).map_err(lost)?;
-    let mut reply = Vec::new();
-    let mut buf = [0u8; 16 << 10];
-    loop {
-        if left().is_zero() {
-            return Err(too_slow());
-        }
-        // macOS refuses to change the waits of a socket whose other end has closed, as CUPS
-        // closes it after answering (BUG-48): the wait set before still ends by the deadline,
-        // so what is left of the answer is read on.
-        match conn.wait_at_most(left()) {
-            Err(e) if e.kind() != std::io::ErrorKind::InvalidInput => return Err(lost(e)),
-            _ => {}
-        }
-        let n = match conn.read(&mut buf) {
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(lost(e)),
-        };
-        if n == 0 {
-            break;
-        }
-        reply.extend_from_slice(&buf[..n]);
-        if reply.len() > MAX_ANSWER {
-            bail!("the printing service's answer is too long");
-        }
-    }
-    http_body(&reply)
+    let answer = http::post(&http::Post {
+        who: WHO,
+        server,
+        path,
+        content_type: "application/ipp",
+        body,
+        limit,
+        most: MAX_ANSWER,
+    })?;
+    success(answer)
 }
 
-/// The body of the HTTP answer `reply`, read whole: refused unless it is a success.
-fn http_body(reply: &[u8]) -> Result<Vec<u8>> {
-    let split = reply.windows(4).position(|w| w == b"\r\n\r\n");
-    let split = split.ok_or_else(|| anyhow!("the printing service's answer was cut short"))?;
-    let head = String::from_utf8_lossy(&reply[..split]);
-    let rest = &reply[split + 4..];
-    let mut lines = head.lines();
-    let status = lines.next().unwrap_or_default();
-    let code = status.split_whitespace().nth(1).unwrap_or_default();
-    if code != "200" {
+/// The body of an HTTP answer: refused unless it is a success.
+fn success(answer: http::Answer) -> Result<Vec<u8>> {
+    if answer.code != 200 {
         bail!(
-            "the printing service answered “{}”",
-            crate::display_line(status, 80)
+            "{WHO} answered “{}”",
+            crate::display_line(&answer.status_line, 80)
         );
     }
-    let header = |name: &str| {
-        head.lines().skip(1).find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            k.trim()
-                .eq_ignore_ascii_case(name)
-                .then(|| v.trim().to_string())
-        })
-    };
-    if header("Transfer-Encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
-        return dechunked(rest);
-    }
-    match header("Content-Length").and_then(|v| v.parse::<usize>().ok()) {
-        Some(n) if rest.len() >= n => Ok(rest[..n].to_vec()),
-        Some(_) => bail!("the printing service's answer was cut short"),
-        None => Ok(rest.to_vec()),
-    }
-}
-
-/// A body sent in chunks, put together.
-fn dechunked(mut rest: &[u8]) -> Result<Vec<u8>> {
-    let short = || anyhow!("the printing service's answer was cut short");
-    let mut out = Vec::new();
-    loop {
-        let end = rest
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .ok_or_else(short)?;
-        let size = String::from_utf8_lossy(&rest[..end]);
-        let size = size.split(';').next().unwrap_or_default().trim();
-        let n = usize::from_str_radix(size, 16).map_err(|_| short())?;
-        rest = &rest[end + 2..];
-        if n == 0 {
-            return Ok(out);
-        }
-        let chunk = rest.get(..n).ok_or_else(short)?;
-        out.extend_from_slice(chunk);
-        rest = rest.get(n + 2..).ok_or_else(short)?;
-    }
+    Ok(answer.body)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::io::{Read, Write};
+    #[cfg(unix)]
+    use std::time::Instant;
 
     /// A value written into a made-up answer.
     pub(crate) enum V {
@@ -787,19 +620,20 @@ pub(crate) mod tests {
         assert_eq!(bracketed("::1"), "[::1]");
     }
 
+    /// Only a success's body is taken, read by length or in chunks (`http.rs`); another
+    /// answer is refused, naming its status, and one cut short says so.
     #[test]
-    fn http_bodies_are_read_by_length_or_in_chunks() {
-        let by_length = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcXYZ";
-        assert_eq!(http_body(by_length).unwrap(), b"abc");
+    fn only_a_successful_answers_body_is_taken() {
+        let body = |r: &[u8]| http::read_answer(WHO, r).and_then(success);
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n";
-        assert_eq!(http_body(chunked).unwrap(), b"abcde");
-        let e = http_body(b"HTTP/1.1 403 Forbidden\r\n\r\n").unwrap_err();
-        assert!(e.to_string().contains("403 Forbidden"), "{e}");
-        assert!(http_body(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc").is_err());
-        assert!(
-            http_body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nabc").is_err()
+        assert_eq!(body(chunked).unwrap(), b"abcde");
+        let e = body(b"HTTP/1.1 403 Forbidden\r\n\r\n").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "the printing service answered “HTTP/1.1 403 Forbidden”"
         );
-        assert!(http_body(b"HTTP/1.1 200 OK\r\n").is_err());
+        let e = body(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc").unwrap_err();
+        assert_eq!(e.to_string(), "the printing service's answer was cut short");
     }
 
     /// A stand-in printing service on a socket of its own, answering one request with

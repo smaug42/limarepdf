@@ -50,6 +50,7 @@ mod glyph_ink;
 mod graft;
 mod guides;
 mod history;
+mod http;
 mod ids;
 mod imgs;
 mod incremental;
