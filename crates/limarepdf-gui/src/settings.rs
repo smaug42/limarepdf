@@ -1974,7 +1974,8 @@ mod tests {
         s.save();
         let mut s = Settings::from_file(Some(f.clone()));
         assert_eq!(s.redact_family.as_deref(), Some("Caveat"));
-        // Caveat ships with LimarePDF, so it is there once the installed fonts are read.
+        // Caveat, one of the test fonts, is there once they are added, whatever ran before.
+        crate::font_list::test_family("Caveat");
         let _ = limarepdf_core::typefaces();
         s.find_redact_family();
         let named = s.redact_look.font.typeface().map(|t| t.name.clone());
