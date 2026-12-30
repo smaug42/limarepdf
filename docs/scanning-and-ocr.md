@@ -168,7 +168,7 @@ pages or all. It runs in the background and can be undone. On the command line: 
 ### Adding a language file
 
 Korean, Cyrillic, Greek and Arabic are each read with a language file, PaddleOCR's recognition model for them (8 to
-13 MB), which you download yourself: LimarePDF never connects to the internet.
+13 MB), which you download yourself: LimarePDF never downloads anything.
 
 1. In the Recognise text (OCR) tool, choose the language in the **Language** list. Until its file is added, a note
    gives the file's size, and **Recognise** and **Recognise an area** are greyed; a picture's **Recognise text**,

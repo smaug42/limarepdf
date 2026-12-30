@@ -75,9 +75,8 @@ Small or medium additions that build on what LimarePDF already has:
 
 ## Signing, beyond digital signatures
 
-- Timestamps from a timestamp server when signing (M; connects to the server you choose, only while signing;
-  Acrobat has none set up by default), then long-term validation, adding revocation answers to the document (L).
-  Waiting until someone asks for it; signatures carry the computer's time until then
+- Long-term validation, adding revocation answers to the document (L), on top of the timestamps signing can carry
+  (#249). Waiting until someone asks for it
 - Revocation checking (OCSP, CRL) for certificates from authorities (M; network)
 - Adobe's list of trusted authorities (AATL; only distributed to Adobe products as far as known) or the EU
   trusted lists (large, changing XML with its own signatures) (L)

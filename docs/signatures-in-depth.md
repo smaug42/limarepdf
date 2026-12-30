@@ -310,6 +310,7 @@ memory until it is redrawn or LimarePDF closes; none is written anywhere.)
 limarepdf-cli sign contract.pdf -o contract-signed.pdf --page 2 --rect 350,600,200,60
 limarepdf-cli sign form.pdf -o form-signed.pdf --field Approver --reason "Approved" --location Ottawa
 limarepdf-cli sign form.pdf -o form-final.pdf --field Director --lock-document
+limarepdf-cli sign form.pdf -o form-signed.pdf --field Approver --timestamp http://timestamp.digicert.com
 ```
 
 The first puts your signature in a new box on page 2: 200 by 60 points, 350 points from the left and 600 from the
@@ -321,6 +322,11 @@ default; when that can't be noted, a `warning:` line says so after the signed fi
 succeeds. In the app, the Signed message says so. `--reason` and `--location` are your own statements, shown with the signature by every reader. On the
 command line, signing adds only the signature (and draws in fill-and-sign items).
 
+`--timestamp URL` has the timestamp server at that `http://` address stamp the signature (see
+[Timestamps](#what-signing-does) below), and the output names it. The address is read before the password is asked
+for, so one that can't be used (an `https://` one, say) fails at once. When no timestamp comes, nothing is written
+and the command fails, saying why; leave `--timestamp` out to sign without one.
+
 ### What signing does
 
 The rest applies to signing in the app and from the command line alike.
@@ -328,12 +334,30 @@ The rest applies to signing in the app and from the command line alike.
 **What LimarePDF writes**, as Acrobat does by default: an `adbe.pkcs7.detached` signature (CMS) with SHA-256 (SHA-384 for
 a P-384 key), carrying your certificate and, for an ID from a certificate authority, the authority certificates
 that came with it; the signing time from your computer's clock; the signer's certificate named inside the signed
-data (ESS signing-certificate-v2, so a certificate with the same key can't be put in its place); and the signature
-field's look. The look is always visible: on the left your name in handwriting (or your own signature: in the
-app your saved fill-and-sign signature, on the command line a picture with `--image`; `--style` picks the
-handwriting), on the right "Digitally signed by NAME" and "Date:
+data (ESS signing-certificate-v2, so a certificate with the same key can't be put in its place); when you ask for
+one, a timestamp from a timestamp server (below); and the signature field's look. The look is always visible: on the
+left your name in handwriting (or your own signature: in the app your saved fill-and-sign signature, on the command
+line a picture with `--image`; `--style` picks the handwriting), on the right "Digitally signed by NAME" and "Date:
 2026.10.16 14:23:05 -04'00'" in your computer's time zone, as Acrobat shows it. On a turned page the look is turned
 with it, so it reads upright.
+
+**Timestamps** (the timestamp server in Settings > Signing and the signing window's tick box, `--timestamp` on the
+command line; [Timestamps](signatures.md#timestamps) for the steps). Once the signature's value is made, LimarePDF
+sends the server an RFC 3161 request over plain HTTP: the SHA-256 digest of that value, a random 64-bit number (the
+nonce) and a request for the authority's certificate, nothing else. The token it answers with goes into the
+signature as its timestamp (an unsigned attribute, `id-aa-timeStampToken`), as Acrobat writes one. Before using it,
+LimarePDF checks it as checking a signature would, and refuses it, saying why, unless the authority's signature over
+it checks, it is over that digest made with SHA-256, it carries the number sent, the authority's own certificate
+meets RFC 3161's profile (its uses, as in [What LimarePDF checks before
+trusting](#what-limarepdf-checks-before-trusting); its issuers are judged when someone trusts it) and is valid at
+the time given, the authority's RSA key, if it has one, has at least 2048 bits, and nothing in it uses SHA-1. A
+token checking would warn of is of no use to you, so none is written. The signature keeps 16 KiB more room for the
+token; a larger one (an authority that sends many certificates) is asked for again with room made for it, and the
+signature is made again around it. An answer is read only up to 1 MiB, within 30 seconds of starting to connect,
+straight from the server and never through a proxy. An `https://` address, an address with a user name and a
+redirect are refused, saying why; the token is signed, so plain HTTP loses nothing. When no timestamp comes, nothing
+is written: the app asks whether to sign without one, and the command line fails. The token's time doesn't change
+the signature's look, which shows your computer's time as Acrobat's does.
 
 **Earlier signatures stay valid.** The signature is added after the file's existing bytes, in one new revision,
 and nothing before it changes. A second signer's signature shows on the first one as *signed in field …*, an
@@ -888,9 +912,10 @@ The full record, with the files used, is in [Testing](developer/testing.md#digit
 - A file the PDF reader can't open at all can't be checked.
 - In the app, a signature goes in a field or a box you choose on the page; it can't be moved or resized afterwards
   (sign again in a new copy instead).
-- Signatures carry no timestamp from a timestamp authority, so their signing time is your computer's
-  claim, and once your certificate expires, checkers can't tell the signature was made while it was valid. No
-  long-term validation data is added either.
+- Without a timestamp ([Timestamps](signatures.md#timestamps)), a signature's signing time is your computer's claim,
+  and once your certificate expires, checkers can't tell the signature was made while it was valid. A timestamp
+  server is asked straight, never through a proxy, and over plain HTTP only. No long-term validation data is added,
+  with a timestamp or without.
 - A password-protected document is signed only with its own protection: a new password needs the whole file
   written, so a document set to get one when saved isn't signed until it is saved and opened again (see
   [Protected documents](#protected-documents)). Certificate encryption isn't read at all.

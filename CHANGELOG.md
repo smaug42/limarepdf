@@ -12,6 +12,13 @@
   permissions password is asked for before the signing window opens, and `sign` says so before asking for the ID's
   password. Before, protected documents couldn't be signed at all
   ([Sign a protected document](docs/security.md#sign-a-protected-document)) (#251).
+- Timestamps when signing: set a timestamp server in **Settings > Signing** (none is set at first), and the
+  signing window offers **Add a timestamp from** it, kept as you leave it; `limarepdf-cli sign --timestamp URL` does
+  the same. The server, a timestamp authority, vouches for when you signed, whatever your computer's clock says. It
+  is sent only the signature's digest and a random number, over plain HTTP (what it answers is signed), and its
+  answer is checked as checking a signature would before it goes in. When no timestamp comes, nothing is signed:
+  the app says why and offers to sign without one, and the command line fails, saying why. Before, a signature's
+  time was always your computer's ([Timestamps](docs/signatures.md#timestamps)) (#249).
 - `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
   first line of a file. `--password` puts it on the command line, where other users of the computer can see it
   while the command runs and where the shell's history keeps it.
