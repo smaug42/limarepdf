@@ -36,3 +36,4 @@ mod sign_protected;
 mod sign_timestamp;
 mod unwritable_settings;
 mod verify;
+mod verify_revocation;

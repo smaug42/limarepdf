@@ -25,8 +25,8 @@ use limarepdf_core::{short_list, EditableFonts, LanguageFiles, OcrLanguage};
 use limarepdf_core::{sign_label, InkColor, SignArt, SignRole, SignStyle};
 use limarepdf_core::{Align, Pattern, PatternKind, Query, RedactLook, Redaction};
 use limarepdf_core::{
-    CertInfo, ChangeKind, FieldLock, LockAction, Permissions, Refusal, SigKind, SigStatus,
-    SignatureReport, TimeSource, Trust, TrustList, TrustRole,
+    AnswerKind, CertInfo, ChangeKind, FieldLock, LockAction, Permissions, Refusal, RevocationCheck,
+    RevocationStatus, SigKind, SigStatus, SignatureReport, TimeSource, Trust, TrustList, TrustRole,
 };
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
@@ -590,6 +590,12 @@ enum Cmd {
         /// every timestamp authority a signature carries, is trusted
         #[arg(long)]
         require_trusted: bool,
+        /// Also ask the servers the trusted signers' certificates name whether their issuers
+        /// withdrew them, where the file holds no answer, and fetch issuers' certificates a
+        /// chain lacks: over plain HTTP, at most 30 seconds a server, each sent only which
+        /// certificate is asked about. Nothing is written into the file
+        #[arg(long, conflicts_with = "signed_version")]
+        online: bool,
         /// Save the version signature N (numbered as listed) signed, instead of the
         /// results
         #[arg(
@@ -3174,9 +3180,23 @@ fn some(s: &Option<String>) -> String {
 const VERIFY_TIME: &str = "%Y-%m-%d %H:%M:%S %:z";
 
 /// `limarepdf-cli verify` as text. Everything taken from the file is cleaned for display.
-fn print_verify(input: &Path, rep: &SignatureReport) -> Result<()> {
+/// Whether certificates were withdrawn, a line for each: one withdrawn too early in capitals.
+fn revocation_lines(c: &RevocationCheck, clean: &dyn Fn(&str) -> String) -> Vec<String> {
+    (c.certs.iter())
+        .map(|r| {
+            let mut text = display_line(&r.text(c.proven), 300);
+            if matches!(r.status, RevocationStatus::Revoked(_)) {
+                text = text.replacen("withdrawn", "WITHDRAWN", 1);
+            }
+            format!("{}: {text}", clean(r.cert.display_name()))
+        })
+        .collect()
+}
+
+fn print_verify(input: &Path, rep: &SignatureReport, online: bool) -> Result<()> {
     let clean = |s: &str| limarepdf_core::display_line(s, 80);
     let n = rep.signatures.len();
+    let mut unchecked = false;
     match n {
         0 => out!("{}: no digital signatures", input.display()),
         1 => out!("{}: 1 digital signature", input.display()),
@@ -3258,6 +3278,19 @@ fn print_verify(input: &Path, rep: &SignatureReport) -> Result<()> {
             }
             row!("Trust:", line);
         }
+        if let Some(c) = &s.revocation {
+            let lines = match revocation_lines(c, &clean) {
+                l if l.is_empty() => vec!["not needed: you trust this certificate itself".into()],
+                l => l,
+            };
+            for (k, line) in lines.into_iter().enumerate() {
+                row!(if k == 0 { "Revocation:" } else { "" }, line);
+            }
+        }
+        let stamp = s.timestamp.iter().flat_map(|t| &t.revocation);
+        let checks = s.revocation.iter().chain(stamp);
+        unchecked |= (checks.flat_map(|c| &c.certs))
+            .any(|r| matches!(r.status, RevocationStatus::NotChecked(_)));
         if !s.changes.is_empty() {
             let signed = s
                 .signed_len
@@ -3336,7 +3369,7 @@ fn print_verify(input: &Path, rep: &SignatureReport) -> Result<()> {
                     Some(t) if t.is_trusted() => format!("{when} by {by} (trusted)"),
                     Some(Trust::Failed(why)) => format!(
                         "{when}, claimed by {by} (NOT TRUSTED: {}; this time isn't used)",
-                        clean(why)
+                        display_line(why, 300)
                     ),
                     t => {
                         let mut line = format!(
@@ -3357,6 +3390,10 @@ fn print_verify(input: &Path, rep: &SignatureReport) -> Result<()> {
                 },
             );
             row!("", format!("digest: {}", ts.digest_text()));
+            let lines = (ts.revocation.iter()).flat_map(|c| revocation_lines(c, &clean));
+            for line in lines {
+                row!("", line);
+            }
         }
         for (label, v) in [
             ("Name:", &s.name),
@@ -3410,6 +3447,14 @@ fn print_verify(input: &Path, rep: &SignatureReport) -> Result<()> {
             out!("   {:<12} {}", "Locks:", lock_text(l, &clean));
         }
     }
+    if unchecked && !online {
+        out!("");
+        out!(
+            "Some certificates weren't checked for withdrawal. To ask the servers they name, run: \
+             limarepdf-cli verify \"{}\" --online",
+            input.display()
+        );
+    }
     Ok(())
 }
 
@@ -3425,8 +3470,9 @@ fn trust_text(t: &Trust, clean: &dyn Fn(&str) -> String) -> String {
                 path.join(" < ")
             )
         }
-        Trust::Unknown(why) => format!("not confirmed: {}", clean(why)),
-        Trust::Failed(why) => format!("NOT TRUSTED: {}", clean(why)),
+        // Reasons whole, as the status's: a withdrawn certificate's says when, and why not.
+        Trust::Unknown(why) => format!("not confirmed: {}", display_line(why, 300)),
+        Trust::Failed(why) => format!("NOT TRUSTED: {}", display_line(why, 300)),
     }
 }
 
@@ -4315,6 +4361,35 @@ fn verify_json(rep: &SignatureReport) -> serde_json::Value {
             .map(|&x| (f64::from(x) * 1000.0).round() / 1000.0)
             .collect()
     };
+    let revocation = |c: &RevocationCheck| {
+        let certs: Vec<serde_json::Value> = (c.certs.iter())
+            .map(|r| {
+                let (status, answer, withdrawn, why) = match &r.status {
+                    RevocationStatus::Good(a) => ("good", Some(a), None, None),
+                    RevocationStatus::RevokedAfter(w) => {
+                        ("withdrawn_after", Some(&w.answer), Some(w), None)
+                    }
+                    RevocationStatus::Revoked(w) => ("withdrawn", Some(&w.answer), Some(w), None),
+                    RevocationStatus::NotChecked(why) => ("not_checked", None, None, Some(why)),
+                };
+                json!({
+                    "certificate": cert(&r.cert),
+                    "status": status,
+                    "source": answer.map(|a| match a.kind {
+                        AnswerKind::Ocsp => "ocsp",
+                        AnswerKind::Crl => "crl",
+                    }),
+                    "by": answer.map(|a| &a.by),
+                    "made": answer.map(|a| a.made.to_rfc3339()),
+                    "online": answer.map(|a| a.online),
+                    "withdrawn_on": withdrawn.map(|w| w.on.to_rfc3339()),
+                    "reason": withdrawn.and_then(|w| w.reason),
+                    "why": why,
+                })
+            })
+            .collect();
+        json!({"time": c.at.to_rfc3339(), "proven": c.proven, "certificates": certs})
+    };
     let sigs: Vec<serde_json::Value> = rep
         .signatures
         .iter()
@@ -4355,6 +4430,7 @@ fn verify_json(rep: &SignatureReport) -> serde_json::Value {
                 })).collect::<Vec<_>>(),
                 "signer": s.signer.as_ref().map(cert),
                 "trust": s.trust.as_ref().map(|t| trust_json(t, &cert)),
+                "revocation": s.revocation.as_ref().map(revocation),
                 "certificates": s.certificates.iter().map(cert).collect::<Vec<_>>(),
                 "name": s.name,
                 "reason": s.reason,
@@ -4371,6 +4447,7 @@ fn verify_json(rep: &SignatureReport) -> serde_json::Value {
                     "time": t.time.to_rfc3339(),
                     "authority": cert(&t.authority),
                     "trust": t.trust.as_ref().map(|t| trust_json(t, &cert)),
+                    "revocation": t.revocation.as_ref().map(revocation),
                     "digest": t.digest,
                     "signature_digest": t.signature_digest,
                 })),
@@ -5280,6 +5357,7 @@ fn run(cmd: Cmd) -> Result<()> {
             password,
             trust_file,
             require_trusted,
+            online,
             signed_version,
             output,
         } => {
@@ -5292,7 +5370,12 @@ fn run(cmd: Cmd) -> Result<()> {
             let bytes =
                 std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
             let trust = trust_for_checking(&trust_file)?;
-            let rep = limarepdf_core::verify_signatures(&bytes, password_for(&password), &trust)?;
+            let mut rep =
+                limarepdf_core::verify_signatures(&bytes, password_for(&password), &trust)?;
+            if online {
+                let found = rep.ask_online(&trust);
+                rep.add_online(found, &trust);
+            }
             if let (Some(n), Some(output)) = (signed_version, output) {
                 let s = n
                     .checked_sub(1)
@@ -5332,7 +5415,7 @@ fn run(cmd: Cmd) -> Result<()> {
             if json {
                 out!("{}", serde_json::to_string_pretty(&verify_json(&rep))?);
             } else {
-                print_verify(&input, &rep)?;
+                print_verify(&input, &rep, online)?;
             }
             if !rep.all_ok() || (require_trusted && !rep.all_trusted()) {
                 std::process::exit(1)
