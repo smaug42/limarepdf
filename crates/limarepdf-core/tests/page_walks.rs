@@ -290,6 +290,7 @@ fn page_walks_child() {
             art: None,
             accept_disallowed: false,
             password: None,
+            timestamp: None,
         };
         sign_document(&bytes, None, &req).unwrap();
     });

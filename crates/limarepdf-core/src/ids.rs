@@ -31,6 +31,8 @@ mod oid {
     pub const EMAIL_PROTECTION: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.4");
     /// Adobe Authentic Documents Trust, which Acrobat puts in its self-signed IDs.
     pub const ADOBE_AUTHENTIC_DOCUMENTS: Oid = Oid::new_unwrap("1.2.840.113583.1.1.5");
+    #[cfg(any(test, feature = "test-seams"))]
+    pub const TIME_STAMPING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.8");
 }
 
 /// The key size of the IDs LimarePDF makes.
@@ -478,6 +480,81 @@ fn self_signed(key: &Key, new: &NewId) -> Result<Vec<u8>> {
     .map_err(|e| anyhow!("making the certificate failed: {e}"))?;
     cert.to_der()
         .map_err(|e| anyhow!("encoding the certificate failed: {e}"))
+}
+
+/// The extensions of the tests' stand-in timestamp authority: the key's identifier, key
+/// usage for signing (critical), and an extended key usage of timestamping alone, critical
+/// as RFC 3161 requires; or, `for_timestamps` false, a new ID's signing uses.
+#[cfg(any(test, feature = "test-seams"))]
+struct Authority {
+    subject: x509_cert::name::Name,
+    for_timestamps: bool,
+}
+
+#[cfg(any(test, feature = "test-seams"))]
+impl x509_cert::builder::profile::BuilderProfile for Authority {
+    fn get_issuer(&self, subject: &x509_cert::name::Name) -> x509_cert::name::Name {
+        subject.clone()
+    }
+
+    fn get_subject(&self) -> x509_cert::name::Name {
+        self.subject.clone()
+    }
+
+    fn build_extensions(
+        &self,
+        spk: spki::SubjectPublicKeyInfoRef<'_>,
+        _issuer_spk: spki::SubjectPublicKeyInfoRef<'_>,
+        tbs: &x509_cert::certificate::TbsCertificate,
+    ) -> x509_cert::builder::Result<Vec<x509_cert::ext::Extension>> {
+        use x509_cert::ext::pkix::{ExtendedKeyUsage, KeyUsage, KeyUsages, SubjectKeyIdentifier};
+        use x509_cert::ext::ToExtension;
+        let subject = tbs.subject();
+        let mut exts = Vec::new();
+        let ski = SubjectKeyIdentifier::try_from(spk)?;
+        exts.push(ski.to_extension(subject, &exts)?);
+        let ku = KeyUsage(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation);
+        exts.push(ku.to_extension(subject, &exts)?);
+        let mut eku = if self.for_timestamps {
+            ExtendedKeyUsage(vec![oid::TIME_STAMPING])
+        } else {
+            ExtendedKeyUsage(vec![oid::EMAIL_PROTECTION, oid::ADOBE_AUTHENTIC_DOCUMENTS])
+        }
+        .to_extension(subject, &exts)?;
+        eku.critical = self.for_timestamps;
+        exts.push(eku);
+        Ok(exts)
+    }
+}
+
+/// A timestamp authority's ID for the tests' stand-in authority
+/// ([`crate::tsa::timestamp_seam`]): a new P-256 key and a self-signed certificate named
+/// `name`, valid from now for a day, meant for timestamps alone, or, `for_timestamps`
+/// false, for signing documents as a new ID is.
+#[cfg(any(test, feature = "test-seams"))]
+pub(crate) fn stand_in_authority(name: &str, for_timestamps: bool) -> Result<UnlockedId> {
+    use der::Encode;
+    use p256::elliptic_curve::Generate;
+    use x509_cert::builder::{Builder, CertificateBuilder};
+    let k = p256::ecdsa::SigningKey::generate_from_rng(&mut rng());
+    let key = Key::P256(k.clone());
+    let validity = x509_cert::time::Validity::from_now(std::time::Duration::from_secs(86_400))
+        .map_err(|e| anyhow!("the validity period can't be encoded: {e}"))?;
+    let serial = x509_cert::serial_number::SerialNumber::generate(&mut rng());
+    let profile = Authority {
+        subject: subject_name(name, None, None)?,
+        for_timestamps,
+    };
+    let cert = CertificateBuilder::new(profile, serial, validity, key.public_key_info()?)
+        .and_then(|b| b.build::<_, p256::ecdsa::DerSignature>(&k))
+        .map_err(|e| anyhow!("making the certificate failed: {e}"))?
+        .to_der()
+        .map_err(|e| anyhow!("encoding the certificate failed: {e}"))?;
+    Ok(UnlockedId {
+        cert: Cert::parse(&cert)?.info(),
+        chain: Vec::new(),
+        key,
+    })
 }
 
 // ------------------------------------------------------------------ reading IDs

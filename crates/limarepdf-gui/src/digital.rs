@@ -1438,6 +1438,7 @@ impl SignWindow {
                     art: art.as_ref().map(|(s, b)| s.art(b)),
                     accept_disallowed,
                     password: input.password.as_deref(),
+                    timestamp: None,
                 },
             )?;
             let signed = Signed {

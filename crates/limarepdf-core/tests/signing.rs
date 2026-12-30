@@ -11,13 +11,15 @@ use crate::common::saved::Saved;
 use crate::common::tool;
 use crate::sigkit;
 
+use limarepdf_core::timestamp_seam::{Answer, StandIn};
 use limarepdf_core::{
     append_edits, sign_document, sign_locks, signing_not_allowed, signing_refused,
     verify_signatures, AnnotKind, AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges,
     Encryption, FieldLock, FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField,
     NewId, Pdf, Permissions, Restrictions, ReviewState, Shape, ShapeLook, SigKind, SigStatus,
     SignArt, SignLocks, SignPlace, SignRequest, SignRole, SignStyle, SignatureReport,
-    SignedDocument, Stamp, StampPlace, TextStyle, Trust, TrustList, TrustRole, UnlockedId,
+    SignedDocument, Stamp, StampPlace, TextStyle, TimestampFailed, TimestampServer, Trust,
+    TrustList, TrustRole, UnlockedId,
 };
 use lopdf::{
     dictionary, Dictionary, Document, EncryptionState, EncryptionVersion, Object, ObjectId, Stream,
@@ -92,6 +94,7 @@ fn req(id: &UnlockedId, place: SignPlace) -> SignRequest<'_> {
         art: None,
         accept_disallowed: false,
         password: None,
+        timestamp: None,
     }
 }
 
@@ -2947,6 +2950,186 @@ fn cross_check_hidden_content_with_poppler() {
                 .count(),
             1,
             "{hide:?}: {sigs}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------- timestamps (#249)
+
+/// A stand-in timestamp authority answering with `answers`, and the server it is, as a
+/// signer sets it.
+fn authority(answers: Vec<Answer>) -> (StandIn, TimestampServer) {
+    let s = StandIn::start(answers);
+    let server = TimestampServer::parse(&s.address()).unwrap();
+    (s, server)
+}
+
+/// The elements of `b`, DER one after another: each one's tag, its contents and the whole.
+fn elements(mut b: &[u8]) -> Vec<(u8, &[u8], &[u8])> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let head = if b[1] < 0x80 {
+            2
+        } else {
+            2 + usize::from(b[1] & 0x7f)
+        };
+        let len = der_len(b);
+        out.push((b[0], &b[head..len], &b[..len]));
+        b = &b[len..];
+    }
+    out
+}
+
+/// The newest signature's value in `bytes` and the timestamp token its CMS carries.
+fn value_and_token(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let [_, b, c, _] = last_range(bytes);
+    let raw: Vec<u8> = bytes[b + 1..c - 1]
+        .chunks(2)
+        .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
+        .collect();
+    let info = elements(elements(&raw[..der_len(&raw)])[0].1);
+    let signed_data = elements(elements(info[1].1)[0].1);
+    let signer = elements(elements(signed_data.last().unwrap().1)[0].1);
+    let value = signer.iter().find(|e| e.0 == 0x04).unwrap().1.to_vec();
+    let unsigned = signer.iter().find(|e| e.0 == 0xa1).expect("a timestamp");
+    let attr = elements(elements(unsigned.1)[0].1);
+    (value, elements(attr[1].1)[0].2.to_vec())
+}
+
+/// A signature asked to be timestamped carries the authority's token over its value: it
+/// stays valid with nothing to warn of, shows the authority's time, and stays so as more
+/// signatures are added. The authority is sent the digest of the value and a number,
+/// nothing of the document.
+#[test]
+fn a_signature_is_timestamped_by_the_server_set() {
+    let (stand_in, server) = authority(vec![Answer::Grant]);
+    let mut bytes = base_pdf();
+    for (n, id) in [rsa(), p256(), p384()].into_iter().enumerate() {
+        let r = SignRequest {
+            timestamp: Some(&server),
+            ..req(id, new_box(n))
+        };
+        let before = chrono::Utc::now() - chrono::Duration::seconds(1);
+        bytes = sign(&bytes, &r).bytes;
+        let after = chrono::Utc::now() + chrono::Duration::seconds(1);
+        all_valid(&bytes, None, n + 1);
+        let rep = report(&bytes);
+        for (k, s) in rep.signatures.iter().enumerate() {
+            let ts = s
+                .timestamp
+                .as_ref()
+                .unwrap_or_else(|| panic!("{n} {k}: timestamped"));
+            assert_eq!(
+                ts.authority.display_name(),
+                "LimarePDF stand-in timestamp authority"
+            );
+        }
+        let ts = rep.signatures.last().unwrap().timestamp.as_ref().unwrap();
+        assert!((before..after).contains(&ts.time.to_utc()), "{}", ts.time);
+        let (value, _) = value_and_token(&bytes);
+        let asked = &stand_in.requests()[n];
+        assert!(asked.windows(32).any(|w| w == Hash::Sha256.of(&[&value])));
+        assert!(asked.len() < 80, "{} bytes asked", asked.len());
+    }
+}
+
+/// A token larger than the room kept for it is asked for again with room for it, over the
+/// new signature's value; the signature holds the second token, and checks.
+#[test]
+fn a_timestamp_larger_than_its_room_is_asked_for_again() {
+    let (stand_in, server) = authority(vec![Answer::GrantCarrying(50)]);
+    let r = SignRequest {
+        timestamp: Some(&server),
+        ..req(rsa(), new_box(0))
+    };
+    let signed = sign(&base_pdf(), &r);
+    all_valid(&signed.bytes, None, 1);
+    let asked = stand_in.requests();
+    assert_eq!(asked.len(), 2);
+    assert_ne!(asked[0], asked[1]);
+    let (_, token) = value_and_token(&signed.bytes);
+    assert!(token.len() > 16 << 10, "{} bytes", token.len());
+    let rep = report(&signed.bytes);
+    let ts = rep.signatures[0].timestamp.as_ref().unwrap();
+    assert_eq!(ts.certificates.len(), 51);
+}
+
+/// When no timestamp can be had nothing is signed, and the error, a [`TimestampFailed`],
+/// says why.
+#[test]
+fn without_a_timestamp_nothing_is_signed() {
+    let (_stand_in, server) = authority(vec![Answer::Refuse]);
+    let r = SignRequest {
+        timestamp: Some(&server),
+        ..req(rsa(), new_box(0))
+    };
+    let e = sign_document(&base_pdf(), None, &r).unwrap_err();
+    let failed = e
+        .downcast_ref::<TimestampFailed>()
+        .expect("a TimestampFailed");
+    assert_eq!(failed.server, "127.0.0.1");
+    assert_eq!(
+        e.to_string(),
+        "no timestamp could be had, so nothing was signed: the timestamp server 127.0.0.1 \
+         refused to give a timestamp: request not accepted; it doesn't take the digest used"
+    );
+}
+
+/// OpenSSL checks the token in timestamped signatures as RFC 3161's (`openssl ts -verify`,
+/// trusting the stand-in authority), and Poppler still finds them valid.
+#[test]
+#[ignore]
+fn cross_check_timestamps_with_openssl_and_pdfsig() {
+    let dir = tool::Scratch::new("signing-timestamps");
+    let (_stand_in, server) = authority(vec![Answer::Grant]);
+    for (name, id) in [("rsa", rsa()), ("p256", p256())] {
+        let r = SignRequest {
+            timestamp: Some(&server),
+            ..req(id, new_box(0))
+        };
+        let bytes = sign(&base_pdf(), &r).bytes;
+        let path = dir.join(format!("{name}.pdf"));
+        std::fs::write(&path, &bytes).unwrap();
+        let out = tool::output(std::process::Command::new("pdfsig").arg(&path))
+            .expect("pdfsig installed");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("Signature Validation: Signature is Valid."),
+            "{name}: {text}"
+        );
+        openssl_verifies(&dir, &bytes, name);
+
+        let (value, token) = value_and_token(&bytes);
+        let rep = report(&bytes);
+        let authority = &rep.signatures[0].timestamp.as_ref().unwrap().authority;
+        std::fs::write(dir.join("value.bin"), &value).unwrap();
+        std::fs::write(dir.join("token.der"), &token).unwrap();
+        std::fs::write(dir.join("tsa.der"), &authority.der).unwrap();
+        let openssl = |args: &[&str]| {
+            let mut cmd = std::process::Command::new("openssl");
+            cmd.current_dir(dir.path()).args(args);
+            tool::output(&mut cmd).expect("openssl installed")
+        };
+        let pem = openssl(&[
+            "x509", "-inform", "DER", "-in", "tsa.der", "-out", "tsa.pem",
+        ]);
+        assert!(pem.status.success());
+        let out = openssl(&[
+            "ts",
+            "-verify",
+            "-data",
+            "value.bin",
+            "-in",
+            "token.der",
+            "-token_in",
+            "-CAfile",
+            "tsa.pem",
+        ]);
+        let said = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && said.contains("Verification: OK"),
+            "{name}: {said}"
         );
     }
 }

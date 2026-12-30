@@ -176,6 +176,7 @@ fn a_signed_file_changed_while_it_was_saved_is_not_replaced() {
         art: None,
         accept_disallowed: false,
         password: None,
+        timestamp: None,
     };
     let signed = limarepdf_core::sign_document(&doc.to_bytes().unwrap(), None, &request).unwrap();
     std::fs::write(&path, &signed.bytes).unwrap();

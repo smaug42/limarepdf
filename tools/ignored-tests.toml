@@ -1117,6 +1117,14 @@ group = "G6"
 needs = ["openssl", "pdfsig", "pdftotext", "qpdf"]
 
 [[test]]
+name = "signing::cross_check_timestamps_with_openssl_and_pdfsig"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/signing.rs"
+group = "G6"
+needs = ["openssl", "pdfsig"]
+
+[[test]]
 name = "signing::cross_check_with_pdfsig_and_openssl"
 crate = "limarepdf-core"
 target = "--test all"

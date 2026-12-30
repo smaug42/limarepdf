@@ -19818,6 +19818,7 @@ mod tests {
             art: None,
             accept_disallowed: false,
             password: None,
+            timestamp: None,
         };
         let signed = limarepdf_core::sign_document(&doc.to_bytes().unwrap(), None, &request);
         let path = dir.join("locked.pdf");

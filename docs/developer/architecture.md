@@ -2606,7 +2606,7 @@ request, IPP/1.1, over HTTP to the server `CUPS_SERVER` or `client.conf` names, 
 `localhost:631`; the answer read whole, collections nested at most 8 deep, at most 16 MiB). The HTTP is
 `http.rs`'s, on the standard library alone: one POST over a local socket or TCP, the answer read whole by its
 length, in chunks or to the end within the caller's deadline and size, its messages naming who answers; `ipp.rs`
-takes only a 200's body. `media-supported`'s
+takes only a 200's body, and `tsa.rs` sends timestamp requests with it (see signing's timestamps). `media-supported`'s
 PWG names give the sizes and labels (`paper::pwg_label`), each taking the size and margins of the nearest
 `media-col-database` entry within a millimetre, the bordered one where a size is borderless too (a PPD queue's
 sizes are the PPD's own, A4 210.06 × 296.93 mm); custom sizes and the duplex variants CUPS lists as custom are
@@ -3277,6 +3277,20 @@ new box or a certification needs changes allowed too. `sign_at` refuses with its
 app asks for the permissions password before the signing window opens (`Dialog::PermissionsPassword`, kept as
 `Tab::password`), and the CLI before the ID's password. A password set to save with (`Pdf::encryption`) can't go
 into a revision, so signing refuses it (`PASSWORD_SET`) and `append_edits` leaves the save to a whole write.
+
+A timestamp (#249) is asked for when `SignRequest::timestamp` names a server (`TimestampServer`, read from a plain
+`http://` address: an https one or a user name is refused). `/Contents` then keeps 16 KiB more room
+(`TOKEN_ROOM`). `cms_write::sign` makes the signature without putting its SignedData together, so `tsa.rs` can ask
+for a token over its value (RFC 3161 TimeStampReq: the value's SHA-256 digest, a random nonce, the authority's
+certificate asked for) with `http.rs` within 30 seconds, reading at most 1 MiB, and `Signed::finish` puts the token
+in as the signer's unsigned attribute. The token is checked before it is used, as verifying would check it: granted,
+over the value (`cms_check::check_timestamp`), with the nonce sent, from an authority whose certificate is for
+timestamps alone (`Purpose::Timestamping`) and valid at the time it gives, with no short RSA key or SHA-1. A
+redirect isn't followed, and every failure is a `TimestampFailed`, after which nothing is signed; the app offers to
+sign without a timestamp and the CLI fails. A token larger than its room is asked for again once, with the document
+as it was before the signature went in and room for it. Tests use `tsa::timestamp_seam` (the `test-seams`
+feature): a stand-in authority on 127.0.0.1 that signs its tokens with a P-256 key and a certificate
+`ids::stand_in_authority` makes as it starts, through `cms_write::encapsulated`, and answers as each test tells it.
 
 Saving a signed document (`sig_save.rs`, `append_edits`) uses the same writer without a signature: nothing is
 appended when no object changed; otherwise every signature is checked before and after, each must check as it did

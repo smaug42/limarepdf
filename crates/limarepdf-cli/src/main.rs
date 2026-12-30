@@ -5449,6 +5449,7 @@ fn run(cmd: Cmd) -> Result<()> {
                     art,
                     accept_disallowed: false,
                     password: document_password,
+                    timestamp: None,
                 },
             )?;
             saved(limarepdf_core::write_file(&output, &signed.bytes))?;

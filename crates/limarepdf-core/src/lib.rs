@@ -128,6 +128,7 @@ mod text;
 mod tounicode;
 mod trees;
 mod trust;
+mod tsa;
 mod typefaces;
 mod uncertain;
 mod unfillable;
@@ -265,6 +266,9 @@ pub use text::{
     SEARCH_GROUP,
 };
 pub use trust::{is_authority, read_certificates, Added, Trust, TrustEntry, TrustList, TrustRole};
+#[cfg(any(test, feature = "test-seams"))]
+pub use tsa::timestamp_seam;
+pub use tsa::{TimestampFailed, TimestampServer};
 pub use typefaces::{
     add_font_files, typeface, typefaces, typefaces_ready, FaceFile, FontSource, Typeface,
 };
