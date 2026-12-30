@@ -294,6 +294,9 @@ pub enum Act {
     NextComment,
     /// Show the side panel's Signatures tab.
     Signatures,
+    /// Ask the servers the active document's signatures' certificates name whether any was
+    /// withdrawn (#252).
+    CheckOnline,
     /// The details of the active document's nth digital signature. Opened from the
     /// Signatures tab or a signed field, so not in [`ACTIONS`].
     SignatureDetails(usize),
@@ -569,6 +572,7 @@ impl Act {
             | Act::PrevComment
             | Act::NextComment
             | Act::Signatures
+            | Act::CheckOnline
             | Act::SignatureDetails(_)
             | Act::SignedVersion(_)
             | Act::TrustedCertificates
@@ -619,6 +623,22 @@ impl Act {
             | Act::ParagraphOptions => false,
         }
     }
+}
+
+/// Where the check of the active document's digital signatures is ([`Ctx::sig_check`]).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum SigCheck {
+    /// It has no digital signatures, or there is no document.
+    #[default]
+    None,
+    /// They are being checked.
+    Pending,
+    /// They couldn't be checked.
+    Failed,
+    /// Checked, and their certificates' servers are being asked.
+    Asking,
+    /// Checked, with nothing being asked.
+    Ready,
 }
 
 /// What the commands' conditions are checked against, taken once per frame.
@@ -793,6 +813,8 @@ pub struct Ctx {
     pub point_corner: bool,
     /// Fill and sign items are on the pages, not yet finished.
     pub signing: bool,
+    /// Where the check of the document's digital signatures is, for Check online.
+    pub sig_check: SigCheck,
     /// Areas are marked for redaction, not yet applied.
     pub marked: bool,
     /// The crop is being set: the pages shown whole with their crop box (Crop).
@@ -910,6 +932,10 @@ fn all_replaceable(c: &Ctx) -> bool {
 }
 fn signing(c: &Ctx) -> bool {
     editable(c) && c.signing
+}
+/// Signatures checked, their certificates' servers not being asked already.
+fn checkable_online(c: &Ctx) -> bool {
+    c.doc && c.sig_check == SigCheck::Ready
 }
 fn marked(c: &Ctx) -> bool {
     editable(c) && c.marked
@@ -3226,9 +3252,17 @@ pub static ACTIONS: &[Action] = &[
     },
     Action {
         act: Act::Signatures,
-        label: "Signatures in this document",
+        label: "Digital signatures",
         icon: icon::SEAL_CHECK,
         hint: "List the document's digital signatures and whether they are valid.",
+        ..BASE
+    },
+    Action {
+        act: Act::CheckOnline,
+        label: "Check signatures online",
+        icon: icon::CLOUD,
+        enabled: checkable_online,
+        hint: crate::signatures::CHECK_ONLINE,
         ..BASE
     },
     Action {
@@ -3665,6 +3699,15 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     if !c.doc {
         return "Open a document first.";
+    }
+    // Asking online waits for the signatures' check, once at a time (#252).
+    if a.act == Act::CheckOnline {
+        return match c.sig_check {
+            SigCheck::None => "This document has no digital signatures.",
+            SigCheck::Pending => "Waits until the digital signatures are checked.",
+            SigCheck::Failed => "LimarePDF can't check this document's digital signatures.",
+            SigCheck::Asking | SigCheck::Ready => "Waits until the servers have answered.",
+        };
     }
     // Objects that could be flipped but for a line of text among them (#239).
     if matches!(a.act, Act::Flip(_)) && lines_among(c) {
@@ -4218,6 +4261,29 @@ mod tests {
             why(Act::Bold, &busy),
             "Waits until the task under way finishes."
         );
+        // #252: Check online waits for the signatures' check, then for the servers; a task
+        // under way doesn't hold it.
+        let no_signatures = "This document has no digital signatures.";
+        assert_eq!(why(Act::CheckOnline, &open), no_signatures);
+        for (sig_check, said) in [
+            (
+                SigCheck::Pending,
+                "Waits until the digital signatures are checked.",
+            ),
+            (
+                SigCheck::Failed,
+                "LimarePDF can't check this document's digital signatures.",
+            ),
+            (SigCheck::Asking, "Waits until the servers have answered."),
+        ] {
+            let c = Ctx { sig_check, ..open };
+            assert_eq!(why(Act::CheckOnline, &c), said);
+        }
+        let ready = Ctx {
+            sig_check: SigCheck::Ready,
+            ..busy
+        };
+        assert!((get(Act::CheckOnline).enabled)(&ready));
         let line = Ctx {
             object: true,
             obj_kind: Some(ObjKind::Text),
@@ -4334,6 +4400,7 @@ mod tests {
                 | Act::Comments
                 | Act::FormFieldsView
                 | Act::Signatures
+                | Act::CheckOnline
                 | Act::Spelling
                 | Act::SpellAsYouType
                 | Act::AddDictionary

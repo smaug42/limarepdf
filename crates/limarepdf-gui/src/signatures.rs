@@ -1,7 +1,9 @@
 //! Digital signatures in the app: checking a signed document in the background when it
-//! opens (and again after it is saved), the banner, the Signatures side tab, the Details
-//! window, and trusting signers and certificate authorities. The checking itself is
-//! limarepdf-core's [`limarepdf_core::verify_signatures`]; see docs/signatures-in-depth.md.
+//! opens (and again after it is saved), asking the certificates' servers whether any was
+//! withdrawn when the user asks (Check online, #252), the banner, the Signatures side tab,
+//! the Details window, and trusting signers and certificate authorities. The checking itself
+//! is limarepdf-core's [`limarepdf_core::verify_signatures`]; see
+//! docs/signatures-in-depth.md.
 //!
 //! Everything shown here that comes from the file (names, reasons, field names) is
 //! cleaned for display first.
@@ -12,8 +14,9 @@ use crate::icon;
 use crate::theme::{self, Tone};
 use eframe::egui::{self, Context, RichText, Ui};
 use limarepdf_core::{
-    display_line, CertInfo, DigitalSignature, FieldLock, LockAction, SigKind, SigStatus,
-    SignatureReport, TimeSource, Trust, TrustList, TrustRole,
+    display_line, CertInfo, DigitalSignature, FieldLock, LockAction, OnlineAnswers,
+    RevocationCheck, RevocationStatus, SigKind, SigStatus, SignatureReport, TimeSource, Trust,
+    TrustList, TrustRole,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,6 +48,11 @@ pub struct SigState {
     /// Counts the checks started for the tab, so a late result for an older file is
     /// dropped.
     pub generation: u64,
+    /// What asking the certificates' servers found (Check online): kept while the tab is
+    /// open and taken into its later checks, never written into the document.
+    pub online: OnlineAnswers,
+    /// The servers are being asked.
+    pub asking: bool,
 }
 
 pub enum Check {
@@ -102,12 +110,72 @@ pub fn load_trust() -> (TrustList, TrustStatus) {
     }
 }
 
-/// Checks the signatures in `bytes` (a whole file); run off the UI thread.
-pub fn run(bytes: &[u8], password: Option<&str>) -> Check {
+/// Checks the signatures in `bytes` (a whole file), with what asking online found for it
+/// before; run off the UI thread.
+pub fn run(bytes: &[u8], password: Option<&str>, online: &OnlineAnswers) -> Check {
     let (list, trust) = load_trust();
-    match crate::guard(|| limarepdf_core::verify_signatures(bytes, password, &list)) {
+    let check = || {
+        let mut report = limarepdf_core::verify_signatures(bytes, password, &list)?;
+        if !online.is_empty() {
+            report.add_online(online.clone(), &list);
+        }
+        Ok(report)
+    };
+    match crate::guard(check) {
         Ok(report) => Check::Done(Box::new(Checked { report, trust })),
         Err(e) => Check::Failed(format!("{e:#}")),
+    }
+}
+
+/// What the Signatures tab and Details say while the servers are asked.
+pub const ASKING: &str = "Asking the certificates' servers…";
+
+/// Asks the servers `report`'s certificates name whether any was withdrawn (Check online),
+/// judging trust with `list`; run off the UI thread.
+pub fn ask_online(report: &SignatureReport, list: &TrustList) -> Result<OnlineAnswers, String> {
+    crate::guard(|| Ok(report.ask_online(list))).map_err(|e| format!("{e:#}"))
+}
+
+/// Every withdrawal check in `r`: each trusted signature's and its timestamp's.
+fn revocation_checks(r: &SignatureReport) -> impl Iterator<Item = &RevocationCheck> {
+    (r.signatures.iter()).flat_map(|s| {
+        let stamp = s.timestamp.iter().flat_map(|t| t.revocation.iter());
+        s.revocation.iter().chain(stamp)
+    })
+}
+
+/// What the status bar says once asking online for document `doc` is done: `found` is what
+/// the servers gave (nothing when there was nothing to ask), `r` the report judged with it.
+pub fn online_status(doc: &str, r: &SignatureReport, found: &OnlineAnswers) -> String {
+    let doc = clean(doc);
+    if found.is_empty() {
+        return if revocation_checks(r).next().is_none() {
+            format!(
+                "Nothing to ask online for {doc}: LimarePDF checks whether certificates were \
+                 withdrawn only for the signers and timestamp authorities it trusts."
+            )
+        } else {
+            format!(
+                "Nothing to ask online for {doc}: the answers it holds cover every certificate \
+                 checked."
+            )
+        };
+    }
+    let status = |f: fn(&RevocationStatus) -> bool| {
+        revocation_checks(r).any(|c| c.certs.iter().any(|c| f(&c.status)))
+    };
+    if status(|s| matches!(s, RevocationStatus::Revoked(_))) {
+        format!(
+            "Checked {doc} online: a certificate was withdrawn, so its signer isn't trusted. The \
+             signature's details say which."
+        )
+    } else if status(|s| matches!(s, RevocationStatus::NotChecked(_))) {
+        format!(
+            "Checked {doc} online: some certificates still have no answer. The signatures' \
+             details say why."
+        )
+    } else {
+        format!("Checked {doc} online: every certificate checked has an answer.")
     }
 }
 
@@ -396,6 +464,14 @@ pub enum PanelAct {
     Trusted,
 }
 
+/// A spinner and what is being done, as signing shows them.
+fn busy_line(ui: &mut Ui, what: &str) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(what);
+    });
+}
+
 /// The Signatures side tab. `dirty`: the document has unsaved changes, which the check
 /// (of the file) doesn't include.
 pub fn panel(ui: &mut Ui, state: Option<&SigState>, dirty: bool) -> Option<PanelAct> {
@@ -403,16 +479,15 @@ pub fn panel(ui: &mut Ui, state: Option<&SigState>, dirty: bool) -> Option<Panel
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if state.is_some_and(|s| s.asking) {
+                busy_line(ui, ASKING);
+                ui.add_space(4.0);
+            }
             match state.map(|s| &s.check) {
                 None => {
                     ui.weak("This document has no digital signatures.");
                 }
-                Some(Check::Pending) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Checking the digital signatures…");
-                    });
-                }
+                Some(Check::Pending) => busy_line(ui, "Checking the digital signatures…"),
                 Some(Check::Failed(e)) => {
                     ui.add(
                         egui::Label::new(format!(
@@ -649,6 +724,8 @@ pub struct DetailsOut {
     pub trust_timestamp: bool,
     pub signed_version: bool,
     pub go_to: Option<(usize, f32)>,
+    /// Ask the certificates' servers whether any was withdrawn.
+    pub check_online: bool,
 }
 
 /// The trust question for what the Details window of `s` asked for, if it asked to trust
@@ -671,8 +748,9 @@ pub fn trust_question(s: &DigitalSignature, out: &DetailsOut) -> Option<TrustAsk
     })
 }
 
-/// The details of signature `i` of `c`'s report, as a window.
-pub fn details(ctx: &Context, doc: &str, c: &Checked, i: usize) -> DetailsOut {
+/// The details of signature `i` of `c`'s report, as a window; `asking`: the certificates'
+/// servers are being asked.
+pub fn details(ctx: &Context, doc: &str, c: &Checked, i: usize, asking: bool) -> DetailsOut {
     let mut out = DetailsOut::default();
     let Some(s) = c.report.signatures.get(i) else {
         out.close = true;
@@ -691,7 +769,7 @@ pub fn details(ctx: &Context, doc: &str, c: &Checked, i: usize) -> DetailsOut {
                 ui.label(tone_icon(ui, lv.icon(), lv.tone()));
                 ui.add(egui::Label::new(RichText::new(summary(s)).strong()).wrap());
             });
-            details_body(ui, c, s);
+            details_body(ui, c, s, asking);
             // What can be done with it, after a rule, as Advanced is in Print.
             ui.add_space(20.0);
             ui.add(egui::Separator::default().spacing(0.0));
@@ -752,6 +830,13 @@ pub fn details(ctx: &Context, doc: &str, c: &Checked, i: usize) -> DetailsOut {
                         out.trust_timestamp = true;
                     }
                 }
+                let b = ui
+                    .add_enabled(!asking, egui::Button::new("Check online"))
+                    .on_hover_text(CHECK_ONLINE)
+                    .on_disabled_hover_text("Waits until the servers have answered.");
+                if b.clicked() {
+                    out.check_online = true;
+                }
                 match signed_version_blocked(s) {
                     Some(why) => {
                         ui.add_enabled(false, egui::Button::new("View signed version"))
@@ -786,7 +871,7 @@ pub fn details(ctx: &Context, doc: &str, c: &Checked, i: usize) -> DetailsOut {
     out
 }
 
-fn details_body(ui: &mut Ui, c: &Checked, s: &DigitalSignature) {
+fn details_body(ui: &mut Ui, c: &Checked, s: &DigitalSignature, asking: bool) {
     trust_status_ui(ui, &c.trust);
     let kind = match s.kind {
         SigKind::Approval => "Signature".to_string(),
@@ -799,6 +884,7 @@ fn details_body(ui: &mut Ui, c: &Checked, s: &DigitalSignature) {
     dialogs::group(ui, "Signature", |ui| signature_facts(ui, c, s, kind));
     signer_facts(ui, s);
     time_facts(ui, s);
+    revocation_facts(ui, s, asking);
     let claims: Vec<(&str, String)> = [
         ("Name", &s.name),
         ("Reason", &s.reason),
@@ -855,17 +941,81 @@ fn details_body(ui: &mut Ui, c: &Checked, s: &DigitalSignature) {
         });
     }
     ui.add_space(dialogs::FIELD_GAP);
-    ui.add(
-        egui::Label::new(
-            RichText::new(
-                "LimarePDF doesn't check whether certificates were revoked (withdrawn by their \
-                 issuer), which Acrobat may do online.",
-            )
-            .small()
-            .weak(),
-        )
-        .wrap(),
-    );
+    ui.add(egui::Label::new(RichText::new(ONLINE_NOTE).small().weak()).wrap());
+}
+
+/// Check online's hover text, in Details and as the command's.
+pub const CHECK_ONLINE: &str = "Ask the servers the signatures' certificates name whether any \
+                                was withdrawn by its issuer.";
+
+/// Under Details' facts: what Check online sends, and where what it finds is kept.
+const ONLINE_NOTE: &str = "Check online sends the servers only which certificates it asks \
+                           about, nothing of the document. What they answer is kept while the \
+                           document is open, never written into it.";
+
+/// Whether the certificates of the signer's chain, and of its timestamp's authority, were
+/// withdrawn by their issuers: one line for each, said as the answers have it.
+fn revocation_facts(ui: &mut Ui, s: &DigitalSignature, asking: bool) {
+    let stamp = s.timestamp.as_ref().and_then(|t| t.revocation.as_ref());
+    // A broken signature isn't judged at all.
+    if !asking && s.status != SigStatus::Valid {
+        return;
+    }
+    dialogs::group(ui, "Revocation", |ui| {
+        if asking {
+            busy_line(ui, ASKING);
+            ui.add_space(4.0);
+        }
+        match &s.revocation {
+            Some(check) => revocation_lines(ui, check, s.signer.as_ref()),
+            None if s.status == SigStatus::Valid => {
+                let whom = if s.kind == SigKind::DocumentTimestamp {
+                    "timestamp authorities"
+                } else {
+                    "signers"
+                };
+                ui.add(
+                    egui::Label::new(format!(
+                        "Not checked: LimarePDF checks whether certificates were withdrawn only \
+                         for {whom} it trusts."
+                    ))
+                    .wrap(),
+                );
+            }
+            None => {}
+        }
+        if let Some(check) = stamp {
+            ui.add_space(4.0);
+            ui.label(RichText::new("The timestamp's authority").small().weak());
+            let authority = s.timestamp.as_ref().map(|t| &t.authority);
+            revocation_lines(ui, check, authority);
+        }
+    });
+}
+
+/// The time `check` was made for, then a line for each certificate it covers; `own`: the
+/// certificate signed with, named when it is trusted itself and needs no answer.
+fn revocation_lines(ui: &mut Ui, check: &RevocationCheck, own: Option<&CertInfo>) {
+    if check.certs.is_empty() {
+        let name = own.map_or_else(|| "Certificate".into(), |c| clean(c.display_name()));
+        fact(ui, &name, "not needed: you trust this certificate itself");
+        return;
+    }
+    let at = check.at.format(TIME);
+    let when = if check.proven {
+        format!("{at}, the time a trusted timestamp gives")
+    } else {
+        format!("{at}, when checked: no trusted timestamp shows when it was signed")
+    };
+    fact(ui, "Time checked", when);
+    let bad = theme::tone(ui.visuals().dark_mode, Tone::Bad);
+    for c in &check.certs {
+        let mut text = RichText::new(clean_long(&c.text(check.proven)));
+        if let (RevocationStatus::Revoked(_), Some(col)) = (&c.status, bad) {
+            text = text.color(col);
+        }
+        fact(ui, &clean(c.cert.display_name()), text);
+    }
 }
 
 /// What the signature is, where, whether its signer is trusted, and what it covers.
@@ -1565,7 +1715,7 @@ mod tests {
                 ..Default::default()
             };
             let mut out = DetailsOut::default();
-            let mut o = ctx.run_ui(raw, |ui| out = details(ui.ctx(), "walrus.pdf", c, i));
+            let mut o = ctx.run_ui(raw, |ui| out = details(ui.ctx(), "walrus.pdf", c, i, false));
             o.textures_delta.clear();
             (out, o.platform_output.accesskit_update)
         };
@@ -1600,7 +1750,7 @@ mod tests {
         let size = egui::vec2(1200.0, 900.0);
         let shown = |c: &Checked, i: usize, name: &str| {
             let tree = drawn(size, |ctx| {
-                details(ctx, "walrus.pdf", c, i);
+                details(ctx, "walrus.pdf", c, i, false);
             });
             tree.nodes.iter().any(|(_, n)| n.label() == Some(name))
         };
@@ -1866,7 +2016,7 @@ mod tests {
             trust: TrustStatus::default(),
         };
         let tree = drawn(size, |ctx| {
-            details(ctx, "walrus.pdf", &c, 0);
+            details(ctx, "walrus.pdf", &c, 0, false);
         });
         let heading = at(&tree, &|n| n.value() == Some("Signer")).expect("Signer");
         let name = at(&tree, &|n| n.value() == Some("Issued by")).expect("Issued by");
@@ -1874,11 +2024,8 @@ mod tests {
         let value = at(&tree, &|n| n.value() == Some(value)).expect("its value");
         assert!(heading.bottom() <= name.top());
         assert!((name.top() - value.top()).abs() < 1.0 && value.left() > name.right());
-        let note = |n: &Node| {
-            let start = "LimarePDF doesn't check whether";
-            n.value().is_some_and(|v| v.starts_with(start))
-        };
-        let note = at(&tree, &note).expect("the revocation note");
+        let note = |n: &Node| n.value() == Some(ONLINE_NOTE);
+        let note = at(&tree, &note).expect("the note on checking online");
         let button = at(&tree, &|n| n.label() == Some("View signed version")).unwrap();
         assert!(button.top() > note.bottom());
     }
@@ -1968,6 +2115,16 @@ mod tests {
         };
         let s = &stamped.report.signatures[0];
         let tsa = s.timestamp.as_ref().expect("a timestamp").authority.clone();
+        // #252: with a line for each certificate, its root trusted.
+        let root = (stamped.report.validation_certs.iter())
+            .find(|c| c.display_name() == "Root CA")
+            .expect("the root");
+        let mut list = TrustList::default();
+        list.add(&root.der, TrustRole::Authority, None).unwrap();
+        let answered = Checked {
+            report: report(LTA, &list),
+            trust: TrustStatus::default(),
+        };
         let mut ask = TrustAsk::new(TrustRole::Signer, vec![cert], true);
         let mut stamp_ask = TrustAsk::new(TrustRole::Signer, vec![tsa], false).for_timestamps();
         for size in [
@@ -1975,9 +2132,15 @@ mod tests {
             egui::vec2(400.0, 300.0),
             egui::vec2(400.0, 800.0),
         ] {
-            for c in [&c, &stamped] {
+            let shown = [
+                (&c, false),
+                (&stamped, false),
+                (&answered, false),
+                (&c, true),
+            ];
+            for (c, asking) in shown {
                 let (tree, window) = drawn_window(size, |ctx| {
-                    details(ctx, "walrus.pdf", c, 0);
+                    details(ctx, "walrus.pdf", c, 0, asking);
                 });
                 fits(&tree, window, size, &["Close"]).unwrap();
                 assert_eq!(unclear_names(&tree), [""; 0], "{size:?}");
@@ -2016,12 +2179,306 @@ mod tests {
             }
             closed
         };
-        assert!(esc_closes(
-            &mut |ctx| details(ctx, "walrus.pdf", &c, 0).close
-        ));
+        let closed = |ctx: &Context| details(ctx, "walrus.pdf", &c, 0, false).close;
+        assert!(esc_closes(&mut |ctx| closed(ctx)));
         assert!(esc_closes(&mut |ctx| ask.ui(ctx) == Outcome::Cancel));
         ask.label_edited = true;
         assert!(!esc_closes(&mut |ctx| ask.ui(ctx) == Outcome::Cancel));
+    }
+
+    /// The value of the fact named `name` in `tree`: the label beside it, on its line (a
+    /// label saying the same as a value elsewhere has none).
+    fn fact_value(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<String> {
+        // A label's own node, not its lines' (a wrapped label has one for each).
+        let place = |n: &egui::accesskit::Node| {
+            let line = n.role() == egui::accesskit::Role::TextRun;
+            let b = n.bounds().filter(|_| !line)?;
+            Some((b.x0, b.y0, n.value()?.to_string()))
+        };
+        let nodes: Vec<(f64, f64, String)> =
+            tree.nodes.iter().filter_map(|(_, n)| place(n)).collect();
+        (nodes.iter().filter(|(_, _, v)| v == name)).find_map(|(x, y, _)| {
+            let beside = (nodes.iter()).filter(|(nx, ny, _)| (ny - y).abs() < 1.0 && nx > x);
+            let first = beside.min_by(|a, b| a.0.total_cmp(&b.0));
+            first.map(|(_, _, v)| v.clone())
+        })
+    }
+
+    /// #252: Details says, for each certificate of a trusted signer's chain and its
+    /// timestamp's authority's, what the answers the document holds show, and when for; a
+    /// document timestamp whose answers ran out is said not to be checked, and an untrusted
+    /// signer's certificates not to be checked at all.
+    #[test]
+    fn details_say_what_the_answers_show() {
+        use crate::dialogs::drawn;
+        let first = report(LTA, &TrustList::default());
+        let root = (first.validation_certs.iter())
+            .find(|c| c.display_name() == "Root CA")
+            .expect("the root is in the validation data");
+        let mut list = TrustList::default();
+        list.add(&root.der, TrustRole::Authority, None).unwrap();
+        let c = Checked {
+            report: report(LTA, &list),
+            trust: TrustStatus::default(),
+        };
+        let size = egui::vec2(1200.0, 1600.0);
+        let tree = drawn(size, |ctx| {
+            details(ctx, "walrus.pdf", &c, 0, false);
+        });
+        let value = |name: &str| fact_value(&tree, name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(
+            value("Time checked"),
+            "2020-11-01 00:00:00 +00:00, the time a trusted timestamp gives"
+        );
+        let alice = value("Alice");
+        let good = "not withdrawn when signed: OCSP answer from OCSP responder, ";
+        assert!(alice.starts_with(good), "{alice}");
+        assert!(alice.ends_with(" UTC"), "{alice}");
+        let inter = value("Intermediate CA");
+        let good = "not withdrawn when signed: certificate revocation list from Root CA, ";
+        assert!(inter.starts_with(good), "{inter}");
+        let stamp = value("Time Stamping Authority");
+        assert!(stamp.starts_with(good), "{stamp}");
+        let under = Some("The timestamp's authority");
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == under));
+
+        let tree = drawn(size, |ctx| {
+            details(ctx, "walrus.pdf", &c, 1, false);
+        });
+        assert_eq!(
+            fact_value(&tree, "Time Stamping Authority").as_deref(),
+            Some(
+                "not checked: its answers have run out, and no trusted timestamp shows it was \
+                 signed while they were current"
+            )
+        );
+
+        let untrusted = Checked {
+            report: report(SELF_MADE, &TrustList::default()),
+            trust: TrustStatus::default(),
+        };
+        let tree = drawn(size, |ctx| {
+            details(ctx, "walrus.pdf", &untrusted, 0, false);
+        });
+        let not = "Not checked: LimarePDF checks whether certificates were withdrawn only for \
+                   signers it trusts.";
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == Some(not)));
+    }
+
+    /// Alice's signature under a stand-in root and intermediate (core's `revocation_seam`),
+    /// checked with the root trusted: her certificate names the stand-in server's OCSP
+    /// address, which says `says`, and the intermediate its revocation list, which holds
+    /// nothing withdrawn. Signed now, without a timestamp.
+    fn stand_in(says: Option<limarepdf_core::revocation_seam::Says>) -> Online {
+        use limarepdf_core::revocation_seam::{self as seam, from_now, Ca, Issue, Reply, Role};
+        let server = seam::StandIn::start();
+        let root = Ca::root("Stand-in Root");
+        let inter = root.issue(&Issue {
+            name: "Stand-in Intermediate".into(),
+            role: Role::Authority,
+            crl: Some(server.address("/root.crl")),
+            ..Issue::default()
+        });
+        let leaf = inter.issue(&Issue {
+            name: "Alice".into(),
+            serial: 1001,
+            ocsp: Some(server.address("/ocsp")),
+            ..Issue::default()
+        });
+        if let Some(says) = says {
+            let o = seam::Ocsp {
+                about: vec![(leaf.cert(), inter.cert(), says)],
+                produced: from_now(-1),
+                this_update: from_now(-1),
+                next_update: Some(from_now(7 * 24)),
+                ..seam::Ocsp::default()
+            };
+            server.serve("/ocsp", Reply::Body(inter.ocsp(&o)));
+            let crl = seam::Crl {
+                this_update: from_now(-24),
+                next_update: Some(from_now(30 * 24)),
+                ..seam::Crl::default()
+            };
+            server.serve("/root.crl", Reply::Body(root.crl(&crl)));
+        }
+        let mut pdf = Pdf::new();
+        pdf.insert_blank(0, 300.0, 200.0).unwrap();
+        let id = leaf.id(&[&inter]);
+        let req = limarepdf_core::SignRequest {
+            id: &id,
+            place: limarepdf_core::SignPlace::NewBox {
+                page: 0,
+                rect: [20.0, 20.0, 200.0, 60.0],
+            },
+            reason: None,
+            location: None,
+            certify: None,
+            lock_document: false,
+            art: None,
+            accept_disallowed: false,
+            password: None,
+            timestamp: None,
+        };
+        let signed = limarepdf_core::sign_document(&pdf.to_bytes().unwrap(), None, &req);
+        let bytes = signed.unwrap().bytes;
+        let mut list = TrustList::default();
+        list.add(&root.cert(), TrustRole::Authority, None).unwrap();
+        let report = limarepdf_core::verify_signatures(&bytes, None, &list).unwrap();
+        Online {
+            server,
+            list,
+            report,
+            bytes,
+        }
+    }
+
+    struct Online {
+        server: limarepdf_core::revocation_seam::StandIn,
+        list: TrustList,
+        report: SignatureReport,
+        bytes: Vec<u8>,
+    }
+
+    impl Online {
+        /// Asks online, as Check online does, and takes in what was found.
+        fn ask(&mut self) -> OnlineAnswers {
+            let found = ask_online(&self.report, &self.list).unwrap();
+            self.report.add_online(found.clone(), &self.list);
+            found
+        }
+    }
+
+    /// #252: what asking online found shows in Details, each answer said to be fetched
+    /// online, and the status bar says what came of it: every certificate answered, one
+    /// withdrawn (its signer then not trusted), or servers that gave nothing; and nothing to
+    /// ask for a signer not trusted, or once everything is answered.
+    #[test]
+    fn asking_online_is_said_in_details_and_the_status_bar() {
+        use crate::dialogs::drawn;
+        use limarepdf_core::revocation_seam::{from_now, Says};
+        let size = egui::vec2(1200.0, 1600.0);
+        let lines = |r: &SignatureReport| {
+            let c = Checked {
+                report: r.clone(),
+                trust: TrustStatus::default(),
+            };
+            let tree = drawn(size, |ctx| {
+                details(ctx, "walrus.pdf", &c, 0, false);
+            });
+            ["Alice", "Stand-in Intermediate"].map(|n| fact_value(&tree, n).unwrap_or_default())
+        };
+
+        let mut s = stand_in(Some(Says::Good));
+        let before = lines(&s.report);
+        assert_eq!(before[0], "not checked: no answer for it was found");
+        let found = s.ask();
+        let [alice, inter] = lines(&s.report);
+        assert!(
+            alice.starts_with("not withdrawn: OCSP answer from Stand-in Intermediate, ")
+                && alice.ends_with(", fetched online"),
+            "{alice}"
+        );
+        let listed = "not withdrawn: certificate revocation list from ";
+        assert!(inter.starts_with(listed), "{inter}");
+        assert_eq!(
+            online_status("walrus.pdf", &s.report, &found),
+            "Checked walrus.pdf online: every certificate checked has an answer."
+        );
+        assert_eq!(level(&s.report.signatures[0]), Level::Good);
+        // Asked again, nothing is left to ask.
+        let again = ask_online(&s.report, &s.list).unwrap();
+        assert!(again.is_empty());
+        assert_eq!(
+            online_status("walrus.pdf", &s.report, &again),
+            "Nothing to ask online for walrus.pdf: the answers it holds cover every \
+             certificate checked."
+        );
+
+        let mut s = stand_in(Some(Says::Revoked(from_now(-2), Some(1))));
+        let found = s.ask();
+        let [alice, _] = lines(&s.report);
+        assert!(alice.starts_with("withdrawn on "), "{alice}");
+        assert!(alice.contains(" (its key was compromised): "), "{alice}");
+        assert_eq!(level(&s.report.signatures[0]), Level::Bad);
+        assert_eq!(
+            online_status("walrus.pdf", &s.report, &found),
+            "Checked walrus.pdf online: a certificate was withdrawn, so its signer isn't \
+             trusted. The signature's details say which."
+        );
+
+        let mut s = stand_in(None);
+        let found = s.ask();
+        let [alice, _] = lines(&s.report);
+        let refused = "not checked: the OCSP server 127.0.0.1 answered ";
+        assert!(alice.starts_with(refused), "{alice}");
+        assert_eq!(
+            online_status("walrus.pdf", &s.report, &found),
+            "Checked walrus.pdf online: some certificates still have no answer. The \
+             signatures' details say why."
+        );
+        assert_eq!(s.server.heard().len(), 2, "each server once");
+
+        let untrusted = limarepdf_core::verify_signatures(&s.bytes, None, &TrustList::default());
+        let untrusted = untrusted.unwrap();
+        let found = ask_online(&untrusted, &TrustList::default()).unwrap();
+        assert!(found.is_empty());
+        assert_eq!(
+            online_status("walrus.pdf", &untrusted, &found),
+            "Nothing to ask online for walrus.pdf: LimarePDF checks whether certificates were \
+             withdrawn only for the signers and timestamp authorities it trusts."
+        );
+    }
+
+    /// #252: while the servers are asked, the Signatures tab and Details say so, as signing
+    /// does, and Check online waits; a later check of the file takes in what was found.
+    #[test]
+    fn asking_is_shown_while_it_lasts() {
+        use crate::dialogs::drawn;
+        let mut s = stand_in(Some(limarepdf_core::revocation_seam::Says::Good));
+        let c = Checked {
+            report: s.report.clone(),
+            trust: TrustStatus::default(),
+        };
+        let size = egui::vec2(1200.0, 1600.0);
+        let tree = drawn(size, |ctx| {
+            details(ctx, "walrus.pdf", &c, 0, true);
+        });
+        let button = |tree: &egui::accesskit::TreeUpdate| {
+            let found = (tree.nodes.iter()).find(|(_, n)| n.label() == Some("Check online"));
+            found.map(|(_, n)| n.is_disabled())
+        };
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == Some(ASKING)));
+        assert_eq!(button(&tree), Some(true), "not greyed");
+        let tree = drawn(size, |ctx| {
+            details(ctx, "walrus.pdf", &c, 0, false);
+        });
+        assert!(!tree.nodes.iter().any(|(_, n)| n.value() == Some(ASKING)));
+        assert_eq!(button(&tree), Some(false), "greyed");
+
+        let found = s.ask();
+        let state = SigState {
+            bytes: s.bytes.clone().into(),
+            password: None,
+            check: checked(s.report.clone()),
+            generation: 0,
+            online: found.clone(),
+            asking: true,
+        };
+        let tree = drawn(size, |ctx| {
+            egui::Area::new(egui::Id::unique("signatures tab")).show(ctx, |ui| {
+                panel(ui, Some(&state), false);
+            });
+        });
+        assert!(tree.nodes.iter().any(|(_, n)| n.value() == Some(ASKING)));
+
+        // A later check of the file, with what was found, needs nothing more: run() reads
+        // the settings folder's trust list, so it is judged here with the test's own.
+        let mut later = limarepdf_core::verify_signatures(&s.bytes, None, &s.list).unwrap();
+        later.add_online(found, &s.list);
+        let alice = &later.signatures[0].revocation.as_ref().unwrap().certs[0];
+        assert!(matches!(&alice.status, RevocationStatus::Good(a) if a.online));
+        assert!(matches!(run(&s.bytes, None, &state.online), Check::Done(c)
+            if !c.report.online_answers().is_empty()));
     }
 
     #[test]
