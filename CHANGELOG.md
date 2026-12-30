@@ -386,6 +386,8 @@
 - `limarepdf-cli merge` and `form gather` take `--password` (or `--document-password-file`), tried for each
   input. Before, `merge` couldn't open a protected input, and `form gather` left every protected form out
   ([Command line](docs/cli.md)).
+- The Image tool, **Replace image…** and a picture stamp's **Choose a picture…** take TIFF files, as the other
+  picture choosers do. Before, they offered only PNG and JPEG.
 
 ## [0.16.0] - 2026-12-14
 
