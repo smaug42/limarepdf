@@ -51,6 +51,10 @@ struct Cli {
 /// The password `--document-password-file` gave for protected inputs, if it was used.
 static DOCUMENT_PASSWORD: std::sync::OnceLock<Zeroizing<String>> = std::sync::OnceLock::new();
 
+/// The file `--document-password-file` named, which is read like an input: no output is
+/// written over it.
+static DOCUMENT_PASSWORD_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// The password to open an input with: the one `--password` gave, or else the one read from
 /// `--document-password-file`.
 fn password_for(given: &Option<String>) -> Option<&str> {
@@ -60,9 +64,9 @@ fn password_for(given: &Option<String>) -> Option<&str> {
 /// Reads `--document-password-file`'s password before anything is opened. With `--password`
 /// too, it is refused: one of them would be left unused without a word.
 fn read_document_password(file: &Option<PathBuf>) -> Result<()> {
-    if file.is_none() {
+    let Some(named) = file else {
         return Ok(());
-    }
+    };
     let also = std::env::args_os().skip(1).any(|a| {
         let a = a.to_string_lossy();
         a == "--password" || a.starts_with("--password=")
@@ -71,6 +75,7 @@ fn read_document_password(file: &Option<PathBuf>) -> Result<()> {
         bail!("give the input's password with --password or --document-password-file, not both");
     }
     let _ = DOCUMENT_PASSWORD.set(read_password(file, "")?);
+    let _ = DOCUMENT_PASSWORD_FILE.set(named.clone());
     Ok(())
 }
 
@@ -139,6 +144,9 @@ enum Cmd {
         /// fields can't join
         #[arg(long)]
         flatten_forms: bool,
+        /// Password for encrypted inputs, tried for each of them
+        #[arg(long)]
+        password: Option<String>,
     },
     /// Split into parts of N pages (out-dir/<stem>-001.pdf, ...) or at bookmarks (out-dir/<stem>-001 Title.pdf, ...)
     Split {
@@ -1608,6 +1616,10 @@ enum FormCmd {
         /// new sheet when there is none
         #[arg(long)]
         append: bool,
+        /// Password for encrypted forms, tried for each of them; a form it doesn't open is
+        /// left out
+        #[arg(long)]
+        password: Option<String>,
     },
     /// Put every field back to its default value
     Reset {
@@ -2161,9 +2173,15 @@ fn form_export(
     Ok(())
 }
 
-/// `form gather`: the values of filled-in forms gathered into one sheet, a row each (#428).
-/// Files left out are listed; nothing is written when none was gathered.
-fn form_gather(inputs: &[PathBuf], output: &Path, append: bool) -> Result<()> {
+/// `form gather`: the values of filled-in forms gathered into one sheet, a row each (#428),
+/// encrypted ones opened with `password`. Files left out are listed; nothing is written when
+/// none was gathered.
+fn form_gather(
+    inputs: &[PathBuf],
+    output: &Path,
+    append: bool,
+    password: Option<&str>,
+) -> Result<()> {
     not_an_input(inputs, output)?;
     let shown = display_line(&output.display().to_string(), 300);
     let gathering = match append && std::fs::symlink_metadata(output).is_ok() {
@@ -2172,7 +2190,7 @@ fn form_gather(inputs: &[PathBuf], output: &Path, append: bool) -> Result<()> {
     };
     let mut g = gathering?;
     for input in inputs {
-        g.add_file(input);
+        g.add_file(input, password);
     }
     let done = saved(g.write().with_context(|| format!("writing {shown}")))?;
     for (name, why) in &done.left_out {
@@ -2745,6 +2763,7 @@ fn run_metadata(cmd: MetadataCmd) -> Result<()> {
             out!("wrote {}", output.display());
         }
         MetadataCmd::ApplyTemplate { io, template } => {
+            not_an_input(&[&io.input, &template], &io.output)?;
             let name = display_line(&template.display().to_string(), 300);
             let size = std::fs::metadata(&template)
                 .with_context(|| format!("reading {name}"))?
@@ -4199,15 +4218,18 @@ fn run_ocr_language(cmd: OcrLanguageCmd) -> Result<()> {
 
 /// Refuses an `output` that is one of the `inputs`, by any path or link to it, so the input is
 /// never changed. The inputs are every file the command reads: besides the document, a picture,
-/// a password, form values, a trust list, a certificate or a digital ID (PB-139).
+/// a password, form values, a trust list, a certificate, a digital ID or a metadata template
+/// (PB-139). The file `--document-password-file` named is always one of them.
 fn not_an_input(inputs: &[impl AsRef<Path>], output: &Path) -> Result<()> {
     use limarepdf_core::disk::same_file;
-    if let Some(input) = inputs.iter().find(|i| same_file(i.as_ref(), output)) {
+    let password = DOCUMENT_PASSWORD_FILE.get().map(PathBuf::as_path);
+    let mut read = inputs.iter().map(AsRef::as_ref).chain(password);
+    if let Some(input) = read.find(|i| same_file(i, output)) {
         bail!(
             "{} is the input {}; the result must be saved to another file, as the input is never \
              changed. Nothing was written",
             display_line(&output.display().to_string(), 300),
-            display_line(&input.as_ref().display().to_string(), 300)
+            display_line(&input.display().to_string(), 300)
         );
     }
     Ok(())
@@ -4623,11 +4645,12 @@ fn run(cmd: Cmd) -> Result<()> {
             inputs,
             output,
             flatten_forms,
+            password,
         } => {
             not_an_input(&inputs, &output)?;
             let mut docs = inputs
                 .par_iter()
-                .map(|p| open(p, &None))
+                .map(|p| open(p, &password))
                 .collect::<Result<Vec<_>>>()?;
             let names: Vec<String> = (inputs.iter())
                 .map(|p| shown(&p.display().to_string()))
@@ -5720,7 +5743,8 @@ fn run(cmd: Cmd) -> Result<()> {
                 inputs,
                 output,
                 append,
-            } => form_gather(&inputs, &output, append)?,
+                password,
+            } => form_gather(&inputs, &output, append, password_for(&password))?,
             FormCmd::Reset { io } => run_edit(&io, |p| p.reset_form())?,
             FormCmd::Flatten { io, pages } => {
                 let (mut p, original) = open_io(&io)?;

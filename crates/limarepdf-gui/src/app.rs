@@ -4576,7 +4576,7 @@ impl App {
                     if stopped() {
                         return Ok(None);
                     }
-                    g.add_file(f);
+                    g.add_file(f, None);
                     told.fetch_add(1, Ordering::Relaxed);
                     repaint.request_repaint();
                 }

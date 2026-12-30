@@ -1,8 +1,9 @@
 //! Commands that write a document never change their input: an output naming the input, by any
 //! path or link, is refused with nothing written. So is any of the files `split`, `render` and
 //! `save-images` name after their input, even with `--overwrite` (A-02), and an output naming
-//! any other file the command reads: a picture, a password, form values, a trust list, a
-//! certificate or a digital ID (PB-139).
+//! any other file the command reads: a picture, a password (a digital ID's or a protected
+//! input's), form values, a trust list, a certificate, a digital ID or a metadata template
+//! (PB-139).
 
 use limarepdf_core::render::{encode, Bitmap, ImageFormat};
 use std::path::{Path, PathBuf};
@@ -373,7 +374,8 @@ fn overwrite_still_replaces_other_files() {
 /// The files PB-139's commands read, in `dir`: `in.pdf`; `form.pdf` with a text field Name;
 /// `pic.png`; the password `pw`, and in `pw.p12` too, as `id export` takes only that name; a new
 /// password `new.p12`; a digital ID imported into `ids`; the values `v.json`; `signed.pdf`, signed
-/// with the ID; `trust.txt` trusting it and `cert.pem` its certificate. The ID's file in `ids`.
+/// with the ID; `trust.txt` trusting it and `cert.pem` its certificate; the metadata template
+/// `firm.xmp`. The ID's file in `ids`.
 fn read_files(dir: &Path) -> String {
     make_pdf(dir, "in.pdf");
     let form = [
@@ -417,6 +419,8 @@ fn read_files(dir: &Path) -> String {
         "trust add pat.cer --trust-file trust.txt",
         "sign in.pdf -o signed.pdf --id 1 --page 1 --rect 20,20,100,40 --password-file pw \
          --id-folder ids",
+        "metadata set in.pdf -o firm.pdf --custom Client=Acme",
+        "metadata save-template firm.pdf -o firm.xmp",
     ];
     for cmd in setup {
         ok(dir, &cmd.split_whitespace().collect::<Vec<_>>());
@@ -466,7 +470,32 @@ const EXPORT: &[&str] = &[
 
 /// Each command reading a file besides its input, with `OUT` where its output goes, and that
 /// file (`ID` the digital ID's).
-const READ: [(&[&str], &str); 12] = [
+const READ: [(&[&str], &str); 14] = [
+    (
+        &[
+            "rotate",
+            "in.pdf",
+            "-o",
+            "OUT",
+            "--degrees",
+            "90",
+            "--document-password-file",
+            "pw",
+        ],
+        "pw",
+    ),
+    (
+        &[
+            "metadata",
+            "apply-template",
+            "in.pdf",
+            "-o",
+            "OUT",
+            "--template",
+            "firm.xmp",
+        ],
+        "firm.xmp",
+    ),
     (
         &[
             "insert-images",

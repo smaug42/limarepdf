@@ -32,7 +32,8 @@
   ([Withdrawn certificates](docs/signatures.md#withdrawn-certificates)) (#252).
 - `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
   first line of a file. `--password` puts it on the command line, where other users of the computer can see it
-  while the command runs and where the shell's history keeps it.
+  while the command runs and where the shell's history keeps it. No output is written over that file, as over any
+  input.
 - Put objects in front of others or behind them: **Edit > Order ▾**, beside Align objects, has **Bring to front**,
   **Bring forward**, **Send backward** and **Send to back**, as in Word and PowerPoint, also in ☰ > Edit > Order,
   the right-click menu of selected objects, the command search and PowerPoint's keys (Ctrl+Shift+], Ctrl+], Ctrl+[
@@ -182,8 +183,9 @@
   title, dates or IDs) as an XMP file, and **Apply template…** puts one on a document, LimarePDF's or Acrobat's
   (#255).
 - `limarepdf-cli metadata list`, `set` (`--custom`, `--remove-custom`, `--field`, `--remove-field`),
-  `save-template` and `apply-template`; `set-info` takes `--creator` and `--producer`, and `info` shows the dates
-  and custom properties ([Properties and security](docs/cli.md#properties-and-security)) (#255).
+  `save-template` and `apply-template` (which writes no output over its template, as over any input); `set-info`
+  takes `--creator` and `--producer`, and `info` shows the dates and custom properties
+  ([Properties and security](docs/cli.md#properties-and-security)) (#255).
 
 ### Changed
 
@@ -381,6 +383,9 @@
   one message stop them reading the bus, crash them or make them use up memory (RUSTSEC-2026-0724,
   RUSTSEC-2026-0740, RUSTSEC-2026-0741): on Linux, a program in your session could stop LimarePDF following the
   accent colour, cut it off from screen readers or make it use gigabytes of memory.
+- `limarepdf-cli merge` and `form gather` take `--password` (or `--document-password-file`), tried for each
+  input. Before, `merge` couldn't open a protected input, and `form gather` left every protected form out
+  ([Command line](docs/cli.md)).
 
 ## [0.16.0] - 2026-12-14
 

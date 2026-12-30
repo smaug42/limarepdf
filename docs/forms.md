@@ -237,8 +237,10 @@ there. Push buttons, signature fields and password fields hold no values to gath
 The forms are read in the background: the status bar counts them and has **Cancel**. The sheet is written once
 they have all been read, so cancelling writes nothing. A message then counts the forms gathered and the sheet's
 rows, with **Show file** to see it in its folder, and names each file that was left out and why: it isn't a PDF or a
-form data file, it can't be read, or it has no form fields. When no form's values were gathered, no sheet is
-written. A sheet changed by another app while the forms are read isn't written over: gather them again.
+form data file, it can't be read, or it has no form fields. A password-protected form is left out too, as no
+password is asked for here; `limarepdf-cli form gather --password` opens such forms ([Forms](cli.md#forms)).
+When no form's values were gathered, no sheet is written. A sheet changed by another app while the forms are read
+isn't written over: gather them again.
 
 Importing a gathered sheet into a form takes no notice of its File column, unless the form has a field named
 File.
@@ -393,7 +395,8 @@ command line, `limarepdf-cli form list` lists them and `limarepdf-cli form expor
 ## From the command line
 
 `limarepdf-cli form` lists a form's fields, fills them in (one by one, from a JSON file or from form data), exports
-their values as form data or JSON, resets them and flattens them: see [Forms](cli.md#forms).
+their values as form data or JSON, gathers many forms' values into one sheet, resets them and flattens them: see
+[Forms](cli.md#forms).
 
 ---
 
