@@ -19,6 +19,17 @@
   answer is checked as checking a signature would before it goes in. When no timestamp comes, nothing is signed:
   the app says why and offers to sign without one, and the command line fails, saying why. Before, a signature's
   time was always your computer's ([Timestamps](docs/signatures.md#timestamps)) (#249).
+- Withdrawn certificates (revocation): for each signer and timestamp authority you trust, Details has a line for
+  each certificate of the chain saying whether its authority withdrew it, from the OCSP answers and certificate
+  revocation lists the signature and the document hold, each counting only when the authority signed it.
+  Withdrawn before the time a trusted timestamp gives, or with no trusted timestamp at all, the signer isn't
+  trusted and the signature shows red; withdrawn after it, the signature still counts; with no usable answer, the
+  line says why and trust stays as it was. **Check online** in Details, or **Check signatures online** (Forms and
+  sign > Digital signature, and the command search), asks the servers the certificates name, over plain HTTP,
+  sending only which certificates, nothing of the document; the answers are kept while the document is open,
+  never written into it. `limarepdf-cli verify` prints the same lines, `--json` gives them, and `--online` asks
+  the servers. Before, revocation wasn't checked at all
+  ([Withdrawn certificates](docs/signatures.md#withdrawn-certificates)) (#252).
 - `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
   first line of a file. `--password` puts it on the command line, where other users of the computer can see it
   while the command runs and where the shell's history keeps it.
@@ -184,6 +195,9 @@
   saving; a new document, blank or made from images, says when it was created (#255).
 
 - Mark all for redaction is now **Mark search results for redaction**, as it marks the ticked matches (#254).
+
+- The command that shows the Digital signatures view is named **Digital signatures**, as the view is, in View's
+  Side panel ▾, Forms and sign > Digital signature and the command search (it was *Signatures in this document*).
 
 - What you copied last, in LimarePDF or another app, is what Paste pastes, as in a word processor: text or a
   picture copied in another app after pages, form fields or objects in LimarePDF is pasted as it would be, and

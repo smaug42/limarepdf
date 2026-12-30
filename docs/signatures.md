@@ -5,7 +5,8 @@
 Check the digital signatures on a PDF you receive, see what changed after each one, and sign documents with your
 own digital ID. A valid signature proves that what it signed hasn't changed since the signer's key signed it; whose
 key that is, you confirm once, by trusting the signer. Checking needs nothing: no network, no account, no
-certificates installed. LimarePDF never connects anywhere to check a signature. It follows Adobe Acrobat's rules so
+certificates installed. LimarePDF goes online to check a signature only when you ask it to ([Withdrawn
+certificates](#withdrawn-certificates)). It follows Adobe Acrobat's rules so
 signed documents can go back and forth between them; round trips with Acrobat itself are still to be tested (see
 [Compatibility](#compatibility)). It trusts only the signers and authorities you add, and a password-protected
 document it signs keeps its protection ([Password protection](security.md#sign-a-protected-document)).
@@ -24,8 +25,8 @@ document it signs keeps its protection ([Password protection](security.md#sign-a
 
 <img src="images/signatures-panel.png" width="740" alt="A document signed by two people: a green banner above the page says “Signed, and all signatures are valid.” with a Signatures button, and the Digital signatures view at the left lists each signature with what changed after it, Details… and Signed version">
 
-The **Digital signatures** view (also its icon on the left, or **Forms and sign > Digital signature > Signatures
-in this document**) lists the signatures in the order they were made: who made each one (click to go to it on the
+The **Digital signatures** view (also its icon on the left, or **Forms and sign > Digital signature > Digital
+signatures**) lists the signatures in the order they were made: who made each one (click to go to it on the
 page), its result in a sentence, the changes made after it (those the signer didn't allow in red) and any
 warnings. **Details…** shows everything about a signature: who signed and who issued their certificate, when, the
 reason they gave, the certificate's SHA-256 fingerprint and every change after signing. **Signed version** opens
@@ -101,6 +102,30 @@ such as by phone.
 
 What the Trust line says, and what LimarePDF checks before trusting: [Trusting signers in
 depth](signatures-in-depth.md#trusting-signers-in-detail).
+
+## Withdrawn certificates
+
+An authority can withdraw (revoke) a certificate before it runs out: when its key was stolen, say. For each signer
+and timestamp authority you trust, LimarePDF checks whether their certificate, or an authority's certificate above
+it, was withdrawn, and the **Revocation** group in Details has a line for each:
+
+- **not withdrawn when signed**: the authority's answer shows the certificate was good when a trusted timestamp
+  says the document was signed (*not withdrawn*, without a trusted timestamp: good when checked).
+- **withdrawn on …, after it was signed**: withdrawn later than a trusted timestamp's time; the signature still
+  counts.
+- **withdrawn on …**, in red: withdrawn before that, or with no trusted timestamp to show the signature came first.
+  The signer isn't trusted, and the signature shows red.
+- **not checked**, with why: no answer can be used. The signer stays trusted.
+
+The answers come first from the document: those the signer's software put into the signature, and those added for
+long-term checking. To ask the servers the certificates name, press **Check online** in Details, or choose **Forms
+and sign > Digital signature > Check signatures online** (also ☰ > Forms and sign > Digital signatures). The
+Digital signatures view says *Asking the certificates' servers…* meanwhile, and the status bar says what came of it.
+Only which certificates LimarePDF asks about is sent, nothing of the document; it asks over plain HTTP only, straight
+to each server, never through a proxy, and waits 30 seconds at most for each. What the servers answer is kept while
+the document is open, never written into it.
+
+How the answers are judged, and what is asked: [Revocation in depth](signatures-in-depth.md#revocation).
 
 ## Digital IDs
 
@@ -268,6 +293,7 @@ depth](signatures-in-depth.md#saving-a-signed-document-in-detail).
 
 ```
 limarepdf-cli verify contract.pdf                    # check every signature
+limarepdf-cli verify contract.pdf --online           # and ask the certificates' servers whether any was withdrawn
 limarepdf-cli trust add contract.pdf --signature 1   # trust signature 1's signer: compare the fingerprint first
 limarepdf-cli id create --name "Jane Doe"            # make a digital ID
 limarepdf-cli sign form.pdf -o form-signed.pdf --field Approver
@@ -293,7 +319,8 @@ The ones you are most likely to meet:
 - Trust comes from your own list only. LimarePDF doesn't include Adobe's list of trusted authorities (AATL) or the
   EU's trusted lists, so a signature from a commercial or government authority that Acrobat shows as trusted is
   *not confirmed* in LimarePDF until you trust its authority.
-- Revocation (whether a certificate was withdrawn) isn't checked: LimarePDF doesn't go online to check signatures.
+- Revocation (whether a certificate was withdrawn) is checked from the answers in the document, and online only when
+  you ask ([Withdrawn certificates](#withdrawn-certificates)). What is found online isn't added to the document.
 - Changes after signing are judged strictly where Acrobat's exact behaviour isn't documented, so LimarePDF may
   refuse changes Acrobat accepts. A refused change is listed by name, so you can judge it.
 - A timestamp server is asked straight, never through a proxy, and over plain HTTP only

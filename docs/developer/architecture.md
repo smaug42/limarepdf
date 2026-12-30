@@ -2459,15 +2459,35 @@ was allowed with it before, after an approval or a certification allowing form f
 list file (`trust.txt`
 in the settings folder, whose location `limarepdf_core::settings_dir` gives both the app and the command line), and
 the chain search from a signer's certificate to a trusted authority over the certificates the signature and the
-document's `/DSS` carry, with RFC 5280's checks at the signing time, including certificate policy processing; each
+document's `/DSS` (with its `/VRI` entries) carry, with RFC 5280's checks at the signing time, including certificate policy processing; each
 link's signature is checked over the certificate as written (`cms_check::check_cert_signature`). Signatures and
 certificates read their algorithm through one function, `cms_check::scheme`: an RSA-PSS algorithm whose parameters
 are left out or NULL gives *can't check* (RFC 4055 requires them; only an empty list means the defaults), while an
 RSA-PSS-only key with no parameters has no limits (`pss_key_limits`, RFC 4055 section 1.2). Trust is applied after
-checking (`SignatureReport::apply_trust`), so a changed list can be applied again without checking again. In the
+checking (`SignatureReport::apply_trust`), so a changed list can be applied again without checking again.
+Revocation (#252) is `revocation.rs`: checking collects the answers the document holds into `Answers` (the CMS's
+RevocationInfoChoices, Acrobat's `adbe-revocationInfoArchival` signed attribute, the `/DSS`'s and each `/VRI`
+entry's `/OCSPs` and `/CRLs`, read through `Streams` with a cap for each stream and in all) and keeps them in the
+report, and `apply_trust` walks the signatures latest first, so that each knows the trusted document timestamps
+after it: the time checked is the earliest trusted one covering it (the bytes it signed end within the
+timestamp's first byte range), or its own embedded timestamp's when trusted and earlier, else now. `check_chain` gives each
+certificate of the trusted chain but the anchor a `RevocationStatus` from a `Pool` of the parsed answers: OCSP
+(RFC 6960: the issuer's or an authorised responder's signature, checked with `cms_check::check_signed`, the
+CertID's digests, ocsp-nocheck, the responder's own status one level deep) and CRLs (RFC 5280: the issuer's
+signature, the issuing distribution point's scope, delta, indirect and partial lists refused, entry extensions);
+a withdrawal before the time checked, or without a trusted time, is `Trust::Failed`. Asking online
+(`SignatureReport::ask_online`, `revocation::ask`) is never part of checking: it first fetches missing issuers from
+caIssuers addresses, judging trust again with them, then asks for each certificate still not checked its OCSP
+server (a POST through `http.rs`) or its CRL (a GET), each request once, and returns `OnlineAnswers`, which
+`add_online` merges into the report; their failures become the certificates' *not checked* reasons. Its tests'
+stand-in authorities and HTTP server are `revocation_seam` (behind `test-seams`). In the
 app, `crates/limarepdf-gui/src/signatures.rs` runs the check on a background thread when a file with signature fields
 opens (and after a save), keeping the file's bytes for View signed version, and draws the banner, the Signatures
-tab, the Details window and the trust windows; a trust change re-applies the list to every open document. Digital
+tab, the Details window and the trust windows; a trust change re-applies the list to every open document. Check
+online runs `ask_online` on a background thread with a clone of the report and the trust list as it was; the result
+(`Loaded::Online`) is merged into the tab's `SigState::online`, which later checks of the file start from, and
+judged with the list it was asked with, or the list as it is now when it changed meanwhile (`App::trust_changes`).
+Digital
 IDs are in `ids.rs` (the ID folder, making self-signed certificates with `x509-cert`'s builder, finding an ID's
 certificate by checking a signature made with its key rather than by labels) over `pkcs12.rs`, LimarePDF's own PKCS#12
 reader and writer on `asn1.rs` (which also writes DER): it derives and wipes the password keys itself (`pbkdf2`,
@@ -2604,9 +2624,10 @@ a label such as "Letter (8.5 × 11 in)", the size in points, the margins when kn
 macOS `paper::cups_papers` asks CUPS over IPP with LimarePDF's own client (`ipp.rs`: one Get-Printer-Attributes
 request, IPP/1.1, over HTTP to the server `CUPS_SERVER` or `client.conf` names, else CUPS's local socket, else
 `localhost:631`; the answer read whole, collections nested at most 8 deep, at most 16 MiB). The HTTP is
-`http.rs`'s, on the standard library alone: one POST over a local socket or TCP, the answer read whole by its
-length, in chunks or to the end within the caller's deadline and size, its messages naming who answers; `ipp.rs`
-takes only a 200's body, and `tsa.rs` sends timestamp requests with it (see signing's timestamps). `media-supported`'s
+`http.rs`'s, on the standard library alone: one POST or GET over a local socket or TCP, the answer read whole by
+its length, in chunks or to the end within the caller's deadline and size, its messages naming who answers; `ipp.rs`
+takes only a 200's body, `tsa.rs` sends timestamp requests with it (see signing's timestamps), and `revocation.rs`
+asks OCSP servers and downloads CRLs and issuers' certificates (`http::Address` parses a plain `http://` address). `media-supported`'s
 PWG names give the sizes and labels (`paper::pwg_label`), each taking the size and margins of the nearest
 `media-col-database` entry within a millimetre, the bordered one where a size is borderless too (a PPD queue's
 sizes are the PPD's own, A4 210.06 × 296.93 mm); custom sizes and the duplex variants CUPS lists as custom are

@@ -1,8 +1,9 @@
 # LimarePDF user guide
 
 LimarePDF is a PDF viewer and editor for Linux, Windows and macOS. It works on your computer: no account, nothing
-uploaded, no subscription; the network is used only for printing, and for a timestamp when you sign with one. This
-guide takes you from installing it to using every part of it.
+uploaded, no subscription; the network is used only for printing, for a timestamp when you sign with one, and when
+you ask to check a signature's certificates online. This guide takes you from installing it to using every part of
+it.
 
 **New to LimarePDF?** Read the first three pages in order. Then pick the tasks you need.
 

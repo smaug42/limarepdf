@@ -126,6 +126,11 @@ Unlike covering something with a black box, nothing can bring it back.
 allows it, such as (b)(6) under the U.S. Freedom of Information Act or 19(1) under Canada's Access to Information
 Act.
 
+**Revocation.** A certificate authority withdrawing a certificate before it runs out, when its key was stolen, say.
+The authority says which it withdrew in OCSP answers and certificate revocation lists (CRLs), which a signed
+document may carry; LimarePDF checks them, and asks the authority's servers when you choose Check online
+([Withdrawn certificates](signatures.md#withdrawn-certificates)).
+
 **Signed version.** The document exactly as it was when a signature was made. Changes saved after signing are
 added on top of it, so the signed version can always be taken out again.
 

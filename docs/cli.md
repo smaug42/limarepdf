@@ -295,7 +295,8 @@ See [Removing hidden information](redaction.md#removing-hidden-information).
 
 | Command | What it does |
 | --- | --- |
-| `limarepdf-cli verify in.pdf` | Check every digital signature: whether the signed part is unchanged, who signed by their certificate, when, and warnings; what changed after each signature and whether the signer allowed it; also lists signature fields not signed yet |
+| `limarepdf-cli verify in.pdf` | Check every digital signature: whether the signed part is unchanged, who signed by their certificate, when, whether a trusted signer's certificates were withdrawn (from the answers the file holds), and warnings; what changed after each signature and whether the signer allowed it; also lists signature fields not signed yet |
+| `limarepdf-cli verify in.pdf --online` | Also ask the servers the certificates name whether any was withdrawn, over plain HTTP, never through a proxy (they are sent which certificates, nothing of the document); nothing is written into the file. See [Revocation](signatures-in-depth.md#revocation) |
 | `limarepdf-cli verify in.pdf --json` | The same as JSON, for scripts |
 | `limarepdf-cli verify in.pdf --signed-version 1 -o signed.pdf` | Save the version signature 1 (numbered as `limarepdf-cli verify` lists them) signed: the file as it was when signed, without later changes. Refused for a broken signature, and with `--require-trusted` (status 2, nothing written) |
 | `limarepdf-cli verify in.pdf --require-trusted` | Also exit with status 1 unless the file has signatures and every signer, and every timestamp authority a signature carries, is trusted |
@@ -318,6 +319,13 @@ came from: `timestamp` (a timestamp authority you trust), `unconfirmed_timestamp
 authority you don't trust), `signer_clock` or `signature_dictionary` (the signer's own computer, in the signed
 data or in the signature's `/M` entry). An embedded timestamp is under `timestamp`, with its own `trust`; its time
 is used only when its authority is trusted. See [Signing times](signatures-in-depth.md#signing-times).
+
+A trusted signature, and a trusted embedded timestamp, has `revocation`: the `time` checked, `proven` when a trusted
+timestamp gives it, and `certificates`, one for each certificate of the chain but the trusted authority's (none
+when the signer's own certificate is trusted). Each has the `certificate`, its `status` (`good`,
+`withdrawn_after`, `withdrawn` or `not_checked`), and for an answer its `source` (`ocsp` or `crl`), who it is `by`,
+when it was `made` and whether it came `online`; a withdrawal has `withdrawn_on` and the `reason` when the answer
+gives one, and `not_checked` says `why`. See [Revocation](signatures-in-depth.md#revocation).
 
 A signature's `digest` is the digest of the document, and `signature_digest` the one its signature value is made
 with. They differ only where the document is digested apart from the signature: `adbe.pkcs7.sha1` signatures, and

@@ -75,9 +75,6 @@ Small or medium additions that build on what LimarePDF already has:
 
 ## Signing, beyond digital signatures
 
-- Long-term validation, adding revocation answers to the document (L), on top of the timestamps signing can carry
-  (#249). Waiting until someone asks for it
-- Revocation checking (OCSP, CRL) for certificates from authorities (M; network)
 - Adobe's list of trusted authorities (AATL; only distributed to Adobe products as far as known) or the EU
   trusted lists (large, changing XML with its own signatures) (L)
 - Name constraints in certificate authorities (a limit on the names an authority may issue for): checked as RFC
@@ -140,7 +137,8 @@ Small or medium additions that build on what LimarePDF already has:
 
 ## Left out on purpose
 
-These conflict with LimarePDF working offline and keeping a small attack surface:
+These conflict with LimarePDF working offline, going online only when you ask it to (a timestamp, a revocation check),
+and keeping a small attack surface:
 
 - Cloud storage connectors and DocuSign
 - Running JavaScript in documents
