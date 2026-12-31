@@ -207,7 +207,8 @@ Some things to know:
   angle shows while you drag, and Shift keeps to steps of 15°. **Edit > Rotate ▾** (also in ☰ > Edit > Rotate and
   the command search) turns the selected comment a quarter turn either way, and Alt+→ and Alt+← (Option on a Mac)
   15°, as for objects ([Rotate objects](content-editing.md#rotate-objects)). Each turn is one undo step, and the
-  comment stays selected. Comments can't be flipped: the flips are greyed, saying so.
+  comment stays selected. Comments can't be flipped: the flips are greyed, saying so, and so are Cut, Copy and
+  Duplicate, Order (comments are always drawn above the page's own content), Align and Distribute.
 - A text box or callout turns by quarter turns only, as its text is written up, down or across the page: its turn
   handle snaps to them, and Alt+→ and Alt+← are greyed for it, saying why. A callout's line turns with its box. Typed
   in, it shows upright while you type and turns back when you finish, as one another app turned does.
