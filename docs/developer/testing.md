@@ -566,7 +566,14 @@ cargo-fuzz 0.13.2 and the same limits, seeded with the 4 inputs `signature_revoc
 about the leaf, the root's revocation list about the intermediate, the CMS's revocation choice holding the OCSP
 answer, and Acrobat's attribute holding both): `revocation`, which reads any bytes as a certificate, its issuer's
 and an answer, read as an OCSP answer, as a revocation list and as the places signatures carry them, and checked for
-the certificate, found nothing (1,491,714 inputs). The other twenty targets found nothing in the same run.
+the certificate, found nothing (1,491,714 inputs). The other twenty targets found nothing in the same run. The
+long-term validation target's first run (#252, 2026-12-30, on 5c29e0e with the change, in the `fuzz` workflow
+started by hand on the branch, for the same reason; nightly 2026-12-30, cargo-fuzz 0.13.2 and the same limits,
+seeded with 34 inputs: the 13 signature samples under 200 KB, read without a password, and the documents
+`signature_ltv.rs`'s tests write, each before and after adding): `add_validation`, which adds long-term validation
+to any bytes, every certificate they carry trusted and nothing asked online, then checks that adding again finds
+nothing to add, found nothing (8,222 inputs, each a whole document read, checked and written). The other
+twenty-one targets found nothing in the same run.
 
 The desktop app's startup and responsiveness figures in
 [Performance](performance.md#startup-and-responsiveness) (REL-07) come from the app's
