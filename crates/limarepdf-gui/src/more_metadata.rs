@@ -348,18 +348,27 @@ fn others_ui(ui: &mut egui::Ui, e: &mut MetaEdit) {
     }
 }
 
-/// The row adding a field.
+/// The row adding a field: its name and value as wide as the window leaves beside Add, at
+/// most 160 and 300 points, so the row fits a narrow window.
 fn add_ui(ui: &mut egui::Ui, e: &mut MetaEdit) {
     ui.label("Add a field");
     ui.horizontal(|ui| {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let placeholder = egui::Color32::PLACEHOLDER;
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap("Add".into(), font, placeholder));
+        let add = galley.size().x + 2.0 * ui.spacing().button_padding.x;
+        let gaps = 2.0 * ui.spacing().item_spacing.x;
+        // A point short so rounding never widens the row, as the fields' rows above.
+        let room = (ui.available_width() - add - gaps - 1.0).max(0.0);
+        let name_w = (room * 0.35).min(160.0);
         let name = theme::field(egui::TextEdit::singleline(&mut e.new_name))
             .hint_text("prefix:Name")
-            .desired_width(160.0);
+            .desired_width(name_w);
         let r = ui.add(name);
         dialogs::set_name(&r, "New field's name");
         let value = theme::field(egui::TextEdit::singleline(&mut e.new_value))
             .hint_text("Value")
-            .desired_width(300.0);
+            .desired_width((room - name_w).min(300.0));
         let v = ui.add(value);
         dialogs::set_name(&v, "New field's value");
         let enter = v.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
