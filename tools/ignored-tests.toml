@@ -18,7 +18,7 @@ G2 = "Child processes: each started by a test that runs by default, in a process
 G3 = "Fetched samples: tests reading samples that aren't committed (tools/fetch-render-samples.sh, or dss/ fetched by hand). Run at release preparation."
 G4 = "Timings: measurements in a release build, for performance.md. Run at release preparation; not pass or fail."
 G5 = "CUPS: tests needing a running CUPS. Run by hand on a machine with CUPS at release preparation; recorded as not run until then."
-G6 = "Cross-checks: Poppler, Ghostscript, OpenSSL and qpdf read what LimarePDF wrote. Run on every CI run, in the cross-check job."
+G6 = "Cross-checks: Poppler, Ghostscript, OpenSSL, qpdf and pyHanko read what LimarePDF wrote. Run on every CI run, in the cross-check job."
 G7 = "OCR language files: tests reading the files OCR reads Korean, Cyrillic, Greek and Arabic with, which aren't committed (tools/fetch-ocr-languages.sh). Run at release preparation and when OCR changes."
 
 # G1: the renderer's limits
@@ -1067,6 +1067,14 @@ target = "--test all"
 file = "crates/limarepdf-core/tests/scan.rs"
 group = "G6"
 needs = ["pdftoppm"]
+
+[[test]]
+name = "signature_ltv::cross_check_with_openssl_pdfsig_qpdf_and_pyhanko"
+crate = "limarepdf-core"
+target = "--test all"
+file = "crates/limarepdf-core/tests/signature_ltv.rs"
+group = "G6"
+needs = ["openssl", "pdfsig", "qpdf", "pyhanko"]
 
 [[test]]
 name = "signature_revocation::cross_check_answers_with_openssl"

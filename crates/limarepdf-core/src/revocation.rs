@@ -378,6 +378,16 @@ impl Streams {
     /// The data of each stream the array `list` holds by reference and that wasn't read
     /// before, unpacked; at most [`MAX_FOUND`] streams in all.
     pub(crate) fn of(&mut self, pdf: &Pdf, list: &Object) -> Vec<Vec<u8>> {
+        let read = self.of_objects(pdf, list);
+        read.into_iter().map(|(_, d)| d).collect()
+    }
+
+    /// [`of`](Self::of), each stream's data with its object.
+    pub(crate) fn of_objects(
+        &mut self,
+        pdf: &Pdf,
+        list: &Object,
+    ) -> Vec<(lopdf::ObjectId, Vec<u8>)> {
         let resolve = |o: &Object| pdf.doc.dereference(o).ok().map(|(_, o)| o.clone());
         let Some(Object::Array(items)) = resolve(list) else {
             return Vec::new();
@@ -401,7 +411,7 @@ impl Streams {
                 continue;
             };
             self.left -= data.len();
-            out.push(data);
+            out.push((*id, data));
         }
         out
     }
@@ -1660,6 +1670,58 @@ fn not_checked(r: &SignatureReport) -> Vec<(Cert, Cert, DateTime<Utc>, bool)> {
                 }
             }
         }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ adding them to documents
+
+impl Answers {
+    /// Each answer, with its kind, as it was found.
+    pub(crate) fn each(&self) -> impl Iterator<Item = (AnswerKind, &[u8])> {
+        self.found.iter().map(|f| (f.kind, &*f.raw))
+    }
+}
+
+impl OnlineAnswers {
+    /// Each answer the servers gave, with its kind, as it came (`ltv.rs` writes them).
+    pub(crate) fn answers(&self) -> impl Iterator<Item = (AnswerKind, &[u8])> {
+        self.answers.each()
+    }
+}
+
+/// Whether `raw`, an answer of kind `kind`, is about `c`, issued by `issuer`: an OCSP answer
+/// saying something of it, or a revocation list of its issuer's covering it. Whether what it
+/// says can be used is checking's to say.
+pub(crate) fn concerns(kind: AnswerKind, raw: &[u8], c: &Cert, issuer: &Cert) -> bool {
+    match kind {
+        AnswerKind::Ocsp => (read_ocsp(raw).ok().and_then(|o| o.basic))
+            .is_some_and(|b| b.singles.iter().any(|s| about(s, c, issuer))),
+        AnswerKind::Crl => read_crl(raw.into()).is_ok_and(|l| l.about(c, issuer)),
+    }
+}
+
+/// The servers an online check of `report` asks first ([`ask`]), each host once: those
+/// holding issuers' certificates that untrusted chains lack, then the OCSP and CRL servers of
+/// the certificates of trusted chains no answer covers. The issuers' certificates fetched may
+/// name more. Addresses that aren't asked (HTTPS ones) are left out.
+pub(crate) fn servers(report: &SignatureReport) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |address: String| {
+        if let Ok(a) = http::Address::parse(&address, false) {
+            if !out.contains(&a.host) {
+                out.push(a.host);
+            }
+        }
+    };
+    for c in missing_issuers(report) {
+        access_addresses(&c, id::AD_CA_ISSUERS)
+            .into_iter()
+            .for_each(&mut add);
+    }
+    for (c, ..) in not_checked(report) {
+        let ocsp = access_addresses(&c, id::AD_OCSP);
+        ocsp.into_iter().chain(crl_addresses(&c)).for_each(&mut add);
     }
     out
 }
