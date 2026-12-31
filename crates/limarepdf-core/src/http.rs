@@ -5,9 +5,11 @@
 //! whether certificates were withdrawn (`revocation.rs`), over plain HTTP at the addresses
 //! [`Address`] reads.
 
+use crate::child::Waited;
 use crate::Result;
 use anyhow::{anyhow, bail};
 use std::io::{Read, Write};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -132,7 +134,8 @@ pub(crate) struct Post<'a> {
     pub(crate) path: &'a str,
     pub(crate) content_type: &'a str,
     pub(crate) body: &'a [u8],
-    /// The time the whole exchange may take, connecting included.
+    /// The time the whole exchange may take, finding the server's address and connecting
+    /// included.
     pub(crate) limit: Duration,
     /// The longest answer read, its head included.
     pub(crate) most: usize,
@@ -176,28 +179,23 @@ enum Conn {
 }
 
 impl Conn {
-    fn open(who: &str, server: &Server, limit: Duration) -> Result<Conn> {
-        let cannot = |e: std::io::Error| anyhow!("cannot reach {who}: {e}");
+    /// Connects to `server` by `deadline`, its name looked up by then too.
+    fn open(server: &Server, deadline: Instant) -> std::io::Result<Conn> {
         match server {
             #[cfg(unix)]
-            Server::Socket(p) => Ok(Conn::Socket(
-                std::os::unix::net::UnixStream::connect(p).map_err(cannot)?,
-            )),
+            Server::Socket(p) => Ok(Conn::Socket(std::os::unix::net::UnixStream::connect(p)?)),
             #[cfg(not(unix))]
-            Server::Socket(_) => bail!("cannot reach {who}: no local sockets here"),
+            Server::Socket(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no local sockets here",
+            )),
             Server::Host(h, port) => {
                 use std::net::ToSocketAddrs;
-                let addrs = (h.as_str(), *port).to_socket_addrs().map_err(cannot)?;
-                let mut last = None;
-                for a in addrs {
-                    match std::net::TcpStream::connect_timeout(&a, limit) {
-                        Ok(s) => return Ok(Conn::Tcp(s)),
-                        Err(e) => last = Some(e),
-                    }
-                }
-                Err(cannot(last.unwrap_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::NotFound, "no address")
-                })))
+                let host = (h.clone(), *port);
+                let lookup = move || host.to_socket_addrs().map(Iterator::collect);
+                let addrs = looked_up(lookup, deadline)?;
+                let s = reach(&addrs, deadline, std::net::TcpStream::connect_timeout)?;
+                Ok(Conn::Tcp(s))
             }
         }
     }
@@ -210,6 +208,43 @@ impl Conn {
             Conn::Tcp(s) => s.set_read_timeout(d).and(s.set_write_timeout(d)),
         }
     }
+}
+
+/// The addresses `lookup` finds by `deadline`. A name lookup can't be stopped, so it runs on
+/// a thread of its own, left to finish alone when the deadline passes first.
+fn looked_up(
+    lookup: impl FnOnce() -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+    deadline: Instant,
+) -> std::io::Result<Vec<SocketAddr>> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    match crate::child::within(left, lookup) {
+        Waited::Done(found) => found,
+        Waited::TooSlow => Err(std::io::ErrorKind::TimedOut.into()),
+        Waited::Lost => Err(std::io::Error::other("looking up its address failed")),
+    }
+}
+
+/// The first of `addrs` that `connect` reaches by `deadline`, each tried in turn with an
+/// equal share of the time left, so that one that never answers (an IPv6 address where the
+/// network drops IPv6) leaves time for the next.
+fn reach<T>(
+    addrs: &[SocketAddr],
+    deadline: Instant,
+    mut connect: impl FnMut(&SocketAddr, Duration) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut last = None;
+    for (i, a) in addrs.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let ways = u32::try_from(addrs.len() - i).unwrap_or(u32::MAX);
+        match connect(a, (left / ways).max(Duration::from_millis(1))) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no address")))
 }
 
 impl Read for Conn {
@@ -258,7 +293,8 @@ pub(crate) struct Get<'a> {
     pub(crate) who: &'a str,
     pub(crate) server: &'a Server,
     pub(crate) path: &'a str,
-    /// The time the whole exchange may take, connecting included.
+    /// The time the whole exchange may take, finding the server's address and connecting
+    /// included.
     pub(crate) limit: Duration,
     /// The longest answer read, its head included.
     pub(crate) most: usize,
@@ -288,7 +324,10 @@ fn exchange(
     let deadline = Instant::now() + limit;
     let left = || deadline.saturating_duration_since(Instant::now());
     let too_slow = || anyhow!("{who} didn't answer within {} seconds", limit.as_secs());
-    let mut conn = Conn::open(who, server, limit)?;
+    let mut conn = Conn::open(server, deadline).map_err(|e| match e.kind() {
+        std::io::ErrorKind::TimedOut => too_slow(),
+        _ => anyhow!("cannot reach {who}: {e}"),
+    })?;
     let lost = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => too_slow(),
         _ => anyhow!("{who} stopped answering: {e}"),
@@ -393,6 +432,54 @@ fn dechunked(mut rest: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name lookup that never ends (a resolver that drops what it is asked) is given up at
+    /// the deadline, as the rest of the exchange is.
+    #[test]
+    fn a_name_lookup_ends_at_the_deadline() {
+        let start = Instant::now();
+        let slow = || {
+            std::thread::sleep(Duration::from_secs(3));
+            Ok(Vec::new())
+        };
+        let e = looked_up(slow, start + Duration::from_millis(200)).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    /// A server's addresses share its one deadline: one that never answers (an IPv6 address
+    /// where the network drops IPv6) leaves time for the next.
+    #[test]
+    fn a_server_s_addresses_share_its_deadline() {
+        let addrs: Vec<SocketAddr> = vec![
+            "[2001:db8::1]:80".parse().unwrap(),
+            "192.0.2.1:80".parse().unwrap(),
+        ];
+        let limit = Duration::from_millis(800);
+        let start = Instant::now();
+        let mut given = Vec::new();
+        let reached = reach(&addrs, start + limit, |a, d| {
+            given.push(d);
+            if a.is_ipv6() {
+                std::thread::sleep(d);
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            Ok(*a)
+        });
+        assert_eq!(reached.unwrap(), addrs[1]);
+        assert!(given[0] <= limit / 2, "{given:?}");
+        assert!(start.elapsed() < limit, "{:?}", start.elapsed());
+        // None reached: why the last one wasn't.
+        let refused = |_: &SocketAddr, _| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::ConnectionRefused.into())
+        };
+        let e = reach(&addrs, Instant::now() + limit, refused).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
+    }
 
     #[test]
     fn answers_are_read_by_length_in_chunks_or_to_the_end() {

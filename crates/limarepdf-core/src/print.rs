@@ -134,26 +134,24 @@ fn too_slow(program: &str, limit: Duration) -> anyhow::Error {
     )
 }
 
-/// Runs `job` on a thread of its own and waits for it for `limit`. One that takes longer is
-/// left to finish on its own (a call into the print spooler can't be stopped) and gives an
-/// error saying the printing service didn't answer when asked for `what`.
+/// Runs `job` on a thread of its own and waits for it for `limit` ([`crate::child::within`]).
+/// One that takes longer is left to finish on its own (a call into the print spooler can't be
+/// stopped) and gives an error saying the printing service didn't answer when asked for
+/// `what`.
 pub(crate) fn within<T: Send + 'static>(
     what: &str,
     limit: Duration,
     job: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(job());
-    });
-    rx.recv_timeout(limit).unwrap_or_else(|e| match e {
-        RecvTimeoutError::Timeout => bail!(
+    use crate::child::Waited;
+    match crate::child::within(limit, job) {
+        Waited::Done(r) => r,
+        Waited::TooSlow => bail!(
             "the printing service didn't answer within {} seconds when asked for {what}",
             limit.as_secs()
         ),
-        RecvTimeoutError::Disconnected => bail!("asking the printing service for {what} failed"),
-    })
+        Waited::Lost => bail!("asking the printing service for {what} failed"),
+    }
 }
 
 /// Run a CUPS command with untranslated output, explaining a missing command, stopping it

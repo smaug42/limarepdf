@@ -276,9 +276,10 @@ servers…* meanwhile, and the status bar says what came of it.
   downloads. Nothing of the document, its name or yours is sent (each server sees your network address, as any
   server you connect to does).
 - Over plain HTTP only, as these servers are; an `https://` or `ldap://` address isn't asked. Straight to the
-  server, never through a proxy, 30 seconds at most for each request, and a server that sends LimarePDF elsewhere
-  isn't followed. A request is made once in a check (a list several certificates name is downloaded once), and at
-  most 64 in all. An OCSP answer is read up to 1 MiB, a CRL up to 20 MiB.
+  server, never through a proxy, 30 seconds at most for each request (finding the server's address and trying each
+  address it has included, so one that never answers leaves time for the next), and a server that sends LimarePDF
+  elsewhere isn't followed. A request is made once in a check (a list several certificates name is downloaded once),
+  and at most 64 in all. An OCSP answer is read up to 1 MiB, a CRL up to 20 MiB.
 - What the servers answer is checked like any answer, kept while the document is open (the app) or for that run
   (the command line), and written into the document only when you add long-term validation ([Long-term validation
   in detail](#long-term-validation-in-detail)). A server that gives nothing usable is named on the certificate's
@@ -504,8 +505,8 @@ trusting](#what-limarepdf-checks-before-trusting); its issuers are judged when s
 the time given, the authority's RSA key, if it has one, has at least 2048 bits, and nothing in it uses SHA-1. A
 token checking would warn of is of no use to you, so none is written. The signature keeps 16 KiB more room for the
 token; a larger one (an authority that sends many certificates) is asked for again with room made for it, and the
-signature is made again around it. An answer is read only up to 1 MiB, within 30 seconds of starting to connect,
-straight from the server and never through a proxy. An `https://` address, an address with a user name and a
+signature is made again around it. An answer is read only up to 1 MiB, within 30 seconds of starting to look up the
+server, straight from the server and never through a proxy. An `https://` address, an address with a user name and a
 redirect are refused, saying why; the token is signed, so plain HTTP loses nothing. When no timestamp comes, nothing
 is written: the app asks whether to sign without one, and the command line fails. The token's time doesn't change
 the signature's look, which shows your computer's time as Acrobat's does.
