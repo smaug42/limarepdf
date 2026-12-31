@@ -1186,42 +1186,9 @@ enum Dialog {
 }
 
 impl Dialog {
-    /// The tab the dialog is about, if it is about one.
-    fn asked(&self) -> Option<&Asked> {
-        match self {
-            Dialog::ConfirmClose(a, _)
-            | Dialog::ConfirmReplace(a, ..)
-            | Dialog::ConfirmFlatten(a)
-            | Dialog::ConfirmFlattenAnnots(a)
-            | Dialog::ConfirmSaveSigned(a, ..)
-            | Dialog::ConfirmSaveRepaired(a)
-            | Dialog::ConfirmApplyRedactions(a, _)
-            | Dialog::ConfirmFinishSigning(a, _)
-            | Dialog::RemoveHidden(a, _)
-            | Dialog::ReduceSize(a, _)
-            | Dialog::CopyFields(a, _)
-            | Dialog::DetectFields(a, _)
-            | Dialog::ConfirmSaveMarks(a, ..)
-            | Dialog::Print(a, _)
-            | Dialog::SaveSelection(a, _)
-            | Dialog::Link(a, _)
-            | Dialog::ConfirmSignRecovered(a)
-            | Dialog::ConfirmStale(a, _)
-            | Dialog::ButtonImport(a, _)
-            | Dialog::ButtonSend(a, _)
-            | Dialog::SheetRow(a, _)
-            | Dialog::OpenAttached(a, ..)
-            | Dialog::ConfirmReload(a) => Some(a),
-            Dialog::ConfirmSaveDisallowed(s) => Some(&s.asked),
-            Dialog::PermissionsPassword(q) => Some(&q.asked),
-            Dialog::ConfirmPrintFields(q) => Some(&q.asked),
-            Dialog::ConfirmAppendForms(q) => Some(&q.asked),
-            Dialog::ConfirmReplaceAll(q) => Some(&q.asked),
-            _ => None,
-        }
-    }
-
-    /// The same, to change.
+    /// The tab the dialog is about, if it is about one: what names its file under the title
+    /// and what a save finishing carries over. Every dialog is named, so a new one has to
+    /// say (More metadata was left out of the lists this replaced, and lost its edits).
     fn asked_mut(&mut self) -> Option<&mut Asked> {
         match self {
             Dialog::ConfirmClose(a, _)
@@ -1246,13 +1213,26 @@ impl Dialog {
             | Dialog::ButtonSend(a, _)
             | Dialog::SheetRow(a, _)
             | Dialog::OpenAttached(a, ..)
+            | Dialog::MoreMetadata(a, _)
             | Dialog::ConfirmReload(a) => Some(a),
             Dialog::ConfirmSaveDisallowed(s) => Some(&mut s.asked),
             Dialog::PermissionsPassword(q) => Some(&mut q.asked),
             Dialog::ConfirmPrintFields(q) => Some(&mut q.asked),
             Dialog::ConfirmAppendForms(q) => Some(&mut q.asked),
             Dialog::ConfirmReplaceAll(q) => Some(&mut q.asked),
-            _ => None,
+            Dialog::None
+            | Dialog::Password(..)
+            | Dialog::Message(..)
+            | Dialog::ConfirmQuit
+            | Dialog::OpenLink(_)
+            | Dialog::CommentName(_)
+            | Dialog::RedactionCodes(_)
+            | Dialog::AddPattern(_)
+            | Dialog::Settings(_)
+            | Dialog::About(_)
+            | Dialog::FileMessage { .. }
+            | Dialog::GatherInto(_)
+            | Dialog::ConfirmStopTasks(..) => None,
         }
     }
 
@@ -8013,7 +7993,7 @@ impl App {
         let mut done = false;
         // The document a question is about, named under its title.
         let file = dialog
-            .asked()
+            .asked_mut()
             .and_then(|a| self.tabs.iter().find(|t| t.id == a.tab))
             .map(Tab::title);
         let file = file.as_deref();
