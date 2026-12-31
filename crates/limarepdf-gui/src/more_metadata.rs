@@ -68,6 +68,11 @@ impl MetaEdit {
         self.now != self.was
     }
 
+    /// Whether Add a field holds something typed, not added yet.
+    fn adding(&self) -> bool {
+        !self.new_name.trim().is_empty() || !self.new_value.is_empty()
+    }
+
     fn field(&self, ns: &str, name: &str) -> Option<&Field> {
         (self.now.fields.iter()).find(|f| f.ns == ns && f.name == name)
     }
@@ -179,10 +184,12 @@ impl MetaEdit {
 }
 
 /// Shows the dialog: `Apply` once OK is pressed, `Open` meanwhile, with [`MetaEdit::want`]
-/// set when a template's file is to be chosen.
+/// set when a template's file is to be chosen. OK adds the field Add a field holds first,
+/// or stays, saying why it can't be added; Esc doesn't close it while that holds anything,
+/// as it doesn't once something changed.
 pub fn window(ctx: &egui::Context, e: &mut MetaEdit) -> Outcome {
-    let shell = Shell::new("More metadata").width(600.0).esc(!e.changed());
-    dialogs::modal(ctx, shell, Btn::primary("OK"), true, |ui| {
+    let shell = (Shell::new("More metadata").width(600.0)).esc(!e.changed() && !e.adding());
+    let out = dialogs::modal(ctx, shell, Btn::primary("OK"), true, |ui| {
         description_ui(ui, e);
         ui.add_space(dialogs::FIELD_GAP);
         egui::ScrollArea::vertical()
@@ -214,7 +221,14 @@ pub fn window(ctx: &egui::Context, e: &mut MetaEdit) -> Outcome {
             }
         }
         false
-    })
+    });
+    if out == Outcome::Apply && e.adding() {
+        e.add();
+        if e.problem.is_some() {
+            return Outcome::Open;
+        }
+    }
+    out
 }
 
 /// The description's fields and the copyright status.

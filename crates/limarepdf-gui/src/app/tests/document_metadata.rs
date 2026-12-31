@@ -370,6 +370,15 @@ fn more_metadata_changes_the_other_fields_as_one_undo_step() {
         fields(),
         "kept before OK"
     );
+    // OK adds what Add a field holds; refused, it stays, saying why.
+    click_named(&mut app, &ctx, "OK");
+    let why = dialog(&mut app).problem.clone().unwrap_or_default();
+    assert!(why.contains("is in Properties"), "{why:?}");
+    let tree = settle(&mut app, &ctx);
+    window(&mut app, &ctx, 1400.0, click_at(field(&tree, "dc:title")));
+    let all = key_with(Key::A, egui::Modifiers::COMMAND);
+    window(&mut app, &ctx, 1400.0, vec![all]);
+    type_text(&mut app, &ctx, "dc:coverage");
     click_named(&mut app, &ctx, "OK");
     assert!(matches!(app.dialog, Dialog::None));
     let value = |app: &App, label: &str| {
@@ -388,12 +397,41 @@ fn more_metadata_changes_the_other_fields_as_one_undo_step() {
         Some("Ann")
     );
     assert_eq!(value(&app, "dc:source"), None);
+    assert_eq!(value(&app, "dc:coverage").as_deref(), Some("Other"));
     assert_eq!(
         value(&app, "xmpMM:DocumentID").as_deref(),
         Some("uuid:walrus-7")
     );
     app.tabs[0].undo(&ctx);
     assert_eq!(app.tabs[0].pdf.metadata().fields, fields(), "one undo step");
+}
+
+/// Esc doesn't close More metadata while Add a field holds what was typed in it, as it
+/// doesn't once a field is changed; emptied again, it closes.
+#[test]
+fn more_metadata_keeps_a_field_being_added_on_esc() {
+    let ctx = test_ctx();
+    let mut app = app_with_metadata(&ctx, &meta(Vec::new(), fields()));
+    let tree = click_named(&mut app, &ctx, "More metadata…");
+    window(
+        &mut app,
+        &ctx,
+        1400.0,
+        click_at(middle(&tree, "New field's name")),
+    );
+    type_text(&mut app, &ctx, "dc:coverage");
+    press(&mut app, &ctx, Key::Escape);
+    let tree = settle(&mut app, &ctx);
+    assert!(matches!(app.dialog, Dialog::MoreMetadata(..)), "closed");
+    let typed = field(&tree, "dc:coverage");
+    window(&mut app, &ctx, 1400.0, click_at(typed));
+    press(&mut app, &ctx, Key::End);
+    for _ in 0.."dc:coverage".len() {
+        press(&mut app, &ctx, Key::Backspace);
+    }
+    press(&mut app, &ctx, Key::Escape);
+    settle(&mut app, &ctx);
+    assert!(matches!(app.dialog, Dialog::None), "kept open");
 }
 
 /// A save finishing while More metadata is open leaves it asking about the document as

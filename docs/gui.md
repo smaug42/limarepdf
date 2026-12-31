@@ -657,7 +657,8 @@ asset managers and PDF/A read:
   template…** puts one on the document, LimarePDF's or one Acrobat saved, replacing the fields of the same names
   and keeping the rest.
 
-OK keeps the dialog's changes as one undo step.
+OK keeps the dialog's changes as one undo step, adding a field typed in Add a field but not added yet; if it can't
+be added, the dialog stays and says why. Esc closes the dialog only while nothing is changed or typed there.
 
 <img src="images/more-metadata.png" width="604" alt="The More metadata dialog: Author title Field officer, Description writer empty, Copyright notice © 2026 Northern Water Survey, Copyright info URL https://example.org/rights and Copyright status Copyrighted; under Description, dc:source Gauge log, Station 7 and dc:contributor Sam Lee; Alex Kim, each with its ×; Add a field, with a name, a value and Add; Save as template… and Apply template…; OK and Cancel">
 
