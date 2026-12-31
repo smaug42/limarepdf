@@ -21,22 +21,25 @@ const MOST: usize = 1 << 20;
 /// A timestamp request's media type, as it is sent (RFC 3161, 3.4).
 const QUERY: &str = "application/timestamp-query";
 
-/// Why no timestamp could be had, so nothing was signed (#249, Q2 A): the app offers to
-/// sign without one, the command line fails with it.
+/// Why no timestamp could be had, so nothing was signed (#249, Q2 A), or no long-term
+/// validation added (#252): the app offers to go on without one, the command line fails
+/// with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimestampFailed {
     /// The server, as [`TimestampServer::host`] names it.
     pub server: String,
     /// What went wrong, in words.
     pub why: String,
+    /// What was left undone, in words: "nothing was signed".
+    pub then: &'static str,
 }
 
 impl std::fmt::Display for TimestampFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "no timestamp could be had, so nothing was signed: {}",
-            self.why
+            "no timestamp could be had, so {}: {}",
+            self.then, self.why
         )
     }
 }
@@ -95,18 +98,29 @@ impl TimestampServer {
     }
 }
 
-/// A timestamp token over `value` (a signature's value) from `server`, checked
-/// ([`check_token`]). Each problem is a [`TimestampFailed`], in words.
-pub(crate) fn timestamp(server: &TimestampServer, value: &[u8]) -> Result<Vec<u8>> {
-    timestamp_within(server, value, LIMIT)
+/// A timestamp token over `value` (a signature's value, or the pieces of a document a
+/// document timestamp covers, together) from `server`, checked ([`check_token`]). Each
+/// problem is a [`TimestampFailed`], in words, saying `then`, what was left undone.
+pub(crate) fn timestamp(
+    server: &TimestampServer,
+    value: &[&[u8]],
+    then: &'static str,
+) -> Result<Vec<u8>> {
+    timestamp_within(server, value, then, LIMIT)
 }
 
 /// [`timestamp`], given `limit` to answer in.
-fn timestamp_within(server: &TimestampServer, value: &[u8], limit: Duration) -> Result<Vec<u8>> {
+fn timestamp_within(
+    server: &TimestampServer,
+    value: &[&[u8]],
+    then: &'static str,
+    limit: Duration,
+) -> Result<Vec<u8>> {
     let failed = |why: String| {
         anyhow::Error::new(TimestampFailed {
             server: server.at.host.clone(),
             why,
+            then,
         })
     };
     let nonce = u64::from_be_bytes(crate::pkcs12::random::<8>()?);
@@ -126,12 +140,12 @@ fn timestamp_within(server: &TimestampServer, value: &[u8], limit: Duration) -> 
     Ok(token)
 }
 
-/// A timestamp request (RFC 3161 TimeStampReq) for `value`: its SHA-256 digest (written
-/// with its NULL parameters, as OpenSSL writes it), `nonce`, and the authority's certificate
-/// asked for, so that the token carries it.
-fn request(value: &[u8], nonce: u64) -> Vec<u8> {
+/// A timestamp request (RFC 3161 TimeStampReq) for `value`'s pieces: their SHA-256 digest
+/// together (written with its NULL parameters, as OpenSSL writes it), `nonce`, and the
+/// authority's certificate asked for, so that the token carries it.
+fn request(value: &[&[u8]], nonce: u64) -> Vec<u8> {
     let alg = der_seq(&[&der_oid(&oid::SHA256), &[asn1::NULL, 0]]);
-    let imprint = der_seq(&[&alg, &der_octets(&DigestAlg::Sha256.hash(&[value]))]);
+    let imprint = der_seq(&[&alg, &der_octets(&DigestAlg::Sha256.hash(value))]);
     der_seq(&[
         &der_uint(1),
         &imprint,
@@ -237,10 +251,10 @@ fn failures(body: &[u8]) -> Vec<String> {
 fn check_token(
     who: &str,
     token: &[u8],
-    value: &[u8],
+    value: &[&[u8]],
     nonce: u64,
 ) -> std::result::Result<(), String> {
-    let stamp = cms_check::check_timestamp(token, &[value]).map_err(|f| match f {
+    let stamp = cms_check::check_timestamp(token, value).map_err(|f| match f {
         Fail::Broken(why) => format!("{who}'s timestamp doesn't check: {why}"),
         Fail::CantCheck(why) => format!("{who}'s timestamp can't be checked: {why}"),
     })?;
@@ -288,6 +302,7 @@ pub(crate) fn fuzz_reply(data: &[u8]) -> Option<std::result::Result<(), String>>
     let (value, answer) = rest.split_at_checked(usize::from(u16::from_be_bytes(*len)))?;
     let nonce = u64::from_be_bytes(*nonce);
     let who = "the timestamp server fuzz.example";
+    let value: &[&[u8]] = &[value];
     if let Ok(token) = granted(who, answer) {
         let _ = check_token(who, &token, value, nonce);
     }
@@ -353,13 +368,19 @@ pub mod timestamp_seam {
         /// Starts a stand-in answering each request with the next of `answers`, the last
         /// one again after that.
         pub fn start(answers: Vec<Answer>) -> StandIn {
+            let name = "LimarePDF stand-in timestamp authority";
+            Self::start_as(answers, stand_in_authority(name, true).unwrap())
+        }
+
+        /// [`start`](Self::start), its tokens signed by `authority` (carrying its chain),
+        /// such as one of `revocation_seam`'s authorities whose certificate names its OCSP
+        /// server (#252).
+        pub fn start_as(answers: Vec<Answer>, mut authority: UnlockedId) -> StandIn {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let port = listener.local_addr().unwrap().port();
             let heard = Arc::new(Mutex::new(Vec::new()));
             let sent = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
-            let mut authority =
-                stand_in_authority("LimarePDF stand-in timestamp authority", true).unwrap();
             let signer = stand_in_authority("LimarePDF stand-in signer", false).unwrap();
             let (h, a, s) = (heard.clone(), sent.clone(), stop.clone());
             let thread = std::thread::spawn(move || {
@@ -507,9 +528,10 @@ pub mod timestamp_seam {
                 out
             }
             Answer::GrantCarrying(n) => {
-                authority.chain = vec![authority.cert.clone(); *n];
+                let more = vec![authority.cert.clone(); *n];
+                let chain = std::mem::replace(&mut authority.chain, more);
                 let body = reply(mint(authority, None, None));
-                authority.chain.clear();
+                authority.chain = chain;
                 ok(&body)
             }
             Answer::Refuse => {
@@ -618,10 +640,11 @@ mod tests {
     }
 
     /// The request is RFC 3161's, as OpenSSL writes one: version 1, the SHA-256 imprint of
-    /// the value with NULL parameters, the nonce, and the certificate asked for.
+    /// the value (its pieces together) with NULL parameters, the nonce, and the certificate
+    /// asked for.
     #[test]
     fn the_request_asks_for_the_values_digest() {
-        let r = request(b"value", 0x8000_0000_0000_0001);
+        let r = request(&[b"val", b"ue"], 0x8000_0000_0000_0001);
         let kids = Tlv::read_all(&r).unwrap().children().unwrap();
         assert_eq!(kids.len(), 4);
         assert_eq!(kids[0].uint().unwrap(), 1);
@@ -676,7 +699,7 @@ mod tests {
 
     fn ask_at(address: &str, limit: Duration) -> std::result::Result<Vec<u8>, String> {
         let server = TimestampServer::parse(address).unwrap();
-        timestamp_within(&server, VALUE, limit).map_err(|e| {
+        timestamp_within(&server, &[VALUE], "nothing was signed", limit).map_err(|e| {
             let f = e
                 .downcast_ref::<TimestampFailed>()
                 .expect("a TimestampFailed");
