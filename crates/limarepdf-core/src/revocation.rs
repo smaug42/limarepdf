@@ -34,10 +34,13 @@ use der::Decode;
 use lopdf::Object;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long asking one server may take, connecting included.
 pub(crate) const LIMIT: Duration = Duration::from_secs(30);
+/// How long one check may go on asking in all (the user, 2026-12-31): it stops then, saying
+/// so for each certificate left without an answer.
+pub(crate) const ALL: Duration = Duration::from_secs(120);
 /// The longest OCSP answer or certificate read.
 const MOST_OCSP: usize = 1 << 20;
 /// The longest CRL read, fetched or from the document.
@@ -1479,26 +1482,83 @@ fn fetch(address: &str, ask: Ask, body: Option<&[u8]>, limit: Duration) -> Fetch
 /// An address, and the OCSP request posted to it if there is one.
 type Request = (String, Option<Vec<u8>>);
 
+/// When a check stops asking by itself: [`ALL`] (or a test's time) after it started.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Until {
+    at: Instant,
+    all: Duration,
+}
+
+impl Until {
+    /// `all` from now.
+    pub(crate) fn after(all: Duration) -> Until {
+        Until {
+            at: Instant::now() + all,
+            all,
+        }
+    }
+
+    /// Why nothing more is asked once it has passed.
+    fn reached(&self) -> String {
+        format!(
+            "LimarePDF already asked for as long as it does in one check, {}",
+            in_words(self.all)
+        )
+    }
+}
+
 /// Fetches, keeping what each address gave so it is asked once.
 struct Fetcher {
+    /// What each server is given, and when the check stops asking.
     limit: Duration,
+    until: Until,
     asked: usize,
     kept: Vec<(Request, Fetched)>,
 }
 
 impl Fetcher {
+    fn new(limit: Duration, until: Until) -> Fetcher {
+        Fetcher {
+            limit,
+            until,
+            asked: 0,
+            kept: Vec::new(),
+        }
+    }
+
     fn get(&mut self, address: &str, ask: Ask, body: Option<Vec<u8>>) -> Fetched {
         let key = (address.to_string(), body);
         if let Some((_, got)) = self.kept.iter().find(|(k, _)| *k == key) {
             return got.clone();
         }
+        let left = self.until.at.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(self.until.reached());
+        }
         if self.asked >= MAX_ASKS {
             return Err("LimarePDF already asked as many servers as it does in one check".into());
         }
         self.asked += 1;
-        let got = fetch(address, ask, key.1.as_deref(), self.limit);
+        let cut = left < self.limit;
+        let mut got = fetch(address, ask, key.1.as_deref(), self.limit.min(left));
+        // A wait cut short by the check's end can end a moment before it.
+        let slack = Duration::from_millis(50);
+        if got.is_err() && cut && Instant::now() + slack >= self.until.at {
+            got = Err(self.until.reached());
+        }
         self.kept.push((key, got.clone()));
         got
+    }
+}
+
+/// `d` in words, to the nearest second: "2 minutes", "90 seconds", "1 second".
+fn in_words(d: Duration) -> String {
+    let s = (d.as_millis() + 500) / 1000;
+    match (s / 60, s % 60) {
+        (1, 0) => "1 minute".into(),
+        (m, 0) if m > 1 => format!("{m} minutes"),
+        (0, 1) => "1 second".into(),
+        _ => format!("{s} seconds"),
     }
 }
 
@@ -1511,13 +1571,10 @@ pub(crate) fn ask(
     report: &SignatureReport,
     list: &trust::TrustList,
     limit: Duration,
+    until: Until,
 ) -> OnlineAnswers {
     let mut got = OnlineAnswers::default();
-    let mut fetcher = Fetcher {
-        limit,
-        asked: 0,
-        kept: Vec::new(),
-    };
+    let mut fetcher = Fetcher::new(limit, until);
     let mut work = report.clone();
     for _ in 0..MAX_CHAIN {
         let mut added = false;
@@ -1562,6 +1619,8 @@ pub(crate) fn ask(
                 };
                 let bytes = match fetcher.get(&address, kind, body) {
                     Ok(bytes) => bytes,
+                    // Said once, though each address left gives it (the check's end).
+                    Err(why) if fails.contains(&why) => continue,
                     Err(why) => {
                         fails.push(why);
                         continue;

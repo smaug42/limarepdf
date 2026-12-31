@@ -476,6 +476,37 @@ fn fuzz_input_is_checked() {
     assert_eq!(fuzz_answer(&input[..3]), None);
 }
 
+/// A check stops asking by itself once its time is up, saying so, however many servers are
+/// left: 64 that never answer would otherwise take half an hour (the user's 2 minutes in
+/// all, 2026-12-31).
+#[test]
+fn a_check_stops_asking_when_its_time_is_up() {
+    let silent: Vec<StandIn> = (0..3)
+        .map(|_| {
+            let s = StandIn::start();
+            s.serve("/ocsp", Reply::Silent);
+            s
+        })
+        .collect();
+    let start = Instant::now();
+    let until = Until::after(Duration::from_millis(1500));
+    let mut fetcher = Fetcher::new(Duration::from_secs(1), until);
+    let got: Vec<String> = (silent.iter())
+        .map(|s| fetcher.get(&s.address("/ocsp"), Ask::Ocsp, Some(b"asked".to_vec())))
+        .map(|got| got.unwrap_err())
+        .collect();
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(2300), "{took:?} {got:?}");
+    let own = "the OCSP server 127.0.0.1 didn't answer";
+    assert!(got[0].starts_with(own), "{}", got[0]);
+    let up = "LimarePDF already asked for as long as it does in one check, 2 seconds";
+    assert_eq!(got[1..], [up, up]);
+    assert!(silent[2].heard().is_empty());
+    // As the app says it.
+    let words = [ALL, Duration::from_secs(60), Duration::from_millis(900)].map(in_words);
+    assert_eq!(words, ["2 minutes", "1 minute", "1 second"]);
+}
+
 /// Fetching follows no redirect, asks over plain HTTP only, and says why nothing came.
 #[test]
 fn fetching_says_why_nothing_came() {

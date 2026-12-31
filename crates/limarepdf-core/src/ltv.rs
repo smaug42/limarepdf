@@ -136,10 +136,15 @@ fn who(s: &OfflineCheck) -> String {
 /// Adds long-term validation to `original` (the file as it was opened, read with the
 /// request's password when it is protected): asks the servers its trusted chains'
 /// certificates name (over plain HTTP, no proxy, each at most 30 seconds, as
-/// [`SignatureReport::ask_online`] says), and the timestamp server for a document timestamp.
-/// Blocks: run it off the UI thread. The result has been checked before it is returned.
+/// [`SignatureReport::ask_online`] says, and 2 minutes in all, its second round for the
+/// document timestamp's authority included), and the timestamp server for a document
+/// timestamp. Blocks: run it off the UI thread. The result has been checked before it is
+/// returned.
 pub fn add_validation(original: &[u8], req: &ValidationRequest) -> Result<Validated> {
-    add_with(original, req, &|report, list| report.ask_online(list))
+    let until = revocation::Until::after(revocation::ALL);
+    add_with(original, req, &|report, list| {
+        revocation::ask(report, list, revocation::LIMIT, until)
+    })
 }
 
 /// The servers adding long-term validation to the document `report` checked asks first,

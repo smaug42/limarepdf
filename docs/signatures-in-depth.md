@@ -279,7 +279,9 @@ servers…* meanwhile, and the status bar says what came of it.
   server, never through a proxy, 30 seconds at most for each request (finding the server's address and trying each
   address it has included, so one that never answers leaves time for the next), and a server that sends LimarePDF
   elsewhere isn't followed. A request is made once in a check (a list several certificates name is downloaded once),
-  and at most 64 in all. An OCSP answer is read up to 1 MiB, a CRL up to 20 MiB.
+  at most 64 requests and 2 minutes in all: a certificate not reached by then is *not checked*, saying so (adding
+  long-term validation counts its two rounds of asking together). An OCSP answer is read up to 1 MiB, a CRL up to
+  20 MiB.
 - What the servers answer is checked like any answer, kept while the document is open (the app) or for that run
   (the command line), and written into the document only when you add long-term validation ([Long-term validation
   in detail](#long-term-validation-in-detail)). A server that gives nothing usable is named on the certificate's

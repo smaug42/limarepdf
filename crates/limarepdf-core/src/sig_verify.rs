@@ -152,12 +152,14 @@ impl SignatureReport {
     /// for each certificate of a trusted chain no answer in the document covers, its OCSP
     /// server, else its certificate revocation list; and for signers nothing trusted vouches
     /// for, their issuers' missing certificates. Over plain HTTP, no proxy, each server at
-    /// most 30 seconds; what each is sent is a certificate's serial number and the digests of
+    /// most 30 seconds and the check 2 minutes in all, a certificate not reached by then
+    /// saying so; what each is sent is a certificate's serial number and the digests of
     /// its issuer's name and key, or a plain request for a list or a certificate, nothing of
     /// the document. Blocks: run it off the UI thread. Nothing is written into the document;
     /// [`add_online`](Self::add_online) takes in what it found.
     pub fn ask_online(&self, list: &TrustList) -> OnlineAnswers {
-        revocation::ask(self, list, revocation::LIMIT)
+        let until = revocation::Until::after(revocation::ALL);
+        revocation::ask(self, list, revocation::LIMIT, until)
     }
 
     /// Takes in what [`ask_online`](Self::ask_online) found (for this document, or the

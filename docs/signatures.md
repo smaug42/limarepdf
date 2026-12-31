@@ -124,8 +124,9 @@ long-term checking. To ask the servers the certificates name, press **Check onli
 and sign > Digital signature > Check signatures online** (also ☰ > Forms and sign > Digital signature). The
 Digital signatures view says *Asking the certificates' servers…* meanwhile, and the status bar says what came of it.
 Only which certificates LimarePDF asks about is sent, nothing of the document; it asks over plain HTTP only, straight
-to each server, never through a proxy, and waits 30 seconds at most for each. What the servers answer is kept while
-the document is open, never written into it: to keep it in the document, add long-term validation.
+to each server, never through a proxy, and waits 30 seconds at most for each and 2 minutes in all: a certificate it
+didn't get to by then is *not checked*, saying so. What the servers answer is kept while the document is open, never
+written into it: to keep it in the document, add long-term validation.
 
 How the answers are judged, and what is asked: [Revocation in depth](signatures-in-depth.md#revocation).
 

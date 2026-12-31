@@ -497,7 +497,8 @@ fn build(
 
 /// [`SignatureReport::ask_online`] with each server given at most `limit`.
 pub fn ask_within(report: &SignatureReport, list: &TrustList, limit: Duration) -> OnlineAnswers {
-    revocation::ask(report, list, limit)
+    let until = revocation::Until::after(revocation::ALL);
+    revocation::ask(report, list, limit, until)
 }
 
 /// [`crate::add_validation`], each server but the timestamp server given at most `limit`.
@@ -506,7 +507,8 @@ pub fn add_validation_within(
     req: &crate::ValidationRequest,
     limit: Duration,
 ) -> crate::Result<crate::Validated> {
-    crate::ltv::add_with(original, req, &|r, l| revocation::ask(r, l, limit))
+    let until = revocation::Until::after(revocation::ALL);
+    crate::ltv::add_with(original, req, &|r, l| revocation::ask(r, l, limit, until))
 }
 
 // ------------------------------------------------------------------ the stand-in server
