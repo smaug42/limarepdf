@@ -6438,6 +6438,101 @@ fn question(app: &App, long: &str, i: usize) -> Option<(String, Vec<&'static str
                 certify: false,
             })),
         ),
+        37 => (
+            "Copy fields to other pages".into(),
+            two("Copy"),
+            Dialog::CopyFields(
+                app.asked(),
+                Box::new(dlg::CopyFields {
+                    page: 0,
+                    ids: vec![(1, 0)],
+                    total: 3,
+                    all: false,
+                    pages: long.into(),
+                    same: true,
+                    signature: false,
+                    error: Some(format!("There's no page {long}.")),
+                }),
+            ),
+        ),
+        38 => (
+            "Detect fields".into(),
+            two("Detect"),
+            Dialog::DetectFields(
+                app.asked(),
+                Box::new(dlg::DetectFields {
+                    page: 0,
+                    total: 3,
+                    which: dlg::DetectOn::All,
+                    pages: long.into(),
+                    error: Some(format!("There's no page {long}.")),
+                }),
+            ),
+        ),
+        39 => (
+            "Open attached file?".into(),
+            two("Open"),
+            Dialog::OpenAttached(app.asked(), format!("{long}.exe"), (1, 0)),
+        ),
+        40 => (
+            "Import form data".into(),
+            two("Choose file…"),
+            Dialog::ButtonImport(app.asked(), format!("{long}.fdf")),
+        ),
+        41 => (
+            "Send the form yourself".into(),
+            vec!["Save and email", "Copy address", "Cancel"],
+            Dialog::ButtonSend(
+                app.asked(),
+                Box::new(limarepdf_core::Sending {
+                    to: format!("mailto:{long}@example.com"),
+                    what: limarepdf_core::Sent::Pdf,
+                }),
+            ),
+        ),
+        42 => (
+            "Redaction codes".into(),
+            two("Save"),
+            Dialog::RedactionCodes(Box::new(crate::redact_codes::CodesEdit::new(&[
+                crate::redact_codes::CodeList {
+                    name: long[..crate::redact_codes::MAX_NAME].into(),
+                    codes: vec![(long[..crate::redact_codes::MAX_CODE].into(), long.into())],
+                },
+            ]))),
+        ),
+        43 => {
+            use limarepdf_core::metadata::{Field, Metadata, Value, DC};
+            let mut m = Metadata::default();
+            m.fields = vec![Field::new(DC, "source", Value::Text(long.into()))];
+            let edit = crate::more_metadata::MetaEdit::new(m);
+            let more = Dialog::MoreMetadata(app.asked(), Box::new(edit));
+            ("More metadata".into(), two("OK"), more)
+        }
+        // As it opens: once something is typed, Esc keeps it open, so as not to lose it; Add
+        // is greyed until a pattern is.
+        44 => (
+            "Add a pattern".into(),
+            vec!["Cancel"],
+            Dialog::AddPattern(Box::default()),
+        ),
+        45 => {
+            let labels = (0..8).map(|i| format!("{long} {i}")).collect();
+            let choice = dlg::SheetRow::new(format!("{long}.csv"), labels);
+            let sheet = limarepdf_core::Sheet::new(limarepdf_core::DataFormat::Csv);
+            let ask = SheetRowAsk { choice, sheet };
+            let row = Dialog::SheetRow(app.asked(), Box::new(ask));
+            ("Import form data".into(), two("Import"), row)
+        }
+        46 => (
+            GATHER_JOB.into(),
+            vec!["New sheet…", "Add to a sheet…", "Cancel"],
+            Dialog::GatherInto(vec![PathBuf::from(format!("/home/sam/{long}.pdf")); 3]),
+        ),
+        47 => (
+            "Quit now?".into(),
+            two("Quit now"),
+            Dialog::ConfirmStopTasks(format!("{long} is still running. {long}"), false),
+        ),
         _ => return None,
     };
     Some(q)
@@ -6593,7 +6688,7 @@ fn every_question_fits_and_is_answered_from_the_keyboard() {
     ];
     for i in 0.. {
         let Some((title, _, _)) = question(&app, &long, i) else {
-            assert_eq!(i, 37, "a question was left out");
+            assert_eq!(i, 48, "a question was left out");
             break;
         };
         for (size, scale) in sizes

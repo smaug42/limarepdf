@@ -200,6 +200,114 @@ fn without_a_timestamp_it_offers_to_add_without_one() {
     std::fs::remove_dir_all(&s.dir).unwrap();
 }
 
+/// The window, as `every_question_fits_and_is_answered_from_the_keyboard` takes the
+/// dialogs (it isn't one): wide, narrow and short, at each scale, with a long name, long
+/// servers and a long timestamp server, inside the screen with its title and buttons in
+/// view and no text past its sides; every control clearly named; the Enter that opens it
+/// adding nothing; Tab reaching its buttons; and Esc closing it.
+#[test]
+fn the_window_fits_and_is_answered_from_the_keyboard() {
+    use crate::validation::{ValidationOut, ValidationWindow};
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    theme::install(&ctx);
+    let long = "a-name-far-too-long-to-fit-on-one-line-of-a-dialog-".repeat(4);
+    // As long as host names go: 63 letters to a label.
+    let label = &long[..63];
+    let servers: Vec<String> = (0..6).map(|i| format!("ocsp{i}.{label}.example")).collect();
+    let stamp = format!("http://timestamp.{label}.example/{long}");
+    let key = |key| key_with(key, egui::Modifiers::NONE);
+    let rect = |b: egui::accesskit::Rect| {
+        egui::Rect::from_min_max(
+            egui::pos2(b.x0 as f32, b.y0 as f32),
+            egui::pos2(b.x1 as f32, b.y1 as f32),
+        )
+    };
+    let sizes = [
+        (1200.0, 800.0),
+        (400.0, 800.0),
+        (1200.0, 300.0),
+        (400.0, 300.0),
+    ];
+    for (size, scale) in sizes
+        .iter()
+        .flat_map(|&s| [1.0, 1.5, 2.0].map(move |k| (egui::Vec2::from(s), k)))
+    {
+        let at = format!("at {size:?}, scale {scale}");
+        // As the tab names it (`Tab::name`).
+        let name = limarepdf_core::display_line(&format!("{long}.pdf"), 120);
+        let stamp = limarepdf_core::TimestampServer::parse(&stamp).ok();
+        assert!(stamp.is_some(), "the timestamp server's address");
+        let mut w = ValidationWindow::new(1, 0, name, servers.clone(), stamp);
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+            viewport.native_pixels_per_point = Some(scale);
+            let mut said = ValidationOut::Open;
+            let mut out = ctx.run_ui(raw, |ui| said = w.ui(ui.ctx()));
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("its widgets");
+            (said, tree)
+        };
+        if let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        let (said, _) = frame(vec![key(Key::Enter)]);
+        assert!(matches!(said, ValidationOut::Open), "{at}: Enter answered");
+        let mut tree = frame(vec![]).1;
+        for _ in 0..4 {
+            tree = frame(vec![]).1;
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size).expand(0.5);
+        let window = ctx.memory(|m| m.top_modal_layer().and_then(|l| m.area_rect(l.id)));
+        let window = window.unwrap_or_else(|| panic!("{at}: no window"));
+        assert!(screen.contains_rect(window), "{at}: window {window:?}");
+        let inside = window.expand(0.5);
+        for (_, n) in &tree.nodes {
+            let (Some(text), Some(b)) = (n.value(), n.bounds()) else {
+                continue;
+            };
+            if n.role() != egui::accesskit::Role::Label {
+                continue;
+            }
+            let r = rect(b);
+            let across = r.left() >= inside.left() && r.right() <= inside.right();
+            assert!(across, "{at}: {text:?} at {r:?} past {window:?}");
+        }
+        let shown = |name: &str| {
+            let n = (tree.nodes.iter())
+                .find(|(_, n)| n.label() == Some(name) || n.value() == Some(name));
+            n.and_then(|(_, n)| n.bounds()).map(rect)
+        };
+        for name in ["Add long-term validation", "Add…", "Cancel"] {
+            let r = shown(name).unwrap_or_else(|| panic!("{at}: no {name}"));
+            assert!(inside.contains_rect(r), "{at}: {name} at {r:?}");
+        }
+        assert_eq!(dlg::unclear_names(&tree), [""; 0], "{at}");
+        let mut reached = Vec::new();
+        for _ in 0..12 {
+            let tree = frame(vec![key(Key::Tab)]).1;
+            let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+            reached.push(focus.and_then(|(_, n)| n.label()).map(str::to_string));
+        }
+        for b in ["Add…", "Cancel"] {
+            assert!(reached.contains(&Some(b.into())), "{at}: Tab missed {b}");
+        }
+        if let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        let (said, _) = frame(vec![key(Key::Escape)]);
+        assert!(
+            matches!(said, ValidationOut::Cancel),
+            "{at}: Esc didn't close it"
+        );
+    }
+}
+
 /// Changes not saved: the command says to save first, and no window opens.
 #[test]
 fn changes_not_saved_are_saved_first() {
