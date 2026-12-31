@@ -41,6 +41,11 @@ fn png(colours: [[u8; 3]; 4]) -> Vec<u8> {
 /// and blue over green and yellow, and the grey box [`BESIDE`], with the arrow, the picture
 /// selected; the picture's and the box's places among the page's objects.
 fn picture_tab(turn: f32) -> (egui::Context, App, usize, usize) {
+    picture_tab_at(OWN, turn)
+}
+
+/// [`picture_tab`]'s tab with the picture in `own`, left of [`BESIDE`].
+fn picture_tab_at(own: [f32; 4], turn: f32) -> (egui::Context, App, usize, usize) {
     let (ctx, mut app) = super::paragraphs::new_app();
     let mut pdf = Pdf::new();
     pdf.insert_blank(0, 612.0, 792.0).unwrap();
@@ -51,14 +56,14 @@ fn picture_tab(turn: f32) -> (egui::Context, App, usize, usize) {
     };
     pdf.add_shape(0, Shape::Rect, BESIDE, &grey).unwrap();
     let quarters = png([RED, BLUE, GREEN, YELLOW]);
-    pdf.add_image(0, OWN, &quarters).unwrap();
+    pdf.add_image(0, own, &quarters).unwrap();
     let find = |pdf: &Pdf, k| {
         let objs = pdf.page_objects(0).unwrap();
         objs.iter().position(|o| o.kind == k).unwrap()
     };
     if turn != 0.0 {
         let picture = find(&pdf, ObjectKind::Image);
-        pdf.set_object_frames(0, &[(picture, OWN, turn)]).unwrap();
+        pdf.set_object_frames(0, &[(picture, own, turn)]).unwrap();
     }
     let (picture, shape) = (find(&pdf, ObjectKind::Image), find(&pdf, ObjectKind::Path));
     assert!(app.add_tab(&ctx, pdf, None, None, false));
@@ -348,6 +353,27 @@ fn a_drag_on_the_picture_moves_it_under_its_crop() {
     let (part, whole, _) = crop_of(&app, picture);
     assert!(near(part, [200.0, 300.0, 300.0, 400.0], 0.05), "{part:?}");
     assert!(near(whole, [100.0, 300.0, 300.0, 400.0], 0.05), "{whole:?}");
+}
+
+/// A picture never cropped, placed where a click puts one (not at round points), dragged by
+/// its body while it is cropped stays where it is, still cropping, with no undo step:
+/// before, `clamp` panicked on the drag's bounds, an ulp the wrong way round, and the tab
+/// was marked broken, drawing nothing more. Several places, as that depends on the
+/// numbers' last bits.
+#[test]
+fn a_picture_at_odd_places_dragged_while_cropped_stays() {
+    for x in [50.0, 50.37, 51.11, 52.96, 57.03, 61.47] {
+        let own = [x, 300.13, 241.77, 400.29];
+        let (ctx, mut app, picture, _) = picture_tab_at(own, 0.0);
+        crop(&mut app, &ctx, picture);
+        let (steps, before) = (app.tabs[0].history().1, crop_of(&app, picture));
+        drag_with(&mut app, &ctx, (150.0, 350.0), (120.0, 330.0), NONE);
+        assert_eq!(app.tabs[0].broken, None, "at {x}: the tab broke");
+        assert_eq!(crop_of(&app, picture), before, "at {x}: moved");
+        assert_eq!(app.tabs[0].history().1, steps, "at {x}: an undo step");
+        let it = Some((0, picture));
+        assert_eq!(cropping(&app), it, "at {x}: the drag ended it");
+    }
 }
 
 /// A picture turned 30° is cropped along its own sides: its right handle dragged 100 points

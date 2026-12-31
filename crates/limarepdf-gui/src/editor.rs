@@ -596,6 +596,11 @@ struct CropDrag {
 /// The least a crop leaves of a picture, across and down, in points: as the page crop's.
 const MIN_PART: f32 = 4.0;
 
+/// Less than this, in points, is no room to move a picture under its crop: what f32 loses
+/// rebuilding the part shown, even on the largest page (14,400 points, where a last bit is
+/// a thousandth); less than a pixel at any zoom.
+const HAIR: f32 = 0.01;
+
 /// The whole picture `whole` and the part that shows `part` (each turned `turn` about its
 /// middle) put in the whole one's own space unturned, about its middle: the whole one is as
 /// it was, the part where it is on it.
@@ -617,6 +622,16 @@ fn size_of(b: [f32; 4]) -> (f32, f32) {
     (b[2] - b[0], b[3] - b[1])
 }
 
+/// Where the caret goes along a line from `b0` to `b1` (along the line, `b0` first) that
+/// ↓ or ↑ goes on to: at `caret`, the caret's place on the line it left, kept half a point
+/// in from the line's ends (at the middle of a line shorter than a point); with none, at
+/// the line's start. Not `clamp`: on a line under a point long near the page's edge, f32
+/// can put the two limits an ulp the wrong way round, which it panics on.
+fn caret_onto(caret: Option<f32>, b0: f32, b1: f32) -> f32 {
+    let inset = ((b1 - b0) / 2.0).min(0.5);
+    caret.map_or(b0, |t| t.max(b0 + inset).min(b1 - inset))
+}
+
 /// A crop dragged `d` (page points) from `from` (whole, part), turned `turn`: by handle
 /// `handle` its sides go along with the pointer, inside the whole picture and leaving
 /// [`MIN_PART`] of it; with none the whole picture moves under the part, which stays inside
@@ -628,14 +643,24 @@ fn crop_dragged(
     handle: Option<usize>,
     d: (f32, f32),
 ) -> ([f32; 4], [f32; 4]) {
+    if d == (0.0, 0.0) {
+        return from;
+    }
     let (whole, part) = from;
     let (dx, dy) = frame::turned(d, (0.0, 0.0), -turn);
     let mut p = crop_unturned(whole, part, turn);
     let w = whole;
     let Some(h) = handle else {
-        // The part stays inside: the whole one's sides go no further than its own.
-        let dx = dx.clamp(p[2] - w[2], p[0] - w[0]);
-        let dy = dy.clamp(p[3] - w[3], p[1] - w[1]);
+        // The part stays inside: the whole one's sides go no further than its own. Rebuilt
+        // about its middle in f32, the part can stand a hair outside the whole one or
+        // inside it, as when they are the same box (never cropped): a hair is no room, and
+        // the bounds always allow no move, as `clamp` panics on bounds the wrong way round.
+        let room = |v: f32| if v.abs() < HAIR { 0.0 } else { v };
+        let dx = dx.clamp(room(p[2] - w[2]).min(0.0), room(p[0] - w[0]).max(0.0));
+        let dy = dy.clamp(room(p[3] - w[3]).min(0.0), room(p[1] - w[1]).max(0.0));
+        if (dx, dy) == (0.0, 0.0) {
+            return from;
+        }
         let moved = shifted(w, dx, dy);
         return (crop_turned(moved, whole, turn), crop_turned(p, whole, turn));
     };
@@ -3918,8 +3943,7 @@ impl Editor {
         let b = l.bbox;
         let centre = Pos2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         let (b0, b1) = span(b, &along);
-        let inset = ((b1 - b0) / 2.0).min(0.5);
-        let t = caret.map_or(b0, |t| t.clamp(b0 + inset, b1 - inset));
+        let t = caret_onto(caret, b0, b1);
         let by = t - along(centre.x, centre.y);
         Some(centre + Vec2::new(dx, dy) * by)
     }
