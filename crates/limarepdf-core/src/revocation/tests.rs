@@ -341,6 +341,15 @@ fn current_and_later_answers() {
     let s = said("2026-06-03 00:00", None);
     assert_eq!(made_at(&s), at("2026-06-03 00:00"));
     not_checked(&said("2026-06-20 00:00", None), "run out");
+    // One that gives no next update is current for a day after it was made (newer
+    // information is there all the time, RFC 6960 4.2.2.1), with no trusted timestamp too;
+    // more than a day before, it has run out.
+    let fresh = made("2026-05-31 18:00", None);
+    let s = alice_status(&ch, std::slice::from_ref(&fresh));
+    assert_eq!(made_at(&s), at("2026-05-31 18:00"));
+    let s = pool(&[fresh], &[]).status(&cert(&ch.leaf), &cert(&ch.inter), at(AT), false, 0);
+    assert_eq!(made_at(&s), at("2026-05-31 18:00"));
+    not_checked(&said("2026-05-31 11:00", None), "run out");
     // Which counts.
     let current = [
         made("2026-05-31 00:00", Some("2026-06-07 00:00")),

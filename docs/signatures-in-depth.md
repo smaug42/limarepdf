@@ -255,8 +255,9 @@ at the time a later trusted document timestamp gives, else now: a timestamp does
 
 An answer saying the certificate wasn't withdrawn counts when it was current at the time checked (made before it,
 with its next update after it), or was made after it while the certificate was still in date: authorities may drop
-expired certificates from their lists, so a later answer is the best there can be. An answer saying it was withdrawn
-counts whenever it was made.
+expired certificates from their lists, so a later answer is the best there can be. An OCSP answer that gives no next
+update (its server always has newer information) is current for a day after it was made. An answer saying it was
+withdrawn counts whenever it was made.
 
 ### Asking online
 

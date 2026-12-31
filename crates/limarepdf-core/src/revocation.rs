@@ -968,11 +968,18 @@ fn crl_addresses(c: &Cert) -> Vec<String> {
 /// Why a certificate is not checked when nothing at all was found for it.
 const NO_ANSWER: &str = "no answer for it was found";
 
+/// How long an OCSP answer that gives no next update counts as current after it was made:
+/// its server has newer information all the time (RFC 6960 4.2.2.1), so it says how things
+/// stood then, not for how long.
+const NO_NEXT_UPDATE: chrono::TimeDelta = chrono::TimeDelta::days(1);
+
 /// What one answer says of one certificate, once it is checked.
 struct Verdict {
     info: AnswerInfo,
     says: Says,
     this_update: DateTime<Utc>,
+    /// When it runs out, if it says; an OCSP answer giving none, a day after it was made
+    /// ([`NO_NEXT_UPDATE`]).
     next_update: Option<DateTime<Utc>>,
     /// Signed with SHA-1: what it says of a withdrawal counts, not that there was none.
     weak: bool,
@@ -1163,7 +1170,7 @@ impl Pool {
             },
             says: s.says,
             this_update: s.this_update,
-            next_update: s.next_update,
+            next_update: Some(s.next_update.unwrap_or(s.this_update + NO_NEXT_UPDATE)),
             weak: digest == DigestAlg::Sha1,
         })
     }
