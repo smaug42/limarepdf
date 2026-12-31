@@ -280,3 +280,80 @@ fn menus_have_cut_and_copy_and_organise_says_where_to_paste() {
     assert!(said.contains("go back to the page view"), "{said}");
     assert_eq!(shapes(&app, 0).len(), 1, "pasted in Organise");
 }
+
+/// The pages of the tab in front scrolled up `by` points with the wheel, the pointer over
+/// the page named `over`, the scroll let run its course.
+pub(super) fn scroll_up(app: &mut App, ctx: &egui::Context, over: &str, by: f32) {
+    let tree = settle(app, ctx);
+    let (page, _) = node(&tree, over).expect("the page to scroll over");
+    let p = egui::pos2(page.min.x.max(0.0) + 100.0, page.min.y.max(0.0) + 100.0);
+    window(app, ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, by),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    };
+    window(app, ctx, 1400.0, vec![wheel]);
+    for _ in 0..30 {
+        window(app, ctx, 1400.0, vec![]);
+    }
+}
+
+/// Where height `y` (points from the top) of the Letter page named `name` is on screen.
+pub(super) fn screen_y(tree: &egui::accesskit::TreeUpdate, name: &str, y: f32) -> Option<f32> {
+    let (page, _) = node(tree, name)?;
+    Some(page.min.y + y * page.width() / 612.0)
+}
+
+/// Paste puts the copy on the page in view once the objects' own page is scrolled out of
+/// sight, though they are still selected: copied on page 1, pasted with page 2 in view, it
+/// goes on page 2 where it was, and pasted again there 10 points on from that copy, as on
+/// their own page. Before, it went on page 1, out of sight, and the next on the first.
+#[test]
+fn a_paste_goes_on_the_page_in_view_and_on_from_the_copy_there() {
+    let (ctx, mut app, shape, _) = box_tab();
+    app.tabs[0].set_zoom(2.0);
+    select(&mut app, &ctx, &[shape]);
+    let picture = copy(&mut app, &ctx, egui::Event::Copy);
+    app.tabs[0].go_to(1);
+    settle(&mut app, &ctx);
+    assert_eq!(held(&app), Some((0, vec![shape])), "the box let go of");
+    paste_picture(&mut app, &ctx, &picture);
+    assert_eq!(shapes(&app, 0).len(), 1, "pasted on page 1, out of sight");
+    let on = shapes(&app, 1);
+    assert!(on.len() == 1 && near(on[0], BOX), "{on:?}");
+    paste_picture(&mut app, &ctx, &picture);
+    let on = shapes(&app, 1);
+    assert!(on.len() == 2 && near(on[1], shifted(BOX, 10.0)), "{on:?}");
+}
+
+/// Pasted on a page that shows only in part, out of sight there, the copy is brought into
+/// view, the pages scrolled only as far as they must be.
+#[test]
+fn a_copy_pasted_out_of_sight_is_scrolled_into_view() {
+    let (ctx, mut app, shape, _) = box_tab();
+    app.tabs[0].set_zoom(2.0);
+    select(&mut app, &ctx, &[shape]);
+    let picture = copy(&mut app, &ctx, egui::Event::Copy);
+    app.tabs[0].go_to(1);
+    let tree = settle(&mut app, &ctx);
+    let top = screen_y(&tree, "Page 2", 0.0).expect("page 2 not shown");
+    // Page 1's foot shown above page 2, the box far above it, still selected.
+    scroll_up(&mut app, &ctx, "Page 2", 300.0);
+    let tree = settle(&mut app, &ctx);
+    let y = screen_y(&tree, "Page 1", BOX[1] + 10.0).expect("page 1 not shown");
+    assert!(y < 0.0, "already in sight, at {y}");
+    paste_picture(&mut app, &ctx, &picture);
+    let on = shapes(&app, 0);
+    assert!(on.len() == 2 && near(on[1], shifted(BOX, 10.0)), "{on:?}");
+    let tree = settle(&mut app, &ctx);
+    let y0 = screen_y(&tree, "Page 1", BOX[1] + 10.0).expect("page 1 not shown");
+    let y1 = screen_y(&tree, "Page 1", BOX[3] + 10.0).unwrap();
+    let shown = y0 >= top && y1 <= TEST_HEIGHT;
+    assert!(
+        shown,
+        "out of sight at {y0}..{y1}, the pages shown from {top}"
+    );
+}

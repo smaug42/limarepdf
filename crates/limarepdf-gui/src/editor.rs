@@ -5158,6 +5158,20 @@ impl Editor {
         (self.held(page).iter()).map(|h| (h.id, h.bbox)).collect()
     }
 
+    /// The page of the objects or form fields selected, and the box round them all (page
+    /// points), to bring them into view.
+    pub fn selected_box(&mut self, pdf: &limarepdf_core::Pdf) -> Option<(usize, [f32; 4])> {
+        if let Some((page, held)) = self.selection.objects() {
+            return Some((page, held.iter().map(|h| h.bbox).reduce(union)?));
+        }
+        let (page, ids) = self.selection.fields()?;
+        self.form.load(pdf);
+        let boxes = ids
+            .iter()
+            .filter_map(|&id| self.form.widget(id).map(|(_, w)| w.bbox));
+        Some((page, boxes.reduce(union)?))
+    }
+
     /// The selected object's page and index.
     pub fn sel(&self) -> Option<(usize, usize)> {
         self.selection.object()

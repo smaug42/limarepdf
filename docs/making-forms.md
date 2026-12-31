@@ -273,9 +273,10 @@ locked or signed first."
 
 **Duplicate** (Ctrl+D, ⌘D on a Mac; also in the fields' right-click menu and ☰ > Edit) puts a copy of each
 selected field 10 points right of and below it. **Copy** (Ctrl+C) and **Cut** (Ctrl+X) keep the selected fields
-to paste, and **Paste** (Ctrl+V) puts copies on the page of the fields selected, or else the page in view: on the
-page they came from, 10 points further right and down each time; on another page, or in another document, where
-they were. Fields cut and pasted on their page go back where they were. The copies are selected, and each Cut,
+to paste, and **Paste** (Ctrl+V) puts copies on the page in view, or on the page of the fields still selected
+while some of it shows, scrolling to them if they are out of sight: on another page, or in another document,
+first where they were, then 10 points further right and down each time; on the page they came from, 10 points on
+from the first. Fields cut and pasted on their page go back where they were. The copies are selected, and each Cut,
 Paste or Duplicate is one undo step.
 
 Each copy is a field of its own, filled in apart from the field copied:

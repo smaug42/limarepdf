@@ -36,7 +36,7 @@ use limarepdf_core::{
     ParagraphFormat, Pdf, PictureFormat, Query, ScanResult, SplitBy, Tilt, TrustEntry, TrustList,
     TrustRole,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -188,13 +188,12 @@ struct CopiedPages {
 /// nothing newer is copied or cut, in LimarePDF or another app.
 struct Held<T> {
     what: Arc<T>,
-    /// The tab and page they were cut or copied from: pasted there, they go 10 points right
-    /// and down each time.
+    /// The tab they were cut or copied from.
     tab: u64,
-    page: usize,
-    /// How many times 10 points the next paste there goes: 1 after Copy, 0 after Cut, where
-    /// they were.
-    step: usize,
+    /// For each page pasted on, by tab and page, how many times 10 points right and down
+    /// the next paste there goes: each paste goes on from the last. On the page they came
+    /// from 1 at first after Copy, 0 after Cut; on another 0, where they were.
+    steps: HashMap<(u64, usize), usize>,
     /// They come from a password-protected document.
     protected: bool,
 }
@@ -5854,10 +5853,8 @@ impl App {
                     _ => Clip::Paste,
                 };
                 // The clipboard holds one thing, as a word processor's: what is copied or cut
-                // now replaces the pages copied or cut before.
-                if clip != Clip::Paste {
-                    self.let_go();
-                }
+                // now replaces the pages, fields or objects copied or cut before, once it is
+                // (a Copy or Cut refused leaves them).
                 let t = &mut self.tabs[self.active];
                 let fields = t.ed.selection.fields().is_some();
                 let objects = t.ed.selection.objects().is_some();
@@ -5866,6 +5863,9 @@ impl App {
                     // what is selected in it, or pastes at its caret.
                     (Some(id), _) => {
                         t.ed.refocus_typing();
+                        if clip != Clip::Paste {
+                            self.let_go();
+                        }
                         self.clip = Some((clip, id));
                     }
                     // Over words selected while reading: the system pastes, and what it
@@ -5893,6 +5893,9 @@ impl App {
                         let chosen = t.ed.selection.pages().cloned().unwrap_or_default();
                         let chosen: Vec<usize> = chosen.into_iter().collect();
                         let names = pages_named(t, &chosen);
+                        // Before they are cut: letting go takes back pages cut before.
+                        self.let_go();
+                        let t = &mut self.tabs[self.active];
                         ctx.copy_text(names.clone());
                         self.gave = Some(Gave::Text(names));
                         let n = t.cut_selected_pages();
@@ -5905,6 +5908,7 @@ impl App {
                     (None, Clip::Copy) if t.ed.selection.pages().is_some() => self.copy_pages(ctx),
                     (None, Clip::Copy) => {
                         if let Some(text) = t.ed.selected_text() {
+                            self.let_go();
                             ctx.copy_text(text);
                             self.status = "Copied the selected text.".into();
                         }
@@ -5912,6 +5916,8 @@ impl App {
                     // The words copied, then deleted as Delete deletes them.
                     (None, Clip::Cut) => {
                         if let Some(text) = t.ed.selected_text() {
+                            self.let_go();
+                            let t = &mut self.tabs[self.active];
                             ctx.copy_text(text);
                             self.status = match t.ed.delete_words(&t.pdf) {
                                 None => "Cut the selected text.".into(),
@@ -6973,9 +6979,11 @@ impl App {
             }
         };
         let names = pages_named(t, &chosen);
+        let (name, protected) = (t.name(), t.is_protected());
+        // Done: what was held before is let go of only now, kept if this failed.
+        self.let_go();
         ctx.copy_text(names.clone());
         self.gave = Some(Gave::Text(names));
-        let (name, protected) = (t.name(), t.is_protected());
         self.copied_pages = Some(CopiedPages {
             doc,
             name,
@@ -7020,15 +7028,17 @@ impl App {
             }
             t.notice = Some(format!("Cut {said}"));
         }
+        let (tab, protected) = (t.id, t.is_protected());
+        // Done: what was held before is let go of only now, kept if this was refused.
+        self.let_go();
         let names = fields.names().join("\n");
         ctx.copy_text(names.clone());
         self.gave = Some(Gave::Text(names));
         self.copied_fields = Some(Held {
             what: Arc::new(fields),
-            tab: t.id,
-            page,
-            step: usize::from(!cut),
-            protected: t.is_protected(),
+            tab,
+            steps: HashMap::from([((tab, page), usize::from(!cut))]),
+            protected,
         });
         let them = if ids.len() == 1 { "it" } else { "them" };
         let done = if cut { "Cut" } else { "Copied" };
@@ -7077,12 +7087,14 @@ impl App {
             // Undo's toast says what was done: cut, not deleted.
             t.notice = Some(format!("Cut {said}"));
         }
+        let (tab, protected) = (t.id, t.is_protected());
+        // Done: what was held before is let go of only now, kept if this was refused.
+        self.let_go();
         self.copied_objects = Some(Held {
             what: copied.clone(),
-            tab: t.id,
-            page,
-            step: usize::from(!cut),
-            protected: t.is_protected(),
+            tab,
+            steps: HashMap::from([((tab, page), usize::from(!cut))]),
+            protected,
         });
         let (them, its) = match ids.len() {
             1 => ("it", "its"),
@@ -7133,11 +7145,12 @@ impl App {
     }
 
     /// Pastes the form fields or objects that `held` holds, `what` they are, in the tab in
-    /// front, on the page of the fields or objects selected there, else the page in view, in
-    /// one step, selected: on the page they came from 10 points further right and down each
-    /// time, on another where they were. Those of a password-protected document withdraw
-    /// this one's recovery copies first, as its pages do. It waits for a task changing this
-    /// document (#444).
+    /// front, on the page of the fields or objects selected there while it shows, else the
+    /// page in view, in one step, selected and brought into view: on another page first
+    /// where they were, on the page they came from 10 points right and down after Copy, and
+    /// each paste on a page 10 points on from the last there. Those of a password-protected
+    /// document withdraw this one's recovery copies first, as its pages do. It waits for a
+    /// task changing this document (#444).
     fn paste_on_page<T>(
         &mut self,
         ctx: &egui::Context,
@@ -7158,13 +7171,14 @@ impl App {
         }
         let s = &t.ed.selection;
         let on = (s.fields().map(|(p, _)| p)).or(s.objects().map(|(p, _)| p));
-        let page = on.unwrap_or(t.current);
+        // Copied, they stay selected: scrolled out of sight, their page isn't the paste's.
+        let page = on.filter(|&p| t.on_screen(p)).unwrap_or(t.current);
         let (tab, revision) = (t.id, t.revision);
         let Some(c) = held(self).as_ref() else {
             return;
         };
-        let here = c.tab == tab && c.page == page;
-        let by = if here { 10.0 * c.step as f32 } else { 0.0 };
+        let step = c.steps.get(&(tab, page)).copied().unwrap_or(0);
+        let by = 10.0 * step as f32;
         let protected = c.protected && c.tab != tab;
         let copies = c.what.clone();
         if protected {
@@ -7179,8 +7193,8 @@ impl App {
         t.apply_actions(ctx);
         if t.revision != revision {
             t.copy.protected |= protected;
-            if let Some(c) = held(self).as_mut().filter(|_| here) {
-                c.step += 1;
+            if let Some(c) = held(self).as_mut() {
+                c.steps.insert((tab, page), step + 1);
             }
         }
     }

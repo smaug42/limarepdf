@@ -654,11 +654,12 @@ Pictures, shapes and lines of page text are copied and pasted as in Word or Powe
 3. Go to the page they go on, in this document or another open in LimarePDF, and press **Ctrl+V**, or choose
    **Paste**.
 
-They go where they were on their page, looking as they did, and are selected, ready to move or resize. On a
-smaller page they move in only as far as keeps them on it. They go on the page of the objects selected, else the
-page in view; on the page they came from, each paste goes 10 points right of and below the last, so the copy
-doesn't hide them, and the first paste after Cut puts them back where they were. Cut takes them off the page at
-once. Each cut and paste is one undo step. A line keeps its font, size and colour, and its underline or
+They go where they were on their page, looking as they did, and are selected, ready to move or resize; the page
+scrolls to them if they are out of sight. On a smaller page they move in only as far as keeps them on it. They go
+on the page in view, or on the page of the objects still selected while some of it shows. Each paste on a page
+goes 10 points right of and below the last one there, so one copy doesn't hide another; on the page they came
+from the first one does too, so the copy doesn't hide them, and the first paste after Cut puts them back where
+they were. Cut takes them off the page at once. Each cut and paste is one undo step. A line keeps its font, size and colour, and its underline or
 strike-through comes with it. In Organise, go back to the page view to paste them.
 
 **Duplicate** (Ctrl+D, ⌘D on a Mac; also in ☰ > Edit and the command search) puts a copy of each selected object

@@ -822,6 +822,19 @@ impl Tab {
         self.sizes.len()
     }
 
+    /// Whether page `page` was on screen last frame, in part or whole.
+    pub fn on_screen(&self, page: usize) -> bool {
+        (self.in_view).is_some_and(|(first, last)| (first..=last).contains(&page))
+    }
+
+    /// The objects or form fields selected brought into view, as a comment's mark is: only
+    /// as far as they must be (#460).
+    fn show_selected(&mut self) {
+        if let Some((page, bbox)) = self.ed.selected_box(&self.pdf) {
+            self.show_mark(page, bbox);
+        }
+    }
+
     /// What to call page `p` (0-based): its label, unless the document's labels aren't to
     /// be shown ([`Tab::use_labels`]), or its number.
     pub fn page_name(&self, p: usize) -> String {
@@ -1927,6 +1940,7 @@ impl Tab {
                     };
                     if self.edit_pages(ctx, &[p], paste) {
                         self.ed.pasted_fields(p, &new);
+                        self.show_selected();
                         self.notice = Some(match new.len() {
                             1 => "Added a copy of the field".into(),
                             n => format!("Added copies of {n} fields"),
@@ -1948,6 +1962,7 @@ impl Tab {
                         self.ed.objects(&self.pdf, p);
                         self.ed.select_objects(p, new.iter().copied());
                         self.ed.selection.set_loose(true);
+                        self.show_selected();
                         self.notice = Some(match new.len() {
                             1 => "Added a copy of the object".into(),
                             n => format!("Added copies of {n} objects"),
@@ -4427,6 +4442,9 @@ impl Tab {
         let (mut want_tiles, mut keep_tiles) = (Vec::new(), HashSet::new());
         let mut tiled = false;
         let mut visible = (usize::MAX, 0usize);
+        // Of those, the pages some of which shows: not the one above whose foot is just above
+        // the view, drawn all the same.
+        let mut seen = (usize::MAX, 0usize);
         let mut probe = shown;
         // The pages drawn, and where on the screen, for the rulers.
         let mut drawn_at: Vec<(usize, Rect)> = Vec::new();
@@ -4471,6 +4489,10 @@ impl Tab {
                 let (i, place) = i;
                 visible.0 = visible.0.min(i);
                 visible.1 = visible.1.max(i);
+                let top = page_top(i).unwrap_or(0.0);
+                if top < vp.max.y && top + page_h[i] > vp.min.y {
+                    seen = (seen.0.min(i), seen.1.max(i));
+                }
                 let r = page_rect(i, place);
                 drawn_at.push((i, r));
                 painter.add(theme::page_shadow(dark).as_shape(r, 0));
@@ -4626,7 +4648,7 @@ impl Tab {
                 self.worker.request(key, scale);
             }
         }
-        self.in_view = (visible.0 != usize::MAX).then_some(visible);
+        self.in_view = (seen.0 != usize::MAX).then_some(seen);
         // Prefetch one page either side.
         if visible.0 != usize::MAX {
             let n = self.page_count();

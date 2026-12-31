@@ -7,6 +7,7 @@
 //! several share changed in the inspector for all at once.
 
 use super::align::drag_with;
+use super::copy_objects::{screen_y, scroll_up};
 use super::form_making::{near, right_click, run, steps, tap, text_field, widget};
 use super::form_props::{choose, click_in, in_inspector, select, usable};
 use super::form_settings::to_foot;
@@ -506,6 +507,67 @@ fn cut_fields_paste_back_where_they_were() {
     let fixed = "Select form fields that aren't locked or signed first.";
     assert_eq!(actions::why_not(&state, cut), fixed);
     assert!((actions::get(Act::Copy).enabled)(&state), "Copy greyed");
+}
+
+/// A Cut refused keeps what was copied before: a field copied, then a locked one cut (by
+/// the command itself, which the menus grey), the locked one stays, and the field copied
+/// still pastes. Before, the refused Cut had let go of it.
+#[test]
+fn a_cut_refused_keeps_what_was_copied() {
+    let ctx = new_ctx();
+    let (mut app, [_, two, _]) = three_fields(&ctx);
+    click_page(&mut app, &ctx, mid(A), false);
+    super::copied_by(&mut app, &ctx, vec![egui::Event::Copy]);
+    settle(&mut app, &ctx);
+    let lock = |p: &mut limarepdf_core::Pdf| {
+        let mut props = p.field_properties(two)?;
+        props.locked = true;
+        p.set_field_properties(two, &props)
+    };
+    assert!(app.tabs[0].edit(&ctx, lock));
+    click_page(&mut app, &ctx, mid(B), false);
+    assert_eq!(
+        fields(&app),
+        Some((0, vec![two])),
+        "the locked field not selected"
+    );
+    run(&mut app, &ctx, Act::Cut);
+    assert_eq!(all_names(&app).len(), 3, "the locked field cut");
+    assert!(app.copied_fields.is_some(), "what was copied let go of");
+    band_paste(&mut app, &ctx);
+    assert_eq!(all_names(&app).len(), 4, "the field copied not pasted");
+}
+
+/// A field pasted out of sight, on a page that shows only in part, is brought into view,
+/// as objects are.
+#[test]
+fn a_field_pasted_out_of_sight_is_scrolled_into_view() {
+    let ctx = new_ctx();
+    let (mut app, _) = three_fields(&ctx);
+    click_page(&mut app, &ctx, mid(A), false);
+    super::copied_by(&mut app, &ctx, vec![egui::Event::Copy]);
+    // Zoomed in once copied: at twice the size Text1 is under the inspector.
+    app.tabs[0].set_zoom(2.0);
+    settle(&mut app, &ctx);
+    app.tabs[0].go_to(1);
+    let tree = settle(&mut app, &ctx);
+    let top = screen_y(&tree, "Page 2", 0.0).expect("page 2 not shown");
+    // Page 1's foot shown above page 2, Text1 far above it, still selected.
+    scroll_up(&mut app, &ctx, "Page 2", 300.0);
+    let tree = settle(&mut app, &ctx);
+    let y = screen_y(&tree, "Page 1", A[1] + 10.0).expect("page 1 not shown");
+    assert!(y < 0.0, "already in sight, at {y}");
+    send(&mut app, &ctx, vec![egui::Event::Paste("Text1".into())]);
+    let (_, b) = widget(&app, "Text4");
+    assert!(near(b, shifted(A, 10.0, 10.0)), "Text4: {b:?}");
+    let tree = settle(&mut app, &ctx);
+    let y0 = screen_y(&tree, "Page 1", A[1] + 10.0).expect("page 1 not shown");
+    let y1 = screen_y(&tree, "Page 1", A[3] + 10.0).unwrap();
+    let shown = y0 >= top && y1 <= TEST_HEIGHT;
+    assert!(
+        shown,
+        "out of sight at {y0}..{y1}, the pages shown from {top}"
+    );
 }
 
 /// Ctrl+D puts a copy of each field selected 10 points right of and below it, in one undo
