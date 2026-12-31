@@ -3438,6 +3438,35 @@ impl Tab {
         Some((said, why.join("\n")))
     }
 
+    /// What Search results says of the pages the search shown looked in that are scans
+    /// without text, if any, and for several, which they are, for its tooltip: nothing is
+    /// found on them, by words or by patterns, until their text is recognised.
+    fn scans_said(&self) -> Option<(String, Option<String>)> {
+        let scans = &self.search.scans;
+        if scans.is_empty() || !self.search.shows(&self.sought()) {
+            return None;
+        }
+        if let [p] = scans.as_slice() {
+            let said = format!(
+                "Page {} is a scan without text, so nothing on it is found.",
+                self.page_name(*p)
+            );
+            return Some((said, None));
+        }
+        const LISTED: usize = 20;
+        let mut which: Vec<String> = (scans.iter().take(LISTED))
+            .map(|&p| self.page_name(p))
+            .collect();
+        if scans.len() > LISTED {
+            which.push(format!("and {} more", scans.len() - LISTED));
+        }
+        let said = format!(
+            "{} pages are scans without text, so nothing on them is found.",
+            scans.len()
+        );
+        Some((said, Some(format!("Pages {}", which.join(", ")))))
+    }
+
     /// The Search results view: the search field and its options, Replace's field and
     /// button while it is shown, the steps between matches and their count, then the
     /// matches under their pages' headings, the match in bold. Only the rows in view are
@@ -3500,6 +3529,24 @@ impl Tab {
         });
         if let Some((said, why)) = self.unread_said() {
             ui.label(said).on_hover_text(why);
+        }
+        // Scans' words are found once recognised: the way to it beside them.
+        if let Some((said, which)) = self.scans_said() {
+            let r = ui.label(said);
+            if let Some(which) = which {
+                r.on_hover_text(which);
+            }
+            let a = actions::get(Act::Ocr);
+            let enabled = (a.enabled)(c);
+            let r = ui.add_enabled(enabled, egui::Button::new("Recognise text…"));
+            let r = r.on_disabled_hover_ui(|ui| actions::greyed_tip(ui, a, c));
+            let tip = format!(
+                "Recognise the text of scanned pages, so that their words can be found ({})",
+                crate::menu::way(Act::Ocr)
+            );
+            if r.on_hover_text(tip).clicked() {
+                act = Some(Act::Ocr);
+            }
         }
         if !self.hits.is_empty() {
             // The ticked matches (#254's Q4), all of them to start with.

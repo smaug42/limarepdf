@@ -222,6 +222,55 @@ fn the_index_follows_the_document() {
     assert!((0..=n).all(|i| !ix.has(i)));
 }
 
+/// A grey picture `w` pixels wide and 20 high, a PNG.
+fn grey(w: u32) -> Vec<u8> {
+    let img = image::GrayImage::from_pixel(w, 20, image::Luma([200]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// The pages looked in that are scans without text are named, as the index reads them and
+/// as `scans_without_text` finds them: not a page of text, nor a scan with text on it, nor
+/// one whose picture can't be read (text recognition couldn't read it either).
+#[test]
+fn scans_without_text_are_named() {
+    use limarepdf_core::ImageImport;
+    use lopdf::Object;
+    let scans = [grey(20), grey(21), grey(22), grey(23)];
+    let mut p = Pdf::from_images(&scans, &ImageImport::default()).unwrap();
+    // The third picture's data made unreadable, as in a damaged file.
+    let mut doc = lopdf::Document::load_mem(&p.to_bytes().unwrap()).unwrap();
+    for o in doc.objects.values_mut() {
+        if let Object::Stream(s) = o {
+            if s.dict.get(b"Width").and_then(Object::as_i64).ok() == Some(22) {
+                s.dict.set("Filter", "FlateDecode");
+                s.set_content((0..400u32).map(|i| (i * 37 + 11) as u8).collect());
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let mut p = Pdf::from_bytes(&bytes, None).unwrap();
+    let font = FontChoice::default();
+    p.insert_blank(0, 200.0, 200.0).unwrap();
+    p.add_text(0, (20.0, 50.0), "walrus", font, 12.0, [0.0; 3])
+        .unwrap();
+    p.add_text(2, (2.0, 10.0), "walrus", font, 8.0, [0.0; 3])
+        .unwrap();
+    // A page of text, a scan, a scan with text, a scan that can't be read, a scan.
+    assert_eq!(p.scans_without_text(), [1, 4]);
+    assert!(!p.page_is_scan_without_text(5));
+    let mut ix = TextIndex::new(&p);
+    assert!(ix.read(&p, 0..5, &|| false));
+    let q = Query::new("walrus");
+    let m = ix.find(&q, 0..5, 0);
+    let pages: Vec<usize> = m.hits.iter().map(|h| h.page).collect();
+    assert_eq!(pages, [0, 2]);
+    assert_eq!(m.scans, [1, 4]);
+    assert_eq!(ix.find(&q, 2..5, 0).scans, [4]);
+}
+
 /// What a search with `options` finds, as the words found.
 fn found(p: &Pdf, q: &str, options: SearchOptions) -> Vec<String> {
     let hits = p.search_with(q, options).unwrap();

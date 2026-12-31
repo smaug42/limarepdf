@@ -146,7 +146,8 @@ settings; right-click it > **Remove this pattern** to remove it.
 
 Patterns find text as search reads it, so text in a picture is found only once it has been recognised (see
 [Scanning and OCR](scanning-and-ocr.md)), and text that isn't written in the order it reads may be missed.
-Check what was found before applying.
+Search results say how many pages are scans without text, nothing found on them, beside **Recognise text…**; on
+the command line, `redact` with a text or a pattern names them. Check what was found before applying.
 
 ## What is removed
 

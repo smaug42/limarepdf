@@ -349,18 +349,21 @@ pub struct PageText {
     to_vis: M,
     /// Why the page couldn't be read, for one that couldn't (it has no text then).
     unread: Option<String>,
+    /// The page is a scan without text ([`Pdf::page_is_scan_without_text`]).
+    scan: bool,
 }
 
 impl PageText {
     /// The text of the page with object `page`, its letters with text attached read as
     /// `reading` says.
     fn read(pdf: &Pdf, page: ObjectId, reading: Reading) -> Result<Self> {
-        let (words, lines, alts, objects, to_vis) = pdf.search_parts(page, reading)?;
+        let (words, lines, alts, objects, to_vis, scan) = pdf.search_parts(page, reading)?;
         let mut t = PageText {
             lines,
             alts,
             objects,
             to_vis,
+            scan,
             ..Default::default()
         };
         for (i, (w, li, places)) in words.iter().enumerate() {
@@ -584,6 +587,9 @@ pub struct Matches {
     /// The pages looked in that couldn't be read (0-based), with why, in order: their text
     /// isn't searched.
     pub unread: Vec<(usize, String)>,
+    /// The pages looked in that are scans without text (0-based), in order: nothing is
+    /// found on them until their text is recognised ([`Pdf::page_is_scan_without_text`]).
+    pub scans: Vec<usize>,
 }
 
 impl TextIndex {
@@ -695,10 +701,14 @@ impl TextIndex {
         let unread = (start..end)
             .filter_map(|p| Some((p, text(p)?.unread.clone()?)))
             .collect();
+        let scans = (start..end)
+            .filter(|&p| text(p).is_some_and(|t| t.scan))
+            .collect();
         Matches {
             hits,
             spill,
             unread,
+            scans,
         }
     }
 }

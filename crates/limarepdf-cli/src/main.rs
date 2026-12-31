@@ -3073,6 +3073,26 @@ fn redact_patterns(
     Ok(out)
 }
 
+/// Warn of `pdf`'s pages that are scans without text, if any: a text or a pattern finds
+/// nothing on them until their text is recognised.
+fn warn_scans(pdf: &Pdf) {
+    let scans = pdf.scans_without_text();
+    let said = match scans.as_slice() {
+        [] => return,
+        [p] => format!(
+            "page {} is a scan without text, so nothing on it is found: recognise its text \
+             first (limarepdf-cli ocr)",
+            p + 1
+        ),
+        _ => format!(
+            "pages {} are scans without text, so nothing on them is found: recognise their \
+             text first (limarepdf-cli ocr)",
+            format_page_range(&scans)
+        ),
+    };
+    eprintln!("{said}");
+}
+
 fn redact(
     io: &Io,
     found: Found,
@@ -3085,6 +3105,7 @@ fn redact(
     let mut marks = (found.areas.iter())
         .map(|a| parse_area(a))
         .collect::<Result<Vec<_>>>()?;
+    let by_text = !found.texts.is_empty() || !found.forms.is_empty();
     for t in found.texts {
         let found = pdf.find_redaction_marks(t)?;
         if found.is_empty() {
@@ -3098,6 +3119,9 @@ fn redact(
             eprintln!("not found: no text fits the patterns");
         }
         marks.extend(fits);
+    }
+    if by_text {
+        warn_scans(&pdf);
     }
     if mark_only {
         if marks.is_empty() {
@@ -5750,6 +5774,7 @@ fn run(cmd: Cmd) -> Result<()> {
                 out!("page {}: {}", h.page + 1, shown(&h.snippet.to_string()));
             }
             out!("{}", limarepdf_core::match_count(hits.len()));
+            warn_scans(&p);
             if boxes {
                 for (i, b) in hits.iter().flat_map(|h| &h.boxes) {
                     out!(

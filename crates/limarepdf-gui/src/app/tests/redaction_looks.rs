@@ -263,6 +263,47 @@ fn patterns_are_found_and_the_ticked_matches_marked() {
     assert!(app.tabs[0].unticked.is_empty());
 }
 
+/// Patterns find nothing on a scan until its text is recognised: Search results says how
+/// many pages are scans without text, or which one, beside Recognise text…, which opens
+/// Recognise text.
+#[test]
+fn scans_without_text_are_named_beside_recognise_text() {
+    let ctx = test_ctx();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let png = super::ocr_area::lines_png();
+    let opts = limarepdf_core::ImageImport {
+        dpi: Some(300.0),
+        ..Default::default()
+    };
+    let mut pdf = Pdf::from_images(&[png.clone(), png], &opts).unwrap();
+    let font = FontChoice::default();
+    pdf.insert_blank(0, 288.0, 144.0).unwrap();
+    pdf.add_text(0, (16.0, 40.0), "Call 613-555-0123", font, 14.0, [0.0; 3])
+        .unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    app.act(&ctx, Act::MarkPatternsRedact);
+    let t = &mut app.tabs[0];
+    t.kinds_ticked = vec![PatternKind::Phone];
+    t.run_search();
+    searched(&mut app, &ctx);
+    assert_eq!(app.tabs[0].hits.len(), 1);
+    let tree = settle(&mut app, &ctx);
+    let said = "2 pages are scans without text, so nothing on them is found.";
+    assert!(shows(&tree, said));
+    // Text on the last, only the one is named.
+    let words = |p: &mut Pdf| p.add_text(2, (16.0, 100.0), "Filed", font, 14.0, [0.0; 3]);
+    assert!(app.tabs[0].edit(&ctx, words));
+    searched(&mut app, &ctx);
+    let tree = settle(&mut app, &ctx);
+    let said = "Page 2 is a scan without text, so nothing on it is found.";
+    assert!(shows(&tree, said));
+    assert!(!shows(&tree, "2 pages are scans"));
+    let recognise = click_at(middle(&tree, "Recognise text…"));
+    window(&mut app, &ctx, 1400.0, recognise);
+    settle(&mut app, &ctx);
+    assert_eq!(app.tabs[0].forms.task, Some(Section::Ocr));
+}
+
 /// Whether a control named `name` is in the window.
 fn has_name(tree: &TreeUpdate, name: &str) -> bool {
     tree.nodes.iter().any(|(_, n)| n.label() == Some(name))

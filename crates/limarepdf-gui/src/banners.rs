@@ -360,16 +360,13 @@ pub fn scanned(pdf: &Pdf) -> Option<Banner> {
     ))
 }
 
-/// How many of the first pages are scans: no text (visible or recognised) and an image
+/// How many of the first pages are scans without text, as search names them
+/// ([`Pdf::page_is_scan_without_text`]): no text (visible or recognised) and a picture
 /// covering at least half the page. A page whose picture can't be read isn't one: text
 /// recognition couldn't read it either, and the missing-picture notice covers it.
 fn scanned_pages(pdf: &Pdf) -> usize {
     (0..pdf.page_count().min(SCAN_PAGES))
-        .filter(|&i| {
-            !pdf.page_has_text(i)
-                && pdf.page_has_large_picture(i)
-                && !pdf.page_has_unreadable_picture(i)
-        })
+        .filter(|&i| pdf.page_is_scan_without_text(i))
         .count()
 }
 

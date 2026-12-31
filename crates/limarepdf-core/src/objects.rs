@@ -1465,13 +1465,41 @@ impl Pdf {
         (parsed.objs.iter()).any(|o| o.kind == ObjectKind::Image && area(o.bbox) >= half)
     }
 
+    /// Whether a page (0-based) is a scan without text: it shows no text, visible or
+    /// recognised, and a picture covering at least half of it ([`Pdf::page_has_large_picture`])
+    /// whose data can be read (one that can't, text recognition couldn't read either). Until
+    /// its text is recognised, search and redaction by text or pattern find nothing on it.
+    /// False when the page cannot be read.
+    pub fn page_is_scan_without_text(&self, page_index: usize) -> bool {
+        let Ok(page) = self.page_id_at(page_index) else {
+            return false;
+        };
+        (self.parse_page_of(page)).is_ok_and(|p| self.scan_without_text(page, &p))
+    }
+
+    /// The pages (0-based) that are scans without text ([`Pdf::page_is_scan_without_text`]),
+    /// in order.
+    pub fn scans_without_text(&self) -> Vec<usize> {
+        (0..self.page_count())
+            .filter(|&i| self.page_is_scan_without_text(i))
+            .collect()
+    }
+
+    /// [`Pdf::page_is_scan_without_text`] of the page with object `page`, its content
+    /// `parsed`.
+    pub(crate) fn scan_without_text(&self, page: ObjectId, parsed: &Parsed) -> bool {
+        !parsed.shows_text() && self.large_picture(page, parsed) && !self.unreadable_picture(page)
+    }
+
     /// Whether a page's own resources hold a picture whose data is plainly unreadable
     /// (judged from the start of its data, not by decoding it). Pictures inside form
     /// XObjects aren't looked at.
     pub fn page_has_unreadable_picture(&self, page_index: usize) -> bool {
-        let Ok(page) = self.page_id_at(page_index) else {
-            return false;
-        };
+        (self.page_id_at(page_index)).is_ok_and(|page| self.unreadable_picture(page))
+    }
+
+    /// [`Pdf::page_has_unreadable_picture`] of the page with object `page`.
+    fn unreadable_picture(&self, page: ObjectId) -> bool {
         let dict = |o: &Object| self.doc.dereference(o).ok()?.1.as_dict().ok().cloned();
         let Some(xobjects) = self
             .inherited(page, b"Resources")
@@ -1529,8 +1557,9 @@ impl Pdf {
     /// as `reading` says: its words in reading order, each with its text line and where each
     /// of its characters is there (see [`ordered_words`]), each text line's pieces and the
     /// letters it reads as attached text ([`TextData::alts`]: none read as drawn), the page
-    /// object each of the page's own text lines is (as for [`Pdf::page_words`]), and the
-    /// matrix from page user space to displayed-page points.
+    /// object each of the page's own text lines is (as for [`Pdf::page_words`]), the matrix
+    /// from page user space to displayed-page points, and whether the page is a scan without
+    /// text ([`Pdf::page_is_scan_without_text`]).
     pub(crate) fn search_parts(&self, page: ObjectId, reading: Reading) -> Result<SearchParts> {
         let parsed = self.parse_page_of(page)?;
         let (vd, _, _) = self.vis_down(page);
@@ -1553,6 +1582,7 @@ impl Pdf {
             alts,
             ids,
             to_vis,
+            self.scan_without_text(page, &parsed),
         ))
     }
 }
@@ -1564,6 +1594,7 @@ pub(crate) type SearchParts = (
     Vec<Vec<(usize, usize)>>,
     Vec<usize>,
     M,
+    bool,
 );
 
 /// How letters with text attached to read in their place ([`TextData::alts`]) are read.

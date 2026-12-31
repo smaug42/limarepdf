@@ -67,12 +67,13 @@ struct Job {
 
 /// What the search thread sends back about search number `n`.
 pub enum Found {
-    /// The matches on the pages before `upto` (0-based) not sent before, of `of` pages, and
-    /// those pages that couldn't be read, with why.
+    /// The matches on the pages before `upto` (0-based) not sent before, of `of` pages, those
+    /// pages that couldn't be read, with why, and those that are scans without text.
     Some {
         n: u64,
         hits: Vec<SearchHit>,
         unread: Vec<(usize, String)>,
+        scans: Vec<usize>,
         upto: usize,
         of: usize,
     },
@@ -120,6 +121,9 @@ pub struct Search {
     pub failed: Option<String>,
     /// The pages the search shown couldn't read (0-based), with why, in order.
     pub unread: Vec<(usize, String)>,
+    /// The pages the search shown looked in that are scans without text (0-based), in
+    /// order: nothing is found on them until their text is recognised.
+    pub scans: Vec<usize>,
     /// Scroll Search results to the current match's row.
     pub reveal: bool,
 }
@@ -138,6 +142,7 @@ impl Search {
             progress: None,
             failed: None,
             unread: Vec::new(),
+            scans: Vec::new(),
             reveal: false,
         }
     }
@@ -202,6 +207,7 @@ impl Search {
         self.progress = Some((0, pdf.page_count()));
         self.failed = None;
         self.unread.clear();
+        self.scans.clear();
         self.typed = None;
     }
 
@@ -215,6 +221,7 @@ impl Search {
         self.progress = None;
         self.failed = None;
         self.unread.clear();
+        self.scans.clear();
         self.typed = None;
     }
 
@@ -229,10 +236,15 @@ impl Search {
         for f in &found {
             match f {
                 Found::Some {
-                    upto, of, unread, ..
+                    upto,
+                    of,
+                    unread,
+                    scans,
+                    ..
                 } => {
                     self.progress = Some((*upto, *of));
                     self.unread.extend(unread.iter().cloned());
+                    self.scans.extend(scans);
                 }
                 Found::Done { .. } => self.progress = None,
                 Found::Failed { why, .. } => {
@@ -340,6 +352,7 @@ fn search(
             n,
             hits: m.hits,
             unread: m.unread,
+            scans: m.scans,
             upto: end,
             of: pages,
         };
