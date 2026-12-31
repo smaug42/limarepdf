@@ -129,7 +129,9 @@ redaction…**, or press **Patterns** next to **Find:** at the top of Search res
   26. Dezember 2026; December 2026).
 - **Identity numbers:** Canada's social insurance number, the U.S. social security number, the U.K. National
   Insurance number, France's social security number, Germany's tax ID and Australia's tax file number, each
-  checked as its issuer checks it where it can be.
+  checked as its issuer checks it where it can be. Nine digits not spaced or dashed (130692544) count only right
+  after the number's name, as order and account numbers are often nine digits too: SIN, S.I.N., NAS, TFN, Social
+  insurance number, Numéro d'assurance sociale or Tax file number, with or without `:`, `#`, No. or n° after it.
 
 Search results list the matches in order, as for words, a number broken across two pages included. Mark them as
 for a search: each has its tick, and **Mark 12 for redaction** marks the ticked ones.

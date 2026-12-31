@@ -265,7 +265,7 @@ pub fn find_patterns(
         match pattern {
             Pattern::Kind(kind) => found.extend(kind_finds(*kind, &view, from, until)),
             Pattern::Shape(shape) => {
-                found.extend(bounded_finds(&shape.regex, &view, from, until, |_| true))
+                found.extend(bounded_finds(&shape.regex, &view, from, until, |_, _| true))
             }
             Pattern::Regex(expr) => found.extend(expression_finds(&expr.regex, &view, from, until)),
         }
@@ -354,7 +354,7 @@ fn kind_finds(kind: PatternKind, view: &View, from: usize, until: usize) -> Vec<
         PatternKind::Email => emails(view, from, until),
         PatternKind::Date => DATES
             .iter()
-            .flat_map(|re| bounded_finds(re, view, from, until, |_| true))
+            .flat_map(|re| bounded_finds(re, view, from, until, |_, _| true))
             .map(|(s, e)| without_dot(view, s, e))
             .collect(),
         PatternKind::Identity => IDENTITIES
@@ -391,15 +391,15 @@ fn starts(
 }
 
 /// Where `re`, made by [`bounded`], finds its group 1 in the view, as `start..end` of its
-/// characters starting in `from..until`, that `keep` takes. A find `keep` refuses leaves
-/// the text after its first character to be searched again, so a number failing its check
-/// doesn't hide one that starts inside it.
+/// characters starting in `from..until`, that `keep` takes, given the find and the page's
+/// text before it. A find `keep` refuses leaves the text after its first character to be
+/// searched again, so a number failing its check doesn't hide one that starts inside it.
 fn bounded_finds(
     re: &Regex,
     view: &View,
     from: usize,
     until: usize,
-    keep: impl Fn(&str) -> bool,
+    keep: impl Fn(&str, &str) -> bool,
 ) -> Vec<(usize, usize)> {
     let hay = view.hay.as_str();
     let until = view.byte(until);
@@ -413,7 +413,7 @@ fn bounded_finds(
         if m.start() >= until {
             break;
         }
-        let next = if !m.is_empty() && keep(m.as_str()) {
+        let next = if !m.is_empty() && keep(m.as_str(), &hay[..m.start()]) {
             out.push((view.index(m.start()), view.index(m.end())));
             // The next find may start just after this one, with this one's last character
             // as the boundary before it when that is no letter or digit.
@@ -935,28 +935,32 @@ fn date_core() -> String {
     format!("(?i:{}|{})", figures.join("|"), words.join("|"))
 }
 
-/// A check of an identity number as found, by the expression it was found with.
-type Check = fn(&str) -> bool;
+/// A check of an identity number as found, by the expression it was found with, given the
+/// page's text before it.
+type Check = fn(&str, &str) -> bool;
 
 /// The expressions that find identity numbers, with their boundaries, each with its check.
 static IDENTITIES: LazyLock<Vec<(Regex, Check)>> = LazyLock::new(|| {
-    let forms: [(&str, Check); 5] = [
-        (
-            "[0-9]{3} [0-9]{3} [0-9]{3}|[0-9]{3}-[0-9]{3}-[0-9]{3}|[0-9]{9}",
-            nine_digits,
-        ),
+    let forms: [(&str, Check); 6] = [
+        ("[0-9]{3} [0-9]{3} [0-9]{3}|[0-9]{3}-[0-9]{3}-[0-9]{3}", |s, _| {
+            nine_digits(s)
+        }),
+        // Nine digits in a row are as often an order or account number: only after its name.
+        ("[0-9]{9}", |s, before| named(before) && nine_digits(s)),
         (
             "[0-9]{3}-[0-9]{2}-[0-9]{4}|[0-9]{3} [0-9]{2} [0-9]{4}",
-            social_security,
+            |s, _| social_security(s),
         ),
-        ("[0-9]{2} [0-9]{3} [0-9]{3} [0-9]{3}|[0-9]{11}", tax_id),
+        ("[0-9]{2} [0-9]{3} [0-9]{3} [0-9]{3}|[0-9]{11}", |s, _| {
+            tax_id(s)
+        }),
         (
             "[A-Za-z]{2} ?[0-9]{2} ?[0-9]{2} ?[0-9]{2} ?[A-Da-d]",
-            insurance,
+            |s, _| insurance(s),
         ),
         (
             "[12] ?[0-9]{2} ?[0-9]{2} ?(?:(?:[0-9]{2}|2[ABab]) ?[0-9]{3}|[0-9]{3} ?[0-9]{2}) ?[0-9]{3} ?[0-9]{2}",
-            nir,
+            |s, _| nir(s),
         ),
     ];
     forms
@@ -964,6 +968,35 @@ static IDENTITIES: LazyLock<Vec<(Regex, Check)>> = LazyLock::new(|| {
         .filter_map(|(core, check)| Some((Regex::new(&bounded(core)).ok()?, check)))
         .collect()
 });
+
+/// How far back from a number its name is looked for, in characters: a long name and a
+/// mark between them fit.
+const NAMED_WITHIN: usize = 40;
+
+/// The names of the nine-digit numbers, each with a mark or none after it, then the number:
+/// Canada's social insurance number in English and French, Australia's tax file number.
+static NAMES: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let names = [
+        r"\bS\.?I\.?N\.?",
+        r"\bNAS\b",
+        r"\bTFN\b",
+        r"\bsocial insurance (?:number|no\.?)",
+        r"\bnum[ée]ro d['’]assurance sociale",
+        r"\btax file (?:number|no\.?)",
+    ];
+    let mark = r"(?:[:#]|\bno\.|n°)";
+    Regex::new(&format!(r"(?i)(?:{})\s*{mark}?\s*\z", names.join("|"))).ok()
+});
+
+/// Whether `before`, a page's text before a number, ends with the number's name ([`NAMES`]):
+/// "SIN: ", "NAS n° ", "Tax file number ".
+fn named(before: &str) -> bool {
+    let start = (before.char_indices().rev())
+        .nth(NAMED_WITHIN - 1)
+        .map_or(0, |(i, _)| i);
+    let near = &before[start..];
+    NAMES.as_ref().is_some_and(|re| re.is_match(near))
+}
 
 /// Whether `s`, nine digits, is Canada's social insurance number (not starting with 0 or 8,
 /// passing the Luhn check) or Australia's tax file number (its digits weighted 1, 4, 3, 7,
