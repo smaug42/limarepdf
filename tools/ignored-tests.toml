@@ -155,49 +155,49 @@ group = "G2"
 name = "app::tests::booklet_with_stand_in_cups"
 crate = "limarepdf-gui"
 target = "--bin limarepdf"
-file = "crates/limarepdf-gui/src/app.rs"
+file = "crates/limarepdf-gui/src/app/tests.rs"
 group = "G2"
 
 [[test]]
 name = "app::tests::page_setup_with_stand_in_cups"
 crate = "limarepdf-gui"
 target = "--bin limarepdf"
-file = "crates/limarepdf-gui/src/app.rs"
+file = "crates/limarepdf-gui/src/app/tests.rs"
 group = "G2"
 
 [[test]]
 name = "app::tests::print_discovery_with_stand_in_cups"
 crate = "limarepdf-gui"
 target = "--bin limarepdf"
-file = "crates/limarepdf-gui/src/app.rs"
+file = "crates/limarepdf-gui/src/app/tests.rs"
 group = "G2"
 
 [[test]]
 name = "app::tests::print_with_stand_in_cups"
 crate = "limarepdf-gui"
 target = "--bin limarepdf"
-file = "crates/limarepdf-gui/src/app.rs"
+file = "crates/limarepdf-gui/src/app/tests.rs"
 group = "G2"
 
 [[test]]
 name = "app::tests::printers_kept_with_stand_in_cups"
 crate = "limarepdf-gui"
 target = "--bin limarepdf"
-file = "crates/limarepdf-gui/src/app.rs"
+file = "crates/limarepdf-gui/src/app/tests.rs"
 group = "G2"
 
 [[test]]
 name = "app::tests::several_a_sheet_with_stand_in_cups"
 crate = "limarepdf-gui"
 target = "--bin limarepdf"
-file = "crates/limarepdf-gui/src/app.rs"
+file = "crates/limarepdf-gui/src/app/tests.rs"
 group = "G2"
 
 [[test]]
 name = "app::tests::timed_with_the_log_on"
 crate = "limarepdf-gui"
 target = "--bin limarepdf"
-file = "crates/limarepdf-gui/src/app.rs"
+file = "crates/limarepdf-gui/src/app/tests.rs"
 group = "G2"
 
 # G3: fetched samples
@@ -784,7 +784,7 @@ needs = ["pdftotext"]
 name = "ocr::tests::cross_check_arabic_text_layer_with_poppler"
 crate = "limarepdf-core"
 target = "--lib"
-file = "crates/limarepdf-core/src/ocr.rs"
+file = "crates/limarepdf-core/src/ocr/tests.rs"
 group = "G6"
 needs = ["pdftotext"]
 
@@ -1240,7 +1240,7 @@ needs = ["pdftotext"]
 name = "page_text::tests::cross_check_word_starts_with_pdftotext"
 crate = "limarepdf-gui"
 target = "--bin limarepdf"
-file = "crates/limarepdf-gui/src/page_text.rs"
+file = "crates/limarepdf-gui/src/page_text/tests.rs"
 group = "G6"
 needs = ["pdftotext"]
 
