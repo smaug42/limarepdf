@@ -5,8 +5,9 @@
 Check the digital signatures on a PDF you receive, see what changed after each one, and sign documents with your
 own digital ID. A valid signature proves that what it signed hasn't changed since the signer's key signed it; whose
 key that is, you confirm once, by trusting the signer. Checking needs nothing: no network, no account, no
-certificates installed. LimarePDF goes online to check a signature only when you ask it to ([Withdrawn
-certificates](#withdrawn-certificates)). It follows Adobe Acrobat's rules so
+certificates installed. LimarePDF goes online only when you ask it to: to check a signature ([Withdrawn
+certificates](#withdrawn-certificates)) or to add what checks it offline ([Long-term
+validation](#long-term-validation)). It follows Adobe Acrobat's rules so
 signed documents can go back and forth between them; round trips with Acrobat itself are still to be tested (see
 [Compatibility](#compatibility)). It trusts only the signers and authorities you add, and a password-protected
 document it signs keeps its protection ([Password protection](security.md#sign-a-protected-document)).
@@ -124,9 +125,41 @@ and sign > Digital signature > Check signatures online** (also ☰ > Forms and s
 Digital signatures view says *Asking the certificates' servers…* meanwhile, and the status bar says what came of it.
 Only which certificates LimarePDF asks about is sent, nothing of the document; it asks over plain HTTP only, straight
 to each server, never through a proxy, and waits 30 seconds at most for each. What the servers answer is kept while
-the document is open, never written into it.
+the document is open, never written into it: to keep it in the document, add long-term validation.
 
 How the answers are judged, and what is asked: [Revocation in depth](signatures-in-depth.md#revocation).
+
+## Long-term validation
+
+A signature can be checked fully only while its certificates and the authorities' answers about them can be had.
+Servers go away, and certificates expire. Long-term validation puts the certificates and the answers into the
+document, so that its signatures check offline, years later too, and a document timestamp over them keeps them
+checkable after the certificates expire.
+
+1. Open the signed document and trust its signers ([Trusting signers](#trusting-signers)): answers are added for
+   the signers and timestamp authorities you trust.
+2. Choose **Forms and sign > Digital signature > Add long-term validation…** (also ☰ > Forms and sign > Digital
+   signature, **Add long-term validation…** in Details, or the command search).
+3. The window names the servers it will ask. With a timestamp server set in **Settings > Signing**
+   ([Timestamps](#timestamps)), **Add a document timestamp from** *the server* is ticked.
+4. Press **Add…**. The window says *Asking the certificates' servers…* meanwhile, then what was added and, for each
+   signature, whether it will check offline, and why not.
+5. Press **Save…** and choose where. The new file opens in place of the document.
+
+What is added goes after the signatures, so they stay valid (under a certification allowing no changes too), and a
+password-protected document keeps its protection. A document with unsaved changes is refused: save it first. The
+certificates' servers are sent only which certificates are asked about, and the timestamp server a digest, nothing
+of the document; they are asked as **Check online** asks them.
+
+What can't be had, a server that doesn't answer say, is named on its signature's line and the rest goes in: add
+long-term validation again later for what is missing. When no timestamp comes, nothing is added and the window
+offers **Add without timestamp**: what is added then lasts while the certificates are valid. Without a document
+timestamp, when there's nothing to add (every signature checks offline already, or nothing could be had), nothing
+is written, and the window says why for each signature. With one, adding again adds a new document timestamp,
+which keeps the document checkable for longer.
+
+What is added, and checked before it is handed out: [Long-term validation in
+depth](signatures-in-depth.md#long-term-validation-in-detail).
 
 ## Digital IDs
 
@@ -298,6 +331,7 @@ limarepdf-cli verify contract.pdf --online           # and ask the certificates'
 limarepdf-cli trust add contract.pdf --signature 1   # trust signature 1's signer: compare the fingerprint first
 limarepdf-cli id create --name "Jane Doe"            # make a digital ID
 limarepdf-cli sign form.pdf -o form-signed.pdf --field Approver
+limarepdf-cli add-validation contract.pdf -o contract-ltv.pdf --timestamp http://timestamp.digicert.com
 ```
 
 See [Digital signatures](cli.md#digital-signatures) in the command-line reference, and
@@ -321,7 +355,8 @@ The ones you are most likely to meet:
   EU's trusted lists, so a signature from a commercial or government authority that Acrobat shows as trusted is
   *not confirmed* in LimarePDF until you trust its authority.
 - Revocation (whether a certificate was withdrawn) is checked from the answers in the document, and online only when
-  you ask ([Withdrawn certificates](#withdrawn-certificates)). What is found online isn't added to the document.
+  you ask ([Withdrawn certificates](#withdrawn-certificates)). What is found online goes into the document only
+  when you add long-term validation ([Long-term validation](#long-term-validation)), for signers you trust.
 - Changes after signing are judged strictly where Acrobat's exact behaviour isn't documented, so LimarePDF may
   refuse changes Acrobat accepts. A refused change is listed by name, so you can judge it.
 - A timestamp server is asked straight, never through a proxy, and over plain HTTP only

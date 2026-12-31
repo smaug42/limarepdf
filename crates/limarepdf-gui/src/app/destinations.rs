@@ -33,6 +33,8 @@ pub(super) enum Owner {
     Signing,
     /// The Digital IDs window's export of an ID with its key (one window at most).
     IdExport,
+    /// The long-term validation window's save (there is one window at most).
+    Validation,
 }
 
 /// The files claimed, with their writers.
@@ -166,7 +168,7 @@ impl App {
                     ),
                 )
             }
-            Owner::Job { .. } | Owner::Signing | Owner::IdExport => (
+            Owner::Job { .. } | Owner::Signing | Owner::IdExport | Owner::Validation => (
                 "Being written",
                 format!(
                     "\"{name}\" is being written. Wait until it is written, or choose another \

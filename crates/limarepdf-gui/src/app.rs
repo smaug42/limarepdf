@@ -25,6 +25,7 @@ use crate::styled::Switch;
 use crate::tab::{Side, State, Tab};
 use crate::theme;
 use crate::timing;
+use crate::validation::ValidationWindow;
 use crate::worker::Colours;
 use eframe::egui::{self, AtomExt as _, Key};
 use limarepdf_core::disk::{self, OnDisk};
@@ -42,6 +43,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 mod destinations;
+mod ltv;
 mod recover;
 mod save;
 
@@ -1327,6 +1329,16 @@ fn trust_unsure(why: Option<String>) -> String {
 
 /// Why a document set to be saved with a password isn't signed: signing writes it with the
 /// protection its file has, so the signed file wouldn't have the password set (#251).
+/// A file LimarePDF wrote from a tab, to open in its place ([`App::open_written`]).
+struct WrittenFile {
+    path: PathBuf,
+    bytes: Arc<[u8]>,
+    /// The password it opens with, for a password-protected one.
+    password: Option<String>,
+    /// Whether it was confirmed on disk (decision D7).
+    confirmed: bool,
+}
+
 fn protected_save_not_signed() -> String {
     format!(
         "You set a password that applies when you save, but signing writes the document with \
@@ -1698,6 +1710,8 @@ pub struct App {
     id_folder: Option<PathBuf>,
     /// The signing window, when open.
     sign_window: Option<SignWindow>,
+    /// The long-term validation window, when open (#252).
+    validation_window: Option<ValidationWindow>,
     /// Crash recovery: this run's copies, and the copies an earlier run left.
     rescue: recover::Rescue,
     /// The files being read for tabs, so that opening one again while it is read doesn't
@@ -1882,6 +1896,7 @@ impl App {
             ids_window: None,
             id_folder: limarepdf_core::IdStore::default_dir(),
             sign_window: None,
+            validation_window: None,
             rescue: recover::Rescue::default(),
             opening: Vec::new(),
             replace_ok: None,
@@ -2362,6 +2377,11 @@ impl App {
                     if out.check_online {
                         self.check_online(ctx, ti);
                     }
+                    if out.add_validation {
+                        self.active = ti;
+                        self.sig_details = None;
+                        self.open_validation_window();
+                    }
                     if out.signed_version {
                         self.active = ti;
                         self.sig_details = None;
@@ -2735,7 +2755,7 @@ impl App {
     /// or another refusal never costs a trip through the dialog (#451), then writes it in
     /// the background. Cancelled or refused, nothing is written, and the window stays open.
     fn save_signature(&mut self, ctx: &egui::Context, w: &mut SignWindow, u: digital::Unsaved) {
-        let Some((out, expect)) = self.sign_destination(w) else {
+        let Some((out, expect)) = self.destination(w.tab, "signed", &mut w.error) else {
             return;
         };
         let claim = [out.clone()];
@@ -2746,19 +2766,22 @@ impl App {
         }
     }
 
-    /// Where the signed document goes, asked in the save dialog, with the version of the
-    /// tab's own file there that it may replace; `None` when cancelled, or refused with the
-    /// window saying why.
-    fn sign_destination(
+    /// Where a document written from tab `tab` goes (signed, or with long-term validation
+    /// added: "name-`suffix`.pdf" offered), asked in the save dialog, with the version of the
+    /// tab's own file there that it may replace; `None` when cancelled, or refused with
+    /// `error` saying why, for the window to show.
+    fn destination(
         &mut self,
-        w: &mut SignWindow,
+        tab: u64,
+        suffix: &str,
+        error: &mut Option<String>,
     ) -> Option<(PathBuf, Option<limarepdf_core::disk::Version>)> {
-        let Some(t) = self.tabs.iter().find(|t| t.id == w.tab) else {
-            w.error = Some("The document's tab was closed.".into());
+        let Some(t) = self.tabs.iter().find(|t| t.id == tab) else {
+            *error = Some("The document's tab was closed.".into());
             return None;
         };
         let d = Self::pdf_dialog(Some(t), self.settings.folder.as_deref());
-        let name = format!("{}-signed.pdf", t.stem("document"));
+        let name = format!("{}-{suffix}.pdf", t.stem("document"));
         let chosen = Self::save_as(d.set_file_name(name))?;
         // Never over a file the chooser didn't ask about (PB-205), another tab's file or one
         // being written (S1-03), nor over this tab's own when something else changed it
@@ -2766,40 +2789,33 @@ impl App {
         let out = match Self::with_extension(chosen, "pdf") {
             Ok(out) => out,
             Err(why) => {
-                w.error = Some(why);
+                *error = Some(why);
                 return None;
             }
         };
-        if let Some((_, why)) = self.conflict(&out, w.tab, true) {
-            w.error = Some(why);
+        if let Some((_, why)) = self.conflict(&out, tab, true) {
+            *error = Some(why);
             return None;
         }
-        let i = self.tabs.iter().position(|t| t.id == w.tab);
+        let i = self.tabs.iter().position(|t| t.id == tab);
         match i.map(|i| self.stale(i, &out)) {
             Some(Err(_)) => {
-                w.error = Some(
+                *error = Some(
                     "Another app or tab changed this file since LimarePDF opened or saved it. \
                      Reload it first, or choose another name."
                         .into(),
                 );
                 None
             }
-            // Checked again as the signed file replaces it (PB-99).
+            // Checked again as the new file replaces it (PB-99).
             Some(Ok(expect)) => Some((out, expect)),
             None => Some((out, None)),
         }
     }
 
     /// A document was signed and written: it opens in place of the tab it was signed
-    /// from, unless that tab changed or closed meanwhile. Replacing it would lose a change
-    /// to the document, a password set (signing never starts with one set, so any is
-    /// new), or text being typed.
+    /// from, unless that tab changed or closed meanwhile ([`Self::open_written`]).
     fn signed(&mut self, ctx: &egui::Context, s: digital::Signed, tab: u64, revision: u64) {
-        self.recent.add(&s.path);
-        let replace = self.tabs.iter().position(|t| {
-            t.id == tab && t.revision == revision && t.encryption.is_none() && !t.ed.pending()
-        });
-        let page = replace.map(|i| self.tabs[i].current);
         let what = if s.certified { "Certified" } else { "Signed" };
         let locked = if s.locked {
             ", locking the document,"
@@ -2842,42 +2858,71 @@ impl App {
                 menu::way(Act::DigitalIds)
             ));
         }
-        let bytes: Arc<[u8]> = Arc::from(s.bytes);
-        // A protected document's signed file keeps its protection (#251).
-        let password = s.password;
-        match crate::guard(|| Pdf::from_bytes(&bytes, password.as_deref())) {
-            Ok(pdf) => {
-                let protected = pdf.encrypted();
-                if self.add_tab(ctx, pdf, Some(s.path), None, false) {
-                    if let Some(i) = replace {
-                        // add_tab put it last: it takes the signed tab's place.
-                        if let Some(new) = self.tabs.pop() {
-                            let old = std::mem::replace(&mut self.tabs[i], new);
-                            self.active = i;
-                            self.closed_copy(&old);
-                        }
-                    }
-                    if let Some(p) = page {
-                        self.tabs[self.active].go_to(p);
-                    }
-                    let t = &mut self.tabs[self.active];
-                    // Saving again is one click (decision D7).
-                    t.mark_saved(s.confirmed);
-                    t.disk = t.path.as_deref().and_then(|p| disk::version(p).ok());
-                    let password = password.filter(|_| protected);
-                    t.password = password.clone();
-                    self.check_signatures(ctx, self.active, bytes, password);
-                }
-                if replace.is_none() {
-                    text.push_str(
-                        "\n\nThe document changed while it was being signed, so the signed \
-                         file opened in a new tab; the changes made meanwhile aren't in it.",
-                    );
-                }
-            }
-            Err(e) => text.push_str(&format!("\n\nLimarePDF can't open the signed file: {e:#}")),
+        let written = WrittenFile {
+            path: s.path,
+            bytes: Arc::from(s.bytes),
+            password: s.password,
+            confirmed: s.confirmed,
+        };
+        match self.open_written(ctx, written, tab, revision) {
+            Ok(true) => {}
+            Ok(false) => text.push_str(
+                "\n\nThe document changed while it was being signed, so the signed file opened \
+                 in a new tab; the changes made meanwhile aren't in it.",
+            ),
+            Err(e) => text.push_str(&format!("\n\nLimarePDF can't open the signed file: {e}")),
         }
         self.show(Dialog::Message(what.into(), text));
+    }
+
+    /// A document written from tab `tab` (signed, or with long-term validation added) opens
+    /// in that tab's place, unless the tab changed from `revision` or closed meanwhile:
+    /// replacing it would lose a change to the document, a password set (neither starts with
+    /// one set, so any is new), or text being typed. Then it opens in a new tab. Gives
+    /// whether it took the tab's place, or why it can't be opened.
+    fn open_written(
+        &mut self,
+        ctx: &egui::Context,
+        f: WrittenFile,
+        tab: u64,
+        revision: u64,
+    ) -> Result<bool, String> {
+        self.recent.add(&f.path);
+        let replace = self.tabs.iter().position(|t| {
+            t.id == tab && t.revision == revision && t.encryption.is_none() && !t.ed.pending()
+        });
+        let page = replace.map(|i| self.tabs[i].current);
+        let WrittenFile {
+            path,
+            bytes,
+            password,
+            confirmed,
+        } = f;
+        // A protected document's file keeps its protection (#251).
+        let opened = crate::guard(|| Pdf::from_bytes(&bytes, password.as_deref()));
+        let pdf = opened.map_err(|e| format!("{e:#}"))?;
+        let protected = pdf.encrypted();
+        if self.add_tab(ctx, pdf, Some(path), None, false) {
+            if let Some(i) = replace {
+                // add_tab put it last: it takes the old tab's place.
+                if let Some(new) = self.tabs.pop() {
+                    let old = std::mem::replace(&mut self.tabs[i], new);
+                    self.active = i;
+                    self.closed_copy(&old);
+                }
+            }
+            if let Some(p) = page {
+                self.tabs[self.active].go_to(p);
+            }
+            let t = &mut self.tabs[self.active];
+            // Saving again is one click (decision D7).
+            t.mark_saved(confirmed);
+            t.disk = t.path.as_deref().and_then(|p| disk::version(p).ok());
+            let password = password.filter(|_| protected);
+            t.password = password.clone();
+            self.check_signatures(ctx, self.active, bytes, password);
+        }
+        Ok(replace.is_some())
     }
 
     fn poll_loads(&mut self, ctx: &egui::Context) {
@@ -5211,7 +5256,11 @@ impl App {
             // Reading the file again, or replacing the tab with a signed one, waits for the
             // tab's save (its commands, and since #466 its notices' buttons, are off
             // meanwhile: this answers one asked for otherwise).
-            Act::Reload | Act::SignDigital | Act::Certify | Act::DigitalPlaced
+            Act::Reload
+            | Act::SignDigital
+            | Act::Certify
+            | Act::DigitalPlaced
+            | Act::AddValidation
                 if has && self.saving(self.tabs[self.active].id) =>
             {
                 self.show(Dialog::Message(
@@ -5420,6 +5469,7 @@ impl App {
                 }
             }
             Act::DigitalPlaced if has => self.open_sign_window(),
+            Act::AddValidation if has => self.open_validation_window(),
             Act::DigitalIds => {
                 if self.ids_window.is_none() {
                     self.ids_window = Some(IdsWindow::new());
@@ -7776,11 +7826,17 @@ impl App {
     }
 
     /// Whether quitting waits: for a save being written, a job writing files or printing,
-    /// or signing (PB-88).
+    /// signing (PB-88), or long-term validation being added (#252).
     fn quit_waits(&self) -> bool {
         !self.saves.is_empty()
             || self.jobs.iter().any(|j| j.writes)
             || self.sign_window.as_ref().is_some_and(SignWindow::busy)
+            || self.validating()
+    }
+
+    /// Long-term validation is being added or saved (#252).
+    fn validating(&self) -> bool {
+        (self.validation_window.as_ref()).is_some_and(ValidationWindow::busy)
     }
 
     /// Quitting asked for again: the jobs Quit now was chosen for are asked about again.
@@ -7843,6 +7899,9 @@ impl App {
             .collect();
         if self.sign_window.as_ref().is_some_and(SignWindow::busy) {
             waits.push("signing");
+        }
+        if self.validating() {
+            waits.push("adding long-term validation");
         }
         match waits[..] {
             [] => None,
@@ -9072,7 +9131,9 @@ impl App {
     fn state(&self, ctx: &egui::Context) -> Ctx {
         let mut c = Ctx {
             docs: self.tabs.len(),
-            busy: self.busy || self.sign_window.as_ref().is_some_and(SignWindow::busy),
+            busy: self.busy
+                || self.sign_window.as_ref().is_some_and(SignWindow::busy)
+                || self.validating(),
             gathering: self.gathering.is_some(),
             saving: self
                 .tabs
@@ -12133,6 +12194,7 @@ impl eframe::App for App {
         self.restore_window(&ctx);
         self.signature_windows(&ctx);
         self.digital_windows(&ctx);
+        self.validation_windows(&ctx);
         self.dialogs(&ctx);
         dlg::name_popups(&ctx);
         self.offer_selection(&ctx);
@@ -12295,6 +12357,7 @@ mod tests {
     use crate::page_text;
     use limarepdf_core::{password_seam, Cipher, Encryption, FontChoice, Restrictions, SignPlace};
 
+    mod add_validation;
     mod align;
     mod attachments;
     mod backdrop;

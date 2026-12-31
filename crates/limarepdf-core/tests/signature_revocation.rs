@@ -14,13 +14,15 @@ use limarepdf_core::{
 use lopdf::{dictionary, Object, Stream};
 use std::time::Duration;
 
-struct Chain {
-    root: Ca,
-    inter: Ca,
-    leaf: Ca,
+/// A root authority, an intermediate it issued, and Alice's certificate the intermediate
+/// issued (also for `signature_ltv.rs`).
+pub(crate) struct Chain {
+    pub(crate) root: Ca,
+    pub(crate) inter: Ca,
+    pub(crate) leaf: Ca,
 }
 
-fn alice() -> Issue {
+pub(crate) fn alice() -> Issue {
     Issue {
         name: "Alice".into(),
         serial: 1001,
@@ -29,7 +31,7 @@ fn alice() -> Issue {
 }
 
 /// A root, an intermediate (as `inter` says) and Alice's certificate (as `leaf` says).
-fn chain_of(inter: Issue, leaf: Issue) -> Chain {
+pub(crate) fn chain_of(inter: Issue, leaf: Issue) -> Chain {
     let root = Ca::root("Stand-in Root");
     let inter = root.issue(&Issue {
         name: "Stand-in Intermediate".into(),
@@ -45,7 +47,7 @@ fn chain() -> Chain {
 }
 
 /// sigkit's ID of a stand-in's key and certificate.
-fn id_of(c: &Ca) -> Id {
+pub(crate) fn id_of(c: &Ca) -> Id {
     Id {
         key: key_from_pkcs8(&c.pkcs8()),
         cert: c.cert(),
@@ -53,7 +55,7 @@ fn id_of(c: &Ca) -> Id {
 }
 
 /// The stand-in root, and sigkit's timestamp authority.
-fn trusted(ch: &Chain) -> TrustList {
+pub(crate) fn trusted(ch: &Chain) -> TrustList {
     let mut l = TrustList::default();
     l.add(&ch.root.cert(), TrustRole::Authority, None).unwrap();
     l.add(&cert_der("tsa"), TrustRole::Signer, None).unwrap();
@@ -61,7 +63,7 @@ fn trusted(ch: &Chain) -> TrustList {
 }
 
 /// With sigkit's timestamp at 12:05.
-fn stamped() -> Cms {
+pub(crate) fn stamped() -> Cms {
     Cms {
         timestamp: Some(("20260601120500Z", false)),
         ..Cms::default()
@@ -69,7 +71,7 @@ fn stamped() -> Cms {
 }
 
 /// Alice's signature, carrying the intermediate's certificate, made as `o` says.
-fn signed(ch: &Chain, o: Cms) -> Vec<u8> {
+pub(crate) fn signed(ch: &Chain, o: Cms) -> Vec<u8> {
     let o = Cms {
         extra_certs: vec![ch.inter.cert()],
         ..o
@@ -91,7 +93,7 @@ fn doc_timestamp_field() -> Field {
 
 /// `pdf` with validation data added in a revision of its own: `/DSS` listing `ocsps`,
 /// `crls` and `certs`, or, with `vri`, an entry of its `/VRI` listing them.
-fn with_validation(
+pub(crate) fn with_validation(
     pdf: &[u8],
     ocsps: &[Vec<u8>],
     crls: &[Vec<u8>],
@@ -132,7 +134,7 @@ fn report(pdf: &[u8], list: &TrustList) -> SignatureReport {
 }
 
 /// An OCSP answer saying `says` of `c`, issued by `issuer`, made at 12:00.
-fn about(c: &Ca, issuer: &Ca, says: seam::Says) -> seam::Ocsp {
+pub(crate) fn about(c: &Ca, issuer: &Ca, says: seam::Says) -> seam::Ocsp {
     seam::Ocsp {
         about: vec![(c.cert(), issuer.cert(), says)],
         ..seam::Ocsp::default()
@@ -140,7 +142,7 @@ fn about(c: &Ca, issuer: &Ca, says: seam::Says) -> seam::Ocsp {
 }
 
 /// What a check said, a line for each certificate.
-fn said(check: &Option<RevocationCheck>) -> Vec<String> {
+pub(crate) fn said(check: &Option<RevocationCheck>) -> Vec<String> {
     let Some(check) = check else {
         panic!("a trusted signer's certificates are checked")
     };
@@ -452,13 +454,13 @@ fn checked(ch: &Chain, pdf: &[u8]) -> (TrustList, SignatureReport) {
     (list, r)
 }
 
-fn heard(s: &StandIn) -> Vec<(String, String)> {
+pub(crate) fn heard(s: &StandIn) -> Vec<(String, String)> {
     (s.heard().into_iter())
         .map(|h| (h.method, h.path))
         .collect()
 }
 
-fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
+pub(crate) fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
     p.iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect()

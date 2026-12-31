@@ -125,15 +125,18 @@ pub const MIN_SIGNATURE_BOX: f32 = 12.0;
 const ROOM_MARGIN: usize = 256;
 /// Room kept in `/Contents` for a timestamp token: real authorities' are 3 to 8 KB with
 /// their certificates. One larger is asked for again, with room for it.
-const TOKEN_ROOM: usize = 16 << 10;
+pub(crate) const TOKEN_ROOM: usize = 16 << 10;
 /// Room left beyond such a token when it is asked for again, as the next may be a little
 /// longer.
-const TOKEN_SLACK: usize = 1 << 10;
+pub(crate) const TOKEN_SLACK: usize = 1 << 10;
 /// The handwriting a name is written in when the signer gives no signature of their own.
 const NAME_STYLE: SignStyle = SignStyle::Caveat;
 /// The appearance's resource names.
 const FONT: &str = "Helv";
 const ART: &str = "Sig";
+
+/// What signing without the timestamp asked for leaves: no signature at all (#249).
+const SIGNED_NOTHING: &str = "nothing was signed";
 
 const PASSWORD_SET: &str =
     "a password is set for it to be saved with, and signing adds to the file as it is now; \
@@ -212,28 +215,14 @@ pub(crate) fn sign_at(
     loop {
         let (field, sig_id) = place_signature(&mut pdf, locks.field.clone(), req, room, now)?;
         let appended = incremental::append_revision_with(&base, &pdf.doc, req.password)?;
-        let mut bytes = appended.bytes;
-        let at = *appended
-            .offsets
-            .get(&sig_id)
-            .context("the signature wasn't written")?;
-        let spots = placeholders(&bytes, at, sig_id, room)
-            .context("the signature's placeholders weren't found where they were written")?;
-        let (b, c) = (spots.contents.0, spots.contents.1);
-        let range = format!("0 {b} {c} {}", bytes.len() - c);
-        let slot = spots.byte_range.1 - spots.byte_range.0 - 2;
-        if range.len() > slot {
-            bail!("the file is too large to sign");
-        }
-        bytes[spots.byte_range.0 + 1..spots.byte_range.1 - 1]
-            .copy_from_slice(format!("{range:<slot$}").as_bytes());
-        let signed = cms_write::sign(req.id, &[&bytes[..b], &bytes[c..]], utc)?;
+        let unfilled = Unfilled::new(appended, sig_id, room)?;
+        let signed = cms_write::sign(req.id, &unfilled.signed(), utc)?;
         let token = match req.timestamp {
-            Some(server) => Some(tsa::timestamp(server, signed.value())?),
+            Some(server) => Some(tsa::timestamp(server, &[signed.value()], SIGNED_NOTHING)?),
             None => None,
         };
         let cms = signed.finish(token.as_deref());
-        if cms.len() > room {
+        let Some(bytes) = unfilled.finish(&cms) else {
             match again.take().filter(|_| token.is_some()) {
                 Some(before_signature) => {
                     pdf = before_signature;
@@ -242,9 +231,7 @@ pub(crate) fn sign_at(
                 }
                 None => bail!("the signature came out larger than the room kept for it"),
             }
-        }
-        let hex: String = cms.iter().map(|x| format!("{x:02X}")).collect();
-        bytes[b + 1..b + 1 + hex.len()].copy_from_slice(hex.as_bytes());
+        };
 
         self_check(&base, &bytes, &before, &field, req)?;
         return Ok(SignedDocument {
@@ -481,21 +468,16 @@ fn place_signature(
     }
 
     let cert = &req.id.cert;
+    let (byte_range, contents) = placeholder_entries(room);
     let mut sig = dictionary! {
         "Type" => "Sig",
         "Filter" => "Adobe.PPKLite",
         "SubFilter" => "adbe.pkcs7.detached",
-        "ByteRange" => vec![0.into(), PLACEHOLDER.into(), PLACEHOLDER.into(), PLACEHOLDER.into()],
-        "Contents" => Object::String(vec![0; room], StringFormat::Hexadecimal),
+        "ByteRange" => byte_range,
+        "Contents" => contents,
         "M" => Object::string_literal(pdf_date(now)),
         "Name" => text_object(cert.display_name()),
-        "Prop_Build" => dictionary! {
-            "App" => dictionary! {
-                "Name" => "LimarePDF",
-                "REx" => Object::string_literal(env!("CARGO_PKG_VERSION")),
-            },
-            "Filter" => dictionary! { "Name" => "Adobe.PPKLite" },
-        },
+        "Prop_Build" => prop_build(),
     };
     for (key, value) in [("Reason", &req.reason), ("Location", &req.location)] {
         if let Some(v) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
@@ -597,8 +579,20 @@ fn place_signature(
     Ok((name, sig_id))
 }
 
+/// What a signature dictionary says made it: LimarePDF and its version, as Acrobat's
+/// `/Prop_Build` names the app.
+pub(crate) fn prop_build() -> Dictionary {
+    dictionary! {
+        "App" => dictionary! {
+            "Name" => "LimarePDF",
+            "REx" => Object::string_literal(env!("CARGO_PKG_VERSION")),
+        },
+        "Filter" => dictionary! { "Name" => "Adobe.PPKLite" },
+    }
+}
+
 /// A text string: plain when it is ASCII, UTF-16 otherwise.
-fn text_object(s: &str) -> Object {
+pub(crate) fn text_object(s: &str) -> Object {
     Object::String(encode_text(s), StringFormat::Literal)
 }
 
@@ -808,6 +802,74 @@ fn f(v: f32) -> String {
 }
 
 // ---------------------------------------------------------------- finishing
+
+/// What a signature dictionary's `/ByteRange` and `/Contents` hold until its revision is
+/// written: the range's placeholder, and `room` bytes of zeros for the signature value. A
+/// signature and a document timestamp (`ltv.rs`) are written with these, and finished by
+/// [`Unfilled`].
+pub(crate) fn placeholder_entries(room: usize) -> (Object, Object) {
+    let p = Object::Integer(PLACEHOLDER);
+    let range = vec![0.into(), p.clone(), p.clone(), p];
+    let contents = Object::String(vec![0; room], StringFormat::Hexadecimal);
+    (Object::Array(range), contents)
+}
+
+/// A revision written with a signature dictionary's placeholders ([`placeholder_entries`]),
+/// its `/ByteRange` filled in: what is to be signed is [`signed`](Self::signed), and
+/// [`finish`](Self::finish) writes the signature value into `/Contents`.
+pub(crate) struct Unfilled {
+    bytes: Vec<u8>,
+    /// Where the `/Contents` hex string is, its brackets included.
+    contents: (usize, usize),
+}
+
+impl Unfilled {
+    /// The revision `appended`, holding signature dictionary `id` written with `room` bytes
+    /// of room, its byte range filled in to cover the whole file but `/Contents`.
+    pub(crate) fn new(
+        appended: incremental::Appended,
+        id: ObjectId,
+        room: usize,
+    ) -> Result<Unfilled> {
+        let mut bytes = appended.bytes;
+        let at = *appended
+            .offsets
+            .get(&id)
+            .context("the signature wasn't written")?;
+        let spots = placeholders(&bytes, at, id, room)
+            .context("the signature's placeholders weren't found where they were written")?;
+        let (b, c) = spots.contents;
+        let range = format!("0 {b} {c} {}", bytes.len() - c);
+        let slot = spots.byte_range.1 - spots.byte_range.0 - 2;
+        if range.len() > slot {
+            bail!("the file is too large to sign");
+        }
+        bytes[spots.byte_range.0 + 1..spots.byte_range.1 - 1]
+            .copy_from_slice(format!("{range:<slot$}").as_bytes());
+        Ok(Unfilled {
+            bytes,
+            contents: spots.contents,
+        })
+    }
+
+    /// The bytes the byte range covers: the file before `/Contents` and after it.
+    pub(crate) fn signed(&self) -> [&[u8]; 2] {
+        let (b, c) = self.contents;
+        [&self.bytes[..b], &self.bytes[c..]]
+    }
+
+    /// The file with `value` written into `/Contents`; `None` when `value` is larger than
+    /// the room kept for it.
+    pub(crate) fn finish(mut self, value: &[u8]) -> Option<Vec<u8>> {
+        let (b, c) = self.contents;
+        if 2 * value.len() > c - b - 2 {
+            return None;
+        }
+        let hex: String = value.iter().map(|x| format!("{x:02X}")).collect();
+        self.bytes[b + 1..b + 1 + hex.len()].copy_from_slice(hex.as_bytes());
+        Some(self.bytes)
+    }
+}
 
 /// Where the placeholders of the signature dictionary written at `at` are: the
 /// `/Contents` hex string and the `/ByteRange` array, each as start and end.

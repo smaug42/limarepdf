@@ -651,7 +651,7 @@ const CIPHERS: [Cipher; 4] = [
 /// `bytes` password-protected with `cipher`: opening with `open` ("" for a file that opens
 /// without a password, protected by its permissions password, "owner", alone), with
 /// `settings`.
-fn protect(bytes: &[u8], cipher: Cipher, open: &str, settings: Restrictions) -> Vec<u8> {
+pub(crate) fn protect(bytes: &[u8], cipher: Cipher, open: &str, settings: Restrictions) -> Vec<u8> {
     let mut p = Pdf::from_bytes(bytes, None).unwrap();
     p.set_encryption(Some(Encryption {
         user_password: open.into(),

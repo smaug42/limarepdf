@@ -3338,6 +3338,34 @@ keeping what it was asked and answered. Those answers seed the `timestamp_reply`
 `tsa::fuzz_reply` through `fuzz_seam` and reads any bytes as an answer to a request of a given nonce and value:
 as HTTP, then as a bare reply and a bare token.
 
+Long-term validation (#252) is `ltv.rs`, `add_validation`. It checks the document (`verify_signatures`, refusing
+one with no valid signature, and `incremental::base_problem` as signing does), asks the servers as Check online
+does (`ask_online`, through a closure so the tests' stand-ins and the fuzz target's nothing can stand in), and
+merges what they gave into a copy of the report (`add_online`): what each signature then says
+(`offline_checks`, `OfflineCheck::not_offline`) is what the result must show. `Dss` reads the document's
+validation information as checking reads it (each stream capped), and `gather` adds, for each valid signature, the
+certificates of its trusted chains (`trusted_chain`, the embedded timestamp's too) and every answer from the
+report's `Answers` or `OnlineAnswers` that `revocation::concerns` says is about a link of them, each stream once
+(by its bytes' SHA-256), with a `/VRI` entry keyed by the uppercase hex SHA-1 of the signature's `/Contents` bytes
+(its padding included, read from the file where the byte range says), merged with an entry already there. A
+document timestamp (`stamp`) goes in the same revision: an invisible widget in a new `Timestamp` field on the
+first page, `/Type /DocTimeStamp` and `ETSI.RFC3161`, with signing's placeholders and byte range
+(`sig_sign::placeholder_entries` and `Unfilled`, which signing uses too: `Unfilled::signed` gives the covered
+pieces, `finish` fills `/Contents`), a token over those pieces from `tsa::timestamp`, asked for again once with
+room for it when it is larger than `TOKEN_ROOM`. With nothing gathered and no timestamp server, it gives
+`NothingToAdd`; with one, a timestamp goes in all the same, which is how a document's timestamps are renewed. A
+second revision then carries the new timestamp's authority's answers, asked only once the token is in hand.
+Both go through `incremental::append_revision_with`, so a protected document keeps its protection. `self_check`
+reads the result as signing's self-check does: the earlier bytes kept, one more signature when stamped, no newly
+disallowed change (`sig_sign::newly_disallowed`), the timestamp valid with no warning, and each signature the
+answers had covered checking offline from the file alone; otherwise the error says which and nothing is handed
+out. For a signature that still doesn't check offline, the reason given is the one asking the servers found. In
+the app, `validation.rs` is the window (on `digital.rs`'s background thread and window helpers) and
+`app/ltv.rs` opens it, gathers the tab's bytes, password and trust list, and saves through `App::destination`
+and `open_written`, shared with signing. The `add_validation` fuzz target reaches `ltv::fuzz_add` through
+`fuzz_seam`: any file, every certificate it carries trusted, nothing asked and no timestamp; adding again to what
+it wrote must find nothing to add.
+
 Saving a signed document (`sig_save.rs`, `append_edits`) uses the same writer without a signature: nothing is
 appended when no object changed; otherwise every signature is checked before and after, each must check as it did
 (a signature gone, as flattening the form makes it, is refused), and `sig_sign::newly_disallowed`, shared with

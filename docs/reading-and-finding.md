@@ -227,7 +227,8 @@ the way of editing.
 - A link to another page goes there.
 - A link to a web or email address asks first, showing the full address, and then opens it in your browser or
   email program. LimarePDF itself connects to the network only to print, to a timestamp server you set as you
-  sign, and to the servers a signature's certificates name when you choose Check online.
+  sign, and to the servers a signature's certificates name when you choose Check online or Add long-term
+  validation.
 - Links to anything else are never opened: another file (another PDF too), a program, a script, or an address
   that isn't a web page's or an email address (such as `file:`). Hovering over one says what it would do; the
   pointer stays as it is, and a click there works as if the link weren't there.

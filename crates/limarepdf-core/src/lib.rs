@@ -62,6 +62,7 @@ mod layout;
 mod lift;
 mod linearized;
 mod links;
+mod ltv;
 mod matrix;
 mod merge;
 mod mesh_fill;
@@ -210,6 +211,10 @@ pub use imgs::{image_dimensions, picture_preview, ImageImport, PicturesTooLarge,
 pub use labels::{LabelRange, LabelStyle};
 pub use layout::{fallback_faces, fallbacks, set_in, set_unseen, warm_fallbacks, SetIn};
 pub use links::{email_link, web_link, Link, LinkId, LinkTarget, Unfollowed};
+pub use ltv::{
+    add_validation, validation_servers, NothingToAdd, OfflineCheck, Validated, ValidationAdded,
+    ValidationRequest,
+};
 pub use object_copy::CopiedObjects;
 pub use objects::{words_text, ObjectKind, PageObject, PageWord, TextSpan};
 pub use ocr::{Ocr, OcrLine, OcrResult, OcrWord, Tilt};
@@ -286,7 +291,8 @@ pub type Result<T> = anyhow::Result<T>;
 
 /// The readers fuzz/'s targets reach that aren't public: digital ID files, the printing
 /// service's answers, timestamp servers' answers, answers saying whether certificates were
-/// withdrawn, form fields' scripts and hybrid forms' XFA parts; and an ID to sign with. Built
+/// withdrawn, form fields' scripts and hybrid forms' XFA parts; adding long-term validation
+/// with nothing asked online; and an ID to sign with. Built
 /// only with `--cfg fuzzing`, as `cargo fuzz` builds; never in the app.
 #[cfg(fuzzing)]
 pub mod fuzz_seam {
@@ -324,6 +330,14 @@ pub mod fuzz_seam {
     /// says.
     pub fn revocation_answer(data: &[u8]) {
         let _ = crate::revocation::fuzz_answer(data);
+    }
+
+    /// Adds long-term validation to `data`, read with `password`, as LimarePDF adds it
+    /// (#252): every certificate it carries trusted, nothing asked online and no timestamp;
+    /// then adds again to what was written, which must find nothing to add, as `ltv.rs`'s
+    /// `fuzz_add` says.
+    pub fn add_validation(data: &[u8], password: Option<&str>) {
+        crate::ltv::fuzz_add(data, password);
     }
 
     /// Reads a text field's format, keystroke, validate and calculate scripts as LimarePDF

@@ -26,10 +26,20 @@
   trusted and the signature shows red; withdrawn after it, the signature still counts; with no usable answer, the
   line says why and trust stays as it was. **Check online** in Details, or **Check signatures online** (Forms and
   sign > Digital signature, and the command search), asks the servers the certificates name, over plain HTTP,
-  sending only which certificates, nothing of the document; the answers are kept while the document is open,
-  never written into it. `limarepdf-cli verify` prints the same lines, `--json` gives them, and `--online` asks
-  the servers. Before, revocation wasn't checked at all
+  sending only which certificates, nothing of the document; the answers are kept while the document is open, and
+  written into it only when you add long-term validation. `limarepdf-cli verify` prints the same lines, `--json`
+  gives them, and `--online` asks the servers. Before, revocation wasn't checked at all
   ([Withdrawn certificates](docs/signatures.md#withdrawn-certificates)) (#252).
+- Long-term validation: **Add long-term validation…** (Forms and sign > Digital signature, Details and the command
+  search) and `limarepdf-cli add-validation` put into a signed document the certificates of each trusted signer's
+  and timestamp authority's chain and the answers saying none was withdrawn, from the document and the servers
+  the certificates name, so that its signatures check offline, years later too, and with a document timestamp from
+  the timestamp server set in Settings (`--timestamp`), after the certificates expire; adding again adds a new
+  one. The window names the servers before asking, then says which signatures will check offline and why not;
+  what can be had goes in, after the signatures, so they stay valid, and a protected document keeps its
+  protection. The result is checked before it is saved, and it opens in place of the document. Before, nothing
+  could be added for long-term checking
+  ([Long-term validation](docs/signatures.md#long-term-validation)) (#252).
 - `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
   first line of a file. `--password` puts it on the command line, where other users of the computer can see it
   while the command runs and where the shell's history keeps it. No output is written over that file, as over any

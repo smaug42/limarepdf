@@ -169,7 +169,8 @@ fn every_writer_is_refused_a_file_being_saved() {
     };
     let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
     SAVE_AS.with(|s| s.set(Some(path.clone())));
-    assert!(app.sign_destination(&mut w).is_none(), "signed to it");
+    let to = app.destination(w.tab, "signed", &mut w.error);
+    assert!(to.is_none(), "signed to it");
     let why = w.error.clone().unwrap_or_default();
     let said = "\"doc-001.pdf\" is being saved from another tab";
     assert!(why.contains(said), "{why}");
@@ -397,7 +398,8 @@ fn no_writer_writes_in_the_id_folder() {
             };
             let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
             SAVE_AS.with(|s| s.set(Some(file.clone())));
-            assert!(app.sign_destination(&mut w).is_none(), "signed to {at}");
+            let to = app.destination(w.tab, "signed", &mut w.error);
+            assert!(to.is_none(), "signed to {at}");
             let why = w.error.clone().unwrap_or_default();
             assert!(
                 why.starts_with("LimarePDF keeps its digital IDs"),
@@ -560,7 +562,8 @@ fn a_signed_copy_never_replaces_the_file_its_extension_names() {
     };
     let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
     SAVE_AS.with(|s| s.set(Some(chosen.clone())));
-    assert!(app.sign_destination(&mut w).is_none(), "signed to it");
+    let to = app.destination(w.tab, "signed", &mut w.error);
+    assert!(to.is_none(), "signed to it");
     refused(&dir, &w.error.clone().unwrap_or_default(), "pdf");
     std::fs::remove_dir_all(&dir).unwrap();
 }

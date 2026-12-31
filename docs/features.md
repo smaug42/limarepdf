@@ -73,7 +73,8 @@ source.
 - **Private by design:** no accounts, no licence checks, no tracking. The network is used only to print, when you
   sign with a [timestamp](signatures.md#timestamps) to ask the timestamp server you set (it is sent a digest,
   nothing of the document), and when you ask to [check signatures online](signatures.md#withdrawn-certificates)
-  whether their certificates were withdrawn (the servers are sent which certificates, nothing of the document); a
+  whether their certificates were withdrawn, or to [add long-term validation](signatures.md#long-term-validation)
+  (the servers are sent which certificates, nothing of the document); a
   web link opens in your browser only after asking.
 
 LimarePDF is young and growing quickly. For the details of what works today and what doesn't yet, see

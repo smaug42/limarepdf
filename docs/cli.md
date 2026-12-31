@@ -385,6 +385,17 @@ open it, with the same permissions. When those permissions don't allow signing a
 without it `sign` says so before asking for the ID's password. See
 [Signing in depth](signatures-in-depth.md#signing-in-detail).
 
+| Command | What it does |
+| --- | --- |
+| `limarepdf-cli add-validation in.pdf -o ltv.pdf` | Add long-term validation, so the signatures check offline: the certificates of each trusted signer's and timestamp authority's chain, and the answers saying whether each was withdrawn, from the file and from the servers the certificates name (over plain HTTP, never through a proxy; they are sent which certificates, nothing of the document). Then it says which signatures will check offline, and why not |
+| `limarepdf-cli add-validation in.pdf -o ltv.pdf --timestamp http://timestamp.digicert.com` | Add a document timestamp too, which keeps them checkable after the certificates expire (the server is sent a digest, nothing of the document). If no timestamp can be had, nothing is written |
+| `limarepdf-cli add-validation locked.pdf -o ltv.pdf --password OPEN --trust-file team.txt` | A password-protected input (the copy keeps its protection), with another trust list than your own |
+
+What is added goes after the file's existing bytes, so every signature stays valid, and the copy is checked before
+it is written. It exits with status 1, writing nothing, when no timestamp could be had or there's nothing to add,
+and says why for each signature. See [Long-term validation in
+depth](signatures-in-depth.md#long-term-validation-in-detail).
+
 ## Properties and security
 
 | Command | What it does |

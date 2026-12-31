@@ -194,7 +194,8 @@ fn choosers_for_a_documents_files_start_beside_it() {
         rect: [72.0, 72.0, 272.0, 132.0],
     };
     let mut w = SignWindow::new(t.id, t.revision, place, "a box".into(), false, false);
-    assert!(app.sign_destination(&mut w).is_none(), "signed");
+    let to = app.destination(w.tab, "signed", &mut w.error);
+    assert!(to.is_none(), "signed");
     asked("the signed copy", &dir);
     // Chosen in the inspector, which has no App to ask.
     app.act(&ctx, Act::Watermark);

@@ -689,6 +689,34 @@ enum Cmd {
         #[command(flatten)]
         folder: IdFolder,
     },
+    /// Add long-term validation to a signed PDF, so its signatures can be checked offline,
+    /// and, with a timestamp, after their certificates expire: the certificates of each
+    /// trusted signer's and timestamp authority's chain, and the answers saying whether each
+    /// was withdrawn, from the file and from the servers the certificates name (over plain
+    /// HTTP, at most 30 seconds a server, each sent only which certificate is asked about).
+    /// Added after the file's existing bytes, so every signature stays valid, and a
+    /// password-protected input stays protected; the copy is checked before it is written,
+    /// and says which signatures will check offline
+    AddValidation {
+        input: PathBuf,
+        /// Where to save the copy
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Password for an encrypted input: its open password, or its permissions password
+        #[arg(long)]
+        password: Option<String>,
+        /// Use this trust list instead of LimarePDF's own (see `limarepdf-cli trust`): answers
+        /// are added for the chains it trusts
+        #[arg(long, value_name = "FILE")]
+        trust_file: Option<PathBuf>,
+        /// Have this timestamp server add a document timestamp, which keeps what is added
+        /// checkable after the certificates expire: the server's http:// address, such as
+        /// http://timestamp.digicert.com. It is sent the document's digest, nothing of the
+        /// document. Without one, the validation information goes in alone; if no timestamp
+        /// can be had, nothing is written
+        #[arg(long, value_name = "URL")]
+        timestamp: Option<String>,
+    },
     /// Search page text
     Search {
         input: PathBuf,
@@ -3212,6 +3240,41 @@ fn revocation_lines(c: &RevocationCheck, clean: &dyn Fn(&str) -> String) -> Vec<
         .collect()
 }
 
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Whether each signature checks offline, a line each, as `add-validation` says.
+fn print_offline(checks: &[limarepdf_core::OfflineCheck]) -> Result<()> {
+    let clean = |s: &str| limarepdf_core::display_line(s, 80);
+    for (i, c) in checks.iter().enumerate() {
+        let kind = match c.kind {
+            SigKind::Approval => "Signature",
+            SigKind::Certification(_) => "Certification",
+            SigKind::DocumentTimestamp => "Document timestamp",
+        };
+        let said = match &c.not_offline {
+            None => "checks offline".to_string(),
+            Some(why) => format!(
+                "won't check offline: {}",
+                limarepdf_core::display_line(why, 300)
+            ),
+        };
+        out!(
+            "{}. {kind} in field \"{}\" by \"{}\": {said}.",
+            i + 1,
+            clean(&c.field),
+            clean(&c.signer)
+        );
+    }
+    Ok(())
+}
+
 fn print_verify(input: &Path, rep: &SignatureReport, online: bool) -> Result<()> {
     let clean = |s: &str| limarepdf_core::display_line(s, 80);
     let n = rep.signatures.len();
@@ -5626,6 +5689,48 @@ fn run(cmd: Cmd) -> Result<()> {
                     chosen.name
                 );
             }
+        }
+        Cmd::AddValidation {
+            input,
+            output,
+            password,
+            trust_file,
+            timestamp,
+        } => {
+            let timestamp = (timestamp.as_deref())
+                .map(limarepdf_core::TimestampServer::parse)
+                .transpose()?;
+            // The trust list read is LimarePDF's own when none is named.
+            let trusted = trust_file.clone().or_else(TrustList::default_path);
+            let read: Vec<_> = std::iter::once(&input).chain(&trusted).collect();
+            not_an_input(&read, &output)?;
+            let bytes =
+                std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let trust = trust_for_checking(&trust_file)?;
+            let req = limarepdf_core::ValidationRequest {
+                password: password_for(&password),
+                trust: &trust,
+                timestamp: timestamp.as_ref(),
+            };
+            let v = limarepdf_core::add_validation(&bytes, &req)?;
+            saved(limarepdf_core::write_file(&output, &v.bytes))
+                .with_context(|| format!("writing {}", output.display()))?;
+            let a = v.added;
+            let lists = [
+                (a.certs, "certificate", "certificates"),
+                (a.ocsps, "OCSP answer", "OCSP answers"),
+                (a.crls, "revocation list", "revocation lists"),
+            ];
+            let mut what: Vec<String> = (lists.into_iter())
+                .filter(|(n, _, _)| *n > 0)
+                .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
+                .collect();
+            if let (Some(s), Some(_)) = (&timestamp, &v.timestamp) {
+                let host = limarepdf_core::display_line(s.host(), 80);
+                what.push(format!("a document timestamp from {host}"));
+            }
+            out!("Added {}; wrote {}.", and_list(&what), output.display());
+            print_offline(&v.signatures)?;
         }
         Cmd::Search {
             input,

@@ -500,6 +500,15 @@ pub fn ask_within(report: &SignatureReport, list: &TrustList, limit: Duration) -
     revocation::ask(report, list, limit)
 }
 
+/// [`crate::add_validation`], each server but the timestamp server given at most `limit`.
+pub fn add_validation_within(
+    original: &[u8],
+    req: &crate::ValidationRequest,
+    limit: Duration,
+) -> crate::Result<crate::Validated> {
+    crate::ltv::add_with(original, req, &|r, l| revocation::ask(r, l, limit))
+}
+
 // ------------------------------------------------------------------ the stand-in server
 
 /// How the stand-in answers at a path.

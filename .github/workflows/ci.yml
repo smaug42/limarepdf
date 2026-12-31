@@ -108,8 +108,9 @@ jobs:
             echo "::error::clippy found problems on:$failed"; exit 1
           fi
 
-  # The cross-checks, group G6 of tools/ignored-tests.toml: Poppler, Ghostscript, OpenSSL, qpdf
-  # and Python's XML reader (the runner's python3) read what LimarePDF wrote.
+  # The cross-checks, group G6 of tools/ignored-tests.toml: Poppler, Ghostscript, OpenSSL, qpdf,
+  # pyHanko (tools/pyhanko-requirements.txt, in a virtual environment) and Python's XML reader
+  # (the runner's python3) read what LimarePDF wrote.
   # tools/run-cross-checks.sh fails when one of them is missing, and when the tests that ran and
   # passed aren't exactly the list's.
   cross-check:
@@ -126,6 +127,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends poppler-utils ghostscript openssl qpdf
+      - name: Install pyHanko
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pyhanko"
+          "$RUNNER_TEMP/pyhanko/bin/pip" install --quiet --only-binary=:all: \
+            --requirement tools/pyhanko-requirements.txt
+          echo "$RUNNER_TEMP/pyhanko/bin" >> "$GITHUB_PATH"
       - name: Cross-checks
         run: bash tools/run-cross-checks.sh
 

@@ -297,6 +297,8 @@ pub enum Act {
     /// Ask the servers the active document's signatures' certificates name whether any was
     /// withdrawn (#252).
     CheckOnline,
+    /// Add long-term validation to the active document: its window (#252).
+    AddValidation,
     /// The details of the active document's nth digital signature. Opened from the
     /// Signatures tab or a signed field, so not in [`ACTIONS`].
     SignatureDetails(usize),
@@ -492,6 +494,7 @@ impl Act {
             | Act::SignDigital
             | Act::Certify
             | Act::DigitalPlaced
+            | Act::AddValidation
             | Act::FlattenAnnots
             | Act::ResetForm
             | Act::ImportFormData
@@ -936,6 +939,11 @@ fn signing(c: &Ctx) -> bool {
 /// Signatures checked, their certificates' servers not being asked already.
 fn checkable_online(c: &Ctx) -> bool {
     c.doc && c.sig_check == SigCheck::Ready
+}
+/// The signatures checked and no task under way: what is added replaces the tab once saved,
+/// as a signature does (#252).
+fn validatable(c: &Ctx) -> bool {
+    signable(c) && c.sig_check == SigCheck::Ready
 }
 fn marked(c: &Ctx) -> bool {
     editable(c) && c.marked
@@ -3266,6 +3274,14 @@ pub static ACTIONS: &[Action] = &[
         ..BASE
     },
     Action {
+        act: Act::AddValidation,
+        label: "Add long-term validation…",
+        icon: icon::CERTIFICATE,
+        enabled: validatable,
+        hint: crate::signatures::ADD_VALIDATION,
+        ..BASE
+    },
+    Action {
         act: Act::SignDigital,
         label: "Sign with digital ID…",
         icon: icon::SEAL_CHECK,
@@ -3702,6 +3718,15 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     }
     // Asking online waits for the signatures' check, once at a time (#252).
     if a.act == Act::CheckOnline {
+        return match c.sig_check {
+            SigCheck::None => "This document has no digital signatures.",
+            SigCheck::Pending => "Waits until the digital signatures are checked.",
+            SigCheck::Failed => "LimarePDF can't check this document's digital signatures.",
+            SigCheck::Asking | SigCheck::Ready => "Waits until the servers have answered.",
+        };
+    }
+    // Adding long-term validation waits for it too (#252), then as other commands do.
+    if a.act == Act::AddValidation && c.sig_check != SigCheck::Ready {
         return match c.sig_check {
             SigCheck::None => "This document has no digital signatures.",
             SigCheck::Pending => "Waits until the digital signatures are checked.",
@@ -4557,6 +4582,10 @@ mod tests {
             Ctx {
                 page_guides: true,
                 any_guides: true,
+                ..open
+            },
+            Ctx {
+                sig_check: SigCheck::Ready,
                 ..open
             },
         ]);
