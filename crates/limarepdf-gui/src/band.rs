@@ -446,6 +446,7 @@ const DIGITAL_SIGNATURE: Item = menu(
         Act::SignDigital,
         Act::Certify,
         Act::Signatures,
+        Act::CheckOnline,
         Act::DigitalIds,
         Act::TrustedCertificates,
     ],

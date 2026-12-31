@@ -133,6 +133,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "revocation"
+path = "fuzz_targets/revocation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "xfa"
 path = "fuzz_targets/xfa.rs"
 test = false

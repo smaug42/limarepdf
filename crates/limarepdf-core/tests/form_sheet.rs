@@ -422,7 +422,7 @@ fn filled_forms_are_gathered_into_one_sheet() {
     let path = dir.join("answers.csv");
     let mut g = Gathering::new(&path).unwrap();
     for f in [&ada, &bo, &cy, &plain, &junk, &gone] {
-        g.add_file(f);
+        g.add_file(f, None);
     }
     let done = g.write().unwrap();
     assert!(done.written);
@@ -484,7 +484,7 @@ fn data_files_holding_a_pdf_header_are_gathered_as_data() {
     for format in [DataFormat::Fdf, DataFormat::Xfdf] {
         let file = dir.join(format!("data.{}", format.extension()));
         std::fs::write(&file, write_form_data(&data, format).unwrap().bytes).unwrap();
-        g.add_file(&file);
+        g.add_file(&file, None);
     }
     let done = g.write().unwrap();
     assert!(done.left_out.is_empty(), "{:?}", done.left_out);
@@ -504,7 +504,7 @@ fn gathering_adds_rows_to_a_sheet_and_keeps_its_own() {
     std::fs::write(&path, theirs).unwrap();
     let ada = saved_as(&dir, "ada.pdf", &mut filled_form());
     let mut g = Gathering::onto(&path).unwrap();
-    g.add_file(&ada);
+    g.add_file(&ada, None);
     let done = g.write().unwrap();
     assert!(done.written);
     assert_eq!((done.added, done.rows), (1, 2));
@@ -526,14 +526,14 @@ fn gathering_adds_rows_to_a_sheet_and_keeps_its_own() {
     // Changed by another app meanwhile: refused, and what that app wrote is kept.
     let other = "File\r\nother.pdf\r\n";
     let mut g = Gathering::onto(&path).unwrap();
-    g.add_file(&ada);
+    g.add_file(&ada, None);
     std::fs::write(&path, other).unwrap();
     let e = g.write().unwrap_err();
     assert!(format!("{e:#}").contains("changed"), "{e:#}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
     // Nothing gathered: the sheet isn't written again.
     let mut g = Gathering::onto(&path).unwrap();
-    g.add_file(&dir.join("gone.pdf"));
+    g.add_file(&dir.join("gone.pdf"), None);
     let done = g.write().unwrap();
     assert!(!done.written && done.added == 0 && done.left_out.len() == 1);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), other);

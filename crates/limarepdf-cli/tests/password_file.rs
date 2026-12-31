@@ -38,13 +38,37 @@ fn locked(dir: &Path) {
     )
     .unwrap();
     p.save(dir.join("plain.pdf")).unwrap();
+    encrypt(dir, "plain.pdf", "locked.pdf");
+}
+
+/// `dir/form.pdf`: a one-page form whose text field Name says Walrus, protected as
+/// [`locked`]'s is.
+fn locked_form(dir: &Path) {
+    let mut p = limarepdf_core::Pdf::from_bytes(
+        b"%PDF-1.7\n\
+          1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>\nendobj\n\
+          2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+          3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>\n\
+          endobj\n\
+          4 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /V (Walrus) \
+          /Rect [20 20 180 40] /P 3 0 R >>\nendobj\n\
+          trailer\n<< /Root 1 0 R /Size 5 >>\n%%EOF\n",
+        None,
+    )
+    .unwrap();
+    p.save(dir.join("plain-form.pdf")).unwrap();
+    encrypt(dir, "plain-form.pdf", "form.pdf");
+}
+
+/// `dir/to`: `dir/from` protected with the user password "open sesame".
+fn encrypt(dir: &Path, from: &str, to: &str) {
     let res = run(
         dir,
         &[
             "encrypt",
-            "plain.pdf",
+            from,
             "-o",
-            "locked.pdf",
+            to,
             "--user-password",
             "open sesame",
             "--owner-password",
@@ -88,6 +112,40 @@ fn a_protected_input_opens_with_the_password_in_a_file() {
     }
     assert!(dir.join("turned.pdf").exists());
     assert_eq!(std::fs::read_dir(dir.join("parts")).unwrap().count(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Commands reading several protected inputs open each with the one password given, on the
+/// command line or in a file: merging documents and gathering forms' values. Without it,
+/// merging is refused and gathering leaves the form out, so nothing is written.
+#[test]
+fn several_protected_inputs_open_with_the_password_given() {
+    let dir = folder("several");
+    locked(&dir);
+    locked_form(&dir);
+    std::fs::copy(dir.join("locked.pdf"), dir.join("again.pdf")).unwrap();
+    std::fs::write(dir.join("pw"), "open sesame\n").unwrap();
+    let merge = ["merge", "locked.pdf", "again.pdf", "-o", "both.pdf"];
+    let gather = ["form", "gather", "form.pdf", "-o", "sheet.csv"];
+    for cmd in [&merge[..], &gather[..]] {
+        let res = run(&dir, cmd);
+        assert_eq!(res.status.code(), Some(1), "{cmd:?} opened them");
+        let given = [
+            ["--password", "open sesame"],
+            ["--document-password-file", "pw"],
+        ];
+        for how in given {
+            let args = [cmd, &how[..]].concat();
+            let res = run(&dir, &args);
+            let err = String::from_utf8_lossy(&res.stderr);
+            assert!(res.status.success() && err.is_empty(), "{args:?}: {err}");
+        }
+    }
+    let both = std::fs::read(dir.join("both.pdf")).unwrap();
+    let merged = limarepdf_core::Pdf::from_bytes(&both, None).unwrap();
+    assert_eq!(merged.page_count(), 4);
+    let sheet = std::fs::read_to_string(dir.join("sheet.csv")).unwrap();
+    assert!(sheet.contains("Walrus"), "{sheet}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

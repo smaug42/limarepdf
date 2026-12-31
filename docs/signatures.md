@@ -5,7 +5,8 @@
 Check the digital signatures on a PDF you receive, see what changed after each one, and sign documents with your
 own digital ID. A valid signature proves that what it signed hasn't changed since the signer's key signed it; whose
 key that is, you confirm once, by trusting the signer. Checking needs nothing: no network, no account, no
-certificates installed. LimarePDF never connects anywhere to check a signature. It follows Adobe Acrobat's rules so
+certificates installed. LimarePDF goes online to check a signature only when you ask it to ([Withdrawn
+certificates](#withdrawn-certificates)). It follows Adobe Acrobat's rules so
 signed documents can go back and forth between them; round trips with Acrobat itself are still to be tested (see
 [Compatibility](#compatibility)). It trusts only the signers and authorities you add, and a password-protected
 document it signs keeps its protection ([Password protection](security.md#sign-a-protected-document)).
@@ -24,8 +25,8 @@ document it signs keeps its protection ([Password protection](security.md#sign-a
 
 <img src="images/signatures-panel.png" width="740" alt="A document signed by two people: a green banner above the page says “Signed, and all signatures are valid.” with a Signatures button, and the Digital signatures view at the left lists each signature with what changed after it, Details… and Signed version">
 
-The **Digital signatures** view (also its icon on the left, or **Forms and sign > Digital signature > Signatures
-in this document**) lists the signatures in the order they were made: who made each one (click to go to it on the
+The **Digital signatures** view (also its icon on the left, or **Forms and sign > Digital signature > Digital
+signatures**) lists the signatures in the order they were made: who made each one (click to go to it on the
 page), its result in a sentence, the changes made after it (those the signer didn't allow in red) and any
 warnings. **Details…** shows everything about a signature: who signed and who issued their certificate, when, the
 reason they gave, the certificate's SHA-256 fingerprint and every change after signing. **Signed version** opens
@@ -41,10 +42,10 @@ depth](signatures-in-depth.md#checking-a-signed-pdf).
 ## Sign with a digital ID
 
 1. The first time, make a digital ID: **Forms and sign > Digital signature > Digital IDs…** (or ☰ >
-   Forms and sign > Digital signatures > Digital IDs…), then **Create…** (or **Import…** one you have). See
+   Forms and sign > Digital signature > Digital IDs…), then **Create…** (or **Import…** one you have). See
    [Digital IDs](#digital-ids).
 2. Choose **Forms and sign > Digital signature > Sign with digital ID…** (or ☰ > Forms and sign >
-   Digital signatures > Sign with digital ID…).
+   Digital signature > Sign with digital ID…).
 3. Click an empty signature field, or drag a box where the signature goes.
 4. Pick your digital ID, type its password, and press **Sign…**.
 5. Once it is signed, choose where to save the signed copy. It opens in place of the document.
@@ -87,10 +88,11 @@ Every open document is judged again as soon as the list changes.
 - **A timestamp authority:** when a signature has a timestamp whose authority isn't trusted, LimarePDF shows the
   signer's own claimed time instead. **Trust the timestamp authority…** in Details trusts the authority that made the
   timestamp, after the same fingerprint check, so its time is used as the signing time.
-- **A certificate someone sent you** (`.cer`, `.crt`, `.pem`, or `.p7c` as Acrobat exports it): choose **Forms and
-  sign > Digital signature > Trusted certificates…** (also ☰ > Forms and sign > Digital signatures >
-  Trusted certificates…, and at the bottom of the Digital signatures view), then **Add certificate file…**.
-  It is added as a signer unless you choose certificate authority, which only an authority's certificate allows.
+- **A certificate someone sent you** (`.cer`, `.crt`, `.pem` or `.der`, or `.p7c` or `.p7b` as Acrobat exports it):
+  choose **Forms and sign > Digital signature > Trusted certificates…** (also ☰ > Forms and sign > Digital
+  signature > Trusted certificates…, and at the bottom of the Digital signatures view), then
+  **Add certificate file…**. It is added as a signer unless you choose certificate authority, which only an
+  authority's certificate allows.
 - **Stop trusting:** in **Trusted certificates…**, press **Remove…** beside the entry, then **Stop trusting**.
 
 Trust settings affect LimarePDF only: trusting someone in LimarePDF doesn't change Acrobat or any other program.
@@ -102,12 +104,36 @@ such as by phone.
 What the Trust line says, and what LimarePDF checks before trusting: [Trusting signers in
 depth](signatures-in-depth.md#trusting-signers-in-detail).
 
+## Withdrawn certificates
+
+An authority can withdraw (revoke) a certificate before it runs out: when its key was stolen, say. For each signer
+and timestamp authority you trust, LimarePDF checks whether their certificate, or an authority's certificate above
+it, was withdrawn, and the **Revocation** group in Details has a line for each:
+
+- **not withdrawn when signed**: the authority's answer shows the certificate was good when a trusted timestamp
+  says the document was signed (*not withdrawn*, without a trusted timestamp: good when checked).
+- **withdrawn on …, after it was signed**: withdrawn later than a trusted timestamp's time; the signature still
+  counts.
+- **withdrawn on …**, in red: withdrawn before that, or with no trusted timestamp to show the signature came first.
+  The signer isn't trusted, and the signature shows red.
+- **not checked**, with why: no answer can be used. The signer stays trusted.
+
+The answers come first from the document: those the signer's software put into the signature, and those added for
+long-term checking. To ask the servers the certificates name, press **Check online** in Details, or choose **Forms
+and sign > Digital signature > Check signatures online** (also ☰ > Forms and sign > Digital signature). The
+Digital signatures view says *Asking the certificates' servers…* meanwhile, and the status bar says what came of it.
+Only which certificates LimarePDF asks about is sent, nothing of the document; it asks over plain HTTP only, straight
+to each server, never through a proxy, and waits 30 seconds at most for each. What the servers answer is kept while
+the document is open, never written into it.
+
+How the answers are judged, and what is asked: [Revocation in depth](signatures-in-depth.md#revocation).
+
 ## Digital IDs
 
 A digital ID is what you sign with: a private key, which stays secret, and a certificate naming you, which goes
 into every signature you make. LimarePDF keeps your IDs, each protected by its own password. You make, import,
 export and remove them in the **Digital IDs** window: **Forms and sign > Digital signature > Digital IDs…** (or ☰ >
-Forms and sign > Digital signatures > Digital IDs…). Pick an ID there to see its certificate, key, validity
+Forms and sign > Digital signature > Digital IDs…). Pick an ID there to see its certificate, key, validity
 and SHA-256 fingerprint.
 
 ### Making a digital ID
@@ -167,7 +193,7 @@ written without it). A password-protected document keeps its protection when sig
 for its permissions password first ([Sign a protected document](security.md#sign-a-protected-document)).
 
 1. Choose **Forms and sign > Digital signature > Sign with digital ID…** (or ☰ > Forms and sign >
-   Digital signatures > Sign with digital ID…), or **Certify…** in the same menus to [certify](#certifying) the
+   Digital signature > Sign with digital ID…), or **Certify…** in the same menus to [certify](#certifying) the
    document (only before anyone has signed it).
 2. Click an empty signature field on the page, or drag a box where the signature goes (at least 12 points each
    way). The pane also lists the document's empty signature fields to pick from (those its pages show). Esc, or
@@ -268,6 +294,7 @@ depth](signatures-in-depth.md#saving-a-signed-document-in-detail).
 
 ```
 limarepdf-cli verify contract.pdf                    # check every signature
+limarepdf-cli verify contract.pdf --online           # and ask the certificates' servers whether any was withdrawn
 limarepdf-cli trust add contract.pdf --signature 1   # trust signature 1's signer: compare the fingerprint first
 limarepdf-cli id create --name "Jane Doe"            # make a digital ID
 limarepdf-cli sign form.pdf -o form-signed.pdf --field Approver
@@ -293,7 +320,8 @@ The ones you are most likely to meet:
 - Trust comes from your own list only. LimarePDF doesn't include Adobe's list of trusted authorities (AATL) or the
   EU's trusted lists, so a signature from a commercial or government authority that Acrobat shows as trusted is
   *not confirmed* in LimarePDF until you trust its authority.
-- Revocation (whether a certificate was withdrawn) isn't checked: LimarePDF doesn't go online to check signatures.
+- Revocation (whether a certificate was withdrawn) is checked from the answers in the document, and online only when
+  you ask ([Withdrawn certificates](#withdrawn-certificates)). What is found online isn't added to the document.
 - Changes after signing are judged strictly where Acrobat's exact behaviour isn't documented, so LimarePDF may
   refuse changes Acrobat accepts. A refused change is listed by name, so you can judge it.
 - A timestamp server is asked straight, never through a proxy, and over plain HTTP only

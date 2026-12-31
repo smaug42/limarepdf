@@ -30,9 +30,9 @@ It uses:
   to tear, which KWin allows only for a full-screen window it shows directly, with its tearing setting on (PB-66).
   The icons are the Phosphor fonts in `crates/limarepdf-gui/assets/fonts/`, by name in `src/icon.rs`;
 - [`skrifa`](https://crates.io/crates/skrifa) to read font programs and [`subsetter`](https://crates.io/crates/subsetter)
-  to cut embedded fonts down to the glyphs used; [`harfrust`](https://crates.io/crates/harfrust) 0.16.1 to shape
+  to cut embedded fonts down to the glyphs used; [`harfrust`](https://crates.io/crates/harfrust) 0.16.2 to shape
   new text (batch 45; it reads fonts through `read-fonts` 0.47, the version `skrifa` 0.50 uses, so core keeps one
-  font reader, while egui's `epaint` keeps its own `harfrust` 0.12),
+  font reader, while egui's `epaint` keeps its own `harfrust` 0.15.0),
   [`unicode-linebreak`](https://crates.io/crates/unicode-linebreak) 0.1.5 for line breaks (UAX #14),
   [`unicode-script`](https://crates.io/crates/unicode-script) 0.5.9 for each character's script, and
   `unicode-segmentation` and `unicode-normalization` for words, grapheme clusters and NFC (the app uses both too,
@@ -41,7 +41,7 @@ It uses:
 - [`url`](https://crates.io/crates/url) 2.5.9 for the addresses new links are written with (ENH-17: IDNA and
   percent-encoding; already in the tree through `webbrowser`);
 - [`spellbook`](https://crates.io/crates/spellbook) 0.4.2 (MPL-2.0) for spelling, with Hunspell dictionaries, and
-  [`zip`](https://crates.io/crates/zip) 9.8 to read the dictionary extensions added (NEW-06; "Spelling" below);
+  [`zip`](https://crates.io/crates/zip) 9.10.1 to read the dictionary extensions added (NEW-06; "Spelling" below);
   the app asks the system's language of [`sys-locale`](https://crates.io/crates/sys-locale) 0.3;
 - [`rten`](https://github.com/robertknight/rten) to run the text recognition model, PaddleOCR's PP-OCRv6 small
   (ONNX), and [`ocrs`](https://github.com/robertknight/ocrs)' layout analysis to group the words found into lines
@@ -427,7 +427,7 @@ it does objects, and `drag_done` gives one `Action::MoveFields`. The arrow's rec
 fields wholly inside it before any objects (`fields_inside`). Nudges, Delete and Lock act on them all, each one step
 (`MoveFields`, `DeleteFields`, `LockFields`, run in one `edit_pages`, put back whole if one fails), and so do Align
 objects' commands (see Align, distribute and snap below). Copy and Cut keep a `limarepdf_core::CopiedFields` in
-`App::copied_fields` (the clipboard holds one thing: `let_go_of_pages` lets go of it too), with the tab and page
+`App::copied_fields` (the clipboard holds one thing: `App::let_go` lets go of it too), with the tab and page
 copied from and a `step`; `App::paste_fields` queues one `Action::PasteFields` on the selected fields' page, else
 the page in view, 10 points times `step` on where they came from, none elsewhere, and `Editor::pasted_fields`
 selects the copies. Duplicate copies and pastes at once, 10 points on, leaving the clipboard. Ctrl+V reaches
@@ -583,7 +583,10 @@ a Letter page asked for 13 GB at 72 dpi and panicked at 96, its tile over the 65
 snap to its tiles. The renderer draws a page with a tiling pattern in passes of at most 2,048 pixels a side
 (`PASS_SIDE`; [Large drawings](../rendering.md#large-drawings)), so the canvas is at most a pass at every zoom: the
 tile's pixels across are the canvas seen times a unit's length on it, the same at every zoom, or the step's, which
-grow with the zoom.
+grow with the zoom. How large a page's passes are is `passes.rs`'s: unless it is small or draws nothing that grows
+with the pass (soft masks, pattern fills, shadings), a page is weighed once with a device that draws nothing and
+drawn in the largest passes taking at most `PASS_BYTES` more than its bitmap; the same weighing keeps hayro's glyph
+cache within `GLYPH_BYTES`.
 `unfillable.rs` reckons them from the pattern's `/BBox`, `/XStep`, `/YStep` and `/Matrix` at the most zoom the
 renderer takes (`MAX_REGION_SCALE`, 256), and leaves the pattern out when its copies would be over 10,000
 (`MOST_COPIES`), a side of its tile over 65,530 pixels (`MOST_SIDE`: 65,532 less the 2 hayro may round up) or the
@@ -660,7 +663,9 @@ through lopdf's encodings as the last resort: in the corpus, files such as pdf.j
 that are ASCII, which that reads right, and U+FFFD for those regressed about 40 files. With PB-06's rule, the
 corpus's text changed in one file only (`issue1597.pdf`: a hyphen with no ToUnicode entry, dropped before, now
 U+FFFD). With PB-26's, 9 files read better (Czech, Romanian, Russian and whole lines of shifted letters read
-right; poppler 26.10's `pdftotext` reads 5 of them as shifted letters still) and none worse.
+right; poppler 26.10's `pdftotext` reads 5 of them as shifted letters still) and none worse. A CJK radical a
+ToUnicode map gives for a glyph drawn as an ideograph reads as that ideograph (`radicals.rs`, PB-57: ⼯ as 工), as
+Poppler reads it, so search, copying and Export text find the word.
 
 Simple fonts' codes without a ToUnicode entry are read through `own_encoding::simple_codes` (PB-23) when the
 font's `/Encoding` is a dictionary or is missing: the base is the named `/BaseEncoding`, else the embedded
@@ -801,7 +806,13 @@ and writes it into the text layer as it shows (`as_shown`), left to right and un
 (`widened`), the words in a line no letter was read in are read again alone (`rereads`), lines found over one
 another are made one, again until none overlap (`joins_lines`, `joined`), and `find_words` keeps words 0.4 of a
 line high, as for Chinese, Japanese and Korean. Every language's lines are padded grey to the batch's widest, as
-the models were taught.
+the models were taught. The languages read are `ocr_languages.rs`'s: the built-in model's (Latin letters, Chinese
+and Japanese), and the others' through a language file the user adds, checked against the size and SHA-256 built
+in there when added and each time loaded. A word the OCR was unsure of is marked for checking (`uncertain.rs`,
+#353) by a tag of its own round its show, `/LimareUncertain BMC … EMC`, which other apps pass over and which goes
+with its word. Making recognised text editable (`ocr_editable.rs`, #229) matches each line's print against faces:
+`ocr_fonts.rs` cuts the families LimarePDF can write down to a few a page by their glyphs' proportions (#349), and
+`glyph_ink.rs` fills a face's glyphs into pixels, unsmoothed as a scan binarised is, to compare with the print.
 
 A `Query` holds its options (`SearchOptions`, NEW-04a), so a changed option is a new search on the thread as a
 changed query is. Match case compares the page's original characters (`orig`, at the same indices as the folded
@@ -1316,7 +1327,8 @@ the document's look again. Typing open on the page waits under any dialog (`dial
 failed change's message is such a dialog.
 
 Undo steps (`tab.rs`'s `Step`; batch 43, PF-42) keep only what each change changed: `Step::doc` is an
-`Option<Arc<Restore>>`, `None` for a change of the password settings alone, made by core's
+`Option<Arc<Restore>>`, `None` for a change of the password settings alone (`security.rs`'s `Encryption`, RC4-40
+to AES-256, applied only when the document is written), made by core's
 `crates/limarepdf-core/src/history.rs`. Core's own operations are atomic ([Failure atomicity](contracts.md#failure-atomicity)):
 each that changes the document runs in `Pdf::atomically`, which takes `Pdf::before` and calls `Pdf::go_back` when it
 fails or panics, unless the document is held. `Tab::edit_inner` takes `Pdf::before` (a `Before`: the document
@@ -1324,7 +1336,9 @@ cloned) before the change and runs it in `Pdf::holding`, so the operation doesn'
 objects changed or removed, `None` for those added (to be removed again), and the version, binary mark, trailer
 and highest object number when any of them changed. The comparison is order-sensitive and bit for bit (`same`,
 `same_dict`): lopdf's `==` ignores a dictionary's key order and takes 0.0 for −0.0, which are written
-differently, so a change of either would have been missed and left in the document by Undo. `Pdf::restore` puts a
+differently, so a change of either would have been missed and left in the document by Undo. It is also the tests'
+one meaning of "the document is unchanged" after an operation that fails (`state.rs`, built only for tests:
+`Pdf::state_before`, `state_since`, the `Pdf`'s fields a step doesn't hold compared too). `Pdf::restore` puts a
 `Restore`'s values in place and returns the one that reverses it (Undo's gives Redo's, and back); `Pdf::go_back`
 puts the document back whole after a change that failed or panicked, or whose redraw panicked. A change joined to
 the last step (typing into a line again soon, a setting nudged again) merges its `Restore` into the step's
@@ -1584,7 +1598,9 @@ is left under the marks. Hidden information (metadata, scripts, attachments, hid
 Each area is redacted with a look (#253, `redact_look.rs`): `Redaction { page, area, look }`, the `RedactLook`
 being its fill (`/IC`, none for a clear area), overlay text (`/OverlayText`), font, size and colour (`/DA`, size 0
 for fit), alignment (`/Q`) and `/Repeat`, the mark's own entries, which other apps read and write too; an
-installed family is named in the mark's LimarePDF piece data as well, since `/DA` names only a font resource. A
+installed family is named in the mark's LimarePDF piece data as well, since `/DA` names only a font resource. The
+app's redaction codes, the exemption an area falls under (`(b)(6)`, `19(1)`), go in as its overlay text, from
+`redact_codes.rs`'s lists (four built in, checked against the laws' texts; your own kept in the settings). A
 look written to a mark (`write_look`) drops `/RO`, another app's drawing of the old one, and draws the mark's
 `/AP /R` (hover) as the look applied (`annot_ap.rs`, `redact_over`), its `/AP /N` staying the red outline. One
 layout rule sets the text everywhere, `overlay_lines`: in the PDF, in the hover drawing and in the app's preview
@@ -1967,7 +1983,8 @@ the last going to a page before `at`, first when none does, after all of them wh
 much room the outline has left (`outline::MAX_ITEMS`), and the names taken (`named_dests`: the catalog's `Dests`,
 then the name tree, `tree_dests`, which `pages_gone`'s `dead_names` reads too). Each file, once renumbered and
 before its objects join, goes through `carry`: each name gets one not taken (its own, else `-2`, `-3` and so on, in
-UTF-16 for a name written in it; the catalog's `Dests` first, as `named_dest` looks there first); `Fix` walks every
+UTF-16 for a name written in it; the catalog's `Dests` first, as `named_dest` looks there first, then in the name
+tree through `trees.rs`, which looks a key up in any name or number tree); `Fix` walks every
 object's direct values and changes each `Dest`, and each `GoTo` action's `D`, that gives a name (now always a
 string, as the name tree holds it, renamed where taken) or a page number from 0 (to the file's page itself, or
 null when it has none, so it can't land on the document's page of that number); then the bookmarks are linked
@@ -2459,15 +2476,35 @@ was allowed with it before, after an approval or a certification allowing form f
 list file (`trust.txt`
 in the settings folder, whose location `limarepdf_core::settings_dir` gives both the app and the command line), and
 the chain search from a signer's certificate to a trusted authority over the certificates the signature and the
-document's `/DSS` carry, with RFC 5280's checks at the signing time, including certificate policy processing; each
+document's `/DSS` (with its `/VRI` entries) carry, with RFC 5280's checks at the signing time, including certificate policy processing; each
 link's signature is checked over the certificate as written (`cms_check::check_cert_signature`). Signatures and
 certificates read their algorithm through one function, `cms_check::scheme`: an RSA-PSS algorithm whose parameters
 are left out or NULL gives *can't check* (RFC 4055 requires them; only an empty list means the defaults), while an
 RSA-PSS-only key with no parameters has no limits (`pss_key_limits`, RFC 4055 section 1.2). Trust is applied after
-checking (`SignatureReport::apply_trust`), so a changed list can be applied again without checking again. In the
+checking (`SignatureReport::apply_trust`), so a changed list can be applied again without checking again.
+Revocation (#252) is `revocation.rs`: checking collects the answers the document holds into `Answers` (the CMS's
+RevocationInfoChoices, Acrobat's `adbe-revocationInfoArchival` signed attribute, the `/DSS`'s and each `/VRI`
+entry's `/OCSPs` and `/CRLs`, read through `Streams` with a cap for each stream and in all) and keeps them in the
+report, and `apply_trust` walks the signatures latest first, so that each knows the trusted document timestamps
+after it: the time checked is the earliest trusted one covering it (the bytes it signed end within the
+timestamp's first byte range), or its own embedded timestamp's when trusted and earlier, else now. `check_chain` gives each
+certificate of the trusted chain but the anchor a `RevocationStatus` from a `Pool` of the parsed answers: OCSP
+(RFC 6960: the issuer's or an authorised responder's signature, checked with `cms_check::check_signed`, the
+CertID's digests, ocsp-nocheck, the responder's own status one level deep) and CRLs (RFC 5280: the issuer's
+signature, the issuing distribution point's scope, delta, indirect and partial lists refused, entry extensions);
+a withdrawal before the time checked, or without a trusted time, is `Trust::Failed`. Asking online
+(`SignatureReport::ask_online`, `revocation::ask`) is never part of checking: it first fetches missing issuers from
+caIssuers addresses, judging trust again with them, then asks for each certificate still not checked its OCSP
+server (a POST through `http.rs`) or its CRL (a GET), each request once, and returns `OnlineAnswers`, which
+`add_online` merges into the report; their failures become the certificates' *not checked* reasons. Its tests'
+stand-in authorities and HTTP server are `revocation_seam` (behind `test-seams`). In the
 app, `crates/limarepdf-gui/src/signatures.rs` runs the check on a background thread when a file with signature fields
 opens (and after a save), keeping the file's bytes for View signed version, and draws the banner, the Signatures
-tab, the Details window and the trust windows; a trust change re-applies the list to every open document. Digital
+tab, the Details window and the trust windows; a trust change re-applies the list to every open document. Check
+online runs `ask_online` on a background thread with a clone of the report and the trust list as it was; the result
+(`Loaded::Online`) is merged into the tab's `SigState::online`, which later checks of the file start from, and
+judged with the list it was asked with, or the list as it is now when it changed meanwhile (`App::trust_changes`).
+Digital
 IDs are in `ids.rs` (the ID folder, making self-signed certificates with `x509-cert`'s builder, finding an ID's
 certificate by checking a signature made with its key rather than by labels) over `pkcs12.rs`, LimarePDF's own PKCS#12
 reader and writer on `asn1.rs` (which also writes DER): it derives and wipes the password keys itself (`pbkdf2`,
@@ -2500,8 +2537,9 @@ now that no file is known to make that panic. Writes of LimarePDF's own files sa
 confirmed, is a warning, never a failure that a second try would repeat; `IdStore::remove` returns its warnings;
 the app's ID window shows them (`Said::Warning`), the CLI prints `warning:` lines and succeeds, and the trust list,
 Make default and exports treat a `NotConfirmed` as done with a warning (`app::unconfirmed`). The app's settings,
-recent files and saved signatures go through `settings::write_own`; a failure is held (`Settings::take_unsaved`,
-`Recent::take_unsaved`) and `App::say_unsaved` shows it once a session, a signature saved for next time each time
+recent files (`recent.rs`: `recent.txt`, a path a line) and saved signatures go through `settings::write_own`; a
+failure is held (`Settings::take_unsaved`, `Recent::take_unsaved`) and `App::say_unsaved` shows it once a session,
+a signature saved for next time each time
 (`Settings::save_sign`, `SignKit::kept_since`); one at exit goes to stderr. Platform note: Windows has no call for syncing a folder, so there the file is synced before the rename and a
 power cut just after it can still lose the rename. Commands writing several files (split, page images) never
 replace one unasked: the whole list is worked out first (`Pdf::split_files`, `render::image_names`) and checked with
@@ -2591,7 +2629,7 @@ more. Whether an open failed for want of a password is judged from the error's t
 the user starts set `App::dialog` directly: the modal dialog blocks them while one is open. A thread's result for a
 dialog already open fills it in place, matched by a number, or is dropped: Print opens at once and
 `App::find_printers` lists the printers on a thread (`Loaded::Printers`, matched by search number to the Print
-dialog open or waiting, BUG-11); core's `print::run_within` bounds every CUPS command (`print::ASK_WITHIN` 10 s,
+dialog open or waiting, BUG-11); core's `child::run` bounds every CUPS command (`print::ASK_WITHIN` 10 s,
 `SEND_WITHIN` 2 minutes for `lp`, the whole process group killed). A Windows job makes synchronous spooler and GDI
 calls that can't be stopped, so `Pdf::print` runs it through `print::while_beating` (PB-17): `print_win::print`
 beats after each step (the printer's settings, opening it, starting the document, each sheet), and the wait gives
@@ -2604,9 +2642,10 @@ a label such as "Letter (8.5 × 11 in)", the size in points, the margins when kn
 macOS `paper::cups_papers` asks CUPS over IPP with LimarePDF's own client (`ipp.rs`: one Get-Printer-Attributes
 request, IPP/1.1, over HTTP to the server `CUPS_SERVER` or `client.conf` names, else CUPS's local socket, else
 `localhost:631`; the answer read whole, collections nested at most 8 deep, at most 16 MiB). The HTTP is
-`http.rs`'s, on the standard library alone: one POST over a local socket or TCP, the answer read whole by its
-length, in chunks or to the end within the caller's deadline and size, its messages naming who answers; `ipp.rs`
-takes only a 200's body, and `tsa.rs` sends timestamp requests with it (see signing's timestamps). `media-supported`'s
+`http.rs`'s, on the standard library alone: one POST or GET over a local socket or TCP, the answer read whole by
+its length, in chunks or to the end within the caller's deadline and size, its messages naming who answers; `ipp.rs`
+takes only a 200's body, `tsa.rs` sends timestamp requests with it (see signing's timestamps), and `revocation.rs`
+asks OCSP servers and downloads CRLs and issuers' certificates (`http::Address` parses a plain `http://` address). `media-supported`'s
 PWG names give the sizes and labels (`paper::pwg_label`), each taking the size and margins of the nearest
 `media-col-database` entry within a millimetre, the bordered one where a size is borderless too (a PPD queue's
 sizes are the PPD's own, A4 210.06 × 296.93 mm); custom sizes and the duplex variants CUPS lists as custom are
@@ -2889,7 +2928,10 @@ document already has are never refused; new ones are checked (`custom_name_probl
 case, at most 127 bytes, no control characters; a field's an XML name, not one shown as the six or the dates).
 `Template` holds what documents share (Q2 A), never the title, dates, `xmpMM`, `pdfaid`, `pdfaExtension`, the
 creator tool or the producer; `to_xmp` and `Template::read` write and read it as an XMP file, and `take_template`
-puts its fields in place of those of the same names. The app saves its tab's document with the modified date set
+puts its fields in place of those of the same names. The app's More metadata (`more_metadata.rs`) shows the fields
+the inspector's Properties doesn't (the author's title, the description's writer and the copyright first, as
+Acrobat's Additional Metadata has them), each changed or removed, fields added, and a template saved or put on; OK
+keeps its changes as one undo step. The app saves its tab's document with the modified date set
 in place (`Tab::stamp_saved`, no undo step), before the copy or `append_edits`; the CLI in `write_edited`, `merge`,
 `sanitise` and `Pdf::split`.
 
@@ -3224,8 +3266,9 @@ description, synced again, and only then is the previous PDF removed. Withdrawin
 a removal of hidden information or an added password takes effect, shares a per-tab lock with publishing and reports
 whether an earlier copy could still be offered, so the command can stop instead. Temporary files come from
 `limarepdf_core::disk`, with `atomic.rs`'s rules; free space is read with `rustix` (Unix) and `windows-sys`
-(Windows). The file operations go through a small interface, so the tests can make any of them fail or run them on a
-model file system that simulates power cuts (`recovery/model.rs`). The app's side is `app/recover.rs`: each frame,
+(Windows). The file operations go through a small interface (`recovery/files.rs`), so the tests can make any of them
+fail or run them on a model file system that simulates power cuts (`recovery/model.rs`). The app's side is
+`app/recover.rs`: each frame,
 `recovery/schedule.rs` says which tabs are due (a minute after the first change, at most once a minute); the app
 takes a ticket and a clone of the document on the UI thread and queues the write, and one recovery thread
 serialises it, without the objects nothing uses (`Pdf::pruned_snapshot`, so nothing a redaction or Remove hidden
@@ -3325,7 +3368,8 @@ are all built from that list.
 Where each command sits in the File menu (☰) is `crates/limarepdf-gui/src/menu.rs`'s alone (ENH-49): `menu::MENU`,
 a static tree of `Entry`s (`Cmd(Act)`, `Sub(name, entries)`, `Sep`, and `Recent` for Open recent), drawn by
 `menu::show`: File's own commands, then a `Sub` for each of the band's names in `band::Band::ALL`'s order and Help
-(`KINDS`), then Settings…, Close tab and Quit. Registry entries no longer carry a group, submenu, separator or
+(`KINDS`; Help's About opens `about.rs`'s window: the version, links, contributors and credits), then Settings…,
+Close tab and Quit. Registry entries no longer carry a group, submenu, separator or
 "in the menu" flag. `menu::LEFT_OUT` lists the commands deliberately not in it, each with the kind the palette files
 it under: what keys alone do (`Escape`, `Nudge`, `Extend`, the regions), `JoinHyphen` and `KeepHyphen` (the typing
 right-click menu's), `DeleteObject` and `ToggleRecovery` (Settings'). From the tree come `menu::path` (the
@@ -3630,10 +3674,10 @@ through Append PDFs' path: `undrawable` refuses pages whose form answers can't b
 `protected`, saying whether it added) inserts them at a `PagesGo` naming the page before `insert_at`. Once added,
 `App::take_out_cut` deletes the cut pages still in their tab by object (its own `Tab::arrange` step), unless they
 are all its pages, which stay (the paste was a copy, said in the tab in front). The clipboard holds one thing:
-Copy and Cut of anything first `App::let_go_of_pages` (the copy dropped, every tab's cut taken back), so at most
-one tab has pages cut and never with a copy. `Ctx::cut` (`App::pages_to_paste`: a copy, or any tab's cut) enables
-Paste; `why_not` tries "Cut or copy pages first." and "Select pages first." before the page view's reasons while
-organising. A click on the background between cards
+Copy and Cut of anything first `App::let_go` (the pages, fields or objects copied dropped, every tab's cut taken
+back), so at most one tab has pages cut and never with a copy. `Ctx::cut` (`App::pages_to_paste`: a copy, or any
+tab's cut) enables Paste; `why_not` tries "Cut or copy pages first." and "Select pages first." before the page
+view's reasons while organising. A click on the background between cards
 puts the insertion bar there (`Organise::bar`, the place and whether it is drawn after the card before it) and lets
 go of the selection, as a slide sorter; `Tab::insert_at` is the bar, else after the selected pages, else after the
 current page, for Insert blank page (at the page before's size), Insert images…, Paste and Insert PDF pages…
@@ -3677,8 +3721,10 @@ from `Ctx::cropping`), a click on a page that isn't a drag of the crop box's edg
 and drags), and a click on the page view's canvas beside the pages (sensing clicks only while cropping); the status
 bar says "Cropping N pages" from `Tab::cropping`. Each section's controls are one
 function, `tool_ui`, used for the task alone and inside the selected pages' Page properties, where Crop and Page
-labels are each a section of their own (a second `Sections`, whose open list joins the outer one, so the pages show
-the crop box while either Crop is open); `split_ui` is Split's. The facts are `document_facts` (pages; paper;
+labels (core's `labels.rs`: the page numbers a document shows) are each a section of their own (a second
+`Sections`, whose open list joins the outer one, so the pages show the crop box while either Crop is open);
+`split_ui` is Split's. The document's Opening view, after Properties, sets the layout, side panel and page it asks
+to open with (core's `viewprefs.rs`; a tab opens with them). The facts are `document_facts` (pages; paper;
 security from `Tab::encryption`, the protection saving will write, or "Removed on save" for a protected file
 opened (lopdf's `was_encrypted`) until a password is set again, as its notice says; form fields when there are any; signatures from
 `Tab::sigs`' `Check` for a file with signature fields) and `page_facts` (paper, and `orientation`: Portrait,
@@ -3700,7 +3746,8 @@ name such as "Extract pages to a new tab" never widens the panel, which would ch
 `App::reveal` opens the inspector, lets go of an object, word or comment selection (a comment's section otherwise
 kept the panel from the tool), gives a content-adding tool way to the read tool, drops a page selection only for
 Properties, then calls `Forms::choose`; a tool kept with a page selection fills its Pages box from it
-(`sync_forms`), Export pages as images included. Each frame, before the panel is drawn, a selection or tool that
+(`sync_forms`), Export pages as images included, and a box is read by core's `pagerange.rs` (`parse_page_range`:
+`1-3,5,8-` or `all`). Each frame, before the panel is drawn, a selection or tool that
 `Editor::owns_panel` closes the task, shown or not, so it doesn't come back when that is let go. `inspector_head`
 draws the heading row for the panel (`collapse`) and the pop-out with `egui::Sides`: the title (wrapped onto a
 second line when long, whole, as the menu names the tool), then, in
@@ -3720,7 +3767,8 @@ which the box takes for its own text); F6, F3 and F7 never run while a list or m
 exactly for F6, as egui otherwise ignores an extra Shift. They only set `Regions::step`; `App::move_region` does the move at the end of
 `App::ui`, once every region and control of the frame is drawn. `crates/limarepdf-gui/src/regions.rs` keeps where
 each region was drawn this frame (`Regions::add` from each panel's response; the notices' scope from
-`Tab::banners_at`; the inspector's pop-out with `add_over`, looked in first), finds a control's region by where its
+`Tab::banners_at`, the notices being `banners.rs`'s document banners, each with at most two actions and a way to
+dismiss it; the inspector's pop-out with `add_over`, looked in first), finds a control's region by where its
 middle is (the notices and the inspector looked for before the page, which they lie over), and remembers the
 control last given the keyboard in each. The next region round is the first with a control that can take the
 keyboard this frame (`regions::controls`: enabled, shown, focusable, on a layer not behind a dialog), the last
@@ -3819,7 +3867,8 @@ form XObject, and per inline image.
   media box, as the PDF standard reduces a crop box reaching past it, turned with the page; a page without a
   media box is A4, and an overlap with no area an A4 page from its corner. These are hayro's rules, so the page as
   drawn and core's positions and sizes agree (BUG-43: pdfbox `1727`'s crop box, 648 by 1043 round a 612 by 792
-  media box, put everything core gave on it up to 230 points off).
+  media box, put everything core gave on it up to 230 points off). Its matrices are `matrix.rs`'s, which
+  core uses throughout: affine, in the PDF's row-vector order (`[a b c d e f]`, `mul(a, b)` applying `a` first).
 - **Where a line's characters are** on the displayed page: `PageObject::dir`, the way the line runs (a unit vector),
   and `PageObject::stops`, where each character starts along it from `baseline` and where the last ends, from the
   same measured positions as search boxes (`caret_stops`). A line edited in a plain box (turned, or invisible OCR
@@ -4499,7 +4548,7 @@ from the RustCrypto project unless noted, all final releases:
 | `des`, `rc2` | 0.9.0 | reading older ID files only (3DES, RC2) |
 | `zeroize`, `subtle` | 1.9.2, 2.6.1 | wiping secrets, constant-time comparison |
 | `getrandom` | 0.4.4 | random numbers from the operating system (also the AES-256 file key and a protected file's ID when it has none, through `pkcs12::random`) |
-| `rpassword` | 7.5.5 | asking for passwords without showing them (command line; not RustCrypto) |
+| `rpassword` | 8.0.0 | asking for passwords without showing them (command line; not RustCrypto) |
 
 `rsa` 0.10.0 refuses public keys shorter than 1,024 bits; `cms_check.rs` reads them itself, so a signature made
 with one is still checked, and flagged as too short to be safe. LimarePDF's own reader and writer handle the

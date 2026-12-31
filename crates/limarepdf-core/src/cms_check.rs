@@ -23,6 +23,9 @@ pub(crate) mod oid {
     pub const SIGNING_CERT: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.2.12");
     pub const SIGNING_CERT_V2: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.2.47");
     pub const TIMESTAMP_TOKEN: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.2.14");
+    /// Acrobat's revocation information, signed with the signature
+    /// (adbe-revocationInfoArchival).
+    pub const REVOCATION_ARCHIVE: Oid = Oid::new_unwrap("1.2.840.113583.1.1.8");
 
     pub const MD5: Oid = Oid::new_unwrap("1.2.840.113549.2.5");
     pub const RIPEMD160: Oid = Oid::new_unwrap("1.3.36.3.2.1");
@@ -91,7 +94,7 @@ pub enum DigestAlg {
 }
 
 impl DigestAlg {
-    fn from_oid(o: Oid) -> Check<Self> {
+    pub(crate) fn from_oid(o: Oid) -> Check<Self> {
         Ok(match o {
             oid::SHA1 => Self::Sha1,
             oid::SHA224 => Self::Sha224,
@@ -745,6 +748,9 @@ pub(crate) struct SignedData<'a> {
     pub certs: Vec<Cert>,
     /// Why certificates that couldn't be read were left out.
     pub unreadable_certs: Vec<String>,
+    /// The revocation information it carries (RFC 5652's RevocationInfoChoices), each as
+    /// written: lists of withdrawn certificates and OCSP answers (`revocation.rs`).
+    pub revocation_info: Vec<Vec<u8>>,
     signers: Vec<Tlv<'a>>,
 }
 
@@ -799,8 +805,12 @@ impl<'a> SignedData<'a> {
                 }
             }
         }
-        // Revocation data: not needed for checking.
-        it.next_if(|t| t.tag == ctx(1));
+        // Revocation information: not needed to check the signature, but it may say whether
+        // its certificates were withdrawn. Unreadable, it is left out.
+        let revocation_info = (it.next_if(|t| t.tag == ctx(1)))
+            .and_then(|set| set.children().ok())
+            .map(|c| c.iter().map(|t| t.raw.to_vec()).collect())
+            .unwrap_or_default();
         let signers = it
             .next()
             .ok_or_else(|| anyhow!("no signer infos"))?
@@ -814,6 +824,7 @@ impl<'a> SignedData<'a> {
             econtent,
             certs,
             unreadable_certs,
+            revocation_info,
             signers,
         })
     }
@@ -897,7 +908,8 @@ impl<'a> SignerInfo<'a> {
     }
 }
 
-fn strip_zeros(b: &[u8]) -> &[u8] {
+/// An INTEGER's contents without the zero bytes in front, as serial numbers are compared.
+pub(crate) fn strip_zeros(b: &[u8]) -> &[u8] {
     let n = b
         .iter()
         .take_while(|&&x| x == 0)
@@ -949,6 +961,9 @@ pub(crate) struct Signed {
     pub value: Vec<u8>,
     /// The embedded timestamp token (RFC 3161), as written.
     pub timestamp_token: Option<Vec<u8>>,
+    /// The revocation information the signer signed with it (Acrobat's
+    /// `adbe-revocationInfoArchival` attribute), as written.
+    pub archive: Option<Vec<u8>>,
 }
 
 /// Checks the one signer of `sd` over `message` (in pieces), whose content type must be
@@ -988,6 +1003,7 @@ pub(crate) fn check_signer(sd: &SignedData, message: &[&[u8]], content_type: Oid
     }
     key.allows(scheme, sig_digest, "signer's", "this signature")?;
     let mut claimed_time = None;
+    let mut archive = None;
     match &si.signed_attrs {
         Some(attrs_tlv) => {
             let attrs = attributes(attrs_tlv).map_err(malformed)?;
@@ -1022,6 +1038,12 @@ pub(crate) fn check_signer(sd: &SignedData, message: &[&[u8]], content_type: Oid
             if let Some(v) = single(&attrs, oid::SIGNING_CERT, "signing certificate")? {
                 check_cert_ref(v, cert, false)?;
             }
+            // What it says is checked on its own (`revocation.rs`), so a repeat is only left
+            // unread.
+            archive = single(&attrs, oid::REVOCATION_ARCHIVE, "revocation information")
+                .ok()
+                .flatten()
+                .map(|t| t.raw.to_vec());
             if attrs_tlv.indefinite {
                 return cant(
                     "the signed attributes aren't DER-encoded, so what was signed is unclear",
@@ -1060,6 +1082,7 @@ pub(crate) fn check_signer(sd: &SignedData, message: &[&[u8]], content_type: Oid
         claimed_time,
         value: si.signature,
         timestamp_token,
+        archive,
     })
 }
 
@@ -1113,6 +1136,11 @@ pub(crate) struct Stamp {
     /// The nonce the TSTInfo holds, as written (a DER INTEGER), if it holds one: the one
     /// its request sent, when LimarePDF asked for it (`tsa.rs`).
     pub nonce: Option<Vec<u8>>,
+    /// The revocation information the token carries, as written
+    /// ([`SignedData::revocation_info`]), and what its authority signed with it
+    /// ([`Signed::archive`]).
+    pub revocation_info: Vec<Vec<u8>>,
+    pub archive: Option<Vec<u8>>,
 }
 
 /// Checks a timestamp token over `data` (in pieces): the authority's signature over its
@@ -1158,6 +1186,8 @@ pub(crate) fn check_timestamp(token: &[u8], data: &[&[u8]]) -> Check<Stamp> {
         authority: sd.certs[signed.cert].clone(),
         certs: sd.certs,
         nonce,
+        revocation_info: sd.revocation_info,
+        archive: signed.archive,
     })
 }
 
@@ -1196,7 +1226,7 @@ pub(crate) fn check_rsa_sha1(contents: &[u8], cert: &Cert, data: &[&[u8]]) -> Ch
 /// written (never re-encoded). The certificate's two copies of its signature algorithm must
 /// agree, as RFC 5280 requires. Returns the digest the signature relies on.
 pub(crate) fn check_cert_signature(cert: &Cert, issuer: &Cert) -> Check<DigestAlg> {
-    let (tbs, alg, value) = (|| -> Result<(&[u8], AlgId, Vec<u8>)> {
+    let (tbs, alg, sig) = (|| -> Result<(&[u8], Tlv, Tlv)> {
         let kids = Tlv::read_all(&cert.raw)?
             .expect(asn1::SEQUENCE, "certificate")?
             .children()?;
@@ -1214,22 +1244,40 @@ pub(crate) fn check_cert_signature(cert: &Cert, issuer: &Cert) -> Check<DigestAl
         if inner_alg.raw != alg.raw {
             bail!("its two signature algorithms differ");
         }
+        Ok((tbs.raw, *alg, *sig))
+    })()
+    .map_err(|e| Fail::CantCheck(format!("the certificate is malformed ({e})")))?;
+    check_signed(tbs, alg, sig, issuer, "issuer's", "the certificate")
+}
+
+/// Checks that `by`'s key made `sig` (a BIT STRING) over `tbs` as written, with the
+/// algorithm `alg` names: how certificates, lists of withdrawn certificates (CRLs) and OCSP
+/// answers are signed. `whose` and `what` name the signer (as "issuer's") and the signed
+/// thing (as "the certificate") in the reasons. Returns the digest the signature relies on.
+pub(crate) fn check_signed(
+    tbs: &[u8],
+    alg: Tlv,
+    sig: Tlv,
+    by: &Cert,
+    whose: &str,
+    what: &str,
+) -> Check<DigestAlg> {
+    let (alg, value) = (|| -> Result<(AlgId, &[u8])> {
         let sig = sig.expect(asn1::BIT_STRING, "signature")?;
         let [0, value @ ..] = sig.body else {
             bail!("malformed signature bits");
         };
-        Ok((tbs.raw, AlgId::parse(*alg)?, value.to_vec()))
+        Ok((AlgId::parse(alg)?, value))
     })()
-    .map_err(|e| Fail::CantCheck(format!("the certificate is malformed ({e})")))?;
+    .map_err(|e| Fail::CantCheck(format!("{what} is malformed ({e})")))?;
     if matches!(alg.oid, oid::RSA | oid::EC_PUBLIC_KEY) {
-        return cant("the certificate's signature algorithm names no digest");
+        return cant(format!("{what}'s signature algorithm names no digest"));
     }
-    let key = PublicKey::from_cert(issuer)?;
+    let key = PublicKey::from_cert(by)?;
     let (scheme, digest) = scheme(&alg, DigestAlg::Sha256)?;
-    key.allows(scheme, digest, "issuer's", "the certificate's signature")?;
-    verify_value(&key, scheme, digest, &[tbs], &value).map_err(|_| {
-        Fail::Broken("the issuer's signature on the certificate doesn't match".into())
-    })?;
+    key.allows(scheme, digest, whose, &format!("{what}'s signature"))?;
+    verify_value(&key, scheme, digest, &[tbs], value)
+        .map_err(|_| Fail::Broken(format!("the {whose} signature on {what} doesn't match")))?;
     Ok(digest)
 }
 

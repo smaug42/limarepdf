@@ -71,8 +71,9 @@ reader. What was drawn is ordinary page content, which content editing can still
 attached files, hidden layers, thumbnails and the like. Removing hidden information takes it out before you share
 the document. See [Redaction](redaction.md#removing-hidden-information).
 
-**Icon strip.** The icons at the window's left edge: Pages, Search results, Bookmarks, Comments and Digital
-signatures. Each opens that view in the side panel beside it; clicking the view shown again folds the panel away.
+**Icon strip.** The icons at the window's left edge: Pages, Search results, Bookmarks, Comments, Form fields,
+Spelling and Digital signatures. Each opens that view in the side panel beside it; clicking the view shown again
+folds the panel away.
 
 **Insertion bar.** In Organise, the line a click between two cards puts there: pages inserted or pasted go where it
 is. See [Add pages](organising-pages.md#add-pages-and-merge-documents).
@@ -125,6 +126,11 @@ Unlike covering something with a black box, nothing can bring it back.
 **Redaction code.** Text written over a redacted area to say why it was removed, usually the part of a law that
 allows it, such as (b)(6) under the U.S. Freedom of Information Act or 19(1) under Canada's Access to Information
 Act.
+
+**Revocation.** A certificate authority withdrawing a certificate before it runs out, when its key was stolen, say.
+The authority says which it withdrew in OCSP answers and certificate revocation lists (CRLs), which a signed
+document may carry; LimarePDF checks them, and asks the authority's servers when you choose Check online
+([Withdrawn certificates](signatures.md#withdrawn-certificates)).
 
 **Signed version.** The document exactly as it was when a signature was made. Changes saved after signing are
 added on top of it, so the signed version can always be taken out again.

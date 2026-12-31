@@ -2,7 +2,8 @@
 
 # Rendering
 
-LimarePDF draws pages with [hayro](https://crates.io/crates/hayro) 0.9, a pure-Rust PDF renderer that runs on the CPU.
+LimarePDF draws pages with [hayro](https://crates.io/crates/hayro) 0.10, a pure-Rust PDF renderer that
+runs on the CPU.
 
 ## What has been checked
 

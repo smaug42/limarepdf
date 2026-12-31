@@ -1,4 +1,4 @@
-use crate::actions::{self, Act, Ctx};
+use crate::actions::{self, Act, Ctx, SigCheck};
 use crate::banners::{self, Banner};
 use crate::dialogs::{LinkAsk, LinkForm};
 use crate::editor::{
@@ -3924,6 +3924,16 @@ impl Tab {
         c.doc = true;
         c.file = self.path.is_some();
         c.signed = self.signed;
+        c.sig_check = match &self.sigs {
+            None => SigCheck::None,
+            Some(s) => match &s.check {
+                Check::Pending => SigCheck::Pending,
+                Check::Failed(_) => SigCheck::Failed,
+                Check::Done(d) if d.report.signatures.is_empty() => SigCheck::None,
+                Check::Done(_) if s.asking => SigCheck::Asking,
+                Check::Done(_) => SigCheck::Ready,
+            },
+        };
         c.layout = self.layout;
         c.cover = self.cover;
         c.can_undo = self.can_undo();

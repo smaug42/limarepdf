@@ -539,10 +539,11 @@ fn sheet_format(path: &Path) -> Result<DataFormat> {
     }
 }
 
-/// A filled-in form's values: a PDF document's, or a form data file's (FDF, XFDF).
-fn form_values(bytes: &[u8]) -> Result<FormData> {
+/// A filled-in form's values: a PDF document's, opened with `password` when it is encrypted,
+/// or a form data file's (FDF, XFDF).
+fn form_values(bytes: &[u8], password: Option<&str>) -> Result<FormData> {
     if is_pdf(bytes) {
-        let pdf = Pdf::from_bytes(bytes, None)?;
+        let pdf = Pdf::from_bytes(bytes, password)?;
         if !pdf.xfa_only() && pdf.form_fields().is_empty() {
             bail!("it has no form fields");
         }
@@ -604,14 +605,15 @@ impl Gathering {
     }
 
     /// Add a row of the values of the file at `path`: a PDF form's (all but a password
-    /// field's), or a form data file's (FDF, XFDF), named by the file's name. One that can't
-    /// be read (not a form, encrypted, damaged, made for Adobe Reader alone) is left out, and
-    /// why kept for [`Gathered::left_out`].
-    pub fn add_file(&mut self, path: &Path) {
+    /// field's), or a form data file's (FDF, XFDF), named by the file's name. An encrypted PDF
+    /// is opened with `password`. One that can't be read (not a form, encrypted and not opened
+    /// by `password`, damaged, made for Adobe Reader alone) is left out, and why kept for
+    /// [`Gathered::left_out`].
+    pub fn add_file(&mut self, path: &Path, password: Option<&str>) {
         let name = file_name(path);
         let read = (std::fs::read(path))
             .map_err(|e| anyhow!("it couldn't be read: {e}"))
-            .and_then(|bytes| form_values(&bytes))
+            .and_then(|bytes| form_values(&bytes, password))
             .and_then(|data| self.add(&name, &data));
         if let Err(e) = read {
             self.left_out.push((name, format!("{e:#}")));

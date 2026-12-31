@@ -36,7 +36,7 @@ Small or medium additions that build on what LimarePDF already has:
 ## Optimise and repair
 
 - Compression beyond Reduce file size: remove duplicate pictures and fonts, make fonts smaller, reduce the pictures
-  it leaves (CMYK, palette, black-and-white, JPEG 2000 and JBIG2 ones) and remove parts cropped away (M)
+  it leaves (CMYK, palette, black-and-white, JPEG 2000 and JBIG2 ones) (M)
 - Linearise for fast web view (M)
 - A structure checker that lists what is wrong with a file (M–L; damaged files are already repaired when opened)
 - Rasterise pages; convert colours to grey or CMYK, invert or replace colours (M)
@@ -55,29 +55,22 @@ Small or medium additions that build on what LimarePDF already has:
 - Background images (S: a picture watermark at 100%, opaque and behind the content comes close; filling the page
   edge to edge is what's missing)
 - QR codes and barcodes stamped onto pages (S–M, needs a crate)
-- Guides of your own, rulers and a grid to snap to (M; snapping to the page's and other objects' edges and middles
-  is built, NEW-08)
 
 ## Annotations and review
 
 - Stamps made from selected content (S–M)
-- Callouts, clouds, polylines, carets, typewriter text, file attachments, an eraser for pen strokes (M each)
+- Carets, typewriter text, an eraser for pen strokes (M each)
 - Measurement tools with scale calibration and CSV export (L)
 - Comment summary and export, saved comment styles (M)
 - XFDF and FDF import and export (M)
 
 ## Forms
 
-- Create button, date and image fields (M)
-- Find fields automatically in flat PDFs (L)
-- Calculations and validation (L, without running JavaScript)
+- Create date and image fields (M)
 - Fill many copies from one CSV or data file (M)
 
 ## Signing, beyond digital signatures
 
-- Long-term validation, adding revocation answers to the document (L), on top of the timestamps signing can carry
-  (#249). Waiting until someone asks for it
-- Revocation checking (OCSP, CRL) for certificates from authorities (M; network)
 - Adobe's list of trusted authorities (AATL; only distributed to Adobe products as far as known) or the EU
   trusted lists (large, changing XML with its own signatures) (L)
 - Name constraints in certificate authorities (a limit on the names an authority may issue for): checked as RFC
@@ -96,7 +89,6 @@ Small or medium additions that build on what LimarePDF already has:
 
 ## Redaction, beyond what LimarePDF does
 
-- Find and redact by pattern (regular expressions, saved sets) (M)
 - Blur or pixelate instead of a black box (M)
 
 ## Standards and accessibility
@@ -114,7 +106,6 @@ Small or medium additions that build on what LimarePDF already has:
 
 ## OCR and scanning
 
-- OCR on a selected area, more languages, reviewing pages where OCR is unsure (M each)
 - Find and split several photos scanned on one page (M)
 
 ## Viewing
@@ -140,7 +131,8 @@ Small or medium additions that build on what LimarePDF already has:
 
 ## Left out on purpose
 
-These conflict with LimarePDF working offline and keeping a small attack surface:
+These conflict with LimarePDF working offline, going online only when you ask it to (a timestamp, a revocation check),
+and keeping a small attack surface:
 
 - Cloud storage connectors and DocuSign
 - Running JavaScript in documents

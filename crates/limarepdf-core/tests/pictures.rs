@@ -107,6 +107,38 @@ fn one(picture: Stream, cm: &str) -> (Pdf, ObjectId) {
     (p, im)
 }
 
+/// A TIFF of `w` by `h` pixels, each `rgb`.
+fn tiff(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    use tiff::encoder::{colortype::RGB8, TiffEncoder};
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let pixels = rgb.repeat((w * h) as usize);
+    let mut enc = TiffEncoder::new(&mut buf).unwrap();
+    enc.write_image::<RGB8>(w, h, &pixels).unwrap();
+    buf.into_inner()
+}
+
+/// A TIFF goes wherever the app's picture chooser offers one: placed on a page, put in place
+/// of a picture, and made a stamp.
+#[test]
+fn a_tiff_is_placed_replaced_and_stamped() {
+    use limarepdf_core::{Stamp, StampPlace};
+    let mut p = pages(1);
+    let first = tiff(6, 4, [200, 0, 30]);
+    let at = [100.0, 100.0, 106.0, 104.0];
+    p.add_image(0, at, &first).unwrap();
+    let placed = p.picture_pixels(0, picture_id(&p, 0)).unwrap();
+    assert_eq!((placed.width, placed.height), (6, 4));
+    let near = |(a, b): (&u8, u8)| a.abs_diff(b) <= 2;
+    assert!(placed.rgba[..3].iter().zip([200, 0, 30]).all(near));
+    p.replace_image(0, picture_id(&p, 0), &tiff(3, 5, [0, 90, 0]))
+        .unwrap();
+    let replaced = p.picture_pixels(0, picture_id(&p, 0)).unwrap();
+    assert_eq!((replaced.width, replaced.height), (3, 5));
+    let place = StampPlace::Fill([0.0, 0.0, 60.0, 40.0]);
+    p.add_stamp(0, &Stamp::Picture(&first), place, "").unwrap();
+    assert_eq!(p.annotations().len(), 1);
+}
+
 /// The id of the only picture among page `page`'s objects.
 fn picture_id(p: &Pdf, page: usize) -> usize {
     let objs = p.page_objects(page).unwrap();

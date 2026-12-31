@@ -31,8 +31,9 @@ use limarepdf_core::disk::{self, OnDisk};
 use limarepdf_core::render::{image_names, Bitmap, ImageFormat};
 use limarepdf_core::{
     parse_page_range, part_file_name, print, short_list, signing_refused, EditableFonts,
-    ImageImport, LanguageFiles, LinkTarget, Ocr, OcrLanguage, OcrResult, OpenPanel,
-    ParagraphFormat, Pdf, PictureFormat, Query, ScanResult, SplitBy, Tilt, TrustEntry, TrustRole,
+    ImageImport, LanguageFiles, LinkTarget, Ocr, OcrLanguage, OcrResult, OnlineAnswers, OpenPanel,
+    ParagraphFormat, Pdf, PictureFormat, Query, ScanResult, SplitBy, Tilt, TrustEntry, TrustList,
+    TrustRole,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -328,6 +329,15 @@ enum Loaded {
         tab: u64,
         generation: u64,
         check: Check,
+    },
+    /// Asking the servers tab `tab`'s certificates name (Check online) finished: what they
+    /// gave, or why nothing could be asked; with the trust list it was asked with, as it
+    /// was after `changes` changes ([`App::trust_changes`]).
+    Online {
+        tab: u64,
+        found: Result<OnlineAnswers, String>,
+        list: TrustList,
+        changes: u64,
     },
     NeedPassword {
         path: PathBuf,
@@ -1676,6 +1686,9 @@ pub struct App {
     sig_details: Option<(u64, usize)>,
     /// Asking before trusting a certificate.
     trust_ask: Option<TrustAsk>,
+    /// Counts the trust list's changes made here, so that what asking online found is
+    /// judged with the list as it is when it comes back.
+    trust_changes: u64,
     /// The Trusted certificates window, when open.
     trusted: Option<TrustedWindow>,
     /// The Digital IDs window, when open.
@@ -1864,6 +1877,7 @@ impl App {
             settings,
             sig_details: None,
             trust_ask: None,
+            trust_changes: 0,
             trusted: None,
             ids_window: None,
             id_folder: limarepdf_core::IdStore::default_dir(),
@@ -2136,11 +2150,16 @@ impl App {
             return;
         };
         let generation = t.sigs.as_ref().map_or(0, |s| s.generation + 1);
+        // What asking online found, and a question still out, stay with the tab.
+        let (online, asking) =
+            (t.sigs.as_ref()).map_or_else(Default::default, |s| (s.online.clone(), s.asking));
         t.sigs = Some(SigState {
             bytes: bytes.clone(),
             password: password.clone(),
             check: Check::Pending,
             generation,
+            online: online.clone(),
+            asking,
         });
         // "Checking…" only when there is something to check, not for empty fields alone.
         if t.pdf.signature_count() > 0 {
@@ -2150,7 +2169,7 @@ impl App {
         }
         let (tx, ctx, tab) = (self.tx.clone(), ctx.clone(), t.id);
         std::thread::spawn(move || {
-            let check = sigs::run(&bytes, password.as_deref());
+            let check = sigs::run(&bytes, password.as_deref(), &online);
             let _ = tx.send(Loaded::Signatures {
                 tab,
                 generation,
@@ -2160,9 +2179,99 @@ impl App {
         });
     }
 
+    /// Check online for tab `i` (Details' button, or the command for the active tab): asks
+    /// the servers its signatures' certificates name whether any was withdrawn, in the
+    /// background, with the trust list as it is now. Its Signatures tab and Details say so
+    /// meanwhile; the status bar says what came of it.
+    fn check_online(&mut self, ctx: &egui::Context, i: usize) {
+        let (list, _) = sigs::load_trust();
+        self.ask_online(ctx, i, list);
+    }
+
+    /// [`check_online`](Self::check_online) with trust list `list`: once at a time for a
+    /// tab, and only once its signatures are checked.
+    fn ask_online(&mut self, ctx: &egui::Context, i: usize, list: TrustList) {
+        let Some(t) = self.tabs.get_mut(i) else {
+            return;
+        };
+        let tab = t.id;
+        let Some(SigState {
+            check: Check::Done(c),
+            asking: asking @ false,
+            ..
+        }) = &mut t.sigs
+        else {
+            return;
+        };
+        *asking = true;
+        let report = c.report.clone();
+        let (tx, ctx, changes) = (self.tx.clone(), ctx.clone(), self.trust_changes);
+        std::thread::spawn(move || {
+            let found = sigs::ask_online(&report, &list);
+            let _ = tx.send(Loaded::Online {
+                tab,
+                found,
+                list,
+                changes,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    /// What asking online for tab `tab` found ([`Loaded::Online`]): kept with the tab, and
+    /// its signatures judged again with it, with the trust list as it is now if it changed
+    /// meanwhile.
+    fn online_found(
+        &mut self,
+        ctx: &egui::Context,
+        tab: u64,
+        found: Result<OnlineAnswers, String>,
+        list: TrustList,
+        changes: u64,
+    ) {
+        let Some(i) = self.tabs.iter().position(|t| t.id == tab) else {
+            return;
+        };
+        let list = if changes == self.trust_changes {
+            list
+        } else {
+            sigs::load_trust().0
+        };
+        let t = &mut self.tabs[i];
+        let name = t.name();
+        let Some(s) = &mut t.sigs else {
+            return;
+        };
+        s.asking = false;
+        let found = match found {
+            Ok(found) => found,
+            Err(e) => {
+                let why = limarepdf_core::display_line(&e, 300);
+                self.status = format!("Couldn't check {name} online: {why}");
+                return;
+            }
+        };
+        s.online.merge(found.clone());
+        match &mut s.check {
+            Check::Done(c) => {
+                c.report.add_online(found.clone(), &list);
+                self.status = sigs::online_status(&name, &c.report, &found);
+                t.sig_banner();
+            }
+            // A check of its file started meanwhile, without what was found: again, with it.
+            Check::Pending => {
+                let (bytes, password) = (s.bytes.clone(), s.password.clone());
+                self.status = format!("Checked {name} online: its signatures are checked again.");
+                self.check_signatures(ctx, i, bytes, password);
+            }
+            Check::Failed(_) => {}
+        }
+    }
+
     /// After the trust list changed: judges every open document's signatures again and
     /// refreshes their banners.
     fn retrust(&mut self) {
+        self.trust_changes += 1;
         let (list, status) = sigs::load_trust();
         for t in &mut self.tabs {
             if let Some(SigState {
@@ -2228,7 +2337,8 @@ impl App {
             let shown = found.and_then(|ti| {
                 let t = &self.tabs[ti];
                 let c = t.sig_report()?;
-                let out = sigs::details(ctx, &t.title(), c, i);
+                let asking = t.sigs.as_ref().is_some_and(|s| s.asking);
+                let out = sigs::details(ctx, &t.title(), c, i, asking);
                 let ask = c
                     .report
                     .signatures
@@ -2248,6 +2358,9 @@ impl App {
                     if let Some((p, y)) = out.go_to {
                         self.active = ti;
                         self.tabs[ti].go_to_at(p, y);
+                    }
+                    if out.check_online {
+                        self.check_online(ctx, ti);
                     }
                     if out.signed_version {
                         self.active = ti;
@@ -2870,6 +2983,12 @@ impl App {
                         t.sig_checked(generation, check);
                     }
                 }
+                Loaded::Online {
+                    tab,
+                    found,
+                    list,
+                    changes,
+                } => self.online_found(ctx, tab, found, list, changes),
                 Loaded::NeedPassword {
                     path,
                     error,
@@ -4457,7 +4576,7 @@ impl App {
                     if stopped() {
                         return Ok(None);
                     }
-                    g.add_file(f);
+                    g.add_file(f, None);
                     told.fetch_add(1, Ordering::Relaxed);
                     repaint.request_repaint();
                 }
@@ -5441,6 +5560,11 @@ impl App {
                 }
             }
             Act::Signatures => self.show_view(Side::Signatures),
+            // The Signatures tab shows that the servers are being asked, then what they said.
+            Act::CheckOnline => {
+                self.show_view(Side::Signatures);
+                self.check_online(ctx, self.active);
+            }
             Act::SignatureDetails(i) => {
                 self.sig_details = Some((self.tabs[self.active].id, i));
             }
@@ -12781,11 +12905,15 @@ mod tests {
             .flatten()
             .find(|n| n.to_lowercase().contains("digital") && *n != "Digital signatures");
         assert_eq!(digital, None);
-        // Signing and certifying are still in Forms and sign > Digital signatures.
+        // The view of the signatures is in a submenu of another name, not "Digital
+        // signatures" twice.
+        let view = ["Forms and sign", "Digital signature", "Digital signatures"];
+        assert_eq!(menu::path(Act::Signatures).unwrap(), view);
+        // Signing and certifying are still in Forms and sign > Digital signature.
         for act in [Act::SignDigital, Act::Certify] {
             let a = actions::get(act);
             let path = menu::path(act).unwrap();
-            assert_eq!(path, ["Forms and sign", "Digital signatures", a.label]);
+            assert_eq!(path, ["Forms and sign", "Digital signature", a.label]);
             app.act(&ctx, act);
             assert_eq!(app.tabs[0].ed.tool, Tool::DigitalSign);
             assert_eq!(app.tabs[0].ed.digital_certify, act == Act::Certify);
@@ -19770,7 +19898,7 @@ mod tests {
         }
     }
 
-    /// A password set to apply when the document is saved (Document > Password security).
+    /// A password set to apply when the document is saved (Protect > Password security…).
     fn password() -> Option<Encryption> {
         Some(Encryption {
             user_password: "u".into(),
@@ -19856,6 +19984,153 @@ mod tests {
         let locked = "locked the document when signing, so it can't be signed again.";
         assert!(why.starts_with('"') && why.ends_with(locked), "{why}");
         assert!(app.tabs[0].ed.tool != Tool::DigitalSign);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #252: Check online asks the servers the certificates name in the background, once at
+    /// a time, the Signatures tab shown; what they say is kept with the tab, its signatures
+    /// judged with it and the status bar saying what came of it, and carried to the next
+    /// check of its file. A trust change made meanwhile is judged with the list as it then
+    /// is. Core's stand-in authorities and server on 127.0.0.1 (`revocation_seam`); the root
+    /// is trusted in a list of the test's own, never written to the settings folder, whose
+    /// list (read by the command and by checks of the file) can't hold the stand-in root.
+    #[test]
+    fn checking_online_asks_in_the_background_and_keeps_what_is_found() {
+        use crate::actions::SigCheck;
+        use limarepdf_core::revocation_seam::{self as seam, from_now, Ca, Issue, Reply, Role};
+        use limarepdf_core::RevocationStatus;
+        let ctx = egui::Context::default();
+        let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+        let dir = test_dir("check-online");
+        let server = seam::StandIn::start();
+        let root = Ca::root("Stand-in Root");
+        let inter = root.issue(&Issue {
+            name: "Stand-in Intermediate".into(),
+            role: Role::Authority,
+            crl: Some(server.address("/root.crl")),
+            ..Issue::default()
+        });
+        let leaf = inter.issue(&Issue {
+            name: "Alice".into(),
+            serial: 1001,
+            ocsp: Some(server.address("/ocsp")),
+            ..Issue::default()
+        });
+        let ocsp = seam::Ocsp {
+            about: vec![(leaf.cert(), inter.cert(), seam::Says::Good)],
+            produced: from_now(-1),
+            this_update: from_now(-1),
+            next_update: Some(from_now(7 * 24)),
+            ..seam::Ocsp::default()
+        };
+        server.serve("/ocsp", Reply::Body(inter.ocsp(&ocsp)));
+        let crl = seam::Crl {
+            this_update: from_now(-24),
+            next_update: Some(from_now(30 * 24)),
+            ..seam::Crl::default()
+        };
+        server.serve("/root.crl", Reply::Body(root.crl(&crl)));
+        let id = leaf.id(&[&inter]);
+        let mut doc = Pdf::from_text("Hello", (612.0, 792.0)).unwrap();
+        let request = limarepdf_core::SignRequest {
+            id: &id,
+            place: SignPlace::NewBox {
+                page: 0,
+                rect: [72.0, 72.0, 272.0, 132.0],
+            },
+            reason: None,
+            location: None,
+            certify: None,
+            lock_document: false,
+            art: None,
+            accept_disallowed: false,
+            password: None,
+            timestamp: None,
+        };
+        let signed = limarepdf_core::sign_document(&doc.to_bytes().unwrap(), None, &request);
+        let path = dir.join("signed.pdf");
+        std::fs::write(&path, signed.unwrap().bytes).unwrap();
+        open_and_wait(&mut app, &ctx, &path, 1);
+        let wait = |app: &mut App, done: fn(&App) -> bool| {
+            for _ in 0..1000 {
+                app.poll_loads(&ctx);
+                if done(app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("it didn't finish");
+        };
+        fn asking(app: &App) -> bool {
+            app.tabs[0].sigs.as_ref().is_some_and(|s| s.asking)
+        }
+        fn answered(app: &App) -> bool {
+            !asking(app)
+        }
+        wait(&mut app, |a| a.tabs[0].sig_report().is_some());
+        let mut list = TrustList::default();
+        list.add(&root.cert(), TrustRole::Authority, None).unwrap();
+        // As the settings folder's list would judge it, were the root in it.
+        let trust = |app: &mut App, list: &TrustList| {
+            if let Some(SigState {
+                check: Check::Done(c),
+                ..
+            }) = &mut app.tabs[0].sigs
+            {
+                c.report.apply_trust(list);
+            }
+        };
+        trust(&mut app, &list);
+        let alice = |app: &App| {
+            let r = &app.tabs[0].sig_report().unwrap().report;
+            let check = r.signatures[0].revocation.as_ref();
+            check.map(|c| c.certs[0].status.clone())
+        };
+        assert!(matches!(alice(&app), Some(RevocationStatus::NotChecked(_))));
+        assert_eq!(app.state(&ctx).sig_check, SigCheck::Ready);
+
+        app.ask_online(&ctx, 0, list.clone());
+        let c = app.state(&ctx);
+        assert_eq!(c.sig_check, SigCheck::Asking);
+        let check = actions::get(Act::CheckOnline);
+        assert!(!(check.enabled)(&c), "asked twice at once");
+        let waits = "Waits until the servers have answered.";
+        assert_eq!(actions::why_not(&c, check), waits);
+        app.ask_online(&ctx, 0, list.clone());
+        wait(&mut app, answered);
+        let said = "Checked signed.pdf online: every certificate checked has an answer.";
+        assert_eq!(app.status, said);
+        assert!(matches!(alice(&app), Some(RevocationStatus::Good(a)) if a.online));
+        let heard = server.heard().into_iter().map(|h| (h.method, h.path));
+        let heard: Vec<(String, String)> = heard.collect();
+        let once = [("POST", "/ocsp"), ("GET", "/root.crl")];
+        assert_eq!(heard, once.map(|(m, p)| (m.to_string(), p.to_string())));
+
+        // The next check of its file starts with what was found.
+        let s = app.tabs[0].sigs.as_ref().unwrap();
+        let (bytes, password) = (s.bytes.clone(), s.password.clone());
+        app.check_signatures(&ctx, 0, bytes, password);
+        assert!(!app.tabs[0].sigs.as_ref().unwrap().online.is_empty());
+        wait(&mut app, |a| a.tabs[0].sig_report().is_some());
+        let r = &app.tabs[0].sig_report().unwrap().report;
+        assert!(!r.online_answers().is_empty(), "not carried");
+        trust(&mut app, &list);
+        assert!(matches!(alice(&app), Some(RevocationStatus::Good(a)) if a.online));
+
+        // The trust list changed while asking: judged with the settings folder's.
+        app.ask_online(&ctx, 0, list.clone());
+        app.trust_changes += 1;
+        wait(&mut app, answered);
+        assert_eq!(alice(&app), None, "judged with the list it was asked with");
+
+        // The command shows the Signatures tab, the asking said there meanwhile.
+        app.tabs[0].side = Side::Pages;
+        app.act(&ctx, Act::CheckOnline);
+        assert_eq!(app.tabs[0].side, Side::Signatures);
+        assert!(asking(&app));
+        wait(&mut app, answered);
+        let nothing = "Nothing to ask online for signed.pdf: ";
+        assert!(app.status.starts_with(nothing), "{}", app.status);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

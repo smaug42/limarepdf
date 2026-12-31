@@ -19,9 +19,21 @@
   answer is checked as checking a signature would before it goes in. When no timestamp comes, nothing is signed:
   the app says why and offers to sign without one, and the command line fails, saying why. Before, a signature's
   time was always your computer's ([Timestamps](docs/signatures.md#timestamps)) (#249).
+- Withdrawn certificates (revocation): for each signer and timestamp authority you trust, Details has a line for
+  each certificate of the chain saying whether its authority withdrew it, from the OCSP answers and certificate
+  revocation lists the signature and the document hold, each counting only when the authority signed it.
+  Withdrawn before the time a trusted timestamp gives, or with no trusted timestamp at all, the signer isn't
+  trusted and the signature shows red; withdrawn after it, the signature still counts; with no usable answer, the
+  line says why and trust stays as it was. **Check online** in Details, or **Check signatures online** (Forms and
+  sign > Digital signature, and the command search), asks the servers the certificates name, over plain HTTP,
+  sending only which certificates, nothing of the document; the answers are kept while the document is open,
+  never written into it. `limarepdf-cli verify` prints the same lines, `--json` gives them, and `--online` asks
+  the servers. Before, revocation wasn't checked at all
+  ([Withdrawn certificates](docs/signatures.md#withdrawn-certificates)) (#252).
 - `limarepdf-cli`: `--document-password-file FILE`, with any command, reads a protected input's password from the
   first line of a file. `--password` puts it on the command line, where other users of the computer can see it
-  while the command runs and where the shell's history keeps it.
+  while the command runs and where the shell's history keeps it. No output is written over that file, as over any
+  input.
 - Put objects in front of others or behind them: **Edit > Order ▾**, beside Align objects, has **Bring to front**,
   **Bring forward**, **Send backward** and **Send to back**, as in Word and PowerPoint, also in ☰ > Edit > Order,
   the right-click menu of selected objects, the command search and PowerPoint's keys (Ctrl+Shift+], Ctrl+], Ctrl+[
@@ -171,8 +183,9 @@
   title, dates or IDs) as an XMP file, and **Apply template…** puts one on a document, LimarePDF's or Acrobat's
   (#255).
 - `limarepdf-cli metadata list`, `set` (`--custom`, `--remove-custom`, `--field`, `--remove-field`),
-  `save-template` and `apply-template`; `set-info` takes `--creator` and `--producer`, and `info` shows the dates
-  and custom properties ([Properties and security](docs/cli.md#properties-and-security)) (#255).
+  `save-template` and `apply-template` (which writes no output over its template, as over any input); `set-info`
+  takes `--creator` and `--producer`, and `info` shows the dates and custom properties
+  ([Properties and security](docs/cli.md#properties-and-security)) (#255).
 
 ### Changed
 
@@ -184,6 +197,11 @@
   saving; a new document, blank or made from images, says when it was created (#255).
 
 - Mark all for redaction is now **Mark search results for redaction**, as it marks the ticked matches (#254).
+
+- The command that shows the Digital signatures view is named **Digital signatures**, as the view is, in View's
+  Side panel ▾, Forms and sign > Digital signature and the command search (it was *Signatures in this document*).
+  The ☰ menu's submenu holding it is **Digital signature** too, as in the band, so the way there doesn't name
+  Digital signatures twice (it was *Digital signatures*).
 
 - What you copied last, in LimarePDF or another app, is what Paste pastes, as in a word processor: text or a
   picture copied in another app after pages, form fields or objects in LimarePDF is pasted as it would be, and
@@ -367,6 +385,11 @@
   one message stop them reading the bus, crash them or make them use up memory (RUSTSEC-2026-0724,
   RUSTSEC-2026-0740, RUSTSEC-2026-0741): on Linux, a program in your session could stop LimarePDF following the
   accent colour, cut it off from screen readers or make it use gigabytes of memory.
+- `limarepdf-cli merge` and `form gather` take `--password` (or `--document-password-file`), tried for each
+  input. Before, `merge` couldn't open a protected input, and `form gather` left every protected form out
+  ([Command line](docs/cli.md)).
+- The Image tool, **Replace image…** and a picture stamp's **Choose a picture…** take TIFF files, as the other
+  picture choosers do. Before, they offered only PNG and JPEG.
 
 ## [0.16.0] - 2026-12-14
 

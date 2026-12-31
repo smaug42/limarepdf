@@ -10518,7 +10518,8 @@ pub fn pick_image(ctx: &egui::Context) -> Option<Vec<u8>> {
 
 /// Ask for an image file, starting beside the document (#464).
 pub fn pick_image_path(ctx: &egui::Context) -> Option<PathBuf> {
-    let d = crate::app::chooser(ctx).add_filter("Images", &["png", "jpg", "jpeg"]);
+    let exts = &crate::app::IMAGE_EXTS;
+    let d = crate::app::chooser(ctx).add_filter("Images (PNG, JPEG, TIFF)", exts);
     crate::app::App::pick_file(d)
 }
 

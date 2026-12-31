@@ -7,7 +7,8 @@
 //! signed by the next one's key, each issuer allowed to issue certificates, and every one
 //! valid at the signing time. The chain is built from the certificates the signature
 //! carries and the document's validation data; those only help find the way, trust comes
-//! from the list alone. Revocation isn't checked. Trust settings affect LimarePDF only.
+//! from the list alone. Whether a trusted chain's certificates were withdrawn (revoked) is
+//! `revocation.rs`'s, once trust is decided. Trust settings affect LimarePDF only.
 
 use crate::cms_check::{self, Cert, CertInfo, DigestAlg, Fail};
 use crate::Result;
@@ -436,7 +437,7 @@ const MAX_CHAIN: usize = 10;
 /// make the search run long.
 const MAX_CHECKS: usize = 200;
 
-mod ext {
+pub(crate) mod ext {
     use der::asn1::ObjectIdentifier as Oid;
     pub const SUBJECT_KEY_ID: Oid = Oid::new_unwrap("2.5.29.14");
     pub const KEY_USAGE: Oid = Oid::new_unwrap("2.5.29.15");
@@ -465,6 +466,7 @@ mod ext {
     pub const ADOBE_AUTHENTIC_DOCUMENTS: Oid = Oid::new_unwrap("1.2.840.113583.1.1.5");
     pub const MS_DOCUMENT_SIGNING: Oid = Oid::new_unwrap("1.3.6.1.4.1.311.10.3.12");
     pub const TIME_STAMPING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.8");
+    pub const OCSP_SIGNING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.9");
 }
 
 /// Extensions LimarePDF understands well enough to accept when marked critical.
@@ -500,7 +502,7 @@ const SIGNING_USES: [Oid; 6] = [
     ext::MS_DOCUMENT_SIGNING,
 ];
 
-fn name_of(c: &Cert) -> String {
+pub(crate) fn name_of(c: &Cert) -> String {
     let i = c.info();
     format!("\"{}\"", i.display_name())
 }
@@ -511,7 +513,7 @@ fn date(t: DateTime<Utc>) -> String {
 
 /// Problems any certificate in a chain may have: not valid at `at`, a repeated extension,
 /// a critical extension LimarePDF doesn't know, or constraints LimarePDF doesn't check.
-fn cert_problem(c: &Cert, at: DateTime<Utc>) -> Option<String> {
+pub(crate) fn cert_problem(c: &Cert, at: DateTime<Utc>) -> Option<String> {
     let info = c.info();
     if at < info.not_before || at > info.not_after {
         return Some(format!(
@@ -768,18 +770,18 @@ impl NameKey {
     }
 }
 
-fn same_name(a: &x509_cert::name::Name, b: &x509_cert::name::Name) -> bool {
+pub(crate) fn same_name(a: &x509_cert::name::Name, b: &x509_cert::name::Name) -> bool {
     NameKey::of(a).matches(&NameKey::of(b))
 }
 
-fn self_issued(c: &Cert) -> bool {
+pub(crate) fn self_issued(c: &Cert) -> bool {
     let t = c.cert.tbs_certificate();
     same_name(t.subject(), t.issuer())
 }
 
 /// Whether `issuer` could have issued `c`, given that its subject is `c`'s issuer: their
 /// key identifiers don't contradict each other.
-fn key_ids_agree(issuer: &Cert, c: &Cert) -> bool {
+pub(crate) fn key_ids_agree(issuer: &Cert, c: &Cert) -> bool {
     use x509_cert::ext::pkix::AuthorityKeyIdentifier;
     let want = c
         .extension::<AuthorityKeyIdentifier>()
@@ -808,7 +810,7 @@ struct PolicyNode {
 }
 
 /// The value of the extension `o` in `c`, as written.
-fn raw_extension(c: &Cert, o: Oid) -> Option<Vec<u8>> {
+pub(crate) fn raw_extension(c: &Cert, o: Oid) -> Option<Vec<u8>> {
     let exts = c.cert.tbs_certificate().extensions()?;
     exts.iter()
         .find(|e| e.extn_id == o)

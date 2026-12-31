@@ -183,7 +183,7 @@ At the next start, LimarePDF lists the documents that had unsaved changes. Resto
 called "*name* (recovered)"; save it where you want it. Changes from the last minute or so before the crash can be
 missing. [Recovery copies](gui.md#recovery-copies) explains how this works.
 
-### "Recovery copies of it can't be kept"
+### "Recovery copies of this document can't be kept right now"
 
 Usually the disk is nearly full (LimarePDF leaves at least 1 GB free). Save the document, and free some space.
 
@@ -236,7 +236,7 @@ Everything stays on your computer.
 
 | What | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| Settings, recent files, saved signatures, trusted certificates, digital IDs, OCR language files | `~/.config/limarepdf/` | `~/Library/Application Support/limarepdf/` | `%APPDATA%\limarepdf\` |
+| Settings, recent files, saved signatures, trusted certificates, digital IDs, OCR language files, spelling dictionaries and words added | `~/.config/limarepdf/` | `~/Library/Application Support/limarepdf/` | `%APPDATA%\limarepdf\` |
 | Recovery copies | `~/.local/state/limarepdf/recovery` | `~/Library/Application Support/limarepdf/recovery` | `%LOCALAPPDATA%\limarepdf\recovery` |
 
 In the settings folder:
@@ -246,10 +246,13 @@ In the settings folder:
 - `recent.txt`: the recently opened files.
 - `signatures.txt` and the `signatures` folder: your saved signatures and initials for Fill and sign.
 - `trust.txt`: the signers and authorities you trust.
+- `words.txt`: the words you added with Add to dictionary (see [Checking spelling](spelling.md)).
 - `ids`: your digital IDs. Keep this folder private, and keep a backup of each ID (see
   [Digital IDs](signatures.md#digital-ids)).
 - `ocr-languages`: the language files added for recognising Korean, Cyrillic, Greek and Arabic (see
   [Adding a language file](scanning-and-ocr.md#adding-a-language-file)).
+- `dictionaries`: the spelling dictionaries added with Add a dictionary… (see
+  [Add a dictionary](spelling.md#add-a-dictionary)).
 
 On Linux, `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move these folders when they are set.
 

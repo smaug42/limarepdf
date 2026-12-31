@@ -336,9 +336,10 @@ static FORMS: &[Entry] = &[
     Cmd(Act::FinishSigning),
     Sep,
     Sub(
-        "Digital signatures",
+        "Digital signature",
         &[
             Cmd(Act::Signatures),
+            Cmd(Act::CheckOnline),
             Sep,
             Cmd(Act::SignDigital),
             Cmd(Act::Certify),
@@ -809,7 +810,12 @@ mod tests {
         assert_eq!(way(Act::ExportText), "File > Export > Export text…");
         assert_eq!(
             way(Act::DigitalIds),
-            "Forms and sign > Digital signatures > Digital IDs…"
+            "Forms and sign > Digital signature > Digital IDs…"
+        );
+        // As core's message for a value set in a signature field gives it.
+        assert_eq!(
+            way(Act::SignDigital),
+            "Forms and sign > Digital signature > Sign with digital ID…"
         );
         assert_eq!(category(Act::ExportText), "File");
         assert_eq!(submenu(Act::ExportText), Some("Export"));

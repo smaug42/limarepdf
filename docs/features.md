@@ -54,8 +54,8 @@ source.
   put the same field on every page.
 - **Fill and sign any document:** add your signature (drawn, typed or from a picture), your initials, the date and
   ticks, even where the document has no form fields.
-- **Sign digitally:** sign with your own digital ID, check the signatures on documents you receive, and keep them
-  valid when you add to a signed document.
+- **Sign digitally:** sign with your own digital ID, check the signatures on documents you receive (and whether
+  their certificates were withdrawn), and keep them valid when you add to a signed document.
 - **Headers, footers, watermarks and stamps:** page numbers, Bates numbers, DRAFT across every page, and stamps
   such as APPROVED.
 - **Make scans useful:** turn photos and scans into PDFs, straighten and shrink them, and make their text
@@ -70,9 +70,11 @@ source.
 - **Keep your work safe:** undo and redo your changes, and recovery copies bring back your recent unsaved work
   after a crash.
 - **Work from the command line:** `limarepdf-cli` does most of this in scripts and batches.
-- **Private by design:** no accounts, no licence checks, no tracking. The network is used only to print and, when
-  you sign with a [timestamp](signatures.md#timestamps), to ask the timestamp server you set (it is sent a digest,
-  nothing of the document); a web link opens in your browser only after asking.
+- **Private by design:** no accounts, no licence checks, no tracking. The network is used only to print, when you
+  sign with a [timestamp](signatures.md#timestamps) to ask the timestamp server you set (it is sent a digest,
+  nothing of the document), and when you ask to [check signatures online](signatures.md#withdrawn-certificates)
+  whether their certificates were withdrawn (the servers are sent which certificates, nothing of the document); a
+  web link opens in your browser only after asking.
 
 LimarePDF is young and growing quickly. For the details of what works today and what doesn't yet, see
 [Features and status](developer/feature-status.md).

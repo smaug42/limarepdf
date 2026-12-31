@@ -1731,8 +1731,8 @@ pub(crate) fn check_value(field: &Field, value: FieldValue) -> Result<FieldValue
         (FieldKind::Button, _) => bail!("\"{name}\" is a push button; it has no value to set"),
         (FieldKind::Signature, _) => bail!(
             "\"{name}\" is a signature field, which takes a digital signature rather than a \
-             value: sign it with Document > Digital signatures > Sign with digital ID in the \
-             app, or `limarepdf-cli sign --field \"{name}\"`"
+             value: sign it with Forms and sign > Digital signature > Sign with digital ID… in \
+             the app, or `limarepdf-cli sign --field \"{name}\"`"
         ),
         _ => bail!("the value doesn't suit the field \"{name}\""),
     }

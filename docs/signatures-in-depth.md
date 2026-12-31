@@ -24,8 +24,8 @@ digital signatures…" meanwhile, and then gives the result, coloured by the wor
 With one signature the banner gives its result in a sentence, such as "Not changed since Jane Doe signed it. LimarePDF
 can't confirm who Jane Doe is."; with several it sums them up. A certified document's banner starts with who
 certified it and what the certification allows. The banner's **Signatures** button opens the **Digital signatures** view of
-the side panel (also its icon on the left, **Forms and sign > Digital signature > Signatures in this
-document**, or ☰ > Forms and sign > Digital signatures > Signatures in this document).
+the side panel (also its icon on the left, **Forms and sign > Digital signature > Digital signatures**, or ☰ >
+Forms and sign > Digital signature > Digital signatures).
 
 The Digital signatures view lists the signatures in the order they were made. For each: what it is and who made it (click to
 go to it on the page), its result in a sentence, the changes made after it (those the signer didn't allow in red;
@@ -36,9 +36,11 @@ fields signing it would lock. Clicking a signed signature field on the page, wit
 **Details** shows everything `limarepdf-cli verify` does (below): the result, trust, who signed and who issued their
 certificate, the signing time and where it comes from, any timestamp and its digest, the reason, location and contact
 the signer gave (marked as their own words), the algorithm and digest, locked fields, the certificate's serial
-number, validity and SHA-256 fingerprint, how much of the file the signature covers, every change after signing,
-warnings, and the certificates the signature carries. Its buttons trust the signer or an authority (see
-[Trusting signers](signatures.md#trusting-signers)), open the signed version, and go to the field.
+number, validity and SHA-256 fingerprint, how much of the file the signature covers, whether each certificate was
+withdrawn ([Revocation](#revocation)), every change after signing, warnings, and the certificates the signature
+carries. Its buttons trust the signer or an authority (see [Trusting signers](signatures.md#trusting-signers)), ask
+the certificates' servers whether any was withdrawn (**Check online**), open the signed version, and go to the
+field.
 
 The app checks the **file**: after you change the document, the Digital signatures view says that your unsaved changes
 aren't checked. Saving adds your changes after what was signed, so the signatures stay (see
@@ -51,13 +53,17 @@ readers will see in the saved copy, your changes listed under each signature.
 limarepdf-cli verify contract.pdf
 limarepdf-cli verify contract.pdf --json
 limarepdf-cli verify locked.pdf --password secret
+limarepdf-cli verify contract.pdf --online
 ```
 
 For each signature it shows the field and page, the result, who signed according to the certificate and who issued
 that certificate, when it was signed and where that time comes from, the reason, location and contact the signer
 gave, the key and algorithms, fields the signature locked (or *the whole document: no changes allowed afterwards*
-for one that locked the document), the certificate's serial number, validity and SHA-256 fingerprint, and any
-warnings. Signature fields that haven't been signed yet are listed too, with the fields signing them would lock.
+for one that locked the document), the certificate's serial number, validity and SHA-256 fingerprint, whether each
+certificate of a trusted signer's chain was withdrawn (the Revocation lines, and the timestamp's under its digest:
+[Revocation](#revocation)), and any warnings. Signature fields that haven't been signed yet are listed too, with the
+fields signing them would lock. When some certificates weren't checked, it ends with the command that asks their
+servers: `--online` asks them first ([Asking online](#asking-online)).
 
 When something was added to the file after a signature, it lists the changes under that signature, each marked
 allowed or NOT ALLOWED with the reason (see [Changes after signing](#changes-after-signing)).
@@ -194,6 +200,88 @@ and isn't trusted.
 A document timestamp's Trust line is about its authority. An embedded timestamp shows *(trusted)*, *(LimarePDF can't
 confirm this authority, so this time isn't used)* or *(NOT TRUSTED: …; this time isn't used)* on its Timestamp line.
 A signature with an embedded timestamp is green only when its timestamp authority is trusted too.
+
+## Revocation
+
+An authority can withdraw (revoke) a certificate before it runs out: when its key was stolen, say, or its holder
+left the organization. For every signer and timestamp authority your trust list vouches for, LimarePDF checks each
+certificate of the chain but the trusted authority's own, which you vouch for yourself. A signer you trust
+directly needs no answer (*not needed: you trust this certificate itself*). Signers you don't trust aren't checked:
+their signatures are amber already.
+
+Details has a **Revocation** group for this: the time checked, then a line for each certificate, the signer's first,
+and under *The timestamp's authority* the same for an embedded timestamp. `limarepdf-cli verify` prints them on its
+Revocation lines, and `--json` gives them as each signature's `revocation`. Each line says one of:
+
+- *not withdrawn when signed*: an answer shows the certificate was good at the time checked, which a trusted
+  timestamp gives. Without a trusted timestamp it says *not withdrawn*: good as of when the check was made.
+- *withdrawn on DATE (reason), after it was signed*: withdrawn after the time a trusted timestamp gives, so the
+  signer stays trusted.
+- *withdrawn on DATE (reason)*: withdrawn at or before the time checked, or with no trusted timestamp showing the
+  signature came first (a stolen key can claim any time). The signer isn't trusted (Details shows the line in red):
+  the Trust line says NOT TRUSTED, *the certificate of "NAME" was withdrawn by its issuer on DATE (reason), before the
+  time a trusted timestamp gives*, or *…, and no trusted timestamp shows it was signed before that*.
+- *not checked: why*: no answer can be used. Trust stays as it was, so a trusted signer stays trusted.
+
+Each answer is named with who signed it and when it was made, and *fetched online* when it came from a server.
+
+### Where the answers come from
+
+- **The signature itself:** the OCSP answers (RFC 6960) and certificate revocation lists (CRLs, RFC 5280) its CMS
+  carries, and those in Acrobat's revocation archive attribute (`adbe-revocationInfoArchival`), which the signer
+  signed with it. An embedded timestamp's and a document timestamp's are read too.
+- **The document's validation data** (`/DSS`, which PAdES tools add for long-term checking): its `/OCSPs` and
+  `/CRLs`, and those of each `/VRI` entry. Its `/Certs` and the `/VRI` entries' `/Cert` help find issuers.
+- **The servers the certificates name**, when you ask ([Asking online](#asking-online)).
+
+An answer counts only for what its issuer signed, wherever it was found, so an answer anyone could have added to the
+file proves nothing unless the issuer made it:
+
+- an OCSP answer must be signed by the certificate's issuer, or by an OCSP responder the issuer authorised: a
+  certificate the issuer issued for OCSP signing, in date when the answer was made, which the issuer's own answers
+  show wasn't withdrawn, unless it says it needs no check (`ocsp-nocheck`);
+- a CRL must be signed by the issuer and be complete for the certificate: not a delta CRL, not an indirect one, not
+  limited to some reasons, and covering certificates like this one (an authority's or not) and the distribution
+  point it names;
+- an answer with a critical extension LimarePDF doesn't know isn't used, nor an OCSP answer saying *good* that is
+  signed with SHA-1 (one saying *withdrawn* still counts: forging it gains nothing). An OCSP server saying it doesn't
+  know the certificate gives *not checked*.
+
+### The time checked
+
+The time checked is the earliest trusted timestamp showing the signature existed: its own embedded timestamp, or a
+later document timestamp covering it. Without one, it is the time of checking. A timestamp's authority is checked
+at the time a later trusted document timestamp gives, else now: a timestamp doesn't vouch for its own authority.
+
+An answer saying the certificate wasn't withdrawn counts when it was current at the time checked (made before it,
+with its next update after it), or was made after it while the certificate was still in date: authorities may drop
+expired certificates from their lists, so a later answer is the best there can be. An answer saying it was withdrawn
+counts whenever it was made.
+
+### Asking online
+
+LimarePDF asks the servers only when you ask it to: **Check online** in Details, **Check signatures online** in
+**Forms and sign > Digital signature** (also ☰ > Forms and sign > Digital signature, and the command search), or
+`limarepdf-cli verify --online`. In the app the Digital signatures view and Details say *Asking the certificates'
+servers…* meanwhile, and the status bar says what came of it.
+
+- For each certificate of a trusted chain that no answer covers, it asks the certificate's OCSP server (its
+  authority information access), else downloads its CRL (its CRL distribution points), and stops at the first that
+  answers about it.
+- For a signer or timestamp authority nothing trusted vouches for yet, it fetches the certificates of issuers
+  missing from its chain, from the address the certificate gives for its issuer, up to ten up, so that a chain to an
+  authority you trust can be found. Trust still comes from your list alone.
+- An OCSP request holds the certificate's serial number and SHA-1 digests of its issuer's name and key, as OCSP
+  servers expect, and no nonce, so a server's answers made ahead can be given. A CRL and a certificate are plain
+  downloads. Nothing of the document, its name or yours is sent (each server sees your network address, as any
+  server you connect to does).
+- Over plain HTTP only, as these servers are; an `https://` or `ldap://` address isn't asked. Straight to the
+  server, never through a proxy, 30 seconds at most for each request, and a server that sends LimarePDF elsewhere
+  isn't followed. A request is made once in a check (a list several certificates name is downloaded once), and at
+  most 64 in all. An OCSP answer is read up to 1 MiB, a CRL up to 20 MiB.
+- What the servers answer is checked like any answer, kept while the document is open (the app) or for that run
+  (the command line), and never written into the document. A server that gives nothing usable is named on the
+  certificate's *not checked* line, with why.
 
 ## Digital IDs in detail
 
@@ -486,7 +574,9 @@ would ask, the command writes nothing and says why, and a flag goes ahead:
 
 - `--accept-disallowed` saves even when the signatures don't allow the changes;
 - `--break-signatures` writes the whole file when the changes can't be added after what was signed (the cases
-  above), which breaks the signatures. `limarepdf-cli redact` and `limarepdf-cli sanitise` always need it on a signed input.
+  above), which breaks the signatures. `limarepdf-cli redact` and `limarepdf-cli sanitise` always need it on a
+  signed input, except `redact --mark-only`, whose marks are added after what was signed, and `sanitise --list`,
+  which writes nothing.
 
 ```
 limarepdf-cli form fill signed.pdf -o filled.pdf --set Name="Jane Doe"
@@ -595,6 +685,9 @@ A certificate you trust, or one leading to an authority you trust, failed a chec
 - *the signer's certificate doesn't allow its key to sign* or *is meant for other uses than signing documents*:
   for example a web server's certificate.
 - *… has a 1024-bit RSA key*, *repeats an extension*, *has a critical extension LimarePDF doesn't know*.
+- *the certificate of "NAME" was withdrawn by its issuer on DATE (reason), before the time a trusted timestamp
+  gives*, or *…, and no trusted timestamp shows it was signed before that*: an answer from the issuer says the
+  certificate was revoked ([Revocation](#revocation)).
 
 None of these change the signature's own status: the document may still be unchanged since that key signed it.
 They mean LimarePDF can't vouch for who holds the key.
@@ -843,7 +936,8 @@ The full record, with the files used, is in [Testing](developer/testing.md#digit
   show *NOT TRUSTED* with that reason, even though the signature itself is valid.
 - Certificates are checked at the signing time, which comes from the signer's computer unless the signature has a
   timestamp from an authority you trust, so a signer with a stolen key could claim a time when the certificate was
-  still valid. Revocation (below) would catch that; LimarePDF doesn't check it.
+  still valid. [Revocation](#revocation) catches that once an answer says the certificate was withdrawn: without a
+  trusted timestamp, a withdrawal at any time keeps the signer from being trusted.
 - Timestamp authorities are held to RFC 3161's profile, which some services' certificates miss (an extended key
   usage not marked critical, say); such a timestamp isn't trusted. An embedded timestamp so damaged that it can't
   be checked at all is reported as a warning, but doesn't stop `limarepdf-cli verify --require-trusted` from
@@ -880,8 +974,10 @@ The full record, with the files used, is in [Testing](developer/testing.md#digit
   damaged) are shown as the PDF standard says, which other apps may not do. Their signatures show *can't check*
   even where another app calls them valid, and LimarePDF signs such a file only by writing it out in full first, which it
   can't do without breaking signatures already in it (see [What signing does](#what-signing-does)).
-- Revocation (whether a certificate was withdrawn) isn't checked. Acrobat checks it online for certificates from
-  authorities; LimarePDF doesn't go online to check signatures.
+- Revocation is checked from the answers the document holds, and online only when you ask
+  ([Revocation](#revocation)); a certificate with no usable answer stays as trusted as it was, *not checked*. What is
+  found online isn't added to the document, so it doesn't travel with it. Delta, indirect and partial CRLs aren't
+  used, nor `ldap://` and `https://` addresses; the servers are asked straight, never through a proxy.
 - Algorithms: RSA (PKCS#1 v1.5 and PSS, up to 8192 bits), ECDSA on P-256 and P-384, with SHA-1, SHA-224, SHA-256,
   SHA-384 and SHA-512. Brainpool curves (used by some European ID cards), P-521, MD5 and RIPEMD-160 can't be
   checked. RSA-PSS signatures must use MGF1 with the signature's own digest, and name their parameters.
