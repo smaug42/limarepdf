@@ -42,6 +42,9 @@ How a release is made, for maintainers.
      appimagetool ([AppImage](#appimage));
    - merge or close Dependabot's open pull requests for the workflows' actions ([Pinned
      actions](#pinned-actions)), and check that `dtolnay/rust-toolchain` is at its `stable` branch's latest commit;
+   - move the cross-check job's pyHanko to its latest release: in a fresh virtual environment, `pip install
+     pyhanko pyhanko-cli`, run `signature_ltv`'s cross-check with its `bin` on the path, then write `pip freeze`'s
+     lines into `tools/pyhanko-requirements.txt` under its header (Dependabot doesn't watch it);
    - check that the user guide's screenshots (`docs/images/`) still show the app as it is, and retake any that
      don't: a 1000×660 window in the light theme under a virtual X server, made-up documents and digital IDs only,
      cut down to the part the page is about. `tools/docshots/docshots.sh` takes `callouts-and-turned-shapes`,

@@ -85,6 +85,11 @@ whole document when nothing is. Tools such as Watermark and Crop open in it on t
 selected. It outlines the page's links: drag a box to add one, or click one to move, resize, edit or delete it.
 See [Links](reading-and-finding.md#add-a-link).
 
+**Long-term validation.** The certificates and the authorities' answers that check a document's signatures,
+written into the document so that they can be checked offline, years later too; a document timestamp over them
+keeps them checkable after the certificates expire. Also called LTV. See
+[Long-term validation](signatures.md#long-term-validation).
+
 **Metadata.** Information about the document stored in it, such as its title, author, the program that made it,
 when it was created and modified, and custom properties of your own. A PDF keeps it twice: in its document
 information, and as XMP metadata, an XML description that can hold more, such as the copyright; LimarePDF keeps the
@@ -130,7 +135,7 @@ Act.
 **Revocation.** A certificate authority withdrawing a certificate before it runs out, when its key was stolen, say.
 The authority says which it withdrew in OCSP answers and certificate revocation lists (CRLs), which a signed
 document may carry; LimarePDF checks them, and asks the authority's servers when you choose Check online
-([Withdrawn certificates](signatures.md#withdrawn-certificates)).
+([Withdrawn certificates](signatures.md#withdrawn-certificates)) or add long-term validation.
 
 **Signed version.** The document exactly as it was when a signature was made. Changes saved after signing are
 added on top of it, so the signed version can always be taken out again.

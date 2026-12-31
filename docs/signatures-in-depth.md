@@ -280,8 +280,71 @@ servers…* meanwhile, and the status bar says what came of it.
   isn't followed. A request is made once in a check (a list several certificates name is downloaded once), and at
   most 64 in all. An OCSP answer is read up to 1 MiB, a CRL up to 20 MiB.
 - What the servers answer is checked like any answer, kept while the document is open (the app) or for that run
-  (the command line), and never written into the document. A server that gives nothing usable is named on the
-  certificate's *not checked* line, with why.
+  (the command line), and written into the document only when you add long-term validation ([Long-term validation
+  in detail](#long-term-validation-in-detail)). A server that gives nothing usable is named on the certificate's
+  *not checked* line, with why.
+
+## Long-term validation in detail
+
+**Add long-term validation…** in the app ([Long-term validation](signatures.md#long-term-validation) has the
+steps) and `limarepdf-cli add-validation` put into the document what checks each of its signatures and document
+timestamps offline, as Acrobat's *Add verification information* and the PAdES long-term formats (B-LT, and B-LTA
+with a document timestamp) do.
+
+- **What is gathered.** For each signer and timestamp authority your trust list vouches for: the certificates of
+  its chain up to the trusted authority (the signer's own, when you trust the signer directly), and for each of
+  them an answer saying whether it was withdrawn ([Revocation](#revocation)), from the document first and then
+  from the servers, asked as [Asking online](#asking-online) says. A signer nothing trusted vouches for gets only
+  what asking online fetches for it (its issuers' certificates), and its line says why it won't check offline.
+- **The first revision** adds the document's validation information (`/DSS`): its `/Certs`, `/OCSPs` and `/CRLs`,
+  and a `/VRI` entry for each signature, keyed by the SHA-1 of its `/Contents` and naming what that signature
+  needs. What the document held there is kept, and nothing goes in twice. With a timestamp server, the same
+  revision adds a document timestamp (`/Type /DocTimeStamp`, `/SubFilter /ETSI.RFC3161`) in a new invisible
+  field, covering everything before it. The server is sent the digest of what it covers and a random number,
+  nothing of the document, and it is asked as signing's timestamp is ([Timestamps](signatures.md#timestamps)).
+- **The second revision**, with a document timestamp, adds that authority's own certificates and answers, which
+  can be asked for only once its timestamp is in hand, so that the document timestamp checks offline too. Its
+  answers must be current: a document timestamp is checked at the time of checking, as nothing later vouches for
+  its time.
+- Both revisions go after what was signed ([Saving a signed document in
+  detail](#saving-a-signed-document-in-detail)), and are what the rules allow after any signature, a certification
+  allowing no changes too. A password-protected document keeps its protection, as when signing ([Protected
+  documents](#protected-documents)); its password is needed.
+- **Before it is handed out**, the result is checked like any signed file: every signature as it was, the document
+  timestamp valid, and each signature the answers covered checking offline from what the file holds alone. If any
+  doesn't, nothing is written.
+- **What can be had is added.** A certificate no answer can be had for leaves its signature's line saying it won't
+  check offline, and why, and the rest goes in; adding again later asks only for what is still missing. When a
+  timestamp server is set and no timestamp comes, nothing is added, and the error says why (the app offers **Add
+  without timestamp**; on the command line, leave out `--timestamp`). When there's nothing to add, nothing is
+  written, and the reason is given for each signature.
+- **Adding again** with a timestamp server adds a new document timestamp even when nothing else is missing (and
+  the answers its authority needs, if the document lacks them). Do that before the last document timestamp's
+  authority's certificate expires, or is withdrawn, to keep the document checkable for longer: each timestamp
+  vouches for the one before it.
+
+The app's window names the servers the trusted certificates give before anything is asked (the certificates they
+send may name more), and shows the outcome before you save. In the app the document must have no unsaved changes:
+what is added goes after the file as opened or last saved.
+
+### From the command line
+
+```
+limarepdf-cli add-validation contract.pdf -o contract-ltv.pdf --timestamp http://timestamp.digicert.com
+```
+
+It prints what was added, then a line for each signature and document timestamp the result holds, in signing
+order:
+
+```
+Added 4 certificates, 2 OCSP answers, 1 revocation list and a document timestamp from timestamp.digicert.com; wrote contract-ltv.pdf.
+1. Signature in field "Signature1" by "Jane Doe": checks offline.
+2. Document timestamp in field "Timestamp1" by "Example Timestamp Authority": checks offline.
+```
+
+`--password` opens a protected input (the copy keeps its protection), and `--trust-file` uses another trust list
+than LimarePDF's own, as `verify` does. Without `--timestamp`, the validation information goes in alone. It exits
+with 1, writing nothing, when no timestamp could be had or there's nothing to add.
 
 ## Digital IDs in detail
 
@@ -914,6 +977,14 @@ counts as an annotation that isn't a comment, so filling it in isn't allowed.
 - **Digital ID files** made by OpenSSL and Windows, in each form other apps write, can be imported, and OpenSSL
   reads the ones LimarePDF writes.
 - **Saving a signed document** with a comment added keeps every signature valid in LimarePDF and `pdfsig` alike.
+- **Long-term validation** LimarePDF adds passes pyHanko's AdES check (`pyhanko sign adesverify`) from what the
+  document holds alone, where the signed document without it fails; OpenSSL accepts its document timestamp and
+  every certificate and answer it holds, and qpdf finds the file sound. Poppler's `pdfsig` finds the signature
+  valid but checks no document timestamp, pyHanko's own neither. The same holds with DigiCert's real servers,
+  with one exception: when the root you trust is the cross-signed copy that DigiCert's timestamps carry (the one
+  `trust add --authority` offers from them), that copy goes into the document, and pyHanko takes it for the
+  signer of the root's own OCSP answer and refuses the answer. Trust the root's self-signed certificate instead
+  (most systems have it). Acrobat hasn't been tried with it yet.
 - **pyHanko** reads a document locked by its last signature as locked, but its change check reports the signatures
   before it as changed beyond what they allow when the lock was written in the field as it was signed, as Acrobat
   and LimarePDF write it: pyHanko takes no change to a field's lock as part of signing the field, only a lock the
@@ -976,8 +1047,9 @@ The full record, with the files used, is in [Testing](developer/testing.md#digit
   can't do without breaking signatures already in it (see [What signing does](#what-signing-does)).
 - Revocation is checked from the answers the document holds, and online only when you ask
   ([Revocation](#revocation)); a certificate with no usable answer stays as trusted as it was, *not checked*. What is
-  found online isn't added to the document, so it doesn't travel with it. Delta, indirect and partial CRLs aren't
-  used, nor `ldap://` and `https://` addresses; the servers are asked straight, never through a proxy.
+  found online travels with the document only once you add long-term validation, and only for the chains you
+  trust. Delta, indirect and partial CRLs aren't used, nor `ldap://` and `https://` addresses; the servers are
+  asked straight, never through a proxy.
 - Algorithms: RSA (PKCS#1 v1.5 and PSS, up to 8192 bits), ECDSA on P-256 and P-384, with SHA-1, SHA-224, SHA-256,
   SHA-384 and SHA-512. Brainpool curves (used by some European ID cards), P-521, MD5 and RIPEMD-160 can't be
   checked. RSA-PSS signatures must use MGF1 with the signature's own digest, and name their parameters.
@@ -1010,8 +1082,8 @@ The full record, with the files used, is in [Testing](developer/testing.md#digit
   (sign again in a new copy instead).
 - Without a timestamp ([Timestamps](signatures.md#timestamps)), a signature's signing time is your computer's claim,
   and once your certificate expires, checkers can't tell the signature was made while it was valid. A timestamp
-  server is asked straight, never through a proxy, and over plain HTTP only. No long-term validation data is added,
-  with a timestamp or without.
+  server is asked straight, never through a proxy, and over plain HTTP only. Signing adds no long-term validation;
+  add it afterwards ([Long-term validation in detail](#long-term-validation-in-detail)).
 - A password-protected document is signed only with its own protection: a new password needs the whole file
   written, so a document set to get one when saved isn't signed until it is saved and opened again (see
   [Protected documents](#protected-documents)). Certificate encryption isn't read at all.
