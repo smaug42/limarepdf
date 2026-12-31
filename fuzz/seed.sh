@@ -12,7 +12,7 @@ signatures="$data/signatures/pyhanko $data/signatures/node-signpdf"
 mkdir -p corpus/open corpus/readers corpus/merge corpus/content corpus/draw corpus/images \
     corpus/verify corpus/signature corpus/trustfiles corpus/pkcs12 corpus/ipp corpus/form_scripts \
     corpus/form_detect corpus/xfa corpus/patterns corpus/redact corpus/xmp corpus/sign \
-    corpus/timestamp_reply corpus/revocation
+    corpus/timestamp_reply corpus/revocation corpus/add_validation
 
 for target in open readers merge form_detect; do
     # shellcheck disable=SC2086 # $signatures is two folders
@@ -26,6 +26,13 @@ find $signatures -name '*.pdf' -exec cp {} corpus/verify/ \;
 # shellcheck disable=SC2086
 find "$data/paragraphs/madeup" $signatures -name '*.pdf' -size -200k | while read -r f; do
     { printf '\000'; cat "$f"; } > "corpus/sign/$(basename "$f")"
+done
+# `add_validation`: the same first byte, picking the password (fuzz_targets/add_validation.rs);
+# the signature samples, read without one. Core's long-term validation tests add their
+# documents, before and after.
+# shellcheck disable=SC2086
+find $signatures -name '*.pdf' -size -200k | while read -r f; do
+    { printf '\000'; cat "$f"; } > "corpus/add_validation/$(basename "$f")"
 done
 
 # Content streams: text in the page's font, a path, colours, the page's picture, a saved
@@ -176,6 +183,7 @@ EOF
 corpus=$PWD/corpus
 if ! (cd .. && LIMAREPDF_FUZZ_SEEDS="$corpus" cargo test -q --locked -p limarepdf-core \
     --test all -- signatures:: signature_trust:: signature_changes:: signature_revocation:: \
+    signature_ltv:: \
     signing:: too_complex:: \
     redact:: redact_look:: redact_patterns:: sanitise:: compact:: form_fill:: form_data:: \
     form_sheet:: form_buttons:: form_button_make:: form_calc:: form_settings:: form_detect:: \

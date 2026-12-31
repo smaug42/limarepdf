@@ -140,6 +140,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "add_validation"
+path = "fuzz_targets/add_validation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "xfa"
 path = "fuzz_targets/xfa.rs"
 test = false
