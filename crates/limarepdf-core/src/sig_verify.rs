@@ -159,7 +159,7 @@ impl SignatureReport {
     /// [`add_online`](Self::add_online) takes in what it found.
     pub fn ask_online(&self, list: &TrustList) -> OnlineAnswers {
         let until = revocation::Until::after(revocation::ALL);
-        revocation::ask(self, list, revocation::LIMIT, until)
+        revocation::ask(self, list, revocation::LIMIT, until, &|| false)
     }
 
     /// Takes in what [`ask_online`](Self::ask_online) found (for this document, or the

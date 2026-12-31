@@ -490,7 +490,7 @@ fn a_check_stops_asking_when_its_time_is_up() {
         .collect();
     let start = Instant::now();
     let until = Until::after(Duration::from_millis(1500));
-    let mut fetcher = Fetcher::new(Duration::from_secs(1), until);
+    let mut fetcher = Fetcher::new(Duration::from_secs(1), until, &|| false);
     let got: Vec<String> = (silent.iter())
         .map(|s| fetcher.get(&s.address("/ocsp"), Ask::Ocsp, Some(b"asked".to_vec())))
         .map(|got| got.unwrap_err())
@@ -505,6 +505,22 @@ fn a_check_stops_asking_when_its_time_is_up() {
     // As the app says it.
     let words = [ALL, Duration::from_secs(60), Duration::from_millis(900)].map(in_words);
     assert_eq!(words, ["2 minutes", "1 minute", "1 second"]);
+}
+
+/// Once the user stops a check (the window's Cancel), no server more is asked.
+#[test]
+fn a_stopped_check_asks_nothing_more() {
+    let server = StandIn::start();
+    server.serve("/a.crl", Reply::Body(b"a list".to_vec()));
+    let stopped = std::cell::Cell::new(false);
+    let stop = || stopped.get();
+    let mut fetcher = Fetcher::new(Duration::from_secs(2), Until::after(ALL), &stop);
+    let a = fetcher.get(&server.address("/a.crl"), Ask::Crl, None);
+    assert_eq!(a.unwrap(), b"a list");
+    stopped.set(true);
+    let b = fetcher.get(&server.address("/b.crl"), Ask::Crl, None);
+    assert_eq!(b.unwrap_err(), "the check was stopped");
+    assert_eq!(server.heard().len(), 1);
 }
 
 /// Fetching follows no redirect, asks over plain HTTP only, and says why nothing came.

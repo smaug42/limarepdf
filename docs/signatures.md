@@ -144,7 +144,8 @@ checkable after the certificates expire.
 3. The window names the servers it will ask. With a timestamp server set in **Settings > Signing**
    ([Timestamps](#timestamps)), **Add a document timestamp from** *the server* is ticked.
 4. Press **Add…**. The window says *Asking the certificates' servers…* meanwhile, then what was added and, for each
-   signature, whether it will check offline, and why not.
+   signature, whether it will check offline, and why not. **Cancel** (or Esc) while it asks stops it, adding nothing,
+   and goes back to the window.
 5. Press **Save…** and choose where. The new file opens in place of the document.
 
 What is added goes after the signatures, so they stay valid (under a certification allowing no changes too), and a
@@ -243,10 +244,11 @@ for its permissions password first ([Sign a protected document](security.md#sign
    handwriting. **Digital IDs…** opens the Digital IDs window, to make or import one: the ID you make, import or
    make the default there is then picked here. The list marks the default, and tells IDs of the same name apart
    as the Digital IDs window does.
-4. **Sign…** (or **Certify…**) signs in the background, then asks where to save the signed document, suggesting
-   `NAME-signed.pdf` beside the original. The signed document opens in place of the one you signed, and is checked
-   as any signed document is. If the document changes while it is being signed (an edit, a password set, text
-   being typed), it stays open as it is, and the signed copy opens in a new tab.
+4. **Sign…** (or **Certify…**) signs in the background (**Cancel** or Esc meanwhile stops it, signing nothing, with
+   what you typed kept), then asks where to save the signed document, suggesting `NAME-signed.pdf` beside the
+   original. The signed document opens in place of the one you signed, and is checked as any signed document is.
+   If the document changes while it is being signed (an edit, a password set, text being typed), it stays open as
+   it is, and the signed copy opens in a new tab.
 
 A missing or wrong password is said under the password, where the keyboard goes, before you are asked where to
 save; any other problem is said at the end of the window. Cancel in the save dialog writes nothing and goes back to
@@ -284,7 +286,8 @@ yours (it sees your network address, as any server you connect to does). LimareP
 it answers is signed by the authority, and LimarePDF checks it before using it, so nothing is lost: a changed answer
 doesn't check. An `https://` address is refused, saying so in Settings, and LimarePDF doesn't follow a server that
 sends it elsewhere, but says where it was sent. It connects straight to the server, never through a proxy, so a network
-that allows only a proxy can't reach one. It waits 30 seconds at most.
+that allows only a proxy can't reach one. It waits 30 seconds at most; **Cancel** in the signing window stops sooner,
+signing nothing.
 
 When no timestamp comes (the server can't be reached, refuses, answers with something that doesn't check or
 doesn't answer in time), nothing is signed and the window says why. **Sign without timestamp** signs straight

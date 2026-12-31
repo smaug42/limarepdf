@@ -1508,19 +1508,22 @@ impl Until {
 }
 
 /// Fetches, keeping what each address gave so it is asked once.
-struct Fetcher {
+struct Fetcher<'a> {
     /// What each server is given, and when the check stops asking.
     limit: Duration,
     until: Until,
+    /// Asked before each request: the user stopped the work (the window's Cancel).
+    stop: &'a dyn Fn() -> bool,
     asked: usize,
     kept: Vec<(Request, Fetched)>,
 }
 
-impl Fetcher {
-    fn new(limit: Duration, until: Until) -> Fetcher {
+impl<'a> Fetcher<'a> {
+    fn new(limit: Duration, until: Until, stop: &'a dyn Fn() -> bool) -> Fetcher<'a> {
         Fetcher {
             limit,
             until,
+            stop,
             asked: 0,
             kept: Vec::new(),
         }
@@ -1530,6 +1533,9 @@ impl Fetcher {
         let key = (address.to_string(), body);
         if let Some((_, got)) = self.kept.iter().find(|(k, _)| *k == key) {
             return got.clone();
+        }
+        if (self.stop)() {
+            return Err("the check was stopped".into());
         }
         let left = self.until.at.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -1566,15 +1572,17 @@ fn in_words(d: Duration) -> String {
 /// (`SignatureReport::ask_online`): first, for each signer and timestamp authority nothing
 /// trusted vouches for, the certificates of issuers missing from its chain (its issuer's
 /// CA-issuers address); then, for each certificate of a trusted chain no answer covers, its
-/// OCSP server, else its CRL. Each server is asked once, over plain HTTP, within `limit`.
+/// OCSP server, else its CRL. Each server is asked once, over plain HTTP, within `limit`,
+/// none once `until` has passed or `stop` says to.
 pub(crate) fn ask(
     report: &SignatureReport,
     list: &trust::TrustList,
     limit: Duration,
     until: Until,
+    stop: &dyn Fn() -> bool,
 ) -> OnlineAnswers {
     let mut got = OnlineAnswers::default();
-    let mut fetcher = Fetcher::new(limit, until);
+    let mut fetcher = Fetcher::new(limit, until, stop);
     let mut work = report.clone();
     for _ in 0..MAX_CHAIN {
         let mut added = false;

@@ -393,11 +393,12 @@ window, which takes no clicks or shortcuts until the dialog closes. Each names i
 acts on one. The button that does the task is highlighted, or red when what it does can't be taken back with Undo,
 or breaks signatures; on Windows and Linux it comes before Cancel, on macOS after. Esc is Cancel, except in a window
 holding work you would lose (a signature drawn, typed or chosen; a digital ID form; a signing form with something
-typed), where only Cancel closes it. In a message, Enter is OK; in a question, Enter presses the highlighted button
-(Save in Save changes?), or Cancel when that button is red (Quit now, Discard), as the system's own dialogs keep
-Cancel the default then. A button you reach with Tab takes Enter itself, and the Enter that opened a dialog
-answers nothing. A message's Copy button copies what it says, to pass on an error. Reasons and technical lists in
-a question are under Details.
+typed), where only Cancel closes it. While a window waits on a server (signing with a timestamp, adding long-term
+validation), Cancel and Esc stop the wait and go back to the window. In a message, Enter is OK; in a question,
+Enter presses the highlighted button (Save in Save changes?), or Cancel when that button is red (Quit now, Discard),
+as the system's own dialogs keep Cancel the default then. A button you reach with Tab takes Enter itself, and the
+Enter that opened a dialog answers nothing. A message's Copy button copies what it says, to pass on an error.
+Reasons and technical lists in a question are under Details.
 
 A dialog fits the window, also as it is resized: narrower in a narrow one, with smaller margins under 600 points
 wide, and in a short one its content scrolls while its buttons stay in view. A dialog opens centred and then stays

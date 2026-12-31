@@ -200,6 +200,60 @@ fn without_a_timestamp_it_offers_to_add_without_one() {
     std::fs::remove_dir_all(&s.dir).unwrap();
 }
 
+/// While adding waits on a server, Cancel (and Esc) stops it and goes back to the first
+/// page, saying nothing was added, the tick box as it was; the server's late answer (here,
+/// its going away) changes nothing.
+#[test]
+fn cancel_stops_adding_and_goes_back() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    theme::install(&ctx);
+    let ty = Typist::new(&ctx);
+    let s = signed("add-validation-cancel");
+    let cancelled = "Adding long-term validation was cancelled: nothing was added.";
+    let mut app = opened(&ctx, &s, "");
+    for esc in [false, true] {
+        // Each stand-in goes silent once, then answers no one.
+        let silent = TsaStandIn::start(vec![Answer::Silent]);
+        app.settings.timestamp_server = silent.address();
+        app.validation_window = None;
+        window_open(&mut app, &ctx, &s);
+        let tree = ty.pause(&mut app);
+        ty.click(&mut app, middle(&tree, "Add…"));
+        for _ in 0..1000 {
+            if !silent.requests().is_empty() {
+                break;
+            }
+            ty.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let asked = silent.requests().len();
+        assert_eq!(asked, 1, "the timestamp server wasn't asked");
+        assert!(app.validating());
+        let tree = ty.pause(&mut app);
+        if esc {
+            let escape = key_with(egui::Key::Escape, egui::Modifiers::NONE);
+            ty.frame(&mut app, vec![escape]);
+        } else {
+            ty.click(&mut app, middle(&tree, "Cancel"));
+        }
+        let tree = ty.pause(&mut app);
+        assert!(!app.validating(), "still adding");
+        assert!(app.validation_window.is_some(), "the window closed");
+        shows(&tree, cancelled);
+        shows(&tree, "Add a document timestamp from 127.0.0.1");
+        drop(silent);
+        for _ in 0..50 {
+            ty.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let tree = ty.pause(&mut app);
+        shows(&tree, cancelled);
+        assert!(!app.validating());
+    }
+    std::fs::remove_dir_all(&s.dir).unwrap();
+}
+
 /// The window, as `every_question_fits_and_is_answered_from_the_keyboard` takes the
 /// dialogs (it isn't one): wide, narrow and short, at each scale, with a long name, long
 /// servers and a long timestamp server, inside the screen with its title and buttons in

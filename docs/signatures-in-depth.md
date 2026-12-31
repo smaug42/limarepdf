@@ -280,8 +280,8 @@ servers…* meanwhile, and the status bar says what came of it.
   address it has included, so one that never answers leaves time for the next), and a server that sends LimarePDF
   elsewhere isn't followed. A request is made once in a check (a list several certificates name is downloaded once),
   at most 64 requests and 2 minutes in all: a certificate not reached by then is *not checked*, saying so (adding
-  long-term validation counts its two rounds of asking together). An OCSP answer is read up to 1 MiB, a CRL up to
-  20 MiB.
+  long-term validation counts its two rounds of asking together; its window's Cancel asks no server more, nor the
+  timestamp server, and adds nothing). An OCSP answer is read up to 1 MiB, a CRL up to 20 MiB.
 - What the servers answer is checked like any answer, kept while the document is open (the app) or for that run
   (the command line), and written into the document only when you add long-term validation ([Long-term validation
   in detail](#long-term-validation-in-detail)). A server that gives nothing usable is named on the certificate's
@@ -510,8 +510,9 @@ token; a larger one (an authority that sends many certificates) is asked for aga
 signature is made again around it. An answer is read only up to 1 MiB, within 30 seconds of starting to look up the
 server, straight from the server and never through a proxy. An `https://` address, an address with a user name and a
 redirect are refused, saying why; the token is signed, so plain HTTP loses nothing. When no timestamp comes, nothing
-is written: the app asks whether to sign without one, and the command line fails. The token's time doesn't change
-the signature's look, which shows your computer's time as Acrobat's does.
+is written: the app asks whether to sign without one, and the command line fails. Cancel in the signing window
+before the server is asked asks it nothing; once asked, its answer is left unread. Either way nothing is signed. The
+token's time doesn't change the signature's look, which shows your computer's time as Acrobat's does.
 
 **Earlier signatures stay valid.** The signature is added after the file's existing bytes, in one new revision,
 and nothing before it changes. A second signer's signature shows on the first one as *signed in field …*, an

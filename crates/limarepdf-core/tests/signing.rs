@@ -13,13 +13,13 @@ use crate::sigkit;
 
 use limarepdf_core::timestamp_seam::{Answer, StandIn};
 use limarepdf_core::{
-    append_edits, sign_document, sign_locks, signing_not_allowed, signing_refused,
-    verify_signatures, AnnotKind, AppendedEdits, ChangeKind, Cipher, DataValue, DisallowedChanges,
-    Encryption, FieldLock, FieldValue, FormData, IdStore, Info, InkColor, LockAction, NewField,
-    NewId, Pdf, Permissions, Restrictions, ReviewState, Shape, ShapeLook, SigKind, SigStatus,
-    SignArt, SignLocks, SignPlace, SignRequest, SignRole, SignStyle, SignatureReport,
-    SignedDocument, Stamp, StampPlace, TextStyle, TimestampFailed, TimestampServer, Trust,
-    TrustList, TrustRole, UnlockedId,
+    append_edits, sign_document, sign_document_unless, sign_locks, signing_not_allowed,
+    signing_refused, verify_signatures, AnnotKind, AppendedEdits, ChangeKind, Cipher, DataValue,
+    DisallowedChanges, Encryption, FieldLock, FieldValue, FormData, IdStore, Info, InkColor,
+    LockAction, NewField, NewId, Pdf, Permissions, Restrictions, ReviewState, Shape, ShapeLook,
+    SigKind, SigStatus, SignArt, SignLocks, SignPlace, SignRequest, SignRole, SignStyle,
+    SignatureReport, SignedDocument, Stamp, StampPlace, TextStyle, TimestampFailed,
+    TimestampServer, Trust, TrustList, TrustRole, UnlockedId,
 };
 use lopdf::{
     dictionary, Dictionary, Document, EncryptionState, EncryptionVersion, Object, ObjectId, Stream,
@@ -3086,6 +3086,20 @@ fn without_a_timestamp_nothing_is_signed() {
         "no timestamp could be had, so nothing was signed: the timestamp server 127.0.0.1 \
          refused to give a timestamp: request not accepted; it doesn't take the digest used"
     );
+}
+
+/// Stopped by the user (the window's Cancel) before the timestamp server is asked, it isn't
+/// asked and nothing is signed.
+#[test]
+fn stopped_signing_asks_for_no_timestamp() {
+    let (stand_in, server) = authority(vec![Answer::Grant]);
+    let r = SignRequest {
+        timestamp: Some(&server),
+        ..req(rsa(), new_box(0))
+    };
+    let e = sign_document_unless(&base_pdf(), None, &r, &|| true).unwrap_err();
+    assert_eq!(e.to_string(), "stopped as asked, so nothing was signed");
+    assert!(stand_in.requests().is_empty());
 }
 
 /// OpenSSL checks the token in timestamped signatures as RFC 3161's (`openssl ts -verify`,

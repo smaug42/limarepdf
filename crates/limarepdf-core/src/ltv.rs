@@ -141,10 +141,28 @@ fn who(s: &OfflineCheck) -> String {
 /// timestamp. Blocks: run it off the UI thread. The result has been checked before it is
 /// returned.
 pub fn add_validation(original: &[u8], req: &ValidationRequest) -> Result<Validated> {
+    add_validation_unless(original, req, &|| false)
+}
+
+/// [`add_validation`], asking `stop` before each request and before the timestamp: once it
+/// says to stop, nothing more is asked and nothing is added (an error).
+pub fn add_validation_unless(
+    original: &[u8],
+    req: &ValidationRequest,
+    stop: &dyn Fn() -> bool,
+) -> Result<Validated> {
     let until = revocation::Until::after(revocation::ALL);
-    add_with(original, req, &|report, list| {
-        revocation::ask(report, list, revocation::LIMIT, until)
+    add_with(original, req, stop, &|report, list| {
+        revocation::ask(report, list, revocation::LIMIT, until, stop)
     })
+}
+
+/// Nothing more is done once `stop` says so: an error, nothing added.
+fn unless_stopped(stop: &dyn Fn() -> bool) -> Result<()> {
+    if stop() {
+        bail!("stopped as asked, so {ADDED_NOTHING}");
+    }
+    Ok(())
 }
 
 /// The servers adding long-term validation to the document `report` checked asks first,
@@ -153,11 +171,12 @@ pub fn validation_servers(report: &SignatureReport) -> Vec<String> {
     revocation::servers(report)
 }
 
-/// [`add_validation`], asking the servers with `ask` (the tests' stand-ins, the fuzz target's
-/// nothing).
+/// [`add_validation_unless`], asking the servers with `ask` (the tests' stand-ins, the fuzz
+/// target's nothing).
 pub(crate) fn add_with(
     original: &[u8],
     req: &ValidationRequest,
+    stop: &dyn Fn() -> bool,
     ask: &dyn Fn(&SignatureReport, &TrustList) -> OnlineAnswers,
 ) -> Result<Validated> {
     let before = verify_signatures(original, req.password, req.trust)?;
@@ -180,6 +199,7 @@ pub(crate) fn add_with(
     // The first revision: what the document and the servers hold for every trusted chain,
     // and the document timestamp.
     let online = ask(&before, req.trust);
+    unless_stopped(stop)?;
     let mut work = before.clone();
     work.add_online(online.clone(), req.trust);
     let mut expected = offline_checks(&work);
@@ -193,6 +213,7 @@ pub(crate) fn add_with(
     dss.write(&mut pdf)?;
     let (mut bytes, field) = match req.timestamp {
         Some(server) => {
+            unless_stopped(stop)?;
             let (bytes, field) = stamp(original, &pdf, req.password, server)?;
             (bytes, Some(field))
         }
@@ -208,6 +229,7 @@ pub(crate) fn add_with(
         let mut stamped = verify_signatures(&bytes, req.password, req.trust)?;
         (stamped.signatures).retain(|s| s.fields.iter().any(|f| f == field));
         let online = ask(&stamped, req.trust);
+        unless_stopped(stop)?;
         stamped.add_online(online.clone(), req.trust);
         expected.extend(offline_checks(&stamped));
         let mut pdf = incremental::open_base(&bytes, req.password)?;
@@ -254,10 +276,10 @@ pub(crate) fn fuzz_add(data: &[u8], password: Option<&str>) {
         timestamp: None,
     };
     let nothing = |_: &SignatureReport, _: &TrustList| OnlineAnswers::default();
-    let Ok(v) = add_with(data, &req, &nothing) else {
+    let Ok(v) = add_with(data, &req, &|| false, &nothing) else {
         return;
     };
-    match add_with(&v.bytes, &req, &nothing) {
+    match add_with(&v.bytes, &req, &|| false, &nothing) {
         Err(e) if e.downcast_ref::<NothingToAdd>().is_some() => {}
         Err(e) => panic!("adding again failed: {e:#}"),
         Ok(again) => panic!("adding again added {:?}", again.added),

@@ -19,6 +19,7 @@ use limarepdf_core::{
     WrongPassword,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
@@ -1204,8 +1205,9 @@ pub struct Unsaved {
 
 /// The signing window's work in the background.
 enum SignTask {
-    /// The ID unlocked, and the document signed in memory.
-    Signing(Receiver<limarepdf_core::Result<Unsaved>>),
+    /// The ID unlocked, and the document signed in memory; and what tells it to stop
+    /// (Cancel).
+    Signing(Receiver<limarepdf_core::Result<Unsaved>>, Arc<AtomicBool>),
     /// The signed document written where the signer chose.
     Saving(Receiver<limarepdf_core::Result<Signed>>),
 }
@@ -1466,10 +1468,12 @@ impl SignWindow {
         self.no_timestamp = None;
         self.error = None;
         self.field_error = None;
-        self.task = Some(SignTask::Signing(spawn(ctx, move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let signing = spawn(ctx, move || {
             let unlocked = store.unlock(&id, &password.0)?;
             drop(password);
-            let signed = limarepdf_core::sign_document(
+            let signed = limarepdf_core::sign_document_unless(
                 &input.base,
                 input.edited.as_ref(),
                 &SignRequest {
@@ -1484,6 +1488,7 @@ impl SignWindow {
                     password: input.password.as_deref(),
                     timestamp: timestamp.as_ref(),
                 },
+                &|| stopped.load(Ordering::Relaxed),
             )?;
             let signed = Signed {
                 path: PathBuf::new(),
@@ -1500,7 +1505,23 @@ impl SignWindow {
                 password: input.password,
             };
             Ok(Unsaved { signed, store, id })
-        })));
+        });
+        self.task = Some(SignTask::Signing(signing, stop));
+    }
+
+    /// Cancel while signing: the work is told to stop (it asks the timestamp server nothing
+    /// if it hasn't yet) and left to end on its own, unread; back to the form, what was typed
+    /// kept, saying nothing was signed.
+    fn cancel(&mut self) {
+        if let Some(SignTask::Signing(_, stop)) = &self.task {
+            stop.store(true, Ordering::Relaxed);
+            self.task = None;
+            self.error = Some(match self.certify {
+                true => "Certifying was cancelled: the document wasn't certified.".into(),
+                false => "Signing was cancelled: the document wasn't signed.".into(),
+            });
+            self.focus = Some(Field::Password);
+        }
     }
 
     /// Writes the document signed in memory to `out` in the background (#451), not over
@@ -1550,7 +1571,7 @@ impl SignWindow {
     /// refused, the window saying why.
     fn finished(&mut self) -> Option<SignOut> {
         let ended = match self.task.as_ref()? {
-            SignTask::Signing(rx) => poll(rx)?.map(|u| SignOut::Save(Box::new(u))),
+            SignTask::Signing(rx, _) => poll(rx)?.map(|u| SignOut::Save(Box::new(u))),
             SignTask::Saving(rx) => poll(rx)?.map(|s| SignOut::Done(Box::new(s))),
         };
         self.task = None;
@@ -1617,19 +1638,25 @@ impl SignWindow {
             "Signing"
         };
         let busy = match (&self.task, &self.asking) {
-            (Some(SignTask::Signing(_)), Some(server)) => {
+            (Some(SignTask::Signing(..)), Some(server)) => {
                 Some(format!("{doing} and asking {server} for a timestamp…"))
             }
-            (Some(SignTask::Signing(_)), None) => Some(format!("{doing}…")),
+            (Some(SignTask::Signing(..)), None) => Some(format!("{doing}…")),
             (Some(SignTask::Saving(_)), _) => Some("Saving…".to_string()),
             (None, _) => None,
         };
+        // While signing, Esc is Cancel.
+        let signing = matches!(self.task, Some(SignTask::Signing(..)));
         let (_, esc) = window(title, "digital sign")
             .file(Some(&place))
-            .esc(empty && busy.is_none() && !saving)
+            .esc(signing || (empty && busy.is_none() && !saving))
             .show(ctx, |ui| {
                 if let Some(what) = &busy {
                     busy_ui(ui, what);
+                    // Saving can't be stopped: what is half written would be worse.
+                    if signing && dialogs::footer(ui, None, &[Btn::cancel()]).is_some() {
+                        self.cancel();
+                    }
                     return;
                 }
                 if let Some(why) = self.no_timestamp.clone() {
@@ -1667,7 +1694,9 @@ impl SignWindow {
                     out = form;
                 }
             });
-        if esc {
+        if esc && signing {
+            self.cancel();
+        } else if esc {
             out = SignOut::Cancel;
         }
         out
