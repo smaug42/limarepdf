@@ -8350,6 +8350,51 @@ impl<'a> Typist<'a> {
         self.frame(app, vec![])
     }
 
+    /// The window drawn as [`Typist::frame`] draws it, and the characters drawn in it that
+    /// have no glyph in their font (egui draws a box for them), each with the text it is in.
+    fn missing_glyphs(&self, app: &mut App) -> std::collections::BTreeSet<String> {
+        self.time.set(self.time.get() + 0.05);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(self.width, TEST_HEIGHT),
+            )),
+            time: Some(self.time.get()),
+            ..Default::default()
+        };
+        let (ctx, mut frame) = (self.ctx, eframe::Frame::_new_kittest());
+        let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
+        out.textures_delta.clear();
+        // Each section of each text drawn: its font and its text.
+        fn walk(s: &egui::Shape, out: &mut Vec<(egui::FontId, String)>) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let job = &t.galley.job;
+                    for section in &job.sections {
+                        let r = &section.byte_range;
+                        let text = job.text[r.start.0..r.end.0].to_string();
+                        out.push((section.format.font_id.clone(), text));
+                    }
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for c in &out.shapes {
+            walk(&c.shape, &mut texts);
+        }
+        let mut missing = std::collections::BTreeSet::new();
+        for (font, text) in texts {
+            for c in text.chars().filter(|c| !c.is_whitespace()) {
+                if !ctx.fonts_mut(|f| f.has_glyph(&font, c)) {
+                    missing.insert(format!("{c} (U+{:04X}) in {text:?}", c as u32));
+                }
+            }
+        }
+        missing
+    }
+
     /// Press `key` with `modifiers`; the window as it then is.
     fn key(
         &self,

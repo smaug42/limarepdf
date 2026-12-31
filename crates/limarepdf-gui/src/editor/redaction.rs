@@ -33,7 +33,7 @@ pub(super) fn look_ui(ui: &mut egui::Ui, look: &mut RedactLook, own: &[CodeList]
         }
     });
     ui.horizontal(|ui| {
-        let codes = ui.menu_button("Codes ▾", |ui| {
+        let codes = crate::theme::menu_button(ui, "Codes", |ui| {
             if codes_menu(ui, look, own) {
                 asked.edit_codes = true;
                 ui.close();

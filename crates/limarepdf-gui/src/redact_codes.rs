@@ -340,7 +340,7 @@ pub fn window(ctx: &egui::Context, e: &mut CodesEdit) -> Outcome {
                 });
             }
             ui.add_enabled_ui(room, |ui| {
-                ui.menu_button("Copy a built-in list ▾", |ui| {
+                theme::menu_button(ui, "Copy a built-in list", |ui| {
                     for l in built_in() {
                         if ui.button(&l.name).clicked() {
                             e.add(l);
