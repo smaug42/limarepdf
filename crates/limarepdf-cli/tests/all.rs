@@ -3,6 +3,7 @@
 //! (`verify::the_input_itself_is_refused`). A new test file is added here, or it
 //! never runs: the lint job's tools/check-test-programs.py fails until it is.
 
+mod add_validation;
 mod annotations;
 mod bookmarks;
 mod encrypt;
