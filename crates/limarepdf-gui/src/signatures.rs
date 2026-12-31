@@ -726,6 +726,8 @@ pub struct DetailsOut {
     pub go_to: Option<(usize, f32)>,
     /// Ask the certificates' servers whether any was withdrawn.
     pub check_online: bool,
+    /// Add long-term validation to the document (#252).
+    pub add_validation: bool,
 }
 
 /// The trust question for what the Details window of `s` asked for, if it asked to trust
@@ -837,6 +839,13 @@ pub fn details(ctx: &Context, doc: &str, c: &Checked, i: usize, asking: bool) ->
                 if b.clicked() {
                     out.check_online = true;
                 }
+                let b = ui
+                    .add_enabled(!asking, egui::Button::new("Add long-term validation…"))
+                    .on_hover_text(ADD_VALIDATION)
+                    .on_disabled_hover_text("Waits until the servers have answered.");
+                if b.clicked() {
+                    out.add_validation = true;
+                }
                 match signed_version_blocked(s) {
                     Some(why) => {
                         ui.add_enabled(false, egui::Button::new("View signed version"))
@@ -947,6 +956,12 @@ fn details_body(ui: &mut Ui, c: &Checked, s: &DigitalSignature, asking: bool) {
 /// Check online's hover text, in Details and as the command's.
 pub const CHECK_ONLINE: &str = "Ask the servers the signatures' certificates name whether any \
                                 was withdrawn by its issuer.";
+
+/// Add long-term validation's hover text, in Details and as the command's (#252).
+pub const ADD_VALIDATION: &str = "Add the certificates and the servers' answers about them to \
+                                  the document, so its signatures can be checked offline, and \
+                                  with a timestamp after their certificates expire. Saved as a \
+                                  new file.";
 
 /// Under Details' facts: what Check online sends, and where what it finds is kept.
 const ONLINE_NOTE: &str = "Check online sends the servers only which certificates it asks \

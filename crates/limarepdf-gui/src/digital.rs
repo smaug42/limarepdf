@@ -28,7 +28,7 @@ const WIDTH: f32 = 460.0;
 /// The narrowest a signature's Reason and Location are beside each other.
 const REASON_WIDTH: f32 = 180.0;
 
-fn clean(s: &str) -> String {
+pub(crate) fn clean(s: &str) -> String {
     display_line(s, 80)
 }
 
@@ -87,7 +87,7 @@ fn unusable(id: &DigitalId) -> Option<String> {
 // ------------------------------------------------------------------ background work
 
 /// Runs `work` on a background thread; its result arrives on the receiver.
-fn spawn<T: Send + 'static>(
+pub(crate) fn spawn<T: Send + 'static>(
     ctx: &Context,
     work: impl FnOnce() -> limarepdf_core::Result<T> + Send + 'static,
 ) -> Receiver<limarepdf_core::Result<T>> {
@@ -101,7 +101,9 @@ fn spawn<T: Send + 'static>(
 }
 
 /// The result, once the work is done.
-fn poll<T>(rx: &Receiver<limarepdf_core::Result<T>>) -> Option<limarepdf_core::Result<T>> {
+pub(crate) fn poll<T>(
+    rx: &Receiver<limarepdf_core::Result<T>>,
+) -> Option<limarepdf_core::Result<T>> {
     match rx.try_recv() {
         Ok(r) => Some(r),
         Err(TryRecvError::Empty) => None,
@@ -206,7 +208,7 @@ fn id_ui(ui: &mut Ui, id: &DigitalId) {
     }
 }
 
-fn error(ui: &mut Ui, e: &Option<String>) {
+pub(crate) fn error(ui: &mut Ui, e: &Option<String>) {
     if let Some(e) = e {
         ui.add(egui::Label::new(RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
     }
@@ -259,15 +261,15 @@ pub(crate) fn refused_sentence(why: &str) -> String {
 }
 
 /// `e` as a sentence.
-fn sentence(e: &anyhow::Error) -> String {
+pub(crate) fn sentence(e: &anyhow::Error) -> String {
     format!("{}.", capital(format!("{e:#}").trim_end_matches('.')))
 }
 
-fn window<'a>(title: &'a str, id: &str) -> Shell<'a> {
+pub(crate) fn window<'a>(title: &'a str, id: &str) -> Shell<'a> {
     Shell::new(title).id(id).width(WIDTH + 2.0 * dialogs::SIDE)
 }
 
-fn busy_ui(ui: &mut Ui, what: &str) {
+pub(crate) fn busy_ui(ui: &mut Ui, what: &str) {
     dialogs::content(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -1170,7 +1172,7 @@ fn save_path(f: &mut ExportForm, ext: &str, kind: &str) -> Option<PathBuf> {
         .ok()
 }
 
-fn capital(s: &str) -> String {
+pub(crate) fn capital(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),

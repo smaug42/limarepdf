@@ -340,6 +340,7 @@ static FORMS: &[Entry] = &[
         &[
             Cmd(Act::Signatures),
             Cmd(Act::CheckOnline),
+            Cmd(Act::AddValidation),
             Sep,
             Cmd(Act::SignDigital),
             Cmd(Act::Certify),
