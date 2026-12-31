@@ -271,7 +271,8 @@ servers…* meanwhile, and the status bar says what came of it.
   answers about it.
 - For a signer or timestamp authority nothing trusted vouches for yet, it fetches the certificates of issuers
   missing from its chain, from the address the certificate gives for its issuer, up to ten up, so that a chain to an
-  authority you trust can be found. Trust still comes from your list alone.
+  authority you trust can be found. Trust still comes from your list alone. One that can't be fetched is named in
+  the status bar, with why.
 - An OCSP request holds the certificate's serial number and SHA-1 digests of its issuer's name and key, as OCSP
   servers expect, and no nonce, so a server's answers made ahead can be given. A CRL and a certificate are plain
   downloads. Nothing of the document, its name or yours is sent (each server sees your network address, as any

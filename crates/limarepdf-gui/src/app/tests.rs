@@ -7879,7 +7879,7 @@ fn checking_online_asks_in_the_background_and_keeps_what_is_found() {
     assert_eq!(actions::why_not(&c, check), waits);
     app.ask_online(&ctx, 0, list.clone());
     wait(&mut app, answered);
-    let said = "Checked signed.pdf online: every certificate checked has an answer.";
+    let said = "Checked signed.pdf online: the 2 certificates checked all have an answer.";
     assert_eq!(app.status, said);
     assert!(matches!(alice(&app), Some(RevocationStatus::Good(a)) if a.online));
     let heard = server.heard().into_iter().map(|h| (h.method, h.path));

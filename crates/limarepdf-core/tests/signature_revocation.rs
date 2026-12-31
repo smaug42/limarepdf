@@ -608,6 +608,27 @@ fn missing_issuers_are_fetched() {
     );
 }
 
+/// An issuer's certificate that can't be fetched is recorded as asked for and why, once,
+/// though each round of looking asks for it again: the check isn't one that asked nothing.
+#[test]
+fn a_failed_fetch_of_an_issuer_is_recorded() {
+    let server = StandIn::start();
+    let leaf = Issue {
+        issuers: Some(server.address("/inter.cer")),
+        ..alice()
+    };
+    let ch = chain_of(Issue::default(), leaf);
+    let pdf = sign(&base_pdf(), &id_of(&ch.leaf), &Field::default(), &stamped());
+    let (list, r) = checked(&ch, &pdf);
+    let online = seam::ask_within(&r, &list, Duration::from_secs(10));
+    assert_eq!(heard(&server), pairs(&[("GET", "/inter.cer")]));
+    assert!(!online.is_empty());
+    let failed: Vec<&str> = online.failures().collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let from = failed[0].starts_with("the certificate server 127.0.0.1");
+    assert!(from && failed[0].contains("404"), "{failed:?}");
+}
+
 // ------------------------------------------------------------------ cross-checked
 
 /// LimarePDF's verdicts on OCSP answers and revocation lists about Alice's certificate

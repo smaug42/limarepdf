@@ -1334,6 +1334,12 @@ impl OnlineAnswers {
         self.answers.found.is_empty() && self.certs.is_empty() && self.failed.is_empty()
     }
 
+    /// Why asking gave nothing usable, in order, each reason once for each certificate: for
+    /// a certificate checked, or one whose issuer's certificate was fetched.
+    pub fn failures(&self) -> impl Iterator<Item = &str> {
+        self.failed.iter().map(|(_, why)| why.as_str())
+    }
+
     /// Adds what a later check found: its failures replace those of the same certificates.
     pub fn merge(&mut self, other: OnlineAnswers) {
         self.answers.take(&other.answers);
@@ -1594,15 +1600,35 @@ pub(crate) fn ask(
     for _ in 0..MAX_CHAIN {
         let mut added = false;
         for c in missing_issuers(&work) {
+            // Why none of its addresses gave a certificate, kept unless one did.
+            let (mut fails, mut came) = (Vec::new(), false);
             for address in access_addresses(&c, id::AD_CA_ISSUERS) {
-                let Ok(bytes) = fetcher.get(&address, Ask::Issuer, None) else {
-                    continue;
+                let bytes = match fetcher.get(&address, Ask::Issuer, None) {
+                    Ok(bytes) => bytes,
+                    Err(why) => {
+                        fails.push(why);
+                        continue;
+                    }
                 };
-                for i in trust::read_certificates(&bytes).unwrap_or_default() {
+                let read = trust::read_certificates(&bytes).unwrap_or_default();
+                if read.is_empty() {
+                    let host = http::Address::parse(&address, false).map(|a| a.host);
+                    let who = server_name(&host.unwrap_or_default(), Ask::Issuer);
+                    fails.push(format!("{who} sent no certificate LimarePDF can read"));
+                }
+                for i in read {
+                    came = true;
                     if !got.certs.iter().any(|o| o.sha256 == i.sha256) {
                         got.certs.push(i);
                         added = true;
                     }
+                }
+            }
+            // Each round of looking asks again (answered from what was kept): said once.
+            let sha = c.info().sha256;
+            for why in fails.into_iter().filter(|_| !came) {
+                if !got.failed.iter().any(|(s, w)| *s == sha && *w == why) {
+                    got.failed.push((sha.clone(), why));
                 }
             }
         }
