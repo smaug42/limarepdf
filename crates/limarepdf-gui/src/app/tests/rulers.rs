@@ -86,6 +86,33 @@ fn places_and_sizes_are_shown_and_typed_in_the_units_chosen() {
     assert_eq!(shown_in(&mut app, &ctx, "X"), "1 in");
 }
 
+/// X, Y, Width and Height clicked into one after the other and the last left with Enter,
+/// nothing typed, change nothing: in inches they show 1.39 in for 100 points, and taking
+/// that back moved the picture, an undo step and unsaved changes for a click.
+#[test]
+fn boxes_clicked_into_and_left_change_nothing() {
+    let (ctx, mut app, picture) = picture_tab();
+    select(&mut app, &ctx, &[picture]);
+    app.open_inspector();
+    settle(&mut app, &ctx);
+    if node(&settled_at(&mut app, &ctx, 1400.0), "X").is_none() {
+        click_named(&mut app, &ctx, "Position and size");
+    }
+    app.act(&ctx, Act::Units(Unit::In));
+    assert_eq!(shown_in(&mut app, &ctx, "X"), "1.39 in");
+    let (was, steps) = (box_of(&app, picture), app.tabs[0].history().1);
+    for name in ["X", "Y", "Width", "Height"] {
+        click_named(&mut app, &ctx, name);
+        settle(&mut app, &ctx);
+    }
+    let enter = key_with(Key::Enter, egui::Modifiers::NONE);
+    window(&mut app, &ctx, 1400.0, vec![enter]);
+    settle(&mut app, &ctx);
+    assert_eq!(box_of(&app, picture), was, "moved");
+    assert_eq!(app.tabs[0].history().1, steps, "an undo step");
+    assert!(!app.tabs[0].dirty, "unsaved changes");
+}
+
 fn near(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(&b).all(|(p, q)| (p - q).abs() < 0.3)
 }

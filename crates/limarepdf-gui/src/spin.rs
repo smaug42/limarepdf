@@ -1,7 +1,8 @@
 //! The number box (ENH-48): a spin box, as word processors and PDF editors have them (Word,
 //! LibreOffice, Acrobat). Type a number, or step it with the ▲ and ▼ at its right or the Up
 //! and Down keys (Page Up and Page Down, ten steps); dragging doesn't change it. What is
-//! typed takes effect on Enter or on leaving the box. A number out of range is replaced by
+//! typed takes effect on Enter or on leaving the box; left as it shows, the value stays
+//! exactly as it was, not as rounded for showing. A number out of range is replaced by
 //! the nearest allowed, as LibreOffice does, and a note under the box says so for a few
 //! seconds, as does a box left with something that isn't a number. Every number box in
 //! LimarePDF is one of these, and a test keeps it so.
@@ -307,7 +308,10 @@ impl<N: Numeric> Widget for Spin<'_, N> {
         if r.lost_focus() {
             let esc = ui.input(|i| i.key_pressed(Key::Escape));
             let left_empty = mixed && text.trim().is_empty();
-            if !esc && !left_empty {
+            // Left as it showed, nothing was typed: what it shows is the value to two places,
+            // and taking that back would change it (moving an object by a click in inches).
+            let as_shown = !mixed && text == shown(old);
+            if !esc && !left_empty && !as_shown {
                 (new, note) = reading.take(&text, (!mixed).then_some(old));
             }
             ui.data_mut(|d| d.remove::<String>(typing_id));
@@ -723,6 +727,30 @@ mod tests {
 
     /// #242: a length, kept in points, is shown in the units set and stepped in them; a
     /// number typed is in those units, and one typed with another unit's name is in that.
+    /// Clicked into and left, by Enter or a click away, nothing typed: the value stays
+    /// exactly as it was, not the two places the box shows (in inches 100.123 points
+    /// shows as 1.39 in, which is 100.08). The same text typed again changes nothing
+    /// either; a number that differs is taken.
+    #[test]
+    fn a_box_left_as_it_shows_changes_nothing() {
+        let mut b = Boxed::new(100.123f32, -5000.0..=20000.0);
+        b.length = true;
+        crate::units::set(&b.ctx, crate::units::Unit::In);
+        assert_eq!(b.text(), "1.39 in");
+        let inside = b.rect.left_center() + Vec2::new(8.0, 0.0);
+        b.click_at(inside);
+        b.key(Key::Enter);
+        assert_eq!(b.value, 100.123, "left with Enter");
+        b.click_at(inside);
+        b.frame(vec![]);
+        b.click_at(Pos2::new(300.0, 250.0));
+        assert_eq!(b.value, 100.123, "left with a click away");
+        b.type_in("1.39 in");
+        assert_eq!(b.value, 100.123, "the same typed again");
+        b.type_in("1.4");
+        assert!((b.value - 100.8).abs() < 1e-3, "{}", b.value);
+    }
+
     #[test]
     fn a_length_is_shown_and_typed_in_the_units_set() {
         let mut b = Boxed::new(72.0f32, -5000.0..=20000.0);
