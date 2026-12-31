@@ -557,7 +557,13 @@ with the 14 inputs `signing.rs`'s timestamp tests write: the stand-in's grants f
 and one too large for its room, and a refusal, each as the HTTP answer, the reply in it and any token in that):
 `timestamp_reply`, which reads any bytes as a request's nonce, the signature value asked for and the server's answer,
 and checks the answer, its reply and its token as signing does, found nothing (573,043 inputs). The other nineteen
-targets found nothing in the same run.
+targets found nothing in the same run. The revocation answers target's first run (#252, 2026-12-30, on d486316 with
+the change, in the `fuzz` workflow started by hand on the branch, for the same reason; nightly 2026-12-29,
+cargo-fuzz 0.13.2 and the same limits, seeded with the 4 inputs `signature_revocation.rs` writes: an OCSP answer
+about the leaf, the root's revocation list about the intermediate, the CMS's revocation choice holding the OCSP
+answer, and Acrobat's attribute holding both): `revocation`, which reads any bytes as a certificate, its issuer's
+and an answer, read as an OCSP answer, as a revocation list and as the places signatures carry them, and checked for
+the certificate, found nothing (1,491,714 inputs). The other twenty targets found nothing in the same run.
 
 The desktop app's startup and responsiveness figures in
 [Performance](performance.md#startup-and-responsiveness) (REL-07) come from the app's
