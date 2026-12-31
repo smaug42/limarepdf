@@ -138,6 +138,57 @@ fn a_marks_look_changes_in_one_step_and_one_look_is_given_to_several() {
     assert!(marks(&app).iter().all(|m| m.redaction == Some(code_look())));
 }
 
+/// Two marks selected, their look once applied changed in the inspector (Fill unticked),
+/// then Undo with the inspector still showing them: the look stays as it was, Redo there to
+/// do it again; the inspector, holding the new look, gave it back at once. And overlay text
+/// still being typed for them is pending, kept before a save, as one mark's is.
+#[test]
+fn several_marks_look_undone_stays_undone_and_saving_keeps_their_text() {
+    let ctx = test_ctx();
+    let mut app = objects_tab(&ctx);
+    mark_one(&mut app, &ctx);
+    let other = [70.0, 106.0, 166.0, 126.0];
+    assert!(app.tabs[0].edit(&ctx, |p| p.add_redaction_mark(0, &[other], "").map(drop)));
+    let ids: Vec<(u32, u16)> = marks(&app).iter().map(|m| m.id).collect();
+    app.tabs[0].ed.selection = crate::selection::Selection::annots_from(0, ids);
+    let looks = |app: &App| -> Vec<RedactLook> {
+        (marks(app).into_iter())
+            .map(|m| m.redaction.unwrap_or_default())
+            .collect()
+    };
+    let filled = |app: &App| -> Vec<bool> { looks(app).iter().map(|l| l.fill.is_some()).collect() };
+    assert_eq!(filled(&app), [true, true]);
+    let steps = app.tabs[0].history().1;
+    click_named(&mut app, &ctx, "Fill");
+    settle(&mut app, &ctx);
+    assert_eq!(filled(&app), [false, false], "not unfilled");
+    assert_eq!(app.tabs[0].history().1, steps + 1, "not one undo step");
+
+    app.act(&ctx, Act::Undo);
+    for _ in 0..3 {
+        settle(&mut app, &ctx);
+    }
+    assert_eq!(filled(&app), [true, true], "put straight back");
+    assert_eq!(app.tabs[0].history().2, 1, "nothing to redo");
+    app.act(&ctx, Act::Redo);
+    settle(&mut app, &ctx);
+    assert_eq!(filled(&app), [false, false], "not done again");
+
+    let ty = Typist::new(&ctx);
+    let field = middle(&ty.pause(&mut app), "Overlay text");
+    ty.click(&mut app, field);
+    ty.text(&mut app, "(b)(6)");
+    assert!(app.tabs[0].ed.pending(), "the text typed isn't pending");
+    // What Save does first, before it asks about the marks (whose window would take the
+    // keyboard, and the typing settle by itself).
+    assert!(app.tabs[0].keep_typing(&ctx), "not kept");
+    let texts: Vec<String> = (marks(&app).into_iter())
+        .filter_map(|a| a.redaction.map(|l| l.text))
+        .collect();
+    assert_eq!(texts, ["(b)(6)", "(b)(6)"]);
+    assert!(!app.tabs[0].ed.pending(), "still pending once kept");
+}
+
 #[test]
 fn pointing_at_a_mark_shows_its_look_once_applied() {
     let ctx = test_ctx();

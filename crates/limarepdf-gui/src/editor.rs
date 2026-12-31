@@ -319,6 +319,11 @@ pub enum Typed {
     Field,
     /// The selected comment's changes in the inspector.
     Comment,
+    /// The colour or opacity of several comments selected, changed in the inspector.
+    Comments,
+    /// The look once applied of several redaction marks selected, changed in the
+    /// inspector: their overlay text too.
+    Marks,
     /// A reply to a comment: every draft reply, one at a time (see [`Editor::draft`]).
     Reply,
     /// The look of words selected with the read tool, or of lines among several objects
@@ -332,13 +337,15 @@ pub enum Typed {
 }
 
 impl Typed {
-    pub const ALL: [Typed; 10] = [
+    pub const ALL: [Typed; 12] = [
         Typed::Text,
         Typed::Writing,
         Typed::Object,
         Typed::Paragraph,
         Typed::Field,
         Typed::Comment,
+        Typed::Comments,
+        Typed::Marks,
         Typed::Reply,
         Typed::Words,
         Typed::Objects,
@@ -348,13 +355,15 @@ impl Typed {
     /// What Undo and Redo keep first: all but draft replies, which stay drafts, as Word and
     /// Google Docs keep them. Added first, Undo would take one back instead of the change
     /// before.
-    pub const BUT_DRAFTS: [Typed; 9] = [
+    pub const BUT_DRAFTS: [Typed; 11] = [
         Typed::Text,
         Typed::Writing,
         Typed::Object,
         Typed::Paragraph,
         Typed::Field,
         Typed::Comment,
+        Typed::Comments,
+        Typed::Marks,
         Typed::Words,
         Typed::Objects,
         Typed::FieldProps,
@@ -388,7 +397,11 @@ enum Kept {
     Paragraph(Box<ParaEdit>),
     /// The value the field had before.
     Field(String),
+    /// Changes the inspector holds, which stay in it ([`Typed::Comment`],
+    /// [`Typed::Comments`], [`Typed::Marks`]).
     Comment,
+    Comments,
+    Marks,
     /// The draft and the comment it answers.
     Reply((u32, u16), Draft),
     Words(Box<Chosen>),
@@ -3211,6 +3224,10 @@ impl Editor {
         self.fields_insp = None;
         self.annots.clear();
         self.annot_insp = None;
+        // Read again from the document: holding a look changed before, they would give it
+        // back after Undo.
+        self.annots_insp = None;
+        self.redact_many = None;
         self.ink = None;
     }
 
@@ -3365,6 +3382,8 @@ impl Editor {
                 (acts.pop()?, Kept::Field(original))
             }
             Typed::Comment => (self.annot_changes()?, Kept::Comment),
+            Typed::Comments => (self.annots_change()?, Kept::Comments),
+            Typed::Marks => (self.marks_change()?, Kept::Marks),
             // One draft at a time: one that can't be added is put back alone.
             Typed::Reply => {
                 let id = *self.drafts.iter().find(|(_, d)| d.ready())?.0;
@@ -3410,7 +3429,7 @@ impl Editor {
                 self.para = Some(*pe);
             }
             Kept::Field(original) => self.form.uncommit(original),
-            Kept::Comment => {}
+            Kept::Comment | Kept::Comments | Kept::Marks => {}
             Kept::Reply(id, d) => {
                 self.drafts.insert(id, d);
             }
@@ -3518,15 +3537,18 @@ impl Editor {
     }
 
     /// Whether something typed isn't in the document yet: new text, a note or text box
-    /// being typed on the page, a form field being typed in, the selected comment's
-    /// changes in the inspector, a draft reply to a comment, the selected words' or
-    /// objects' look changed in the inspector, or the selected form field's name typed there.
-    /// Saving keeps it first, and closing asks, as for unsaved changes.
+    /// being typed on the page, a form field being typed in, the selected comment's or
+    /// comments' or redaction marks' changes in the inspector, a draft reply to a comment,
+    /// the selected words' or objects' look changed in the inspector, or the selected form
+    /// field's name typed there. Saving keeps it first, and closing asks, as for unsaved
+    /// changes.
     pub fn pending(&self) -> bool {
         self.adding.as_ref().is_some_and(PageText::has_text)
             || self.writing.as_ref().is_some_and(Writing::changed)
             || self.form.typing()
             || self.annot_changes().is_some()
+            || self.annots_change().is_some()
+            || self.marks_change().is_some()
             || self.drafts.values().any(Draft::ready)
             || self.insp_change().is_some()
             || self.para_change().is_some()
@@ -3542,6 +3564,52 @@ impl Editor {
             .selected_annot()
             .filter(|a| a.id == *id && !a.locked())?;
         (!e.same_as(&AnnotEdit::of(a))).then(|| Action::SetAnnot(a.page, a.id, e.clone()))
+    }
+
+    /// Several comments selected: their page and those whose looks were read (one too
+    /// large to read can only be deleted), and the colour they show while each has one of
+    /// its own (not a text box's or callout's, set with its text, nor a stamp's) and the
+    /// opacity, as the inspector shows them.
+    fn read_annots(&self) -> Option<(usize, Vec<&Annot>, Option<[f32; 3]>, f32)> {
+        let (page, _) = self.selection.annots()?;
+        let read: Vec<&Annot> = (self.selected_annots().into_iter())
+            .filter(|a| !a.unread)
+            .collect();
+        let own = |a: &&Annot| a.text_style.is_none() && a.kind != AnnotKind::Stamp;
+        let coloured = !read.is_empty() && read.iter().all(own);
+        let colour = coloured.then(|| read.iter().find_map(|a| a.color).unwrap_or([0.0; 3]));
+        let opacity = read.first().map_or(1.0, |a| a.opacity);
+        Some((page, read, colour, opacity))
+    }
+
+    /// Several comments' colour or opacity changed in the inspector and not yet in the
+    /// document, as the change that makes it.
+    fn annots_change(&self) -> Option<Action> {
+        let look = self.annots_insp.as_ref()?;
+        let (page, read, colour, opacity) = self.read_annots()?;
+        let ids: Vec<(u32, u16)> = read.iter().map(|a| a.id).collect();
+        if ids != look.ids {
+            return None;
+        }
+        let new_colour = match (look.colour, colour) {
+            (Some(c), Some(was)) if !same_color(c, was) => Some(c),
+            _ => None,
+        };
+        let new_opacity = Some(look.opacity).filter(|o| (o - opacity).abs() > 1e-4);
+        (new_colour.is_some() || new_opacity.is_some())
+            .then(|| Action::SetAnnotLooks(page, ids, new_colour, new_opacity))
+    }
+
+    /// Several redaction marks' look once applied changed in the inspector and not yet in
+    /// the document, as the change that gives it to them all. It shows the first one's.
+    fn marks_change(&self) -> Option<Action> {
+        let (ids, shared) = self.redact_many.as_ref()?;
+        let (page, read, ..) = self.read_annots()?;
+        let marks = read.iter().all(|a| a.kind == AnnotKind::Redact);
+        let same = read.iter().map(|a| a.id).eq(ids.iter().copied());
+        let first = read.first()?.redaction.clone().unwrap_or_default();
+        (marks && same && !same_look(shared, &first))
+            .then(|| Action::SetRedactLooks(page, ids.clone(), shared.clone()))
     }
 
     /// The selected object's changes in the inspector, or typed over its line on the page,
@@ -9689,12 +9757,11 @@ impl Editor {
         });
         ui.separator();
         // Those whose looks were read: one too large to read can only be deleted.
-        let read: Vec<&Annot> = all.iter().filter(|a| !a.unread).collect();
+        let Some((_, read, colour_now, opacity_now)) = self.read_annots() else {
+            return;
+        };
+        let read: Vec<Annot> = read.into_iter().cloned().collect();
         let read_ids: Vec<(u32, u16)> = read.iter().map(|a| a.id).collect();
-        let own = |a: &&Annot| a.text_style.is_none() && a.kind != AnnotKind::Stamp;
-        let coloured = !read.is_empty() && read.iter().all(own);
-        let colour_now = coloured.then(|| read.iter().find_map(|a| a.color).unwrap_or([0.0; 3]));
-        let opacity_now = read.first().map_or(1.0, |a| a.opacity);
         if (self.annots_insp.as_ref()).is_none_or(|l| l.ids != read_ids) {
             self.annots_insp = Some(AnnotsLook {
                 ids: read_ids.clone(),
@@ -9724,9 +9791,9 @@ impl Editor {
         // Redaction marks share their look once applied (#253), shown as the first's and
         // given to them all once a change settles.
         if !read.is_empty() && read.iter().all(|a| a.kind == AnnotKind::Redact) {
-            let first = read[0].redaction.clone().unwrap_or_default();
             if (self.redact_many.as_ref()).is_none_or(|(i, _)| *i != read_ids) {
-                self.redact_many = Some((read_ids.clone(), first.clone()));
+                let first = read[0].redaction.clone().unwrap_or_default();
+                self.redact_many = Some((read_ids.clone(), first));
             }
             if let Some((_, shared)) = self.redact_many.as_mut() {
                 ui.separator();
@@ -9738,24 +9805,18 @@ impl Editor {
                 if r.clicked() {
                     self.redact_look = shared.clone();
                 }
-                if !same_look(shared, &first) && settled(ui.ctx()) {
-                    let ids = read_ids.clone();
-                    let change = Action::SetRedactLooks(page, ids, shared.clone());
-                    self.actions.push(change);
-                    self.redact_many = None;
-                }
             }
         }
         // Each change made once it settles, as one comment's is.
-        let new_colour = match (look.colour, colour_now) {
-            (Some(c), Some(was)) if !same_color(c, was) => Some(c),
-            _ => None,
-        };
-        let new_opacity = Some(look.opacity).filter(|o| (o - opacity_now).abs() > 1e-4);
-        if (new_colour.is_some() || new_opacity.is_some()) && settled(ui.ctx()) {
-            let change = Action::SetAnnotLooks(page, read_ids, new_colour, new_opacity);
-            self.actions.push(change);
-            self.annots_insp = None;
+        if settled(ui.ctx()) {
+            if let Some(change) = self.marks_change() {
+                self.actions.push(change);
+                self.redact_many = None;
+            }
+            if let Some(change) = self.annots_change() {
+                self.actions.push(change);
+                self.annots_insp = None;
+            }
         }
         if theme::glyph_button(ui, icon::TRASH, "Delete").clicked() {
             self.actions.push(Action::DeleteAnnots(page, ids));

@@ -359,6 +359,52 @@ fn the_toolbar_keeps_off_a_note_s_icon_when_zoomed_out() {
     assert!(bottom >= foot - 0.01, "two: {bottom} above {foot}");
 }
 
+/// The inspector's Opacity slider pressed in its middle and let go, as people do; the
+/// window settled after.
+fn opacity_halfway(app: &mut App, ctx: &egui::Context) {
+    let tree = settled_at(app, ctx, 1400.0);
+    let slider = (tree.nodes.iter())
+        .find(|(_, n)| n.label() == Some("Opacity") && n.role() == egui::Role::Slider)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the slider");
+    let p = egui::pos2(
+        ((slider.x0 + slider.x1) / 2.0) as f32,
+        ((slider.y0 + slider.y1) / 2.0) as f32,
+    );
+    let down = vec![egui::Event::PointerMoved(p), press(p, true)];
+    window(app, ctx, 1400.0, down);
+    window(app, ctx, 1400.0, vec![press(p, false)]);
+    settle(app, ctx);
+    settled_at(app, ctx, 1400.0);
+}
+
+/// Several comments' opacity changed, then Undo with the inspector still showing them: it
+/// stays undone, with Redo there to do it again; the inspector, holding the new opacity,
+/// gave it back at once. Selected again later, they stay as they are.
+#[test]
+fn undo_of_several_comments_look_stays_undone() {
+    let (ctx, mut app, c) = comments_tab();
+    note_and(&mut app, &ctx, &[mid(RECT)]);
+    let opacity =
+        |app: &App| [c.note, c.rect].map(|id| app.tabs[0].pdf.annotation(id).unwrap().opacity);
+    let was = opacity(&app);
+    opacity_halfway(&mut app, &ctx);
+    let half = opacity(&app);
+    assert!(half.iter().all(|o| (o - 0.5).abs() < 0.05), "{half:?}");
+    let before = steps(&app);
+    undo(&mut app, &ctx);
+    for _ in 0..3 {
+        settled_at(&mut app, &ctx, 1400.0);
+    }
+    assert_eq!(opacity(&app), was, "put straight back");
+    assert_eq!(steps(&app), before - 1, "an undo step added");
+    assert_eq!(app.tabs[0].history().2, 1, "nothing to redo");
+    key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+    note_and(&mut app, &ctx, &[mid(RECT)]);
+    settled_at(&mut app, &ctx, 1400.0);
+    assert_eq!(opacity(&app), was, "given again when selected again");
+}
+
 /// Several comments selected: Set status and the tick set them on each, one undo step each;
 /// the inspector's Opacity changes each one's, one step; its Colour shows while each has a
 /// colour of its own, not with a text box among them.
@@ -383,20 +429,7 @@ fn several_comments_share_status_tick_opacity_and_colour() {
     let tree = settled_at(&mut app, &ctx, 1400.0);
     let says = inspector_says(&tree);
     assert!(says.iter().any(|s| s == "Colour"), "{says:?}");
-    // The slider's middle, pressed and let go as people do.
-    let slider = (tree.nodes.iter())
-        .find(|(_, n)| n.label() == Some("Opacity") && n.role() == egui::Role::Slider)
-        .and_then(|(_, n)| n.bounds())
-        .expect("the slider");
-    let p = egui::pos2(
-        ((slider.x0 + slider.x1) / 2.0) as f32,
-        ((slider.y0 + slider.y1) / 2.0) as f32,
-    );
-    let down = vec![egui::Event::PointerMoved(p), press(p, true)];
-    window(&mut app, &ctx, 1400.0, down);
-    window(&mut app, &ctx, 1400.0, vec![press(p, false)]);
-    settle(&mut app, &ctx);
-    settled_at(&mut app, &ctx, 1400.0);
+    opacity_halfway(&mut app, &ctx);
     for id in both {
         let o = a(&app, id).opacity;
         assert!((o - 0.5).abs() < 0.05, "{id:?}'s opacity: {o}");
