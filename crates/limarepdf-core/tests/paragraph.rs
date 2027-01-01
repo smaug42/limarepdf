@@ -2581,6 +2581,48 @@ fn indents_move_a_paragraphs_lines_inside_its_edges_and_are_read_again() {
     assert!(kept && saved(&q) == before, "set as read, the page changed");
 }
 
+/// A paragraph's indents stay with it when its page is cropped, the crop taken away again,
+/// its white margins trimmed, or the page turned and back (the stage 4 audit's A2.15):
+/// LimarePDF's record of its frame is on the page as shown, whose corner a crop moves.
+/// Turned a quarter, its lines are no paragraph to edit.
+#[test]
+fn indents_stay_when_the_page_is_cropped_trimmed_or_turned_and_back() {
+    let (_, was) = format_of(&indented_justified());
+    let indents = |f| ParagraphFormat {
+        left: 36.0,
+        right: 24.0,
+        ..f
+    };
+    let want = indents(was);
+    let (p, _) = formatted(indented_justified(), indents);
+    // Cropped by 50 at the top and 20 on the left, saved and opened again.
+    let mut q = p.clone();
+    q.set_crop_margins(0, [50.0, 40.0, 30.0, 20.0]).unwrap();
+    let mut q = reopened(&mut q);
+    let (edges, read) = format_of(&q);
+    assert!(near(edges, (52.0, 492.0)), "cropped: {edges:?}");
+    assert!(same_format(&read, &want), "cropped: {read:?}");
+    q.set_crop_margins(0, [0.0; 4]).unwrap();
+    let (edges, read) = format_of(&q);
+    assert!(near(edges, (72.0, 512.0)), "shown whole: {edges:?}");
+    assert!(same_format(&read, &want), "shown whole: {read:?}");
+    // Trimmed.
+    let mut q = p.clone();
+    let trimmed = q.trim_white_margins(&[0]).unwrap();
+    assert_eq!(trimmed.cropped, vec![0], "{trimmed:?}");
+    let (_, read) = format_of(&q);
+    assert!(same_format(&read, &want), "trimmed: {read:?}");
+    // Turned a quarter, then back.
+    let mut q = p.clone();
+    q.rotate_pages(&[0], 90).unwrap();
+    let blocks = q.page_blocks(0).unwrap();
+    assert!(blocks.iter().all(|b| b.doubt.is_some()), "{blocks:?}");
+    q.rotate_pages(&[0], -90).unwrap();
+    let (edges, read) = format_of(&q);
+    assert!(near(edges, (72.0, 512.0)), "turned back: {edges:?}");
+    assert!(same_format(&read, &want), "turned back: {read:?}");
+}
+
 /// A hanging indent starts a paragraph's first line at its left indent and the others that
 /// much further in, left-aligned or justified; read again, it is that hanging indent, the
 /// frame's left edge where the first line starts.

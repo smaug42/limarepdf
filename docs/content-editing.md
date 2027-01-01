@@ -116,9 +116,9 @@ While you type:
   spacing](#indents-and-spacing)).
 - Once you move a paragraph's edges, change its alignment, indents or spacing, or split it with Enter, LimarePDF
   keeps a small note of its edges, indents and spacing in the file (in the page's private data, which other apps
-  don't show), so the paragraph opens again the same, after saving too. Without it, a centred paragraph would
-  open narrower, as its lines no longer reach its edges. If another app moves the paragraph's lines, its edges are
-  worked out from the lines again.
+  don't show), so the paragraph opens again the same, after saving too, and after its page is cropped, trimmed
+  or resized. Without it, a centred paragraph would open narrower, as its lines no longer reach its edges. If
+  another app moves the paragraph's lines, its edges are worked out from the lines again.
 - **Enter** starts a new paragraph within the frame, with the first line's indent if it has one, its space after
   and before between them; **Shift+Enter** starts a new line. As in Word, each new paragraph keeps the frame:
   opened again, even with a single line, it is a paragraph between the same edges, with the same indents and

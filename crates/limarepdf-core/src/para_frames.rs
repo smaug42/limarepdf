@@ -11,6 +11,7 @@
 //!
 //! Positions are in points on the displayed page (y down), as [`crate::Block`]'s.
 
+use crate::matrix as mx;
 use crate::paragraph::{Align, Block, Doubt, Frame, LineSpacing, VisualLine};
 use crate::{Pdf, Result};
 use lopdf::{Document, Object, ObjectId};
@@ -357,11 +358,32 @@ impl Pdf {
         self.write_frames(page, &frames)
     }
 
+    /// Page `page`'s frames moved as its corner as shown moves when its crop box changes
+    /// (the stage 4 audit's A2.15): from where `was`, its [`Pdf::visual_matrix`] before, put
+    /// the corner to where it is now, so that they stay where their lines are. A page turned
+    /// otherwise than when they were written shows their lines turned, edited a line at a
+    /// time; turned back, they are where they were.
+    pub(crate) fn frames_follow_crop(
+        &mut self,
+        page: ObjectId,
+        was: ([f32; 6], f32, f32),
+    ) -> Result<()> {
+        let (before, _, h) = was;
+        let (now, _, h_now) = self.visual_matrix(page);
+        let Some(back) = mx::inv(now) else {
+            return Ok(());
+        };
+        // The top left corner shown before (y up from the foot in `before`), where it is now.
+        let (x, y) = mx::apply(before, 0.0, h);
+        let (u, v) = mx::apply(back, x, y);
+        self.move_frames(page, 1.0, (u, h_now - v))
+    }
+
     /// Page `page`'s frames, with their indents and spacing, moved as its content is when it
-    /// is resized (#248): `scale` times as large on the page as shown, then shifted by
-    /// `shift` (points across and down), so that they are still where their lines are.
-    /// Nothing is written where the page has none.
-    pub(crate) fn scale_frames(
+    /// is resized (#248) or cropped: `scale` times as large on the page as shown, then
+    /// shifted by `shift` (points across and down), so that they are still where their lines
+    /// are. Nothing is written where the page has none.
+    pub(crate) fn move_frames(
         &mut self,
         page: ObjectId,
         scale: f32,
@@ -610,7 +632,7 @@ mod tests {
             frame(300.0, format(LineSpacing::Exactly(14.0))),
         ];
         pdf.keep_frames(page, &kept, (100.0, 360.0)).unwrap();
-        pdf.scale_frames(page, 0.5, (10.0, 20.0)).unwrap();
+        pdf.move_frames(page, 0.5, (10.0, 20.0)).unwrap();
         let got = pdf.kept_frames(page);
         let want = |top: f32, line| KeptFrame {
             top: top * 0.5 + 20.0,
@@ -633,7 +655,7 @@ mod tests {
         ];
         assert_eq!(got, wanted);
         let other = pdf.page_ids()[1];
-        pdf.scale_frames(other, 0.5, (10.0, 20.0)).unwrap();
+        pdf.move_frames(other, 0.5, (10.0, 20.0)).unwrap();
         assert!(pdf.page_data(other, KEY).is_none(), "none written");
     }
 }
