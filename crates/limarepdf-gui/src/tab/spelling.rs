@@ -243,7 +243,7 @@ impl Tab {
     /// The comment or field holding `w` selected and its place shown on its page.
     fn show_wrong(&mut self, w: &Wrong) {
         if let Holder::Annot(id) = w.holder {
-            self.ed.selection = Selection::Annot { page: w.page, id };
+            self.ed.selection = Selection::one_annot(w.page, id);
         }
         self.show_mark(w.page, w.bbox);
     }

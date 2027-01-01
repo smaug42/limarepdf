@@ -169,7 +169,7 @@ fn a_tick_is_its_makers_own() {
     pdf.set_ticked(one, true, "Ann").unwrap();
     let mut app = comments_tab(&ty, pdf);
     name_me(&mut app, "Bob");
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: one };
+    app.tabs[0].ed.selection = Selection::one_annot(0, one);
     let tree = calm(&mut app, &ty);
     assert_eq!(card_ticks(&tree), [false], "Bob sees Ann's tick");
     assert_eq!(inspector_tick(&tree), Some(false), "Bob sees Ann's tick");

@@ -3452,7 +3452,7 @@ pub fn context_items(sel: &Selection) -> &'static [&'static [Act]] {
         ],
         // A file attachment's Open file and Save file… first, as Acrobat's (#245; only a
         // file attachment's), then its Set Status and check mark (#244).
-        Selection::Annot { .. } => &[
+        Selection::Annots { ids, .. } if ids.len() == 1 => &[
             &[Act::OpenAttached, Act::SaveAttached],
             // Only a polygon's or polyline's, where it was right-clicked (#243).
             &[Act::AddPoint, Act::DeletePoint],

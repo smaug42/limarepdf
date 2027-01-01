@@ -165,7 +165,7 @@ fn backspace_takes_back_a_corner_and_esc_drops_them() {
     let note = comments(&app)[0].id;
     let three = [(100.0, 100.0), (200.0, 150.0), (300.0, 100.0)];
     corners(&mut app, &ty, &three);
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: note };
+    app.tabs[0].ed.selection = Selection::one_annot(0, note);
     tap_key(&mut app, &ty, Key::Backspace);
     assert_eq!(comments(&app).len(), 1, "the note was deleted");
     tap_key(&mut app, &ty, Key::Enter);
@@ -361,7 +361,7 @@ fn selecting(ty: &Typist, pdf: Pdf, id: (u32, u16)) -> App {
     let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
     assert!(app.add_tab(ty.ctx, pdf, None, None, false));
     app.act(ty.ctx, Act::Tool(Tool::Select));
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id };
+    app.tabs[0].ed.selection = Selection::one_annot(0, id);
     ty.pause(&mut app);
     app
 }
@@ -543,10 +543,7 @@ fn the_inspector_gives_a_polygon_a_cloud_and_a_polyline_an_arrowhead() {
     undo(&mut app, &ty);
     assert!(!cloudy(&app), "still cloudy");
 
-    app.tabs[0].ed.selection = Selection::Annot {
-        page: 0,
-        id: polyline,
-    };
+    app.tabs[0].ed.selection = Selection::one_annot(0, polyline);
     let tree = settled_at(&mut app, &ctx, 1400.0);
     assert_eq!(usable(&tree, "Line colour"), Some(true));
     for name in ["Outline", "Fill", "Cloudy border"] {

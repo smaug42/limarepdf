@@ -541,7 +541,7 @@ fn a_text_box_is_aligned_while_typed_or_selected() {
     app.act(&ctx, Act::Tool(Tool::Select));
     let t = &mut app.tabs[0];
     t.ed.annots(&t.pdf, 0);
-    t.ed.selection = Selection::Annot { page: 0, id };
+    t.ed.selection = Selection::one_annot(0, id);
     t.ed.write_selected();
     settled_at(&mut app, &ctx, 1400.0);
     let steps = app.tabs[0].history().1;
@@ -555,7 +555,7 @@ fn a_text_box_is_aligned_while_typed_or_selected() {
     // Selected: Ctrl+R again, as Word's rule, aligns it left; Undo puts it back right.
     let t = &mut app.tabs[0];
     t.ed.annots(&t.pdf, 0);
-    t.ed.selection = Selection::Annot { page: 0, id };
+    t.ed.selection = Selection::one_annot(0, id);
     settled_at(&mut app, &ctx, 1400.0);
     assert!(app.tabs[0].ed.writing.is_none(), "still typed in");
     assert_eq!(aligned(&app), Some(TextAlign::Right));

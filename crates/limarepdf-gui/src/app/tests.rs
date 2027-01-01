@@ -327,7 +327,7 @@ fn controls_have_clear_names_in_every_state() {
     app.act(&ctx, Act::Tool(Tool::Read));
 
     for (n, id) in comments.into_iter().enumerate() {
-        app.tabs[0].ed.selection = Selection::Annot { page: 0, id };
+        app.tabs[0].ed.selection = Selection::one_annot(0, id);
         clear_names(&mut app, &ctx, &format!("Comment {n}"), &mut bad);
     }
     app.tabs[0].ed.selection = Selection::None;
@@ -5374,7 +5374,7 @@ fn a_note_is_kept_by_esc_a_click_outside_or_ctrl_enter() {
     let ed = &app.tabs[0].ed;
     assert!(ed.writing.is_none() && !ed.pending());
     assert_eq!(ed.tool, Tool::Read);
-    assert!(matches!(ed.selection, Selection::Annot { page: 0, .. }));
+    assert!(ed.selection.annot().is_some_and(|(page, _)| page == 0));
     app.act(&ctx, Act::Undo);
     assert!(comments(&app).is_empty());
     // A click on the page outside the note keeps it and puts down nothing else; the
@@ -5605,7 +5605,7 @@ fn text_boxes_refuse_at_the_caret_what_they_cant_write() {
     let t = &mut app.tabs[0];
     let id = t.pdf.annotations()[0].id;
     t.ed.annots(&t.pdf, 0);
-    t.ed.selection = Selection::Annot { page: 0, id };
+    t.ed.selection = Selection::one_annot(0, id);
     click_named(&mut app, &ctx, "Text");
     let tree = typed(&mut app, "\u{2FFFE}");
     assert!(noted(&tree, page_text::REFUSED), "no note in the inspector");
@@ -5667,7 +5667,7 @@ fn tab_leaves_the_inspector_s_text_box() {
     let t = &mut app.tabs[0];
     let id = t.pdf.annotations()[0].id;
     t.ed.annots(&t.pdf, 0);
-    t.ed.selection = Selection::Annot { page: 0, id };
+    t.ed.selection = Selection::one_annot(0, id);
     click_named(&mut app, &ctx, "Text");
     // A click moves egui's clock on: the typist's starts after it.
     let ty = Typist::new(&ctx);
@@ -6829,7 +6829,7 @@ fn docked_controls_stay_docked_through_resizing() {
     let mut app = app_with(&ctx, 1);
     with_notes(&mut app, &ctx);
     let id = app.tabs[0].pdf.annotations()[0].id;
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id };
+    app.tabs[0].ed.selection = Selection::one_annot(0, id);
     let (dock, float) = (
         Some("Dock controls on the right".to_string()),
         Some("Float controls near selection".to_string()),
@@ -7226,7 +7226,7 @@ fn typing_in_a_note(ctx: &egui::Context, typed: &str) -> App {
     assert!(app.add_tab(ctx, pdf, None, None, false));
     let t = &mut app.tabs[0];
     t.ed.annots(&t.pdf, 0);
-    t.ed.selection = Selection::Annot { page: 0, id };
+    t.ed.selection = Selection::one_annot(0, id);
     t.ed.write_selected();
     t.ed.writing.as_mut().expect("open for typing").text = typed.into();
     assert!(!t.dirty);
@@ -8651,7 +8651,7 @@ fn a_second_note_on_a_page_does_not_undo_into_the_first() {
             .find(|a| a.contents == text)
             .expect("the note");
         t.ed.annots(&t.pdf, 0);
-        t.ed.selection = Selection::Annot { page: 0, id: a.id };
+        t.ed.selection = Selection::one_annot(0, a.id);
         t.ed.write_selected();
         ty.pause(app);
     };
@@ -8681,7 +8681,7 @@ fn an_open_note_stays_open_while_its_inspector_changes_it() {
     let ty = Typist::new(&ctx);
     let t = &mut app.tabs[0];
     t.ed.annots(&t.pdf, 0);
-    t.ed.selection = Selection::Annot { page: 0, id: note };
+    t.ed.selection = Selection::one_annot(0, note);
     t.ed.write_selected();
     ty.pause(&mut app);
     ty.key(&mut app, Key::End, egui::Modifiers::NONE);
@@ -8936,7 +8936,7 @@ fn start_typing(app: &mut App, ty: &Typist, case: &str, note: (u32, u16)) {
         "comment in the inspector" => {
             let t = &mut app.tabs[0];
             t.ed.annots(&t.pdf, 0);
-            t.ed.selection = Selection::Annot { page: 0, id: note };
+            t.ed.selection = Selection::one_annot(0, note);
             let tree = ty.pause(app);
             ty.click(app, middle(&tree, "Comment"));
         }

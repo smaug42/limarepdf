@@ -272,7 +272,7 @@ fn a_text_box_and_fields_show_their_text_aligned_while_it_is_typed() {
     assert!(app.add_tab(&ctx, pdf, None, None, false));
     let t = &mut app.tabs[0];
     t.ed.annots(&t.pdf, 0);
-    t.ed.selection = Selection::Annot { page: 0, id };
+    t.ed.selection = Selection::one_annot(0, id);
     t.ed.write_selected();
     let (min, k) = ty.page(&mut app);
     let middle = min.x + (rect[0] + rect[2]) / 2.0 * k;
@@ -353,7 +353,7 @@ fn an_open_text_box_follows_its_inspector_s_changes() {
     assert!(app.add_tab(&ctx, pdf, None, None, false));
     let t = &mut app.tabs[0];
     t.ed.annots(&t.pdf, 0);
-    t.ed.selection = Selection::Annot { page: 0, id };
+    t.ed.selection = Selection::one_annot(0, id);
     t.ed.write_selected();
     ty.pause(&mut app);
     // Bigger, with a thick border, as the inspector makes it.
@@ -508,7 +508,7 @@ fn a_text_box_another_app_wrote_is_typed_in_as_it_is_written() {
         assert!(app.add_tab(&ctx, pdf, None, None, false));
         let t = &mut app.tabs[0];
         t.ed.annots(&t.pdf, 0);
-        t.ed.selection = Selection::Annot { page: 0, id };
+        t.ed.selection = Selection::one_annot(0, id);
         t.ed.write_selected();
         let (min, k) = ty.page(&mut app);
         let got = settled_shown_rows(&mut app, &ty, text, &want);

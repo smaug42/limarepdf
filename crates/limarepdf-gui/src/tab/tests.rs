@@ -364,7 +364,7 @@ fn placing_goes_back_to_reading_unless_the_tool_is_kept() {
         .push(Action::AddShapeAnnot(0, Shape::Rect, rect));
     t.apply_actions(&ctx);
     assert_eq!(t.ed.tool, Tool::Read);
-    assert!(matches!(t.ed.selection, Selection::Annot { page: 0, .. }));
+    assert!(t.ed.selection.annot().is_some_and(|(page, _)| page == 0));
     // Kept active: the tool stays, nothing selected, ready for the next one.
     t.ed.keep = vec![Tool::Rect];
     t.ed.set_tool(Tool::Rect);

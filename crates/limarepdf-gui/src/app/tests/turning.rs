@@ -191,7 +191,7 @@ fn a_drawing_still_turns_by_its_handle() {
     assert!(app.add_tab(&ctx, pdf, None, None, false));
     app.act(&ctx, Act::Tool(Tool::Select));
     settle(&mut app, &ctx);
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id };
+    app.tabs[0].ed.selection = Selection::one_annot(0, id);
     let bbox = |app: &App| {
         let annots = app.tabs[0].pdf.page_annotations(0).unwrap();
         annots.into_iter().find(|a| a.id == id).unwrap().bbox

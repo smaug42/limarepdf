@@ -34,7 +34,7 @@ pub(super) fn two_notes(ctx: &egui::Context) -> (App, (u32, u16), (u32, u16)) {
 
 /// Select comment `id` on page 1, as a click on it does, and let the window settle.
 pub(super) fn select(app: &mut App, ctx: &egui::Context, id: (u32, u16)) {
-    app.tabs[app.active].ed.selection = Selection::Annot { page: 0, id };
+    app.tabs[app.active].ed.selection = Selection::one_annot(0, id);
     settle(app, ctx);
 }
 
@@ -372,7 +372,7 @@ fn search_for(app: &mut App, ty: &Typist, words: &str) -> TreeUpdate {
 /// Select comment `id` on page `page` of the tab in front and type `text` in its reply box,
 /// after a click in it, as people do.
 fn draft_on(app: &mut App, ty: &Typist, page: usize, id: (u32, u16), text: &str) {
-    app.tabs[app.active].ed.selection = Selection::Annot { page, id };
+    app.tabs[app.active].ed.selection = Selection::one_annot(page, id);
     let tree = calm(app, ty);
     let (r, _) = node(&tree, "Reply").expect("no reply box");
     tap(app, ty, r.center());
@@ -566,7 +566,7 @@ fn a_card_and_its_mark_select_each_other() {
     let selected = card(&tree, "Walrus first").is_some_and(|c| c.selected);
     assert!(selected, "its card isn't selected");
     // Selected on the page by the app: its card selected and scrolled to.
-    app.tabs[0].ed.selection = Selection::Annot { page: 1, id: last };
+    app.tabs[0].ed.selection = Selection::one_annot(1, last);
     let tree = calm(&mut app, &ty);
     let c = card(&tree, "Walrus last").expect("the list didn't scroll to the card");
     assert!(c.selected, "the card isn't selected");
@@ -617,7 +617,7 @@ fn only_the_cards_in_view_are_drawn() {
     let counted = ["3000 comments", "3,000 comments"].contains(&all.as_str());
     assert!(counted, "{all:?}");
     let id = last.unwrap();
-    app.tabs[0].ed.selection = Selection::Annot { page: 2, id };
+    app.tabs[0].ed.selection = Selection::one_annot(2, id);
     let tree = calm(&mut app, &ty);
     let c = card(&tree, "Walrus 2999").expect("the last card isn't drawn once selected");
     assert!(c.selected, "its card isn't selected");
@@ -900,7 +900,7 @@ fn a_comment_the_filter_hides_can_still_be_selected_on_the_page() {
         cards(&tree).iter().all(|c| !c.selected),
         "a card is selected"
     );
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: one };
+    app.tabs[0].ed.selection = Selection::one_annot(0, one);
     calm(&mut app, &ty);
     run(&mut app, &ty, Act::NextComment);
     assert_eq!(chosen(&app), Some(three), "Next went to the comment hidden");
@@ -1143,7 +1143,7 @@ fn deleted_comments_take_their_cards_away() {
     let tree = calm(&mut app, &ty);
     assert_eq!(listed(&tree), ["Walrus one", "Walrus two"], "Undo");
     // On the page, selected there.
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: one };
+    app.tabs[0].ed.selection = Selection::one_annot(0, one);
     calm(&mut app, &ty);
     app.act(&ctx, Act::DeleteSelection);
     let tree = calm(&mut app, &ty);
@@ -1161,7 +1161,7 @@ fn deleted_comments_take_their_cards_away() {
     };
     assert!(app.tabs[0].edit(&ctx, add));
     let three = three.unwrap();
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: three };
+    app.tabs[0].ed.selection = Selection::one_annot(0, three);
     let tree = calm(&mut app, &ty);
     assert!(card(&tree, "Walrus three").is_some_and(|c| c.selected));
     app.act(&ctx, Act::Undo);
@@ -1220,7 +1220,7 @@ fn a_comment_too_large_to_show_is_deleted() {
     budget_seam::with_limit(short, || {
         let mut app = comments_tab(&ty, pdf);
         // On the page, selected there.
-        app.tabs[0].ed.selection = Selection::Annot { page: 0, id: two };
+        app.tabs[0].ed.selection = Selection::one_annot(0, two);
         calm(&mut app, &ty);
         app.act(&ctx, Act::DeleteSelection);
         calm(&mut app, &ty);
@@ -1266,7 +1266,7 @@ fn a_draft_shows_on_its_card_and_stays_with_its_tab() {
     assert_eq!(chosen(&app), None, "the click on nothing kept it selected");
     let kept = app.tabs[0].ed.draft(one);
     assert_eq!(kept, Some("Walrus left"), "a click away lost it");
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: two };
+    app.tabs[0].ed.selection = Selection::one_annot(0, two);
     let tree = calm(&mut app, &ty);
     let cs = cards(&tree);
     let drafted: Vec<bool> = cs.iter().map(Card::drafted).collect();
@@ -1286,7 +1286,7 @@ fn a_draft_shows_on_its_card_and_stays_with_its_tab() {
     // Back: each tab its own.
     to_tab(&mut app, &ty, "seal.pdf");
     assert_eq!(app.active, 0, "the first tab isn't in front");
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: one };
+    app.tabs[0].ed.selection = Selection::one_annot(0, one);
     let tree = calm(&mut app, &ty);
     let kept = reply_box(&tree);
     let kept = kept.as_deref();
@@ -1506,7 +1506,7 @@ fn previous_and_next_comment_go_through_the_cards() {
     run(&mut app, &ty, Act::PrevComment);
     assert_eq!(at(&app), (Some(b2), 1), "Previous from nothing");
     // Through the cards from the first, each one shown on the page.
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: a };
+    app.tabs[0].ed.selection = Selection::one_annot(0, a);
     calm(&mut app, &ty);
     let mut went = Vec::new();
     for _ in 0..4 {
@@ -1535,7 +1535,7 @@ fn previous_and_next_comment_go_through_the_cards() {
     assert_eq!(said.as_deref(), Some("No more comments after this one"));
     run(&mut app, &ty, Act::PrevComment);
     assert_eq!(chosen(&app), Some(b2), "Previous");
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: a };
+    app.tabs[0].ed.selection = Selection::one_annot(0, a);
     calm(&mut app, &ty);
     let said = run(&mut app, &ty, Act::PrevComment);
     assert_eq!(chosen(&app), Some(a), "Previous went past the first");
@@ -1543,7 +1543,7 @@ fn previous_and_next_comment_go_through_the_cards() {
     // The filter: the highlight hidden is gone past.
     tick(&mut app, &ty, "Highlight", Role::CheckBox);
     close_filter(&mut app, &ty);
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id: a };
+    app.tabs[0].ed.selection = Selection::one_annot(0, a);
     calm(&mut app, &ty);
     run(&mut app, &ty, Act::NextComment);
     assert_eq!(chosen(&app), Some(b1), "Next went to the highlight hidden");

@@ -510,10 +510,7 @@ fn context_menus_list_registered_commands() {
         loose: false,
     };
     let words = Selection::word((0, 0));
-    let annot = Selection::Annot {
-        page: 0,
-        id: (1, 0),
-    };
+    let annot = Selection::one_annot(0, (1, 0));
     for sel in [Selection::None, object, words, annot] {
         for group in context_items(&sel) {
             for &a in *group {

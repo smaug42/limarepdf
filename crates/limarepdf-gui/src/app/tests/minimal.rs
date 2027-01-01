@@ -1040,7 +1040,7 @@ fn docking_and_panels_hold_through_switches_and_narrow_windows() {
     let mut app = app_with(&ctx, 1);
     with_notes(&mut app, &ctx);
     let id = app.tabs[0].pdf.annotations()[0].id;
-    let note = Selection::Annot { page: 0, id };
+    let note = Selection::one_annot(0, id);
     app.tabs[0].ed.selection = note.clone();
     let dock = Some("Dock controls on the right".to_string());
     let float = Some("Float controls near selection".to_string());

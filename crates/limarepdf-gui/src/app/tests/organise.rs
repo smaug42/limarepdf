@@ -1477,7 +1477,7 @@ fn draft_left(ctx: &egui::Context, selected: usize) -> App {
     let yellow = [1.0, 1.0, 0.0];
     let id = (pdf.add_note(0, (100.0, 100.0), yellow, "Walrus one", "Tester")).unwrap();
     assert!(app.add_tab(ctx, pdf, None, None, false));
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id };
+    app.tabs[0].ed.selection = Selection::one_annot(0, id);
     settle(&mut app, ctx);
     click_named(&mut app, ctx, "Reply");
     let typed = vec![egui::Event::Text("Walrus draft".into())];

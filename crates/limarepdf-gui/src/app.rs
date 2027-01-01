@@ -5861,8 +5861,6 @@ impl App {
                 // now replaces the pages, fields or objects copied or cut before, once it is
                 // (a Copy or Cut refused leaves them).
                 let t = &mut self.tabs[self.active];
-                let fields = t.ed.selection.fields().is_some();
-                let objects = t.ed.selection.objects().is_some();
                 match (t.ed.typing_id(), clip) {
                     // The typing takes the keyboard back, and then the system copies or cuts
                     // what is selected in it, or pastes at its caret.
@@ -5873,68 +5871,26 @@ impl App {
                         }
                         self.clip = Some((clip, id));
                     }
-                    // Over words selected while reading: the system pastes, and what it
-                    // pastes is typed in their place, as Ctrl+V types it (`App::type_over`).
-                    (None, Clip::Paste) if t.ed.selection.words().is_some() => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-                    }
-                    // Form fields (#402) and objects (#240): copied or cut whole, and pasted on
-                    // a page.
-                    (None, Clip::Copy) if fields => self.copy_fields(ctx, false),
-                    (None, Clip::Cut) if fields => self.copy_fields(ctx, true),
-                    (None, Clip::Copy) if objects => self.copy_objects(ctx, false),
-                    (None, Clip::Cut) if objects => self.copy_objects(ctx, true),
-                    // What the system's clipboard holds is asked for first, as what was copied
-                    // last wins: LimarePDF's pages, fields or objects if it is what they gave
-                    // it, else what it holds; a picture goes on the page in view
-                    // (`App::type_over`).
                     (None, Clip::Paste) => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-                        self.paste_asked = Some(ctx.input(|i| i.time));
-                    }
-                    // Pages are cut to paste elsewhere; the system's clipboard gets their
-                    // names, so that the paste keys work wherever the clipboard was empty.
-                    (None, Clip::Cut) if t.ed.selection.pages().is_some() => {
-                        let chosen = t.ed.selection.pages().cloned().unwrap_or_default();
-                        let chosen: Vec<usize> = chosen.into_iter().collect();
-                        let names = pages_named(t, &chosen);
-                        // Before they are cut: letting go takes back pages cut before.
-                        self.let_go();
-                        let t = &mut self.tabs[self.active];
-                        ctx.copy_text(names.clone());
-                        self.gave = Some(Gave::Text(names));
-                        let n = t.cut_selected_pages();
-                        self.status = format!(
-                            "Cut {}: paste to put them where the insertion bar is, or after the \
-                             pages selected, in this document or another.",
-                            pages_said(n)
-                        );
-                    }
-                    (None, Clip::Copy) if t.ed.selection.pages().is_some() => self.copy_pages(ctx),
-                    (None, Clip::Copy) => {
-                        if let Some(text) = t.ed.selected_text() {
-                            self.let_go();
-                            ctx.copy_text(text);
-                            self.status = "Copied the selected text.".into();
+                        match t.ed.selection {
+                            // Over words selected while reading, what the system pastes is
+                            // typed in their place, as Ctrl+V types it (`App::type_over`).
+                            Selection::Words { .. } => {}
+                            // Else what the system's clipboard holds is asked for first, as
+                            // what was copied last wins: LimarePDF's pages, fields or objects
+                            // if it is what they gave it, else what it holds; a picture goes
+                            // on the page in view (`App::type_over`).
+                            Selection::Pages(_)
+                            | Selection::Objects { .. }
+                            | Selection::Annots { .. }
+                            | Selection::Link { .. }
+                            | Selection::Fields { .. }
+                            | Selection::None => self.paste_asked = Some(ctx.input(|i| i.time)),
                         }
                     }
-                    // The words copied, then deleted as Delete deletes them.
-                    (None, Clip::Cut) => {
-                        if let Some(text) = t.ed.selected_text() {
-                            self.let_go();
-                            let t = &mut self.tabs[self.active];
-                            ctx.copy_text(text);
-                            self.status = match t.ed.delete_words(&t.pdf) {
-                                None => "Cut the selected text.".into(),
-                                // None of it could be taken out: copied only.
-                                Some(said) => {
-                                    t.info = Some(said);
-                                    "Copied the selected text.".into()
-                                }
-                            };
-                            t.apply_actions(ctx);
-                        }
-                    }
+                    (None, Clip::Copy) => self.copy_selected(ctx, false),
+                    (None, Clip::Cut) => self.copy_selected(ctx, true),
                 }
             }
             Act::Duplicate => self.duplicate(ctx),
@@ -6966,6 +6922,59 @@ impl App {
         }
     }
 
+    /// Copy, or Cut (`cut`), with nothing being typed: what is selected in the tab in front,
+    /// by its kind (#535: each kind is matched here, none left to a catch-all).
+    fn copy_selected(&mut self, ctx: &egui::Context, cut: bool) {
+        let t = &mut self.tabs[self.active];
+        match t.ed.selection {
+            // Form fields (#402) and objects (#240): copied or cut whole, and pasted on a page.
+            Selection::Fields { .. } => self.copy_fields(ctx, cut),
+            Selection::Objects { .. } => self.copy_objects(ctx, cut),
+            // Pages are cut to paste elsewhere; the system's clipboard gets their names, so
+            // that the paste keys work wherever the clipboard was empty.
+            Selection::Pages(ref chosen) if cut => {
+                let chosen: Vec<usize> = chosen.iter().copied().collect();
+                let names = pages_named(t, &chosen);
+                // Before they are cut: letting go takes back pages cut before.
+                self.let_go();
+                let t = &mut self.tabs[self.active];
+                ctx.copy_text(names.clone());
+                self.gave = Some(Gave::Text(names));
+                let n = t.cut_selected_pages();
+                self.status = format!(
+                    "Cut {}: paste to put them where the insertion bar is, or after the pages \
+                     selected, in this document or another.",
+                    pages_said(n)
+                );
+            }
+            Selection::Pages(_) => self.copy_pages(ctx),
+            // The words as text; cut, they are then deleted as Delete deletes them.
+            Selection::Words { .. } => {
+                let Some(text) = t.ed.selected_text() else {
+                    return;
+                };
+                self.let_go();
+                ctx.copy_text(text);
+                if !cut {
+                    self.status = "Copied the selected text.".into();
+                    return;
+                }
+                let t = &mut self.tabs[self.active];
+                self.status = match t.ed.delete_words(&t.pdf) {
+                    None => "Cut the selected text.".into(),
+                    // None of it could be taken out: copied only.
+                    Some(said) => {
+                        t.info = Some(said);
+                        "Copied the selected text.".into()
+                    }
+                };
+                t.apply_actions(ctx);
+            }
+            // Copy and Cut are greyed for these: nothing is copied.
+            Selection::Annots { .. } | Selection::Link { .. } | Selection::None => {}
+        }
+    }
+
     /// Copies the pages selected in the tab in front (PF-48): a document of them is kept to
     /// paste in any tab, and the system's clipboard gets their names, as Cut gives it. What
     /// is typed but not yet kept, such as a draft reply, is kept first, as Cut keeps it.
@@ -7324,14 +7333,22 @@ impl App {
             return;
         }
         let by = (10.0, 10.0);
-        let paste = if let Some((page, ids)) = t.ed.selection.fields() {
-            let fields = t.pdf.copy_form_fields(ids);
-            fields.map(|f| EdAction::PasteFields(page, Arc::new(f), by))
-        } else if let Some((page, ids)) = t.ed.selection.object_ids() {
-            let objects = t.pdf.copy_objects(page, &ids);
-            objects.map(|o| EdAction::PasteObjects(page, Arc::new(o), by))
-        } else {
-            return;
+        let paste = match t.ed.selection {
+            Selection::Fields { page, ref ids } => {
+                let fields = t.pdf.copy_form_fields(ids);
+                fields.map(|f| EdAction::PasteFields(page, Arc::new(f), by))
+            }
+            Selection::Objects { page, ref held, .. } => {
+                let ids: Vec<usize> = held.iter().map(|h| h.id).collect();
+                let objects = t.pdf.copy_objects(page, &ids);
+                objects.map(|o| EdAction::PasteObjects(page, Arc::new(o), by))
+            }
+            // Duplicate is greyed for these.
+            Selection::Annots { .. }
+            | Selection::Link { .. }
+            | Selection::Pages(_)
+            | Selection::Words { .. }
+            | Selection::None => return,
         };
         match paste {
             Ok(paste) => {
@@ -11930,10 +11947,7 @@ impl eframe::App for App {
             // As the floating bar: words, comments or objects, not pages or nothing.
             let selected = matches!(
                 t.ed.selection,
-                Selection::Words { .. }
-                    | Selection::Annot { .. }
-                    | Selection::Annots { .. }
-                    | Selection::Objects { .. }
+                Selection::Words { .. } | Selection::Annots { .. } | Selection::Objects { .. }
             );
             let groups = if self.settings.controls_docked && selected {
                 actions::toolbar_items(&t.ed.selection, &c)

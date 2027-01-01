@@ -114,13 +114,11 @@ pub enum Selection {
     /// Words in reading order from `anchor`, where the selection started, to `end`, which
     /// moves; `end` may come before `anchor`.
     Words { anchor: WordAt, end: WordAt },
-    /// One annotation (a comment or markup), by its page and object id: the one the
-    /// inspector, its handles and Reply change.
-    Annot { page: usize, id: (u32, u16) },
-    /// Two annotations or more on one page (#246), by their object ids, in the order they
-    /// were selected: they move and delete together and share their colour, opacity, status
-    /// and tick. Never fewer than two ([`Selection::annots_from`]), nor mixed with objects or
-    /// fields.
+    /// Annotations (comments or markup) on one page, by their object ids, in the order they
+    /// were selected; never empty ([`Selection::annots_from`]), nor mixed with objects or
+    /// fields. One alone is the one the inspector, its handles and Reply change
+    /// ([`Selection::annot`]); two or more (#246) move and delete together and share their
+    /// colour, opacity, status and tick.
     Annots { page: usize, ids: Vec<(u32, u16)> },
     /// One link (ENH-17), by its page and id.
     Link { page: usize, id: LinkId },
@@ -287,28 +285,33 @@ impl Selection {
         (from <= to).then_some(from..=to)
     }
 
+    /// Annotation `id` on `page` selected alone.
+    pub fn one_annot(page: usize, id: (u32, u16)) -> Self {
+        Selection::Annots {
+            page,
+            ids: vec![id],
+        }
+    }
+
     /// The selected annotation's page and id, when one annotation is selected.
     pub fn annot(&self) -> Option<(usize, (u32, u16))> {
-        match *self {
-            Selection::Annot { page, id } => Some((page, id)),
+        match self {
+            Selection::Annots { page, ids } if ids.len() == 1 => Some((*page, ids[0])),
             _ => None,
         }
     }
 
-    /// Annotations `ids` on `page`, in their order: nothing when there are none, and
-    /// [`Selection::Annot`] for one.
+    /// Annotations `ids` on `page`, in their order: nothing when there are none.
     pub fn annots_from(page: usize, ids: Vec<(u32, u16)>) -> Self {
-        match ids[..] {
-            [] => Selection::None,
-            [id] => Selection::Annot { page, id },
-            _ => Selection::Annots { page, ids },
+        match ids.is_empty() {
+            true => Selection::None,
+            false => Selection::Annots { page, ids },
         }
     }
 
     /// The selected annotations' page and ids, one or more, in the order selected.
     pub fn annots(&self) -> Option<(usize, &[(u32, u16)])> {
         match self {
-            Selection::Annot { page, id } => Some((*page, std::slice::from_ref(id))),
             Selection::Annots { page, ids } => Some((*page, ids)),
             _ => None,
         }
@@ -466,7 +469,7 @@ impl Selection {
 
     /// Clear an annotation selection, of one or several; anything else stays.
     pub fn clear_annot(&mut self) {
-        if matches!(self, Selection::Annot { .. } | Selection::Annots { .. }) {
+        if matches!(self, Selection::Annots { .. }) {
             *self = Selection::None;
         }
     }
@@ -496,7 +499,6 @@ impl Selection {
                 }
             }
             Selection::Objects { page, .. }
-            | Selection::Annot { page, .. }
             | Selection::Annots { page, .. }
             | Selection::Link { page, .. }
             | Selection::Fields { page, .. }
@@ -619,10 +621,7 @@ mod tests {
         let mut s = Selection::objects_from(2, vec![Selected::of(0, &path)]);
         s.retain_pages(3);
         assert_eq!(s.object(), Some((2, 0)));
-        let mut s = Selection::Annot {
-            page: 3,
-            id: (7, 0),
-        };
+        let mut s = Selection::one_annot(3, (7, 0));
         s.retain_pages(3);
         assert_eq!(s, Selection::None);
         let mut s = Selection::Words {
@@ -674,7 +673,7 @@ mod tests {
     #[test]
     fn annotations_are_added_taken_out_and_never_mixed() {
         let (a, b, c) = ((5, 0), (7, 0), (9, 0));
-        let one = |page, id| Selection::Annot { page, id };
+        let one = Selection::one_annot;
         let mut s = one(2, a);
         assert_eq!(s.annots(), Some((2, &[a][..])));
         s.toggle_annot(2, b);

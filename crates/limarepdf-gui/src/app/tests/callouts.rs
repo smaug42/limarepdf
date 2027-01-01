@@ -32,7 +32,7 @@ fn callout_tab() -> (egui::Context, App, (u32, u16)) {
     let id = id.unwrap();
     assert!(app.add_tab(&ctx, pdf, None, None, false));
     app.act(&ctx, Act::Tool(Tool::Select));
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id };
+    app.tabs[0].ed.selection = Selection::one_annot(0, id);
     settle(&mut app, &ctx);
     (ctx, app, id)
 }
