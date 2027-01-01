@@ -709,12 +709,34 @@ fn crop_dragged(
 pub type AnnotBox = ((u32, u16), [f32; 4]);
 
 /// Several comments' colour and opacity as the inspector changes them (#246's Q4 B): for
-/// which, the colour while each has one of its own, and the opacity.
+/// which, and the colour and opacity chosen for them all, none until one is.
 struct AnnotsLook {
     ids: Vec<(u32, u16)>,
     colour: Option<[f32; 3]>,
-    opacity: f32,
+    opacity: Option<f32>,
 }
+
+/// A shape's fill where it has no outline: what several comments' Colour shows and sets for
+/// it (the stage 4 audit's Q2 B), not an outline added.
+pub fn only_fill(a: &Annot) -> Option<[f32; 3]> {
+    let fill = a.shape.and_then(|s| s.fill);
+    fill.filter(|_| a.color.is_none())
+}
+
+/// Comment `a`'s colour as several comments' Colour shows it: its own, a shape's fill where
+/// it has only a fill, else black.
+fn shared_colour(a: &Annot) -> [f32; 3] {
+    a.color.or_else(|| only_fill(a)).unwrap_or([0.0; 3])
+}
+
+/// Several comments' Colour button ([`colors_button`]).
+const COMMENTS_SWATCH: Swatch = Swatch {
+    name: "Colour",
+    letter: false,
+    within: "in the comments",
+    offered: "In the comments",
+    all: "Make them all this colour",
+};
 
 /// A change requested by the interface, applied by the tab after the frame is drawn.
 pub enum Action {
@@ -3584,35 +3606,33 @@ impl Editor {
     }
 
     /// Several comments selected: their page and those whose looks were read (one too
-    /// large to read can only be deleted), and the colour they show while each has one of
-    /// its own (not a text box's or callout's, set with its text, nor a stamp's) and the
-    /// opacity, as the inspector shows them.
-    fn read_annots(&self) -> Option<(usize, Vec<&Annot>, Option<[f32; 3]>, f32)> {
+    /// large to read can only be deleted), and whether each has a colour of its own (not a
+    /// text box's or callout's, set with its text, nor a stamp's), which the inspector's
+    /// Colour shows.
+    fn read_annots(&self) -> Option<(usize, Vec<&Annot>, bool)> {
         let (page, _) = self.selection.annots()?;
         let read: Vec<&Annot> = (self.selected_annots().into_iter())
             .filter(|a| !a.unread)
             .collect();
         let own = |a: &&Annot| a.text_style.is_none() && a.kind != AnnotKind::Stamp;
         let coloured = !read.is_empty() && read.iter().all(own);
-        let colour = coloured.then(|| read.iter().find_map(|a| a.color).unwrap_or([0.0; 3]));
-        let opacity = read.first().map_or(1.0, |a| a.opacity);
-        Some((page, read, colour, opacity))
+        Some((page, read, coloured))
     }
 
     /// Several comments' colour or opacity changed in the inspector and not yet in the
-    /// document, as the change that makes it.
+    /// document, as the change that makes it: one chosen that any of them doesn't have,
+    /// so that the first one's, given to them all, is one too (the stage 4 audit's A2.16).
     fn annots_change(&self) -> Option<Action> {
         let look = self.annots_insp.as_ref()?;
-        let (page, read, colour, opacity) = self.read_annots()?;
+        let (page, read, coloured) = self.read_annots()?;
         let ids: Vec<(u32, u16)> = read.iter().map(|a| a.id).collect();
         if ids != look.ids {
             return None;
         }
-        let new_colour = match (look.colour, colour) {
-            (Some(c), Some(was)) if !same_color(c, was) => Some(c),
-            _ => None,
-        };
-        let new_opacity = Some(look.opacity).filter(|o| (o - opacity).abs() > 1e-4);
+        let differs = |c: [f32; 3]| read.iter().any(|a| !same_color(shared_colour(a), c));
+        let new_colour = look.colour.filter(|&c| coloured && differs(c));
+        let apart = |o: f32| read.iter().any(|a| (a.opacity - o).abs() > 1e-4);
+        let new_opacity = look.opacity.filter(|&o| apart(o));
         (new_colour.is_some() || new_opacity.is_some())
             .then(|| Action::SetAnnotLooks(page, ids, new_colour, new_opacity))
     }
@@ -9794,7 +9814,7 @@ impl Editor {
         });
         ui.separator();
         // Those whose looks were read: one too large to read can only be deleted.
-        let Some((_, read, colour_now, opacity_now)) = self.read_annots() else {
+        let Some((_, read, coloured)) = self.read_annots() else {
             return;
         };
         let read: Vec<Annot> = read.into_iter().cloned().collect();
@@ -9802,26 +9822,40 @@ impl Editor {
         if (self.annots_insp.as_ref()).is_none_or(|l| l.ids != read_ids) {
             self.annots_insp = Some(AnnotsLook {
                 ids: read_ids.clone(),
-                colour: colour_now,
-                opacity: opacity_now,
+                colour: None,
+                opacity: None,
             });
         }
         let Some(look) = self.annots_insp.as_mut() else {
             return;
         };
         ui.add_enabled_ui(!read.is_empty(), |ui| {
-            if let Some(c) = look.colour.as_mut() {
+            // Their colours side by side while they differ, until one is chosen.
+            if coloured {
                 ui.horizontal(|ui| {
                     ui.label("Colour");
-                    color_button(ui, c, "Colour");
+                    let mut shown: Vec<[f32; 3]> = look.colour.into_iter().collect();
+                    if shown.is_empty() {
+                        for c in read.iter().map(shared_colour) {
+                            if !shown.iter().any(|&s| same_color(s, c)) {
+                                shown.push(c);
+                            }
+                        }
+                    }
+                    if let Some(c) = colors_button(ui, &shown, COMMENTS_SWATCH) {
+                        look.colour = Some(c);
+                    }
                 });
             }
             ui.horizontal(|ui| {
                 ui.label("Opacity");
-                let mut pct = look.opacity * 100.0;
-                let r = dialogs::slider(ui, &mut pct, 0.0..=100.0, " %", "Opacity");
+                let first = read.first().map_or(1.0, |a| a.opacity);
+                let apart = read.iter().any(|a| (a.opacity - first).abs() > 1e-4);
+                let mixed = look.opacity.is_none() && apart;
+                let mut pct = look.opacity.unwrap_or(first) * 100.0;
+                let r = dialogs::mixed_slider(ui, &mut pct, 0.0..=100.0, " %", "Opacity", mixed);
                 if r.changed() {
-                    look.opacity = pct / 100.0;
+                    look.opacity = Some(pct / 100.0);
                 }
             });
         });

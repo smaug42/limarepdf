@@ -247,7 +247,10 @@ pictures, shapes or text of the page: Shift+click one of those and it takes thei
   only when each has it.
 - **Colour and opacity:** the inspector's **Colour** and **Opacity** change them for all, in one step. Colour shows
   while each has a colour of its own: not with a text box, callout or stamp among them, whose colours are set with
-  their text or are part of their drawing. Their comments and other looks change with each one selected alone.
+  their text or are part of their drawing. While their colours differ, Colour shows them side by side and its
+  picker offers each, to make them all that colour; while their opacities differ, Opacity's box is empty. A shape
+  with a fill and no outline takes the colour as its fill, without an outline. Their comments and other looks
+  change with each one selected alone.
 - They have no handles: resize and turn them one at a time. **Rotate** is greyed while several are selected,
   saying so.
 - A locked comment is left out of them, and LimarePDF says so ("1 locked comment left out: it can't be moved or

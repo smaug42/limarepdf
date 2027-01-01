@@ -502,9 +502,23 @@ pub fn slider<N: egui::emath::Numeric>(
     suffix: &str,
     name: &str,
 ) -> egui::Response {
+    mixed_slider(ui, value, range, suffix, name, false)
+}
+
+/// [`slider`] for things whose values differ, `mixed`: the box shows no number (the slider
+/// the value given) until one is typed, stepped or slid.
+pub fn mixed_slider<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    suffix: &str,
+    name: &str,
+    mixed: bool,
+) -> egui::Response {
     let r = ui.add(egui::Slider::new(value, range.clone()).show_value(false));
     set_name(&r, name);
-    let n = ui.add(Spin::new(value, range).suffix(suffix).name(name));
+    let spin = Spin::new(value, range).suffix(suffix).name(name);
+    let n = ui.add(spin.mixed(mixed));
     r | n
 }
 

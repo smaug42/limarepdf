@@ -1824,11 +1824,22 @@ impl Tab {
                 Action::SetRedactLooks(p, ids, look) => {
                     self.edit_pages(ctx, &[p], |pdf| pdf.set_redaction_look(&ids, &look));
                 }
+                // A shape with only a fill takes the colour as its fill, no outline added
+                // (the stage 4 audit's Q2 B).
                 Action::SetAnnotLooks(p, ids, color, opacity) => {
                     self.edit_pages(ctx, &[p], |pdf| {
                         ids.iter().try_for_each(|&id| {
                             let a = pdf.annotation(id)?;
-                            let (c, o) = (color.or(a.color), opacity.unwrap_or(a.opacity));
+                            let fill = color.filter(|_| crate::editor::only_fill(&a).is_some());
+                            if let (Some(c), Some(look)) = (fill, a.shape) {
+                                let filled = ShapeLook {
+                                    fill: Some(c),
+                                    ..look
+                                };
+                                pdf.set_shape_look(id, &filled)?;
+                            }
+                            let c = fill.map_or(color, |_| None).or(a.color);
+                            let o = opacity.unwrap_or(a.opacity);
                             pdf.set_annotation(id, c, o, &a.contents)
                         })
                     });
