@@ -16,11 +16,16 @@ use limarepdf_core::{frame, Shape, ShapeLook, TextStyle};
 /// drawn a frame with it there, is `cursor`.
 #[track_caller]
 fn cursor_is(app: &mut App, ctx: &egui::Context, at: (f32, f32), cursor: CursorIcon) {
+    assert_eq!(cursor_at(app, ctx, at), cursor, "at {at:?}");
+}
+
+/// The cursor with the pointer over page point `at` of the first page, once the window has
+/// drawn a frame with it there.
+pub(super) fn cursor_at(app: &mut App, ctx: &egui::Context, at: (f32, f32)) -> CursorIcon {
     let (min, k) = page_on_screen(app, ctx);
     let p = min + egui::vec2(at.0, at.1) * k;
     window(app, ctx, 1400.0, vec![egui::Event::PointerMoved(p)]);
-    let shown = (window_output(app, ctx, 1400.0, vec![]).platform_output).cursor_icon;
-    assert_eq!(shown, cursor, "at {at:?}");
+    (window_output(app, ctx, 1400.0, vec![]).platform_output).cursor_icon
 }
 
 /// The picture's own box and how far it is turned.
@@ -38,7 +43,7 @@ fn on_picture(app: &App, picture: usize, (x, y): (f32, f32)) -> (f32, f32) {
 }
 
 /// The turn cursor: the system's cursor hidden, a circular arrow drawn in its place.
-const TURN: CursorIcon = CursorIcon::None;
+pub(super) const TURN: CursorIcon = CursorIcon::None;
 
 /// With the arrow and a picture selected, over the grey box behind it: the turn cursor over
 /// its turn handle; the resize arrows over its handles the way each pulls (both ways
