@@ -99,7 +99,8 @@ How a release is made, for maintainers.
    `LimarePDF.LimarePDF`, until 0.18.0 their copy under the identifier LimarePDF had before (`ClaytonCornell.LimarePDF`,
    [below](#winget-and-scoop)), and Scoop's `bucket/limarepdf.json`. In the bucket, read the change, commit it with
    the message `limarepdf: Update to version X.Y.Z` and push. winget-pkgs takes one package version a pull request,
-   so each identifier's folder is one of its own: on a new branch from the fork's updated `master`, commit
+   so each identifier's folder is one of its own: on a new branch from the fork's `master` (updated as
+   [below](#winget-and-scoop); as each pull request only adds its folder, an older `master` works too), commit
    `manifests/l/LimarePDF/LimarePDF/X.Y.Z` with the message `New version: LimarePDF.LimarePDF version X.Y.Z`
    (`New package:` for 0.17.0, the first), push it and open a pull request to `microsoft/winget-pkgs`; then the same
    on another branch for `manifests/c/ClaytonCornell/LimarePDF/X.Y.Z` (`New version: ClaytonCornell.LimarePDF version
@@ -357,7 +358,9 @@ git -C win/winget-pkgs sparse-checkout set manifests/l/LimarePDF manifests/c/Cla
 ```
 
 Before each version, bring the fork up to date (`gh repo sync smaug42/winget-pkgs`, then `git -C win/winget-pkgs
-pull`). The first pull request asked for Microsoft's contributor licence agreement, which is signed; the first
+pull`). When upstream has changed its workflows since the last sync, GitHub lets only a token with the `workflow`
+scope sync the fork: give gh's token that scope once with `gh auth refresh -s workflow`, or use Sync fork on the
+fork's page. The first pull request asked for Microsoft's contributor licence agreement, which is signed; the first
 version in winget, 0.14.1, went in on 2026-12-31 (winget-pkgs#489711), and Scoop's bucket has had LimarePDF since
 0.14.1 too.
 
