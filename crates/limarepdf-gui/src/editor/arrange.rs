@@ -5,7 +5,7 @@
 //! the grid's lines and the guides (#242). Boxes are page points as shown, y down: `[left,
 //! top, right, bottom]`.
 
-use super::{shifted, union};
+use super::{moving_edges, shifted, union};
 
 /// Where Align puts the objects: their left edges, middles across or right edges
 /// together, or their tops, middles down or bottoms.
@@ -327,22 +327,6 @@ impl Snaps {
         }
         out
     }
-}
-
-/// The edges handle `h` moves: the one across (0 left, 2 right) and the one down (1 top, 3
-/// bottom), as `resize` numbers the handles from the top left, clockwise.
-pub fn moving_edges(h: usize) -> (Option<usize>, Option<usize>) {
-    let x = match h {
-        0 | 6 | 7 => Some(0),
-        2..=4 => Some(2),
-        _ => None,
-    };
-    let y = match h {
-        0..=2 => Some(1),
-        4..=6 => Some(3),
-        _ => None,
-    };
-    (x, y)
 }
 
 /// The places across and down of box `b` that a move lines up: its edges and middles.

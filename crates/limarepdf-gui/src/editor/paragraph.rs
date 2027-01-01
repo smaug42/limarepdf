@@ -712,7 +712,7 @@ impl Editor {
     pub fn aligns_text(&self) -> Aligns {
         let held = self.selection.objects().map_or(&[][..], |(_, held)| held);
         let lines = held.iter().any(|h| h.kind == ObjKind::Text);
-        let text_box = |a: &Annot| a.kind == AnnotKind::TextBox && !a.locked() && !a.unread;
+        let text_box = |a: &Annot| a.kind == AnnotKind::TextBox && a.typable();
         if self.editing_line() {
             Aligns::PageText
         } else if self.adding.is_some() {

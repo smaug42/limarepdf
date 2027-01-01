@@ -8,10 +8,9 @@
 //! it then names.
 
 use super::{
-    annot_sides, carried, handle_at, handle_cursor, handle_hit, in_mark_box, movable, move_mode,
-    outline, own_turn, points_box, resizable, rotate_cursor, shifted, shown_box, tilted,
-    turns_by_handle, turns_on_own_box, union, Drag, Dragged, Editor, Marquee, Mode, Shown, Tool,
-    GUIDE, NOTE_PX, ROTATE_GAP,
+    annot_sides, handle_at, handle_cursor, handle_hit, in_mark_box, move_mode, outline, own_turn,
+    rotate_cursor, shifted, shown_box, tilted, union, Drag, Dragged, Editor, Marquee, Mode, Shown,
+    Tool, GUIDE, NOTE_PX, ROTATE_GAP,
 };
 use crate::icon;
 use crate::selection::Selection;
@@ -207,7 +206,8 @@ impl SelView {
         let near = |at: Pos2| p.distance(at) <= self.on.htol;
         let ink = (self.ink.as_ref()).filter(|(_, b, _, _)| near(self.ink_knob(*b)));
         if let Some((id, _, paths, _)) = ink {
-            let (what, at) = (Dragged::Annot(*id), points_box(paths));
+            let at = frame::points_box(paths.iter().flatten().copied());
+            let what = Dragged::Annot(*id);
             return Some(Grip::Turn {
                 what,
                 at,
@@ -278,9 +278,10 @@ impl Editor {
         let held = self.held(page);
         let held_box = held.iter().map(|h| h.bbox).reduce(union);
         // The comment selected here, if the tool moves it.
-        let moved =
-            || (self.selected_annot()).filter(|a| a.page == page && self.arranging() && movable(a));
-        let annot = moved().map(|a| (a.id, annot_sides(a), resizable(a)));
+        let moved = || {
+            (self.selected_annot()).filter(|a| a.page == page && self.arranging() && a.movable())
+        };
+        let annot = moved().map(|a| (a.id, annot_sides(a), a.resizable()));
         let line = (moved())
             .filter(|a| a.kind == AnnotKind::Line)
             .and_then(|a| match a.paths.first()?.as_slice() {
@@ -288,7 +289,7 @@ impl Editor {
                 _ => None,
             });
         let ink = (moved())
-            .filter(|a| turns_by_handle(a) && !turns_on_own_box(a))
+            .filter(|a| a.turnable() && !a.turns_on_own_box())
             .map(|a| (a.id, a.bbox, a.paths.clone(), a.kind == AnnotKind::Polygon));
         // A rectangle, ellipse or text box, which turns on its own box (#247): as it is
         // shown, turned along while its turn handle is dragged.
@@ -397,7 +398,7 @@ impl Editor {
             self.drag = Some(annot_drag(a, Mode::Move, p));
         } else if let Some(a) = self.annot_at(pdf, page, p).cloned() {
             self.selection = Selection::one_annot(page, a.id);
-            if movable(&a) {
+            if a.movable() {
                 self.drag = Some(annot_drag(&a, move_mode(&a, p), p));
             }
         } else if under.is_some_and(|i| self.selection.holds(page, i)) {
@@ -476,7 +477,7 @@ impl Editor {
             // Turning a drawing, polygon or polyline: its strokes as they will be, in place of
             // its box, a polygon's closed.
             let deg = self.drag.as_ref().map_or(0.0, |d| d.swept);
-            let b = points_box(paths);
+            let b = frame::points_box(paths.iter().flatten().copied());
             let c = Pos2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
             let rot = egui::emath::Rot2::from_angle(deg.to_radians());
             let st = Stroke::new(1.5, accent_strong);
@@ -556,7 +557,10 @@ impl Editor {
                 let d = self.drag.as_ref().filter(|d| d.annot() == Some(*id));
                 let at = |(j, &(x, y)): (usize, &(f32, f32))| match d.map(|d| (d, d.mode)) {
                     Some((d, Mode::Point(i))) if i == j => Pos2::new(d.cur[0], d.cur[1]),
-                    Some((d, Mode::Move | Mode::Handle(_))) => carried(d.orig, d.cur, x, y),
+                    Some((d, Mode::Move | Mode::Handle(_))) => {
+                        let (x, y) = frame::carried(d.orig, d.cur, (x, y));
+                        Pos2::new(x, y)
+                    }
                     _ => Pos2::new(x, y),
                 };
                 let shown: Vec<Pos2> = (pts.iter().enumerate().map(at))
