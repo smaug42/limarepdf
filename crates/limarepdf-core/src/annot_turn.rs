@@ -144,7 +144,7 @@ fn ellipse_count(a: f32, b: f32) -> usize {
 
 /// How far a line `width` wide with a cloudy border of bump radius `cloud` reaches out from
 /// its outline: what its own box has round it.
-fn reach(width: f32, cloud: Option<f32>) -> f32 {
+pub(crate) fn reach(width: f32, cloud: Option<f32>) -> f32 {
     width.clamp(0.0, 100.0) / 2.0 + cloud.unwrap_or(0.0)
 }
 

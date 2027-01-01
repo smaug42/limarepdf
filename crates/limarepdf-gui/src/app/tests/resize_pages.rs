@@ -75,6 +75,27 @@ fn pages_are_resized_to_a_paper_in_one_undo_step() {
     );
 }
 
+/// Insert blank page's paper buttons give the papers of those names, as Resize pages has
+/// them: a page put in as A4 is exactly A4, 210 × 297 mm. Before, its A4 was 595 × 842
+/// points.
+#[test]
+fn a_blank_page_inserted_as_a4_is_exactly_a4() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx);
+    app.tabs[0].ed.selection = Selection::pages_from([0].into());
+    click_named(&mut app, &ctx, "Insert blank page");
+    for name in ["Legal", "A4"] {
+        click_named(&mut app, &ctx, name);
+        let size = app.tabs[0].forms.blank;
+        assert!(same(size, paper(name)), "{name}: {size:?}");
+    }
+    click_named(&mut app, &ctx, "Insert after page 1");
+    wait_for(&mut app, &ctx, |a| a.jobs.is_empty());
+    let sizes = app.tabs[0].pdf.page_sizes();
+    assert_eq!(sizes.len(), 3);
+    assert!(same(sizes[1], paper("A4")), "{:?}", sizes[1]);
+}
+
 /// The margins are greyed while the content keeps its size, which says what passes the
 /// paper's edges; on A5, Letter pages kept at their size pass them, which the toast says.
 /// With pages selected, Resize pages is among the page's properties too, and their range

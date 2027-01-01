@@ -141,7 +141,9 @@ mod viewprefs;
 mod xfa;
 
 pub use annot_ap::{TextBoxSetting, CLOUD as CLOUD_RADIUS};
-pub use annots::{Annot, AnnotKind, Callout, Flattened, ShapeLook, TextStyle, MAX_ANNOTS};
+pub use annots::{
+    note_box, Annot, AnnotKind, Callout, Flattened, ShapeLook, TextStyle, MAX_ANNOTS,
+};
 #[cfg(any(test, feature = "test-seams"))]
 pub use atomic::{commit_seam, sync_seam};
 pub use atomic::{ChangedOnDisk, NotConfirmed};

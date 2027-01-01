@@ -1226,7 +1226,8 @@ it reads an `arrange::Snaps` into `Drag::snapping`, the edges and middles of the
 and of the page's other objects a click could select (not those moving, nor a line's decorations, invisible text
 only while shown), kept for the drag. A move snaps the nearest of the box's edges and middles to the nearest line
 within `SNAP_PX` (6) screen pixels, across and down apart; a resize snaps only the edges its handle moves
-(`moving_edges`), and with Shift on a corner the nearer of the two, giving the scale `resize` keeps the proportions
+(`moving_edges`, read from `handle_pos`'s numbering of the eight handles, as `resize` and `handle_cursor` read
+it), and with Shift on a corner the nearer of the two, giving the scale `resize` keeps the proportions
 with. `Snaps::guides` makes a dashed line (`GUIDE`, a pink seen on any paper) through each place meeting a line,
 along the box and every box meeting it there, drawn after the marquee (`paint_over_page`). Alt (`Pointer::keys`) and
 the app's `Settings::snap` (`Act::ToggleSnap`, lent to each tab's `Editor::snap` every frame as `paragraphs` is)
@@ -1756,7 +1757,11 @@ PB-03): a longer code the CMap maps (poppler reads that) or a longer codespace r
 caught: a longer mapping that starts with the same bytes but doesn't match the string's next ones (poppler then
 reads a longer unmapped code), as hayro-cmap can't list mappings; a CMap like that breaks its own codespace.
 
-Redaction marks move and resize as other comments do (PF-37, batch 42): `editor::movable` lets a mark through
+What the app lets people do with a comment is core's to say (#535): `Annot::movable`, `resizable`, `turnable`
+(with `turns_on_own_box` and `quarter_turns`) and `typable`, by the kinds' groups (`AnnotKind::on_text`,
+`takes_fill`, `takes_arrow`), and `Annot::hit` for whether a click is on it as drawn;
+`what_is_turnable_is_what_core_turns` checks `turnable` against `rotate_annotation` for each kind core makes.
+Redaction marks move and resize as other comments do (PF-37, batch 42): `Annot::movable` lets a mark through
 although it has areas (`Annot::quads`; other text markup stays on its text), and `resizable` gives handles only to a
 mark of one area, as a mark's areas over several lines follow their text. A press anywhere in a selected mark's box
 grabs it (`in_mark_box`, in `grabs` for the read tool and `start_arrange` for the arrow), between its lines too,
@@ -1844,24 +1849,28 @@ its four corners a rectangular cloud (the plan's Q1). Each queues `Action::AddPo
 drawn into the page). Selected, a polygon, cloud or polyline with points gets a round handle on each (`sel_poly`,
 `point_hit`, winning over the box's eight, the plan's Q2), dragged as `Mode::Point(i)` (`orig` holds the point and
 the one before it, which Shift keeps a side at 45° from) and let go as `Action::SetVertices`; the box's handles
-stretch the whole through `move_annotation`, the points' handles drawn carried along. The turn handle is a
-drawing's (`turns_by_handle`: `Mode::Rotate`, `Action::RotateAnnot`), its preview turning about the middle of the
-points' box (`points_box`) as core turns them, and `selection_box` takes the knob in for them all. A right-click
+stretch the whole through `move_annotation`, the points' handles drawn carried along (`frame::carried`, by the
+`frame::stretch` core moves them by). The turn handle is a drawing's (`Annot::turnable`: `Mode::Rotate`,
+`Action::RotateAnnot`), its preview turning about the middle of the points' box (`frame::points_box`, which
+`rotate_annotation` turns them about), and `selection_box` takes the knob in for them all. A right-click
 notes the corner or the side under it (`point_menu_at`: `PointMenu`, `PointAt`), which gives `Ctx::point_side` and
 `point_corner` for `Act::AddPoint` (a point there, after the side's first, `add_point`) and `Act::DeletePoint`
 (above three corners, a polyline's two, `delete_point`), in the right-click menu alone (`menu::LEFT_OUT`). `annot_at`
-picks a polygon inside it (`in_polygon`, even-odd) or near its sides (`poly_sides`), a cloud's reach taking in its
-bumps (core's `CLOUD_RADIUS`), and a polyline near its line. The inspector gives Square, Circle and Polygon Fill and
-Cloudy border (`ShapeLook::cloudy`), Line and PolyLine Arrowhead; `AnnotEdit::same_as` compares the cloudy border
+takes the topmost comment `Annot::hit` says a click is on: a polygon inside it (`frame::in_polygon`, even-odd) or
+near its sides (`frame::sides`), its reach (`Annot::reach`) taking in a cloud's bumps as large as its file draws
+them (`/BE /I` up to 2, twice `CLOUD_RADIUS`), and a polyline near its line; `point_menu_at` measures a side by the
+same reach. The inspector gives the kinds that take a fill (`AnnotKind::takes_fill`: Square, Circle and Polygon)
+Fill and Cloudy border (`ShapeLook::cloudy`), those that take an arrow (`takes_arrow`: Line and PolyLine)
+Arrowhead; `AnnotEdit::same_as` compares the cloudy border
 too, so a change to it alone is kept. The cards and the filter call a cloudy polygon a Cloud (`Annot::label`).
 
-Turned comments in the app (#247): a rectangle, ellipse or text box turns on its own box (`turns_on_own_box`, in
-`turns_by_handle`). `own_turn` gives it as a `Shown` of core's `frame` and `turn`, whose sides place its outline
+Turned comments in the app (#247): a rectangle, ellipse or text box turns on its own box (`Annot::turns_on_own_box`,
+in `Annot::turnable`). `own_turn` gives it as a `Shown` of core's `frame` and `turn`, whose sides place its outline
 and eight handles along its own sides and whose `knob` places the turn handle above them (`sel_turned`,
 `annot_knob`; `selection_box` takes the knob in). `annot_sides` is the box a drag starts from: a callout's box
 alone, a turned comment's sides, else its `bbox`. The knob starts `Mode::Rotate` with `orig` its frame; a text
-box's turn snaps to quarter turns, the others' to 15° with Shift, and let go it queues `Action::RotateAnnot`
-(once `RotatePoints`) for `rotate_annotation`. A handle of a tilted one resizes it along its sides
+box's turn snaps to quarter turns (`Annot::quarter_turns`), the others' to 15° with Shift, and let go it queues
+`Action::RotateAnnot` (once `RotatePoints`) for `rotate_annotation`. A handle of a tilted one resizes it along its sides
 (`resize_turned`) and queues `Action::ShapeFrame` (`set_shape_frame`); a drag moves it turned (`MoveAnnot`, its
 listed box shifted). `annot_at` picks a tilted one only inside its own box (`frame::contains`), so a click in the
 empty corners of the box round it goes through. `Editor::turn`, behind Rotate ▾ and Alt with the arrows, turns the
@@ -2125,7 +2134,7 @@ it, the listings list the rest `Annot::unread`: their date, flags, colour, opaci
 read, their text, points and style not (empty, `text_style` `None`). The app shows "Too large to show"
 (`editor::TOO_LARGE`) for their text on the card, the tip, the inspector and the replies, and lets them be
 selected, moved and deleted as if read (text markup still stays on its text; a redaction mark isn't resized, its
-areas unknown), never changed: a double-click doesn't open one for typing (`writable`), its inspector offers only
+areas unknown), never changed: a double-click doesn't open one for typing (`Annot::typable`), its inspector offers only
 Delete. Changing one reads it alone (`Pdf::annotation`, as the listings list it but within budgets of its own,
 as the app does to type in a comment), so `change_annotation` refuses only when that one alone is past the
 budget, rather than write what is shown over its text. Deleting one or several (`Pdf::remove_annotation`,
@@ -3472,8 +3481,9 @@ right-click was inside it (one elsewhere puts the caret there, as word processor
 came elsewhere in that frame, so a box read back by its id lost the keyboard it had just been given back: the menu
 is opened on the `Response` kept when the box was drawn, never one read back by id.
 `tab::bar_place` places it from its size as last drawn (kept in egui's data under the bar's id), the selection's
-box on screen (`Editor::selection_box`: a note's by its icon as shown, `shown_box`, bigger than its box when zoomed
-out, #246; for a line being edited, joined with where its editor was drawn as typed, `Editor::line_area`) and
+box on screen (`Editor::selection_box`: a note's by its icon as shown, `shown_box` through core's `note_box`,
+bigger than its box when zoomed out, #246; for a line being edited, joined with where its editor was drawn as
+typed, `Editor::line_area`) and
 the page's text (`Editor::text_boxes`: its lines and words as far as they have been read): above the selection,
 below, right, then left, the first inside the view that covers no text; else just above or below it, whichever
 covers less text (`overlap`), as Word's mini toolbar sits by the selection (the user, 2026-10-28, after the first
@@ -4293,7 +4303,11 @@ form XObject, and per inline image.
   the same whole quarters, as boxes always moved. `Pdf::set_object_frames` turns objects and resizes them along
   their own sides through it (`frames_to`, then `transform_objects`), and `set_object_boxes` goes through it too:
   upright as before, a quarter-turned object's own box its new box turned, a tilted one only moved (another size is
-  refused). The CLI's `objects` says "turned 30°".
+  refused). The CLI's `objects` says "turned 30°". Beside them, the geometry core and the app share for comments
+  (#535): `frame::stretch`, the matrix `move_annotation` carries an annotation's lines and points by from one box to
+  another (a side under a hundredth of a point keeping its length), with `frame::carried` for the app's preview;
+  `frame::points_box`, what a drawing, polygon or polyline turns about; and `distance`, `nearest_on`, `in_polygon`
+  and `sides`, which `Annot::hit` measures a click by.
 - **Flipping objects** (#239; `edit.rs`'s `flip_objects`): each object is given the displayed-page mirror across
   the line through its own box's middle (`[-1 0 0 1 2x 0]` or `[1 0 0 -1 0 2y]`) through `transform_objects`, so
   a clip or soft mask shaping it alone goes with it and the page is read back as a move is. A line of text is

@@ -9,6 +9,7 @@ mod backdrop;
 mod bookmarks;
 mod callouts;
 mod clipboard_pictures;
+mod comment_clicks;
 mod copy_objects;
 mod destinations;
 mod digital_sign;

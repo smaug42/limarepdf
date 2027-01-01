@@ -175,6 +175,26 @@ impl AnnotKind {
             }
         }
     }
+
+    /// Text markup, a highlight, underline, strike-out or squiggly line: it stays on the text
+    /// it marks.
+    pub fn on_text(&self) -> bool {
+        matches!(
+            self,
+            Self::Highlight | Self::Underline | Self::StrikeOut | Self::Squiggly
+        )
+    }
+
+    /// A closed shape, a rectangle, ellipse or polygon (a cloud too): it takes a fill and a
+    /// cloudy border.
+    pub fn takes_fill(&self) -> bool {
+        matches!(self, Self::Square | Self::Circle | Self::Polygon)
+    }
+
+    /// A line or polyline: it takes an arrowhead at its end.
+    pub fn takes_arrow(&self) -> bool {
+        matches!(self, Self::Line | Self::PolyLine)
+    }
 }
 
 /// One annotation on a page.
@@ -234,6 +254,10 @@ pub struct Annot {
     /// one list per stroke (a polygon's corners in one); empty for other kinds, a turned
     /// rectangle or ellipse too.
     pub paths: Vec<Vec<(f32, f32)>>,
+    /// How far what is drawn reaches past `paths`, in points: half its line's width, and a
+    /// cloud's bumps as large as its file draws them (up to twice [`crate::CLOUD_RADIUS`]).
+    /// 0 for kinds without a line.
+    pub reach: f32,
     /// Its own box on the displayed page, its size as if it weren't turned about its middle,
     /// and how far it is turned there, in degrees clockwise from 0 up to 360, as a page
     /// object's are ([`crate::PageObject::frame`], [`crate::PageObject::turn`]; #247): a
@@ -351,6 +375,113 @@ impl Annot {
     pub fn locked(&self) -> bool {
         self.flags & (LOCKED | READ_ONLY) != 0
     }
+
+    /// Whether the app moves it: not locked, and not text markup, which stays on its text,
+    /// its areas read or not ([`Annot::unread`]). A redaction mark moves, all its areas
+    /// together (PF-37).
+    pub fn movable(&self) -> bool {
+        let markup = self.kind.on_text();
+        let mark = self.kind == AnnotKind::Redact;
+        !self.locked() && ((self.quads.is_empty() && !(self.unread && markup)) || mark)
+    }
+
+    /// Whether the app also resizes it by its box: a note's icon keeps its size, a line has
+    /// handles on its ends instead, and a redaction mark's areas over several lines follow
+    /// their text, as an unread one's may.
+    pub fn resizable(&self) -> bool {
+        let mark = self.kind == AnnotKind::Redact && (self.quads.len() > 1 || self.unread);
+        let own_handles = matches!(self.kind, AnnotKind::Note | AnnotKind::Line);
+        self.movable() && !own_handles && !mark
+    }
+
+    /// Whether it turns, as [`Pdf::rotate_annotation`] turns it: a drawing, or a polygon or
+    /// polyline with points (#243), about the middle of its points; a rectangle, ellipse or
+    /// text box (a callout too) about its own box's middle (#247).
+    pub fn turnable(&self) -> bool {
+        match self.kind {
+            AnnotKind::Ink => true,
+            AnnotKind::Polygon | AnnotKind::PolyLine => !self.paths.is_empty(),
+            _ => self.turns_on_own_box(),
+        }
+    }
+
+    /// Whether it turns about its own box, as a page object does (#238, #247): a rectangle,
+    /// ellipse or text box, whose outline and handles are on its own sides when it is tilted.
+    pub fn turns_on_own_box(&self) -> bool {
+        matches!(
+            self.kind,
+            AnnotKind::Square | AnnotKind::Circle | AnnotKind::TextBox
+        )
+    }
+
+    /// Whether it turns by whole quarter turns only: a text box, a callout too
+    /// ([`Pdf::rotate_annotation`] refuses it any other turn).
+    pub fn quarter_turns(&self) -> bool {
+        self.kind == AnnotKind::TextBox
+    }
+
+    /// Whether its text is typed on the page: a note or a text box that isn't locked, and
+    /// whose text was read ([`Annot::unread`]).
+    pub fn typable(&self) -> bool {
+        let text = matches!(self.kind, AnnotKind::Note | AnnotKind::TextBox);
+        text && !self.locked() && !self.unread
+    }
+
+    /// The box round its points ([`frame::points_box`]): what a drawing, polygon or polyline
+    /// turns about.
+    pub fn points_box(&self) -> [f32; 4] {
+        frame::points_box(self.paths.iter().flatten().copied())
+    }
+
+    /// The box it takes up on screen, with a note's icon shown `icon` points wide and high
+    /// ([`note_box`]).
+    pub fn shown_box(&self, icon: f32) -> [f32; 4] {
+        match self.kind {
+            AnnotKind::Note => note_box(self.bbox, icon),
+            _ => self.bbox,
+        }
+    }
+
+    /// Whether a click at `p` (displayed-page points) is on it, or within `tol` of its lines
+    /// and points, as it is drawn: over one of its lines for text markup; near its strokes
+    /// for a line, drawing or polyline; inside a polygon's shape or near its sides (a cloud's
+    /// bumps too, #243); in a callout's box or near its line; inside a tilted rectangle's or
+    /// ellipse's own box (#247); in a note's icon shown `icon` points wide ([`note_box`]);
+    /// else inside its box. Never when it isn't shown on the page ([`Annot::on_page`]).
+    pub fn hit(&self, p: (f32, f32), tol: f32, icon: f32) -> bool {
+        let inside = |b: &[f32; 4]| p.0 >= b[0] && p.0 <= b[2] && p.1 >= b[1] && p.1 <= b[3];
+        let reach = tol + self.reach;
+        let near_side = |(_, a, b): (usize, (f32, f32), (f32, f32))| {
+            frame::distance(p, frame::nearest_on(p, a, b)) <= reach
+        };
+        let near = |s: &Vec<(f32, f32)>| match s[..] {
+            [q] => frame::distance(p, q) <= reach,
+            _ => frame::sides(s, false).any(near_side),
+        };
+        let ring = (self.paths.first()).filter(|s| self.kind == AnnotKind::Polygon && s.len() >= 3);
+        self.on_page()
+            && if let Some(s) = ring {
+                frame::in_polygon(p, s) || frame::sides(s, true).any(near_side)
+            } else if !self.paths.is_empty() {
+                self.paths.iter().filter(|s| !s.is_empty()).any(near)
+            } else if let Some(c) = &self.callout {
+                // In a callout's box, or near its line (#243).
+                inside(&frame::bounds(self.frame, self.turn)) || near(&c.line)
+            } else if frame::quarter(self.turn).is_none() {
+                // A tilted rectangle or ellipse: in its own box (#247).
+                frame::contains(self.frame, self.turn, p, 0.0)
+            } else if self.quads.is_empty() {
+                inside(&self.shown_box(icon))
+            } else {
+                self.quads.iter().any(inside)
+            }
+    }
+}
+
+/// The box a note with box `b` takes up on screen, its icon shown `icon` points wide and high
+/// however far the page is zoomed: grown from its top left corner to that size, never shrunk.
+pub fn note_box(b: [f32; 4], icon: f32) -> [f32; 4] {
+    [b[0], b[1], b[2].max(b[0] + icon), b[3].max(b[1] + icon)]
 }
 
 impl Pdf {
@@ -1018,11 +1149,7 @@ impl Pdf {
                 align: Align::of_q(q.unwrap_or(0)),
             }
         });
-        let closed = matches!(
-            kind,
-            AnnotKind::Square | AnnotKind::Circle | AnnotKind::Polygon
-        );
-        let open = matches!(kind, AnnotKind::Line | AnnotKind::PolyLine);
+        let (closed, open) = (kind.takes_fill(), kind.takes_arrow());
         let shape = (closed || open || kind == AnnotKind::Ink).then(|| ShapeLook {
             fill: closed
                 .then(|| self.colour(d, b"IC").map(|c| rgb(&c)))
@@ -1031,6 +1158,12 @@ impl Pdf {
             arrow: open && self.line_ends(d).iter().any(|e| e.as_slice() != b"None"),
             cloudy: closed && self.cloud_radius(d).is_some(),
         });
+        // A cloud's bumps, as large as the file draws them (#243).
+        let bumps = match kind {
+            AnnotKind::Polygon => self.cloud_radius(d),
+            _ => None,
+        };
+        let reach = shape.map_or(0.0, |s| annot_turn::reach(s.width, bumps));
         let redaction = (kind == AnnotKind::Redact).then(|| self.redact_look_of(Some(id), d));
         Some(Annot {
             id,
@@ -1065,6 +1198,7 @@ impl Pdf {
             text_style,
             shape,
             paths: read.paths,
+            reach,
             frame,
             turn,
             callout: (read.callout).map(|(line, arrow)| Callout { line, arrow }),
@@ -1740,5 +1874,109 @@ mod tests {
     fn colours_become_rgb() {
         assert_eq!(rgb(&[0.5]), [0.5; 3]);
         assert_eq!(rgb(&[0.0, 0.0, 1.0, 0.0]), [1.0, 1.0, 0.0]);
+    }
+
+    /// One of each kind of comment LimarePDF makes, on a blank Letter page: its name and id.
+    fn each_kind(p: &mut Pdf) -> Vec<(&'static str, ObjectId)> {
+        use crate::{Shape, Stamp, StampKind, StampPlace};
+        let (red, look, me) = (Some([1.0, 0.0, 0.0]), ShapeLook::default(), "Tester");
+        let b = [200.0, 300.0, 400.0, 400.0];
+        let cloudy = ShapeLook {
+            cloudy: true,
+            ..ShapeLook::default()
+        };
+        let tri = [(200.0, 300.0), (400.0, 300.0), (300.0, 450.0)];
+        let stamp = Stamp::Text {
+            kind: StampKind::Approved,
+            name_and_date: false,
+        };
+        let style = TextStyle::default();
+        let lines = [[200.0, 300.0, 400.0, 320.0]];
+        let (hl, at, to) = (AnnotKind::Highlight, (300.0, 350.0), (100.0, 450.0));
+        let shape = |p: &mut Pdf, s| p.add_shape_annotation(0, s, b, red, &look, me);
+        let text = "Walrus";
+        vec![
+            ("highlight", p.add_markup(0, &hl, &lines, [1.0; 3], me)),
+            ("note", p.add_note(0, at, [1.0; 3], text, me)),
+            ("text box", p.add_text_box(0, b, text, &style, me)),
+            ("callout", p.add_callout(0, to, b, text, &style, true, me)),
+            ("rectangle", shape(p, Shape::Rect)),
+            ("ellipse", shape(p, Shape::Ellipse)),
+            ("line", shape(p, Shape::Line)),
+            ("polygon", p.add_polygon(0, &tri, true, red, &look, me)),
+            ("cloud", p.add_polygon(0, &tri, true, red, &cloudy, me)),
+            ("polyline", p.add_polygon(0, &tri, false, red, &look, me)),
+            ("drawing", p.add_ink(0, &[tri.to_vec()], [0.0; 3], 2.0, me)),
+            ("stamp", p.add_stamp(0, &stamp, StampPlace::Fill(b), me)),
+            ("redaction mark", p.add_redaction_mark(0, &lines, me)),
+        ]
+        .into_iter()
+        .map(|(kind, id)| (kind, id.unwrap()))
+        .collect()
+    }
+
+    /// What the app offers to turn is what core turns: each kind that is turnable turns a
+    /// quarter turn and the others are refused, a drawing, polygon or polyline about the
+    /// middle of its points' box (where that box's middle stays, a quarter turned) and
+    /// anything else about its own box's middle; then 30° more, refused for a text box and a
+    /// callout, which turn by quarter turns only.
+    #[test]
+    fn what_is_turnable_is_what_core_turns() {
+        let mut p = Pdf::new();
+        p.insert_blank(0, 612.0, 792.0).unwrap();
+        for (kind, id) in each_kind(&mut p) {
+            let a = p.annotation(id).unwrap();
+            let by_points = matches!(
+                a.kind,
+                AnnotKind::Ink | AnnotKind::Polygon | AnnotKind::PolyLine
+            );
+            let about = |a: &Annot| match by_points {
+                true => frame::middle(a.points_box()),
+                false => frame::middle(a.frame),
+            };
+            let was = about(&a);
+            let turned = p.rotate_annotation(0, id, 90.0);
+            assert_eq!(turned.is_ok(), a.turnable(), "{kind}");
+            if a.turnable() {
+                let now = about(&p.annotation(id).unwrap());
+                let moved = frame::distance(was, now);
+                assert!(moved < 0.01, "{kind} turned about {now:?}, not {was:?}");
+            }
+            let tilted = p.rotate_annotation(0, id, 30.0);
+            let tilts = a.turnable() && !a.quarter_turns();
+            assert_eq!(tilted.is_ok(), tilts, "{kind} turned 30°");
+        }
+    }
+
+    /// A cloud's bumps reach as far as its file draws them: LimarePDF's own at intensity 1,
+    /// twice as far at intensity 2 (as Acrobat's Cloudy 2), and a click there is on it; a
+    /// polygon without a cloud reaches half its line's width past its sides.
+    #[test]
+    fn a_cloud_reaches_as_far_as_its_bumps_are_drawn() {
+        let mut p = Pdf::new();
+        p.insert_blank(0, 612.0, 792.0).unwrap();
+        let look = ShapeLook::default();
+        let cloudy = ShapeLook {
+            cloudy: true,
+            ..look
+        };
+        let square = [(60.0, 320.0), (250.0, 320.0), (250.0, 440.0), (60.0, 440.0)];
+        let plain = (p.add_polygon(0, &square, true, None, &look, "")).unwrap();
+        let cloud = (p.add_polygon(0, &square, true, None, &cloudy, "")).unwrap();
+        let strong = (p.add_polygon(0, &square, true, None, &cloudy, "")).unwrap();
+        let be = dictionary! { "S" => "C", "I" => 2 };
+        p.doc.get_dictionary_mut(strong).unwrap().set("BE", be);
+        p.set_shape_look(strong, &cloudy).unwrap();
+        let reach = |p: &Pdf, id| p.annotation(id).unwrap().reach;
+        assert_eq!(reach(&p, plain), 0.5);
+        assert_eq!(reach(&p, cloud), 0.5 + crate::CLOUD_RADIUS);
+        assert_eq!(reach(&p, strong), 0.5 + 2.0 * crate::CLOUD_RADIUS);
+        let a = p.annotation(strong).unwrap();
+        let (on, past) = ((155.0, 320.0 - 9.0), (155.0, 320.0 - 10.5));
+        assert!(a.hit(on, 0.0, 0.0), "not on its bumps");
+        assert!(!a.hit(past, 0.0, 0.0), "past its bumps");
+        assert!(!p.annotation(cloud).unwrap().hit(on, 0.0, 0.0));
+        let note = (p.add_note(0, (500.0, 100.0), [1.0; 3], "Walrus", "")).unwrap();
+        assert_eq!(reach(&p, note), 0.0);
     }
 }

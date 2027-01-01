@@ -22,7 +22,7 @@ use limarepdf_core::{
     FieldValue, FontChoice, FontRefusal, LineFont, Link, LinkId, LinkTarget, NewField, ObjectKind,
     PageObject, PageWord, ParagraphFormat, ParagraphSetting, PartFont, PathStyle, RedactLook,
     ReviewState, Shape, ShapeLook, SignPlace, StampColor, StampKind, StampPlace, TextEdit,
-    TextPart, TextStyle, Unfollowed, CLOUD_RADIUS, MIN_SIGNATURE_BOX,
+    TextPart, TextStyle, Unfollowed, MIN_SIGNATURE_BOX,
 };
 use paragraph::{para_id, ParaEdit, Then};
 use selected::{OnPage, SelView};
@@ -294,30 +294,6 @@ fn too_few_corners(tool: Tool) -> &'static str {
 /// What the Callout tool says to a box dragged before the point its line points to.
 const POINT_FIRST: &str = "Click where the callout's line points first, then drag its box.";
 
-/// Whether `p` is inside the polygon of points `pts` (even-odd).
-fn in_polygon(p: Pos2, pts: &[(f32, f32)]) -> bool {
-    let mut inside = false;
-    let mut j = pts.len().wrapping_sub(1);
-    for (i, &(x, y)) in pts.iter().enumerate() {
-        let (xj, yj) = pts[j];
-        if (y > p.y) != (yj > p.y) && p.x < (xj - x) * (p.y - y) / (yj - y) + x {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
-}
-
-/// The sides of the points `pts`, the closing one too when `closed`: each from its first
-/// point's index.
-fn poly_sides(pts: &[(f32, f32)], closed: bool) -> impl Iterator<Item = (usize, Pos2, Pos2)> + '_ {
-    let n = pts.len();
-    let open = !(closed && n >= 3);
-    let count = n.saturating_sub(usize::from(open));
-    let at = move |i: usize| Pos2::new(pts[i % n].0, pts[i % n].1);
-    (0..count).map(move |i| (i, at(i), at(i + 1)))
-}
-
 /// A kind of typing that isn't in the document yet (see [`Editor::pending`]), in the
 /// order they are kept before a command ([`Editor::keep`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -552,20 +528,20 @@ impl Writing {
 /// A note's icon on screen, in pixels, whatever the zoom, as other readers show notes.
 pub(crate) const NOTE_PX: f32 = 24.0;
 
-/// The box an annotation takes up on screen, in page points at `zoom` pixels per point:
-/// a note's icon grows from its top left corner to [`NOTE_PX`].
-fn shown_box(note: bool, b: [f32; 4], zoom: f32) -> [f32; 4] {
-    if !note {
-        return b;
-    }
-    let s = NOTE_PX / zoom.max(0.01);
-    [b[0], b[1], b[2].max(b[0] + s), b[3].max(b[1] + s)]
+/// How many page points a note's icon is wide and high on screen at `zoom` pixels per point:
+/// [`NOTE_PX`] pixels.
+fn note_icon(zoom: f32) -> f32 {
+    NOTE_PX / zoom.max(0.01)
 }
 
-/// Whether a double-click opens it for typing: a note or a text box that isn't locked, and
-/// whose text was read ([`Annot::unread`]).
-fn writable(a: &Annot) -> bool {
-    !a.locked() && !a.unread && matches!(a.kind, AnnotKind::Note | AnnotKind::TextBox)
+/// The box an annotation with box `b` takes up on screen, in page points at `zoom` pixels
+/// per point: a note's icon grows from its top left corner to [`NOTE_PX`], as core's
+/// [`limarepdf_core::note_box`] has it.
+fn shown_box(note: bool, b: [f32; 4], zoom: f32) -> [f32; 4] {
+    match note {
+        true => limarepdf_core::note_box(b, note_icon(zoom)),
+        false => b,
+    }
 }
 
 /// A line's change as core writes it ([`limarepdf_core::Pdf::edit_texts_decorated`]): the
@@ -692,17 +668,16 @@ fn crop_dragged(
         let moved = shifted(w, dx, dy);
         return (crop_turned(moved, whole, turn), crop_turned(p, whole, turn));
     };
-    if matches!(h, 0 | 6 | 7) {
-        p[0] = (p[0] + dx).min(p[2] - MIN_PART).max(w[0]);
+    // The edges the handle moves, each kept inside the whole and MIN_PART from the one across.
+    match moving_edges(h).0 {
+        Some(0) => p[0] = (p[0] + dx).min(p[2] - MIN_PART).max(w[0]),
+        Some(_) => p[2] = (p[2] + dx).max(p[0] + MIN_PART).min(w[2]),
+        None => {}
     }
-    if matches!(h, 2..=4) {
-        p[2] = (p[2] + dx).max(p[0] + MIN_PART).min(w[2]);
-    }
-    if matches!(h, 0..=2) {
-        p[1] = (p[1] + dy).min(p[3] - MIN_PART).max(w[1]);
-    }
-    if matches!(h, 4..=6) {
-        p[3] = (p[3] + dy).max(p[1] + MIN_PART).min(w[3]);
+    match moving_edges(h).1 {
+        Some(1) => p[1] = (p[1] + dy).min(p[3] - MIN_PART).max(w[1]),
+        Some(_) => p[3] = (p[3] + dy).max(p[1] + MIN_PART).min(w[3]),
+        None => {}
     }
     (whole, crop_turned(p, whole, turn))
 }
@@ -997,52 +972,13 @@ fn same_look(a: &RedactLook, b: &RedactLook) -> bool {
     fill && size && same_color(a.color, b.color) && rest(a) == rest(b)
 }
 
-/// Whether the annotation can be moved: not locked, and not text markup, which stays on
-/// its text, its areas read or not ([`Annot::unread`]). A redaction mark moves, all its
-/// areas together (PF-37).
-pub fn movable(a: &Annot) -> bool {
-    let markup = matches!(
-        a.kind,
-        AnnotKind::Highlight | AnnotKind::Underline | AnnotKind::StrikeOut | AnnotKind::Squiggly
-    );
-    !a.locked() && ((a.quads.is_empty() && !(a.unread && markup)) || a.kind == AnnotKind::Redact)
-}
-
 /// Said when several comments selected move and marks on text among them stay (#246).
 const STAY_ON_TEXT: &str = "Highlights and other marks on text stay on their text";
 
-/// Whether it can also be resized by its box: a note's icon keeps its size, a line has
-/// handles on its ends instead, and a redaction mark's areas over several lines follow
-/// their text, as an unread one's may.
-pub fn resizable(a: &Annot) -> bool {
-    let mark = a.kind == AnnotKind::Redact && (a.quads.len() > 1 || a.unread);
-    movable(a) && !matches!(a.kind, AnnotKind::Note | AnnotKind::Line) && !mark
-}
-
-/// Whether it has a turn handle when selected: a drawing, or a polygon or polyline with
-/// points (#243), above its box; a rectangle, ellipse or text box (a callout too), above its
-/// own box's top, turned with it (#247).
-fn turns_by_handle(a: &Annot) -> bool {
-    match a.kind {
-        AnnotKind::Ink => true,
-        AnnotKind::Polygon | AnnotKind::PolyLine => !a.paths.is_empty(),
-        _ => turns_on_own_box(a),
-    }
-}
-
-/// Whether it turns about its own box, as an object does (#238, #247): a rectangle, ellipse
-/// or text box, whose outline and handles are on its own sides when it is tilted.
-fn turns_on_own_box(a: &Annot) -> bool {
-    matches!(
-        a.kind,
-        AnnotKind::Square | AnnotKind::Circle | AnnotKind::TextBox
-    )
-}
-
 /// Annotation `a` as it is shown for its turn handle and outline ([`Shown`]), when it turns
-/// on its own box.
+/// on its own box ([`Annot::turns_on_own_box`]).
 fn own_turn(a: &Annot) -> Option<Shown> {
-    turns_on_own_box(a).then_some(Shown {
+    a.turns_on_own_box().then_some(Shown {
         id: 0,
         bbox: a.bbox,
         frame: a.frame,
@@ -2844,40 +2780,6 @@ impl Default for Editor {
     }
 }
 
-/// Distance from `p` to the segment from `a` to `b`.
-fn seg_dist(p: Pos2, a: (f32, f32), b: (f32, f32)) -> f32 {
-    let (a, b) = (Pos2::new(a.0, a.1), Pos2::new(b.0, b.1));
-    p.distance(nearest_on(p, a, b))
-}
-
-/// The box round the points of `paths`: its middle is what a drawing, polygon or polyline
-/// turns about, as core turns them ([`limarepdf_core::Pdf::rotate_annotation`]).
-fn points_box(paths: &[Vec<(f32, f32)>]) -> [f32; 4] {
-    let all = paths.iter().flatten();
-    all.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, &(x, y)| {
-        [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
-    })
-}
-
-/// Where point (`x`, `y`) in box `from` goes as the box becomes `to`: a polygon's point as
-/// its box is moved or resized, as core carries it ([`limarepdf_core::Pdf::move_annotation`]).
-fn carried(from: [f32; 4], to: [f32; 4], x: f32, y: f32) -> Pos2 {
-    let scale = |a0: f32, a1: f32, b0: f32, b1: f32| match (a1 - a0).abs() > 1e-3 {
-        true => (b1 - b0) / (a1 - a0),
-        false => 1.0,
-    };
-    let sx = scale(from[0], from[2], to[0], to[2]);
-    let sy = scale(from[1], from[3], to[1], to[3]);
-    Pos2::new(to[0] + (x - from[0]) * sx, to[1] + (y - from[1]) * sy)
-}
-
-/// The point of the segment from `a` to `b` nearest `p`.
-fn nearest_on(p: Pos2, a: Pos2, b: Pos2) -> Pos2 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-    a + ab * t
-}
-
 /// Where a shape drag ends with Shift held: squares and circles, and lines at a multiple
 /// of 45°; so too a polygon's, cloud's or polyline's side from its last corner `a`.
 fn constrain(tool: Tool, a: Pos2, b: Pos2) -> Pos2 {
@@ -3000,6 +2902,9 @@ fn across(words: &[PageWord], j: usize, x: f32) -> usize {
         .unwrap_or(j)
 }
 
+/// Where handle `h` of box `b` is: the one numbering of a box's eight handles, from its top
+/// left corner clockwise (0 top left, 1 top middle, 2 top right, … 7 left middle), which
+/// [`moving_edges`] and [`handle_cursor`] read.
 fn handle_pos(b: [f32; 4], h: usize) -> (f32, f32) {
     let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
     match h {
@@ -3012,6 +2917,18 @@ fn handle_pos(b: [f32; 4], h: usize) -> (f32, f32) {
         6 => (b[0], b[3]),
         _ => (b[0], cy),
     }
+}
+
+/// The edges handle `h` moves ([`handle_pos`]): the one across (0 left, 2 right) and the one
+/// down (1 top, 3 bottom), none for a middle handle's other way.
+pub fn moving_edges(h: usize) -> (Option<usize>, Option<usize>) {
+    let (x, y) = handle_pos([0.0, 0.0, 2.0, 2.0], h);
+    let edge = |v: f32, low: usize| match v {
+        v if v < 1.0 => Some(low),
+        v if v > 1.0 => Some(low + 2),
+        _ => None,
+    };
+    (edge(x, 0), edge(y, 1))
 }
 
 /// Where handle `h` of box `b` turned `turn` degrees about its middle is (#238).
@@ -3031,7 +2948,8 @@ fn handle_hit((b, turn): ([f32; 4], f32), p: Pos2, tol: f32) -> Option<usize> {
 /// the way the handle pulls.
 fn handle_cursor(h: usize, turn: f32) -> CursorIcon {
     // The way handle h points from the box's middle, in degrees clockwise from the right.
-    let way = ((h + 5) % 8) as f32 * 45.0 + turn;
+    let (x, y) = handle_pos([-1.0, -1.0, 1.0, 1.0], h);
+    let way = y.atan2(x).to_degrees() + turn;
     match (way.rem_euclid(180.0) / 45.0).round() as usize % 4 {
         0 => CursorIcon::ResizeHorizontal,
         1 => CursorIcon::ResizeNwSe,
@@ -3161,42 +3079,30 @@ impl Shown {
     }
 }
 
+/// Box `orig` resized by handle `h` dragged (`dx`, `dy`): the edges it moves
+/// ([`moving_edges`]) go with it; `keep_aspect` (Shift) on a corner keeps its proportions,
+/// the corner across staying where it is.
 fn resize(orig: [f32; 4], h: usize, dx: f32, dy: f32, keep_aspect: bool) -> [f32; 4] {
     let mut b = orig;
-    if matches!(h, 0 | 6 | 7) {
-        b[0] += dx;
+    let (x, y) = moving_edges(h);
+    if let Some(e) = x {
+        b[e] += dx;
     }
-    if matches!(h, 2..=4) {
-        b[2] += dx;
+    if let Some(e) = y {
+        b[e] += dy;
     }
-    if matches!(h, 0..=2) {
-        b[1] += dy;
-    }
-    if matches!(h, 4..=6) {
-        b[3] += dy;
-    }
-    if keep_aspect && matches!(h, 0 | 2 | 4 | 6) {
+    if let (true, Some(x), Some(y)) = (keep_aspect, x, y) {
         let (ow, oh) = ((orig[2] - orig[0]).max(0.01), (orig[3] - orig[1]).max(0.01));
         let (w, hh) = ((b[2] - b[0]).abs(), (b[3] - b[1]).abs());
         let s = (w / ow).max(hh / oh);
         let (nw, nh) = (ow * s, oh * s);
-        match h {
-            0 => {
-                b[0] = orig[2] - nw;
-                b[1] = orig[3] - nh;
-            }
-            2 => {
-                b[2] = orig[0] + nw;
-                b[1] = orig[3] - nh;
-            }
-            4 => {
-                b[2] = orig[0] + nw;
-                b[3] = orig[1] + nh;
-            }
-            _ => {
-                b[0] = orig[2] - nw;
-                b[3] = orig[1] + nh;
-            }
+        match x {
+            0 => b[0] = orig[2] - nw,
+            _ => b[2] = orig[0] + nw,
+        }
+        match y {
+            1 => b[1] = orig[3] - nh,
+            _ => b[3] = orig[1] + nh,
         }
     }
     norm(b)
@@ -3340,39 +3246,12 @@ impl Editor {
             .or_insert_with(|| pdf.page_annotations(page).unwrap_or_default())
     }
 
-    /// The topmost shown annotation under `p` (page points): over one of its lines for
-    /// markup, near its strokes for lines, drawings and polylines, inside a polygon's shape or
-    /// near its sides (a cloud's bumps too, #243), in a callout's box or near its line, inside
-    /// a tilted rectangle's or ellipse's own box (#247), else inside its box.
+    /// The topmost annotation a click at `p` (page points) is on, as core's [`Annot::hit`]
+    /// says: within four pixels of its lines and points, a note by its icon as shown.
     fn annot_at(&mut self, pdf: &limarepdf_core::Pdf, page: usize, p: Pos2) -> Option<&Annot> {
-        let inside = |b: &[f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
-        let zoom = self.zoom;
-        self.annots(pdf, page).iter().rev().find(|a| {
-            let bumps = if a.cloud() { CLOUD_RADIUS } else { 0.0 };
-            let reach = 4.0 / zoom + a.shape.map_or(0.0, |s| s.width / 2.0) + bumps;
-            let near = |s: &Vec<(f32, f32)>| match s[..] {
-                [q] => p.distance(Pos2::new(q.0, q.1)) <= reach,
-                _ => s.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= reach),
-            };
-            let ring = (a.paths.first()).filter(|s| a.kind == AnnotKind::Polygon && s.len() >= 3);
-            let on_side = |(_, q, r): (usize, Pos2, Pos2)| p.distance(nearest_on(p, q, r)) <= reach;
-            a.on_page()
-                && if let Some(s) = ring {
-                    in_polygon(p, s) || poly_sides(s, true).any(on_side)
-                } else if !a.paths.is_empty() {
-                    a.paths.iter().filter(|s| !s.is_empty()).any(near)
-                } else if let Some(c) = &a.callout {
-                    // In a callout's box, or near its line (#243).
-                    inside(&annot_sides(a).0) || near(&c.line)
-                } else if tilted(a.turn) {
-                    // A tilted rectangle or ellipse: in its own box (#247).
-                    frame::contains(a.frame, a.turn, (p.x, p.y), 0.0)
-                } else if a.quads.is_empty() {
-                    inside(&shown_box(a.kind == AnnotKind::Note, a.bbox, zoom))
-                } else {
-                    a.quads.iter().any(inside)
-                }
-        })
+        let (tol, icon) = (4.0 / self.zoom, note_icon(self.zoom));
+        let annots = self.annots(pdf, page).iter();
+        annots.rev().find(|a| a.hit((p.x, p.y), tol, icon))
     }
 
     /// Start typing a note or text box, finishing one already open first.
@@ -3384,7 +3263,7 @@ impl Editor {
 
     /// Open the selected note or text box for typing.
     pub fn write_selected(&mut self) {
-        let Some(a) = self.selected_annot().filter(|a| writable(a)).cloned() else {
+        let Some(a) = self.selected_annot().filter(|a| a.typable()).cloned() else {
             return;
         };
         self.finish_writing();
@@ -4742,7 +4621,7 @@ impl Editor {
     /// says so once the move is made.
     fn start_annots_move(&mut self, page: usize, start: Pos2) {
         let moving: Vec<AnnotBox> = (self.selected_annots().into_iter())
-            .filter(|a| movable(a))
+            .filter(|a| a.movable())
             .map(|a| (a.id, a.bbox))
             .collect();
         let Some(b) = moving.iter().map(|m| m.1).reduce(union) else {
@@ -4759,10 +4638,10 @@ impl Editor {
     fn annots_moved(&self, dx: f32, dy: f32) -> (Vec<AnnotBox>, Option<String>) {
         let all = self.selected_annots();
         let to = (all.iter())
-            .filter(|a| movable(a))
+            .filter(|a| a.movable())
             .map(|a| (a.id, shifted(a.bbox, dx, dy)))
             .collect();
-        let stay = all.iter().any(|a| !movable(a));
+        let stay = all.iter().any(|a| !a.movable());
         (to, stay.then(|| STAY_ON_TEXT.into()))
     }
 
@@ -6754,7 +6633,7 @@ impl Editor {
             if let Some(grip) = v.grip_at(p, !self.dragging()) {
                 grip.show_cursor(ui.ctx());
             } else if let Some(a) = over_annot {
-                if movable(&a) {
+                if a.movable() {
                     ui.ctx().set_cursor_icon(CursorIcon::Grab);
                 }
                 if !self.dragging() {
@@ -6953,7 +6832,7 @@ impl Editor {
             let annot = click_at().and_then(|p| self.annot_at(pdf, page, p));
             // A file attachment's file opens, as Acrobat's (#245).
             let attached = (annot.filter(|a| a.kind == AnnotKind::Attachment)).map(|a| a.id);
-            let typed = annot.filter(|a| writable(a)).map(|a| a.id);
+            let typed = annot.filter(|a| a.typable()).map(|a| a.id);
             if let Some(id) = attached {
                 self.selection = Selection::one_annot(page, id);
                 self.actions.push(Action::OpenAttached(page, id));
@@ -7432,7 +7311,7 @@ impl Editor {
         let own = (self.drag.as_ref()).and_then(|d| {
             let id = d.annot()?;
             let a = self.annots.get(&d.page)?.iter().find(|a| a.id == id)?;
-            turns_on_own_box(a).then_some(a.kind == AnnotKind::TextBox)
+            a.turns_on_own_box().then_some(a.quarter_turns())
         });
         let Some(d) = self.drag.as_mut().filter(|d| d.page == page) else {
             return;
@@ -7501,7 +7380,7 @@ impl Editor {
                 let b = resize(d.orig, h, dx, dy, shift);
                 if let Some(s) = snaps {
                     // Along the edges the handle moves.
-                    let (x, y) = arrange::moving_edges(h);
+                    let (x, y) = moving_edges(h);
                     let (x, y) = (x.map(|i| b[i]), y.map(|i| b[i]));
                     guides = s.guides(b, x.as_slice(), y.as_slice());
                 }
@@ -7597,7 +7476,7 @@ impl Editor {
             // among those selected stayed on it.
             (Dragged::Annots(moving), _) => {
                 let to = (moving.iter()).filter_map(|&(id, _)| Some((id, d.carried(id)?)));
-                if self.selected_annots().iter().any(|a| !movable(a)) {
+                if self.selected_annots().iter().any(|a| !a.movable()) {
                     self.select_note = Some(STAY_ON_TEXT.into());
                 }
                 Action::MoveAnnots(d.page, to.collect())
@@ -7815,7 +7694,7 @@ impl Editor {
                 let mut b = shown(a);
                 // Room for a turn handle, the floating bar above it (#243), on its own box's
                 // top for a rectangle, ellipse or text box (#247).
-                if turns_by_handle(a) && self.arranging() && movable(a) {
+                if a.turnable() && self.arranging() && a.movable() {
                     let gap = (ROTATE_GAP + 8.0) / self.zoom.max(0.01);
                     match own_turn(a) {
                         Some(s) => {
@@ -7970,7 +7849,7 @@ impl Editor {
     /// Whether the selected annotation can be moved now, or any of several selected (#246).
     pub fn annot_moves(&self) -> bool {
         let all = self.selected_annots();
-        self.arranging() && all.iter().any(|a| movable(a))
+        self.arranging() && all.iter().any(|a| a.movable())
     }
 
     /// Delete the selected objects, or the selected annotations unless locked: several
@@ -8127,7 +8006,7 @@ impl Editor {
     /// turns, and by any angle (#247). A text box (a callout too) turns by quarter turns.
     pub fn annot_turns(&self) -> (bool, bool) {
         match self.selected_annot().filter(|_| self.annot_moves()) {
-            Some(a) if turns_by_handle(a) => (true, a.kind != AnnotKind::TextBox),
+            Some(a) if a.turnable() => (true, !a.quarter_turns()),
             _ => (false, false),
         }
     }
@@ -8270,7 +8149,7 @@ impl Editor {
     /// (#243). `None` elsewhere, or for anything else.
     fn point_menu_at(&self, page: usize, p: Pos2, k: f32) -> Option<PointMenu> {
         let a = self.selected_annot();
-        let a = a.filter(|a| a.page == page && movable(a))?;
+        let a = a.filter(|a| a.page == page && a.movable())?;
         let closed = match a.kind {
             AnnotKind::Polygon => true,
             AnnotKind::PolyLine => false,
@@ -8281,12 +8160,15 @@ impl Editor {
         let corner = (pts.iter().map(|&(x, y)| Pos2::new(x, y)).enumerate())
             .min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)))
             .filter(|(_, q)| far(q) <= 6.0 / k);
-        let bumps = if a.cloud() { CLOUD_RADIUS } else { 0.0 };
-        let reach = 4.0 / k + a.shape.map_or(0.0, |s| s.width / 2.0) + bumps;
+        let reach = 4.0 / k + a.reach;
         let at = match corner {
             Some((i, _)) => PointAt::Corner(i),
             None => {
-                let on = (poly_sides(pts, closed).map(|(i, q, r)| (i, nearest_on(p, q, r))))
+                let near = |(i, q, r)| {
+                    let (x, y) = frame::nearest_on((p.x, p.y), q, r);
+                    (i, Pos2::new(x, y))
+                };
+                let on = (frame::sides(pts, closed).map(near))
                     .min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)))
                     .filter(|(_, q)| far(q) <= reach)?;
                 PointAt::Side(on.0, on.1)
@@ -9025,10 +8907,7 @@ impl Editor {
                                 }
                             }
                             kind => {
-                                let shape = matches!(
-                                    kind,
-                                    AnnotKind::Square | AnnotKind::Circle | AnnotKind::Polygon
-                                );
+                                let shape = kind.takes_fill();
                                 let (label, name) = match shape {
                                     true => ("Outline", "Outline colour"),
                                     false => ("Colour", "Colour"),
@@ -9054,9 +8933,9 @@ impl Editor {
             }
             let outlined = e.color.is_some();
             if let Some(s) = e.shape.as_mut() {
-                match a.kind {
+                match &a.kind {
                     // A cloudy border too, as Acrobat's border styles (#243).
-                    AnnotKind::Square | AnnotKind::Circle | AnnotKind::Polygon => {
+                    k if k.takes_fill() => {
                         ui.horizontal(|ui| {
                             let mut on = s.fill.is_some();
                             if look_tick(ui, &mut on, outlined, "Fill").changed() {
@@ -9068,7 +8947,7 @@ impl Editor {
                         });
                         ui.checkbox(&mut s.cloudy, "Cloudy border");
                     }
-                    AnnotKind::Line | AnnotKind::PolyLine => {
+                    k if k.takes_arrow() => {
                         ui.checkbox(&mut s.arrow, "Arrowhead");
                     }
                     _ => {}

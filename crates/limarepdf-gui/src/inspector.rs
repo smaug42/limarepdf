@@ -1550,15 +1550,15 @@ fn points<'a>(v: &'a mut f32, name: &'a str) -> Spin<'a, f32> {
     Spin::new(v, 36.0..=14400.0).length().name(name)
 }
 
+/// The Insert blank page section: a page of `size` (Letter, A4 or Legal at a click, the
+/// sizes Resize pages gives them, or any width and height), inserted after page `after`
+/// when its button is clicked.
 fn blank_ui(ui: &mut Ui, size: &mut (f32, f32), after: usize) -> bool {
     ui.horizontal(|ui| {
-        for (name, w, h) in [
-            ("Letter", 612.0, 792.0),
-            ("A4", 595.0, 842.0),
-            ("Legal", 612.0, 1008.0),
-        ] {
+        for name in ["Letter", "A4", "Legal"] {
             if ui.small_button(name).clicked() {
-                *size = (w, h);
+                let paper = NAMED_PAPERS.iter().find(|(n, _)| *n == name);
+                *size = paper.map_or(*size, |(_, s)| *s);
             }
         }
     });
