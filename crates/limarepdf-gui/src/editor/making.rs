@@ -7,8 +7,8 @@
 //! order. Core makes each change (`form_make.rs`); filling stays `fields.rs`'.
 
 use super::{
-    color_button, handle_cursor, handle_pos, norm, settled, shifted, union, Action, Drag, Dragged,
-    Draw, Editor, Mode, Selection, Tool,
+    color_button, handle_cursor, handle_hit, handle_pos, norm, settled, shifted, union, Action,
+    Drag, Dragged, Draw, Editor, Mode, Selection, Tool,
 };
 use crate::dialogs;
 use crate::fields::{self, FormUi};
@@ -529,13 +529,22 @@ fn options_ui(ui: &mut egui::Ui, options: &mut Vec<(String, String)>) -> bool {
 }
 
 /// Where the pointer is on a page this frame and what it did there (page points): over it,
-/// a drag begun (where it was pressed), a click; Shift held.
+/// a drag begun (where it was pressed), a click (one let go where it was pressed, after a
+/// hold, too); Shift held, and Alt, which moves and resizes freely, without snapping.
 #[derive(Clone, Copy)]
 pub(super) struct Pointer {
     pub hover: Option<Pos2>,
     pub begins: Option<Pos2>,
     pub click: Option<Pos2>,
     pub shift: bool,
+    pub alt: bool,
+}
+
+impl Pointer {
+    /// Shift and Alt held, for a move or resize ([`Editor::drag_to`]).
+    pub fn keys(&self) -> (bool, bool) {
+        (self.shift, self.alt)
+    }
 }
 
 /// What [`Editor::fields_ui`] took of the pointer, for the tool to leave alone, and what the
@@ -769,17 +778,17 @@ impl Editor {
             .map(|(id, b, _)| (id, b))
     }
 
-    /// The selected form fields on `page`: each one's widget, its box as it is or being
-    /// dragged, and whether it can change (not locked nor signed).
     /// Which handle `p` is on of the form field framed with them on `page`: the lead one
     /// selected, if it can change.
     pub(super) fn field_handle(&self, page: usize, p: Pos2, htol: f32) -> Option<usize> {
         let lead = self.selection.lead_field().filter(|l| l.0 == page)?;
         let sel = self.selected_on(page);
         let (_, b, _) = sel.into_iter().find(|s| s.0 == lead.1 && s.2)?;
-        self.handle_hit((b, 0.0), p, htol)
+        handle_hit((b, 0.0), p, htol)
     }
 
+    /// The selected form fields on `page`: each one's widget, its box as it is or being
+    /// dragged, and whether it can change (not locked nor signed).
     fn selected_on(&self, page: usize) -> Vec<((u32, u16), [f32; 4], bool)> {
         let d = self.drag.as_ref().filter(|d| d.page == page);
         let (dx, dy) = d.map_or((0.0, 0.0), |d| (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]));
@@ -978,8 +987,7 @@ impl Editor {
     /// size there: the fields as [`Self::fields_ui`] has them; elsewhere a drag draws a new
     /// field's box and a click puts one of the usual size down, its top left corner at the
     /// click, kept on the page. A radio button put down while one is selected joins its group
-    /// (#231's Q3). `keys`: Shift and Alt held, for a field's move or resize. Returns the
-    /// tooltip for the field under the pointer.
+    /// (#231's Q3). Returns the tooltip for the field under the pointer.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn field_tool(
         &mut self,
@@ -990,7 +998,6 @@ impl Editor {
         (r, k): (Rect, f32),
         kind: NewField,
         at: Pointer,
-        keys: (bool, bool),
     ) -> Option<String> {
         let took = self.fields_ui(ui, pdf, page, k, at);
         let to_pt = |p: Pos2| Pos2::new((p.x - r.min.x) / k, (p.y - r.min.y) / k);
@@ -1008,7 +1015,7 @@ impl Editor {
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
             match self.draw.as_mut().filter(|d| d.page == page) {
                 Some(d) => d.cur = to_pt(pos),
-                None => self.drag_to(ui.ctx(), page, to_pt(pos), keys, size),
+                None => self.drag_to(ui.ctx(), page, to_pt(pos), at.keys(), size),
             }
         }
         if resp.drag_stopped() {
