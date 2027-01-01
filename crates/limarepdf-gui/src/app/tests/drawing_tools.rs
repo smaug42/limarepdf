@@ -1,6 +1,6 @@
 //! #436's two drawing-tool lines: a press held still with a placing tool, let go, is a click,
 //! however long it was held; and a line, a drawing or a shape can't be left with nothing to
-//! draw, in the inspector as in the tools' options.
+//! draw, in the inspector as in the tools' options. Also a line's end dragged by its handle.
 
 use super::form_props::{click_in, usable};
 use super::review::{blank, select, test_ctx};
@@ -130,4 +130,43 @@ fn a_line_keeps_its_colour_and_a_shape_an_outline_or_a_fill() {
     let other = |a: &&Annot| a.kind == AnnotKind::Line && a.id != line;
     let new = made.iter().find(other);
     assert!(new.is_some_and(|a| a.color.is_some()), "no colour");
+}
+
+/// A selected line's end dragged by its handle moves alone, the other end staying, in one
+/// undo step; with Shift the line keeps to a multiple of 45° from its other end, its length
+/// the pointer's; Undo puts the ends back.
+#[test]
+fn a_lines_end_dragged_moves_alone_and_shift_keeps_it_at_45_degrees() {
+    let ctx = test_ctx();
+    let mut pdf = blank(1);
+    let look = ShapeLook {
+        width: 2.0,
+        ..ShapeLook::default()
+    };
+    let black = Some([0.0; 3]);
+    let from = [100.0, 300.0, 300.0, 300.0];
+    let line = (pdf.add_shape_annotation(0, Shape::Line, from, black, &look, "Tester")).unwrap();
+    let mut app = tab_of(&ctx, pdf);
+    app.act(&ctx, Act::Tool(Tool::Select));
+    select(&mut app, &ctx, line);
+    let ends = |app: &App| app.tabs[0].pdf.annotation(line).unwrap().paths[0].clone();
+    let at = |e: (f32, f32), x: f32, y: f32| near(e.0, x) && near(e.1, y);
+    let steps = |app: &App| app.tabs[0].history().1;
+    let before = steps(&app);
+
+    drag_page(&mut app, &ctx, (300.0, 300.0), (350.0, 400.0), false);
+    let e = ends(&app);
+    assert!(at(e[0], 100.0, 300.0) && at(e[1], 350.0, 400.0), "{e:?}");
+    assert_eq!(steps(&app), before + 1, "not one undo step");
+
+    app.act(&ctx, Act::Undo);
+    settle(&mut app, &ctx);
+    let e = ends(&app);
+    assert!(at(e[0], 100.0, 300.0) && at(e[1], 300.0, 300.0), "{e:?}");
+
+    // 250 points right and 30 down from the other end is nearest level: 251.8 points long.
+    select(&mut app, &ctx, line);
+    drag_page(&mut app, &ctx, (300.0, 300.0), (350.0, 330.0), true);
+    let e = ends(&app);
+    assert!(at(e[0], 100.0, 300.0) && at(e[1], 351.8, 300.0), "{e:?}");
 }
