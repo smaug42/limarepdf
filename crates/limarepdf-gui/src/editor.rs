@@ -4622,7 +4622,7 @@ impl Editor {
 
     /// Several annotations are selected (#246), not one alone.
     pub fn several_annots(&self) -> bool {
-        matches!(self.selection, Selection::Annots { .. })
+        self.selection.annots().is_some_and(|(_, ids)| ids.len() > 1)
     }
 
     /// Shift+click on annotation `id` on `page` (#246): added to those selected there, or
@@ -6404,7 +6404,7 @@ impl Editor {
             } else if let Some(a) = selected.as_ref().filter(|a| in_mark_box(a, p)) {
                 ed.drag = Some(annot_drag(a, Mode::Move, p));
             } else if let Some(a) = ed.annot_at(pdf, page, p).cloned() {
-                ed.selection = Selection::Annot { page, id: a.id };
+                ed.selection = Selection::one_annot(page, a.id);
                 if movable(&a) {
                     ed.drag = Some(annot_drag(&a, move_mode(&a, p), p));
                 }
@@ -6468,7 +6468,7 @@ impl Editor {
             // adds it to those selected or takes it out (#246).
             _ if ctrl_annot.is_some() => match ctrl_annot {
                 Some(id) if shift => self.shift_annot(page, id),
-                Some(id) => self.selection = Selection::Annot { page, id },
+                Some(id) => self.selection = Selection::one_annot(page, id),
                 None => {}
             },
             Tool::Link => {
@@ -6565,7 +6565,7 @@ impl Editor {
                         let annot = self.annot_at(pdf, page, p).map(|a| a.id);
                         match (annot, self.hit(page, p, tol)) {
                             (Some(id), _) if shift => self.shift_annot(page, id),
-                            (Some(id), _) => self.selection = Selection::Annot { page, id },
+                            (Some(id), _) => self.selection = Selection::one_annot(page, id),
                             (None, Some(i)) if shift => self.toggle_object(page, i),
                             (None, Some(i)) => self.select_object(page, i),
                             (None, None) if shift => {}
@@ -6721,10 +6721,10 @@ impl Editor {
                         (annot.filter(|a| a.kind == AnnotKind::Attachment)).map(|a| a.id);
                     let typed = annot.filter(|a| writable(a)).map(|a| a.id);
                     if let Some(id) = attached {
-                        self.selection = Selection::Annot { page, id };
+                        self.selection = Selection::one_annot(page, id);
                         self.actions.push(Action::OpenAttached(page, id));
                     } else if let Some(id) = typed {
-                        self.selection = Selection::Annot { page, id };
+                        self.selection = Selection::one_annot(page, id);
                         self.write_selected();
                     } else if picture.is_some_and(|(at, b)| {
                         self.scan_edit(ScanClick {
@@ -6775,7 +6775,7 @@ impl Editor {
                                 self.shift_annot(page, id);
                             }
                         }
-                        (Some(id), _, _) => self.selection = Selection::Annot { page, id },
+                        (Some(id), _, _) => self.selection = Selection::one_annot(page, id),
                         (None, _, Some(i)) if extend => self.extend_words(pdf, (page, i)),
                         (None, Some(i), _) if shift => self.toggle_object(page, i),
                         (None, Some(i), _) => self.select_object(page, i),
@@ -7806,7 +7806,7 @@ impl Editor {
             (_, Some(p)) if annotating && self.annot_at(pdf, page, p).is_some() => {
                 if let Some(id) = self.annot_at(pdf, page, p).map(|a| a.id) {
                     if !self.selection.holds_annot(page, id) {
-                        self.selection = Selection::Annot { page, id };
+                        self.selection = Selection::one_annot(page, id);
                     }
                 }
                 return;
@@ -7851,7 +7851,7 @@ impl Editor {
                 }
                 if let Some(id) = self.annot_at(pdf, page, p).map(|a| a.id) {
                     if !self.selection.holds_annot(page, id) {
-                        self.selection = Selection::Annot { page, id };
+                        self.selection = Selection::one_annot(page, id);
                     }
                     return;
                 }

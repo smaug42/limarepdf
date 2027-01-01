@@ -11931,7 +11931,6 @@ impl eframe::App for App {
             let selected = matches!(
                 t.ed.selection,
                 Selection::Words { .. }
-                    | Selection::Annot { .. }
                     | Selection::Annots { .. }
                     | Selection::Objects { .. }
             );

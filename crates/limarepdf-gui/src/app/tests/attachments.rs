@@ -74,7 +74,7 @@ fn app_of(ctx: &egui::Context, pdf: Pdf, scratch: &Scratch) -> App {
 
 /// Select comment `id` on page 1 with the read tool, as a click on it does; settled.
 fn select(app: &mut App, ctx: &egui::Context, id: (u32, u16)) {
-    app.tabs[app.active].ed.selection = Selection::Annot { page: 0, id };
+    app.tabs[app.active].ed.selection = Selection::one_annot(0, id);
     settle(app, ctx);
 }
 

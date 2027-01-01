@@ -1795,11 +1795,12 @@ Save file… writes the file where chosen, in the background (`save_attached`). 
 for files and folders (`show_in_folder`, for recovery and Email too, and `open_with_app`); tests record what would
 be started (`LAUNCHED`) and start nothing.
 
-Several comments (#246): `Selection::Annots` holds two or more of one page in the order selected, never with
-objects or fields; `Selection::annots_from` keeps one as `Selection::Annot`, which the handles, the inspector's
-looks and text, Reply, a file attachment's commands and a polygon's points keep to. `Selection::annots` gives one or
-several alike, and `Editor::selected_annots` them as listed. Shift+click with the arrow or the read tool (unless
-words are selected, which it extends) and Ctrl+Shift+click with a tool that adds comments toggle one
+Several comments (#246): `Selection::Annots` holds one or more of one page in the order selected (never none),
+never with objects or fields, as `Selection::Fields` holds fields; one alone (`Selection::annot`,
+`Selection::one_annot`) is what the handles, the inspector's looks and text, Reply, a file attachment's commands
+and a polygon's points keep to. `Selection::annots` gives one or several alike, and `Editor::selected_annots`
+them as listed. Shift+click with the arrow or the read tool (unless words are selected, which it extends) and
+Ctrl+Shift+click with a tool that adds comments toggle one
 (`Editor::shift_annot`); the arrow's rectangle takes those wholly inside it (`annots_inside`, after fields and
 before objects, `select_annots`), drawn outlined as it grows. `leave_out_locked` lets a locked one go from several,
 `Editor::select_note` saying so through the tab's `info`; one alone stays selected. A press on one of them

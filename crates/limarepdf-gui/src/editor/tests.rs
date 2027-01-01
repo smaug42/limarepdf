@@ -381,7 +381,7 @@ fn comment_changes_and_replies_not_yet_kept_are_pending() {
         .unwrap();
     let mut ed = Editor::default();
     let a = ed.annots(&pdf, 0)[0].clone();
-    ed.selection = Selection::Annot { page: 0, id };
+    ed.selection = Selection::one_annot(0, id);
     // Selected and shown in the inspector, unchanged: nothing to keep, even with its
     // colour stored back a hair off by the colour button.
     ed.annot_insp = Some((id, AnnotEdit::of(&a)));

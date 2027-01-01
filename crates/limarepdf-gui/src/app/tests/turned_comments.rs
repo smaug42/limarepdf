@@ -27,7 +27,7 @@ fn comment_tab(make: impl FnOnce(&mut Pdf) -> (u32, u16)) -> (egui::Context, App
     let id = make(&mut pdf);
     assert!(app.add_tab(&ctx, pdf, None, None, false));
     app.act(&ctx, Act::Tool(Tool::Select));
-    app.tabs[0].ed.selection = Selection::Annot { page: 0, id };
+    app.tabs[0].ed.selection = Selection::one_annot(0, id);
     settle(&mut app, &ctx);
     (ctx, app, id)
 }

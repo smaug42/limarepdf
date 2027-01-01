@@ -2236,7 +2236,7 @@ impl Tab {
                     if self.edit_pages(ctx, &[p], |pdf| {
                         pdf.add_reply(id, &text, &author).map(|_| ())
                     }) {
-                        self.ed.selection = Selection::Annot { page: p, id };
+                        self.ed.selection = Selection::one_annot(p, id);
                     }
                 }
                 // Only a change makes a step to undo.
@@ -2255,11 +2255,11 @@ impl Tab {
                 Action::AttachFile(p, at) => self.attach_file(ctx, p, at),
                 // The app opens or saves it, as the commands do, the comment selected.
                 Action::OpenAttached(p, id) => {
-                    self.ed.selection = Selection::Annot { page: p, id };
+                    self.ed.selection = Selection::one_annot(p, id);
                     self.requested.push(Act::OpenAttached);
                 }
                 Action::SaveAttached(p, id) => {
-                    self.ed.selection = Selection::Annot { page: p, id };
+                    self.ed.selection = Selection::one_annot(p, id);
                     self.requested.push(Act::SaveAttached);
                 }
                 Action::SetTicked(p, ids, on) => {
@@ -2542,7 +2542,7 @@ impl Tab {
 
     /// A new annotation was put down: see [`Editor::placed`].
     fn after_annot(&mut self, page: usize, id: Option<(u32, u16)>) {
-        let new = id.map_or(Selection::None, |id| Selection::Annot { page, id });
+        let new = id.map_or(Selection::None, |id| Selection::one_annot(page, id));
         self.ed.placed(new);
     }
 

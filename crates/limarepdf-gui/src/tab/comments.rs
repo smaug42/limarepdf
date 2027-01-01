@@ -703,7 +703,7 @@ impl Tab {
         if let Some(i) = chosen {
             let a = &list[i];
             let (id, page, bbox) = (a.id, a.page, a.bbox);
-            self.ed.selection = Selection::Annot { page, id };
+            self.ed.selection = Selection::one_annot(page, id);
             self.review.shown = Some(id);
             self.review.keyed = false;
             self.ed.reply_focus = reply;
@@ -780,7 +780,7 @@ impl Tab {
                 take_keyboard(ctx, id);
                 let a = &list[order[k].0];
                 let (id, page, bbox) = (a.id, a.page, a.bbox);
-                self.ed.selection = Selection::Annot { page, id };
+                self.ed.selection = Selection::one_annot(page, id);
                 (self.review.keyed, self.review.seek) = (true, true);
                 self.show_mark(page, bbox);
             }
@@ -833,7 +833,7 @@ impl Tab {
         };
         let a = &list[to];
         let (id, page, bbox) = (a.id, a.page, a.bbox);
-        self.ed.selection = Selection::Annot { page, id };
+        self.ed.selection = Selection::one_annot(page, id);
         self.review.seek = true;
         self.show_mark(page, bbox);
         None
