@@ -4,6 +4,16 @@
 # grab PNG: the window now.
 grab() { import -window root -crop "${W}x${H}+0+0" "$1"; }
 
+# full_monitor WxH: the display's one monitor (its RandR output, "screen") made the screen's size, before the
+# app starts. Xvfb 26.1 makes it 1280 x 1024 whatever the screen's size, and with the app's 2000 x 1320 window
+# past its edge, the app took the pointer as somewhere else: clicks at the right missed or hit other controls
+# (2026-12-31, the pictures for 0.17.0).
+full_monitor() {
+  local w=${1%x*} h=${1#*x}
+  xrandr --newmode full 0 "$w" "$w" "$w" "$w" "$h" "$h" "$h" "$h" >/dev/null 2>&1 || true
+  xrandr --addmode screen full && xrandr --output screen --mode full
+}
+
 # steps FILE PICTURE: the steps in FILE; s:NAME saves the window as PICTURE-NAME.png (PICTURE without .png).
 steps() {
   local step x y n mod x1 y1 x2 y2

@@ -108,8 +108,8 @@ case "$cmd" in
     [ -f "$1" ] || die "no file $1"
     file=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
     [ ! -f "$STATE" ] || die "a session is already running in $DIR (stop it first)"
-    for p in Xvfb xdotool import magick dbus-daemon mcookie xauth; do
-      command -v $p >/dev/null || die "needs Xvfb, xdotool, ImageMagick 7, dbus-daemon, mcookie and xauth"
+    for p in Xvfb xrandr xdotool import magick dbus-daemon mcookie xauth; do
+      command -v $p >/dev/null || die "needs Xvfb, xrandr, xdotool, ImageMagick 7, dbus-daemon, mcookie and xauth"
     done
     rm -rf "$DIR/cfg" "$DIR/state" "$DIR/data" "$DIR/cache" "$DIR/run" "$DIR/bin" "$DIR/xauth" "$DIR/app.log"
     mkdir -p "$DIR/cfg/xdg-desktop-portal" "$DIR/state" "$DIR/data" "$DIR/cache" "$DIR/run" "$DIR/bin"
@@ -132,6 +132,8 @@ case "$cmd" in
     for _ in $(seq 100); do [ -e "/tmp/.X11-unix/X$n" ] && break; sleep 0.1; done
     [ -e "/tmp/.X11-unix/X$n" ] || die "the virtual display didn't start (DIR/xvfb.log)"
     export DISPLAY XAUTHORITY=$DIR/xauth
+    . "$HERE/steps.sh"
+    full_monitor "$SCREEN"
     run setsid dbus-daemon --session --nofork --address="unix:path=$DIR/run/bus" >"$DIR/bus.log" 2>&1 &
     BUS=$!
     for _ in $(seq 100); do [ -S "$DIR/run/bus" ] && break; sleep 0.1; done
