@@ -2297,6 +2297,9 @@ impl Tab {
         if let Some(said) = self.ed.select_note.take() {
             self.info = Some(said);
         }
+        if let Some(said) = self.ed.tool_note.take() {
+            self.info = Some(said);
+        }
         self.show_whole_picture(ctx);
     }
 
@@ -4044,9 +4047,11 @@ impl Tab {
         c.annot_status = states().next().filter(|s| states().all(|t| t == *s));
         let me = &self.ed.author;
         c.annot_ticked = c.annot && annots.iter().all(|a| a.is_ticked_by(me));
-        let file = (annot.and_then(|a| a.file.as_ref())).filter(|f| f.embedded);
+        let attached = annot.and_then(|a| a.file.as_ref());
+        let file = attached.filter(|f| f.embedded);
         c.annot_file = file.is_some();
         c.annot_opens = file.is_some_and(|f| crate::opened::can_open(&f.name));
+        c.annot_named = attached.is_some_and(|f| !f.embedded);
         c.annot_moves = self.ed.annot_moves();
         (c.annot_turns, c.annot_steps) = self.ed.annot_turns();
         c.point_side = self.ed.point_side() && !c.annot_locked;

@@ -279,6 +279,19 @@ fn fewest_points(closed: bool) -> usize {
     }
 }
 
+/// What to say when the Polygon, Cloud or Polyline tool `tool` finishes with fewer corners
+/// than [`fewest_points`].
+fn too_few_corners(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Polyline => "A polyline needs two points or more, so nothing was made.",
+        Tool::Cloud => "A cloud needs three corners or more, so nothing was made.",
+        _ => "A polygon needs three corners or more, so nothing was made.",
+    }
+}
+
+/// What the Callout tool says to a box dragged before the point its line points to.
+const POINT_FIRST: &str = "Click where the callout's line points first, then drag its box.";
+
 /// Whether `p` is inside the polygon of points `pts` (even-odd).
 fn in_polygon(p: Pos2, pts: &[(f32, f32)]) -> bool {
     let mut inside = false;
@@ -2446,6 +2459,9 @@ pub struct Editor {
     /// What to say about comments being selected or moved together (#246): locked ones left
     /// out, marks on text staying on it. The tab says it.
     pub select_note: Option<String>,
+    /// Why a tool used on the page made nothing (too few corners, a callout's box before its
+    /// point). The tab says it.
+    pub tool_note: Option<String>,
     /// Several comments' shared colour and opacity being changed in the inspector (#246's
     /// Q4 B), until the change is made.
     annots_insp: Option<AnnotsLook>,
@@ -2676,6 +2692,7 @@ impl Default for Editor {
             left_composing: None,
             align_note: None,
             select_note: None,
+            tool_note: None,
             annots_insp: None,
             lang: None,
             show_hidden: false,
@@ -6907,6 +6924,10 @@ impl Editor {
                     let drawn = self.draw.take().filter(|d| d.page == page);
                     if still_click.is_none() {
                         finish = drawn.map(|d| (d.start, d.cur));
+                        // A callout's box dragged before its point makes nothing.
+                        if point_first {
+                            self.tool_note = Some(POINT_FIRST.into());
+                        }
                     }
                 }
                 if click.is_some() && self.tool == Tool::Sign {
@@ -7138,11 +7159,13 @@ impl Editor {
                         self.corners.take_if(|c| c.points.is_empty());
                     }
                 }
-                // Too few corners make nothing.
+                // Too few corners make nothing, saying so.
                 if let Some(c) = finish.then(|| self.corners.take()).flatten() {
                     if c.points.len() >= fewest_points(closed) {
                         let points = c.points.iter().map(|p| (p.x, p.y)).collect();
                         self.actions.push(Action::AddPolygon(page, points, tool));
+                    } else {
+                        self.tool_note = Some(too_few_corners(tool).into());
                     }
                 }
                 // The shape so far and the side to the pointer, the corners marked; a polygon's
@@ -9851,7 +9874,7 @@ impl Editor {
         }
         ui.label(line);
         if !f.embedded {
-            note(ui, "The document only names this file: it doesn't hold it.");
+            note(ui, crate::actions::NOT_HELD);
             return;
         }
         let opens = crate::opened::can_open(&f.name);

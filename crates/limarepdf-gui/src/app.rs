@@ -3909,8 +3909,9 @@ impl App {
     }
 
     /// Open the selected file attachment's file (#245, the plan's Q2): a PDF in a tab of its
-    /// own; a program, a script or a file with no type never (the command is greyed); any
-    /// other file after the warning, asked every time ([`Self::open_outside`]).
+    /// own; a program, a script or a file with no type never (the command is greyed, and a
+    /// double-click says why), nor a file the document only names; any other file after the
+    /// warning, asked every time ([`Self::open_outside`]).
     fn open_attached(&mut self, ctx: &egui::Context) {
         let Some(t) = self.tabs.get(self.active) else {
             return;
@@ -3918,12 +3919,16 @@ impl App {
         let Some(a) = t.ed.selected_annot() else {
             return;
         };
-        let Some(f) = a.file.as_ref().filter(|f| f.embedded) else {
+        let Some(f) = a.file.as_ref() else {
             return;
         };
+        if !f.embedded {
+            self.notify(ctx, self.active, actions::NOT_HELD.into(), false);
+            return;
+        }
         let (id, name) = (a.id, f.name.clone());
         match crate::opened::opens(&name) {
-            Opens::SaveOnly => {}
+            Opens::SaveOnly => self.notify(ctx, self.active, actions::OPENS_NOT.into(), false),
             Opens::Here => self.open_attached_pdf(ctx, id),
             Opens::Outside => {
                 let asked = self.asked();
