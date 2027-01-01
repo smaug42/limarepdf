@@ -2,6 +2,15 @@
 
 The latest release and the changes since it. Older releases: [CHANGELOG-history.md](CHANGELOG-history.md).
 
+## [Unreleased]
+
+### Fixed
+
+- A cloud drawn by another app with larger bumps (Acrobat's *Cloudy 2*) can be clicked on the outer part of its
+  bumps. Before, a click there went through to what was behind it.
+- A blank page inserted as A4 is exactly A4, 210 × 297 mm, as Resize pages makes it. Before, it was a fraction of a
+  millimetre off (595 × 842 points).
+
 ## [0.17.0] - 2026-12-31
 
 ### Highlights
