@@ -23,7 +23,7 @@ const NONE: egui::Modifiers = egui::Modifiers::NONE;
 /// A tab of a Letter page with the grey box [`BEHIND`] and over it a green picture in
 /// [`OWN`] turned `turn` degrees, with the arrow; the picture's and the box's places among
 /// the page's objects.
-fn picture_tab(turn: f32) -> (egui::Context, App, usize, usize) {
+pub(super) fn picture_tab(turn: f32) -> (egui::Context, App, usize, usize) {
     let (ctx, mut app) = super::paragraphs::new_app();
     let mut pdf = Pdf::new();
     pdf.insert_blank(0, 612.0, 792.0).unwrap();
@@ -78,7 +78,7 @@ pub(super) fn round_from(c: (f32, f32), r: f32, deg: f32) -> (f32, f32) {
 
 /// Where the picture's turn handle is: 22 pixels above its own box's top middle, turned
 /// with it.
-fn knob(app: &mut App, ctx: &egui::Context, picture: usize) -> (f32, f32) {
+pub(super) fn knob(app: &mut App, ctx: &egui::Context, picture: usize) -> (f32, f32) {
     let (_, k) = page_on_screen(app, ctx);
     let (f, turn) = own(app, picture);
     let c = frame::middle(f);

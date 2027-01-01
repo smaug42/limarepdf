@@ -4,7 +4,7 @@
 use super::*;
 use crate::units::Unit;
 use limarepdf_core::render::{self, Bitmap, ImageFormat};
-use limarepdf_core::{Guide, ObjectKind};
+use limarepdf_core::{Guide, ObjectKind, ShapeLook};
 
 /// The picture's box (page points, y down).
 const PHOTO: [f32; 4] = [100.0, 100.0, 300.0, 250.0];
@@ -406,6 +406,44 @@ fn handles_come_before_guides_and_guides_before_objects() {
     drag_screen(&mut app, &ctx, (from, at(450.0, 300.0)), none);
     assert!(app.settings.guides);
     assert_eq!(guides_of(&app).len(), 3);
+}
+
+/// #242, #535: a guide through the selected picture's turn handle leaves a press there to
+/// the handle, which turns the picture; one through a selected triangle's corner, its box's
+/// corner too, to the corner's handle, which moves the corner alone.
+#[test]
+fn turn_handles_and_points_come_before_guides() {
+    let (ctx, mut app, picture, at) = with_rulers();
+    app.settings.snap = false;
+    let none = egui::Modifiers::NONE;
+    app.tabs[0].set_guides(&ctx, 0, vec![up(200.0), up(450.0)]);
+    select(&mut app, &ctx, &[picture]);
+    // The turn handle, 22 pixels above the picture's top middle, dragged round to its right.
+    let (_, k) = page_on_screen(&mut app, &ctx);
+    let knob = at(200.0, PHOTO[1] - 22.0 / k);
+    drag_screen(&mut app, &ctx, (knob, at(300.0, 175.0)), none);
+    let turn = app.tabs[0].pdf.page_objects(0).unwrap()[picture].turn;
+    assert!(turn.abs() > 45.0, "{turn}");
+    assert_eq!(guides_of(&app), [up(200.0), up(450.0)]);
+    // The triangle, selected, its top right corner on the guide at 450.
+    let tri = [(350.0, 400.0), (450.0, 400.0), (400.0, 500.0)];
+    let (ctx, mut app, id) = super::turned_comments::comment_tab(|pdf| {
+        let (red, look) = (Some([1.0, 0.0, 0.0]), ShapeLook::default());
+        (pdf.add_polygon(0, &tri, true, red, &look, "Tester")).unwrap()
+    });
+    app.settings.snap = false;
+    app.tabs[0].set_guides(&ctx, 0, vec![up(450.0)]);
+    settle(&mut app, &ctx);
+    let (min, k) = page_on_screen(&mut app, &ctx);
+    let at = |x: f32, y: f32| min + egui::vec2(x, y) * k;
+    drag_screen(&mut app, &ctx, (at(450.0, 400.0), at(500.0, 370.0)), none);
+    let annots = app.tabs[0].pdf.page_annotations(0).unwrap();
+    let pts = annots.iter().find(|a| a.id == id).unwrap().paths[0].clone();
+    let moved = [tri[0], (500.0, 370.0), tri[2]];
+    let near = |(a, b): (&(f32, f32), &(f32, f32))| (a.0 - b.0).abs() + (a.1 - b.1).abs() < 0.5;
+    let (guides, alone) = (guides_of(&app), pts.iter().zip(&moved).all(near));
+    assert!(pts.len() == 3 && alone, "{pts:?} {guides:?}");
+    assert_eq!(guides, [up(450.0)]);
 }
 
 /// #242: a signed document keeps its guides only while it is open, its pages left as they

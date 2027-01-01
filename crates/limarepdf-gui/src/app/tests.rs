@@ -28,6 +28,7 @@ mod form_settings;
 mod forms;
 mod hidden;
 mod history;
+mod hover_cursors;
 mod input_methods;
 mod links;
 mod minimal;
@@ -146,6 +147,19 @@ fn window(
     width: f32,
     events: Vec<egui::Event>,
 ) -> egui::accesskit::TreeUpdate {
+    (window_output(app, ctx, width, events).platform_output)
+        .accesskit_update
+        .expect("the window's widgets")
+}
+
+/// Draw the whole window `width` points wide with `events`, and return all it gave out: the
+/// pointer's cursor among the rest.
+fn window_output(
+    app: &mut App,
+    ctx: &egui::Context,
+    width: f32,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -157,9 +171,7 @@ fn window(
     let mut frame = eframe::Frame::_new_kittest();
     let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
     out.textures_delta.clear();
-    out.platform_output
-        .accesskit_update
-        .expect("the window's widgets")
+    out
 }
 
 /// The window drawn `width` points wide once settled.

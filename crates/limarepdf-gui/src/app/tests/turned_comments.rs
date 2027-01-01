@@ -20,7 +20,9 @@ const NONE: egui::Modifiers = egui::Modifiers::NONE;
 
 /// A tab of a blank Letter page with the arrow on and, selected, the comment `make` puts on
 /// it; its id.
-fn comment_tab(make: impl FnOnce(&mut Pdf) -> (u32, u16)) -> (egui::Context, App, (u32, u16)) {
+pub(super) fn comment_tab(
+    make: impl FnOnce(&mut Pdf) -> (u32, u16),
+) -> (egui::Context, App, (u32, u16)) {
     let (ctx, mut app) = super::paragraphs::new_app();
     let mut pdf = Pdf::new();
     pdf.insert_blank(0, 612.0, 792.0).unwrap();
@@ -33,7 +35,7 @@ fn comment_tab(make: impl FnOnce(&mut Pdf) -> (u32, u16)) -> (egui::Context, App
 }
 
 /// [`comment_tab`] with a red rectangle or ellipse in [`OWN`], turned `turn` degrees.
-fn shape_tab(shape: Shape, turn: f32) -> (egui::Context, App, (u32, u16)) {
+pub(super) fn shape_tab(shape: Shape, turn: f32) -> (egui::Context, App, (u32, u16)) {
     comment_tab(|pdf| {
         let red = Some([1.0, 0.0, 0.0]);
         let look = ShapeLook::default();
@@ -53,7 +55,7 @@ fn listed_now(app: &App, id: (u32, u16)) -> Annot {
 
 /// Where comment `id`'s turn handle is: 22 pixels above its own box's top middle, turned
 /// with it.
-fn knob(app: &mut App, ctx: &egui::Context, id: (u32, u16)) -> (f32, f32) {
+pub(super) fn knob(app: &mut App, ctx: &egui::Context, id: (u32, u16)) -> (f32, f32) {
     let (_, k) = page_on_screen(app, ctx);
     let a = listed_now(app, id);
     let c = frame::middle(a.frame);
