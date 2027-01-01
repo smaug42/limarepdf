@@ -3,7 +3,10 @@
 //! is turned there, in degrees clockwise ([`crate::PageObject::turn`]). An upright object's
 //! own box is its box. One rule for where a turned object is: its own box's corners turned
 //! about its middle ([`corners`]); what takes it from one place to another is the matrix
-//! [`reframe`] gives.
+//! [`reframe`] gives. With them, the plain geometry of what is drawn that core and the app
+//! share: a box stretched onto another ([`stretch`]), the box round points ([`points_box`]),
+//! and the distances and sides a click on a comment is measured by ([`nearest_on`],
+//! [`in_polygon`], [`sides`]).
 
 use crate::matrix::{self as mx, M};
 
@@ -183,6 +186,70 @@ pub fn reframe(from: [f32; 4], from_turn: f32, to: [f32; 4], to_turn: f32) -> M 
     steps.into_iter().fold(mx::ID, mx::mul)
 }
 
+/// The matrix taking box `from` onto box `to` along the page's own sides (both in one space):
+/// stretched each way as far as the box is, and moved with it; a side under a hundredth of a
+/// point long keeps its length. How moving or resizing an annotation carries its lines and
+/// points ([`crate::Pdf::move_annotation`]), and so where the app shows them while it drags.
+pub fn stretch(from: [f32; 4], to: [f32; 4]) -> M {
+    let scale = |o: f32, n: f32| if o > 0.01 { n / o } else { 1.0 };
+    let sx = scale(from[2] - from[0], to[2] - to[0]);
+    let sy = scale(from[3] - from[1], to[3] - to[1]);
+    [sx, 0.0, 0.0, sy, to[0] - from[0] * sx, to[1] - from[1] * sy]
+}
+
+/// Where point `p` in box `from` goes as the box becomes `to` ([`stretch`]).
+pub fn carried(from: [f32; 4], to: [f32; 4], p: (f32, f32)) -> (f32, f32) {
+    mx::apply(stretch(from, to), p.0, p.1)
+}
+
+/// The box round `points`: its middle is what a drawing, polygon or polyline turns about
+/// ([`crate::Pdf::rotate_annotation`]). With no points, a box the wrong way round.
+pub fn points_box(points: impl IntoIterator<Item = (f32, f32)>) -> [f32; 4] {
+    let start = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    points.into_iter().fold(start, |b, (x, y)| {
+        [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+    })
+}
+
+/// The distance from `a` to `b`.
+pub fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// The point of the segment from `a` to `b` nearest `p`.
+pub fn nearest_on(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    let (x, y) = (b.0 - a.0, b.1 - a.1);
+    let along = ((p.0 - a.0) * x + (p.1 - a.1) * y) / (x * x + y * y).max(1e-6);
+    let t = along.clamp(0.0, 1.0);
+    (a.0 + x * t, a.1 + y * t)
+}
+
+/// Whether `p` is inside the polygon of corners `pts` (even-odd).
+pub fn in_polygon(p: (f32, f32), pts: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut j = pts.len().wrapping_sub(1);
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        let (xj, yj) = pts[j];
+        if (y > p.1) != (yj > p.1) && p.0 < (xj - x) * (p.1 - y) / (yj - y) + x {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// The sides through points `pts`, the closing one too when `closed` and there are three or
+/// more: each from its first point's index.
+pub fn sides(
+    pts: &[(f32, f32)],
+    closed: bool,
+) -> impl Iterator<Item = (usize, (f32, f32), (f32, f32))> + '_ {
+    let n = pts.len();
+    let open = !(closed && n >= 3);
+    let count = n.saturating_sub(usize::from(open));
+    (0..count).map(move |i| (i, pts[i % n], pts[(i + 1) % n]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +301,34 @@ mod tests {
         // A quarter turn about the middle, exactly.
         let m = reframe(a, 0.0, a, 90.0);
         assert_eq!(mx::apply(m, 0.0, 0.0), (75.0, -25.0));
+    }
+
+    #[test]
+    fn a_box_stretched_onto_another_carries_its_points() {
+        let (a, b) = ([100.0, 100.0, 200.0, 150.0], [300.0, 200.0, 500.0, 300.0]);
+        assert_eq!(stretch(a, b), [2.0, 0.0, 0.0, 2.0, 100.0, 0.0]);
+        assert_eq!(carried(a, b, (150.0, 125.0)), (400.0, 250.0));
+        // A side with no length keeps its length, moved with the box.
+        let (flat, to) = ([100.0, 100.0, 200.0, 100.0], [0.0, 50.0, 50.0, 90.0]);
+        assert_eq!(carried(flat, to, (200.0, 100.0)), (50.0, 50.0));
+        let pts = [(3.0, 1.0), (-2.0, 4.0), (0.0, 0.0)];
+        assert_eq!(points_box(pts), [-2.0, 0.0, 3.0, 4.0]);
+        let none = points_box(std::iter::empty());
+        assert!(none[0] > none[2] && none[1] > none[3], "{none:?}");
+    }
+
+    #[test]
+    fn a_point_is_measured_to_sides_and_inside_a_polygon() {
+        let tri = [(0.0, 0.0), (10.0, 0.0), (5.0, 10.0)];
+        assert!(in_polygon((5.0, 3.0), &tri));
+        assert!(!in_polygon((1.0, 8.0), &tri));
+        assert_eq!(nearest_on((5.0, -3.0), (0.0, 0.0), (10.0, 0.0)), (5.0, 0.0));
+        assert_eq!(nearest_on((-4.0, 3.0), (0.0, 0.0), (10.0, 0.0)), (0.0, 0.0));
+        assert_eq!(distance((0.0, 0.0), (3.0, 4.0)), 5.0);
+        let closed: Vec<_> = sides(&tri, true).map(|(i, ..)| i).collect();
+        assert_eq!(closed, [0, 1, 2]);
+        assert_eq!(sides(&tri, false).last(), Some((1, tri[1], tri[2])));
+        // Two points are one side, closed or not.
+        assert_eq!(sides(&tri[..2], true).count(), 1);
     }
 }

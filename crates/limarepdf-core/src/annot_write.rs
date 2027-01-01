@@ -9,6 +9,7 @@ use crate::budget::TooComplex;
 use crate::doc::encode_text;
 use crate::embed::check_writable;
 use crate::form_ap::{lines_height, nums, Metrics};
+use crate::frame;
 use crate::matrix as mx;
 use crate::overlay::utc_now;
 use crate::{AnnotKind, FontChoice, Pdf, RedactLook, Result, Shape, ShapeLook, TextStyle};
@@ -664,9 +665,7 @@ impl Pdf {
             .ok_or_else(|| anyhow!("the annotation has no box"))?;
         let (ow, oh) = (old[2] - old[0], old[3] - old[1]);
         let (nw, nh) = (new[2] - new[0], new[3] - new[1]);
-        let scale = |n: f32, o: f32| if o > 0.01 { n / o } else { 1.0 };
-        let (sx, sy) = (scale(nw, ow), scale(nh, oh));
-        let map = [sx, 0.0, 0.0, sy, new[0] - old[0] * sx, new[1] - old[1] * sy];
+        let map = frame::stretch(old, new);
         let resized = (nw - ow).abs() > 0.01 || (nh - oh).abs() > 0.01;
         let drawn = d
             .get(b"Subtype")
@@ -1077,11 +1076,8 @@ fn ink_pad(width: f32) -> f32 {
 
 /// The box around every x, y pair in `lists`, `pad` larger on each side.
 fn points_rect(lists: &[Vec<f32>], pad: f32) -> [f32; 4] {
-    let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    for &[x, y] in lists.iter().flat_map(|v| v.as_chunks::<2>().0) {
-        (r[0], r[1]) = (r[0].min(x), r[1].min(y));
-        (r[2], r[3]) = (r[2].max(x), r[3].max(y));
-    }
+    let points = lists.iter().flat_map(|v| v.as_chunks::<2>().0);
+    let r = frame::points_box(points.map(|&[x, y]| (x, y)));
     [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad]
 }
 

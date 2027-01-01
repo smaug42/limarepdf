@@ -49,6 +49,7 @@ fn replies_follow_what_they_answer() {
         text_style: None,
         shape: None,
         paths: Vec::new(),
+        reach: 0.0,
         callout: None,
         unread: false,
         redaction: None,
