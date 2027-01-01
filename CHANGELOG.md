@@ -416,11 +416,13 @@
   data…, Gather form data… and `limarepdf-cli form fill --values`, and Gather form data… reads an FDF file with
   `%PDF-` in a value. Before, they were refused as a damaged FDF file or left out as PDF documents that couldn't
   be opened, even files LimarePDF had exported.
-- The D-Bus library LimarePDF reads the desktop's accent colour with is updated (`zbus` 6.11), and so is the older
-  one the window's toolkit uses for screen readers (`zbus` 5.19.2, with `zvariant` 5.15.2). They fix flaws that let
+- The D-Bus library LimarePDF reads the desktop's accent colour with is updated (`zbus` 6.12), and so is the older
+  one the window's toolkit uses for screen readers (`zbus` 5.19.3, with `zvariant` 5.15.3). They fix flaws that let
   one message stop them reading the bus, crash them or make them use up memory (RUSTSEC-2026-0724,
   RUSTSEC-2026-0740, RUSTSEC-2026-0741): on Linux, a program in your session could stop LimarePDF following the
-  accent colour, cut it off from screen readers or make it use gigabytes of memory.
+  accent colour, cut it off from screen readers or make it use gigabytes of memory. They also fix a deadlock that
+  could stop a D-Bus service answering (RUSTSEC-2026-0752). It needs a service that adds or removes objects while
+  it answers a call, which neither does in LimarePDF, so it wasn't affected.
 - `limarepdf-cli merge` and `form gather` take `--password` (or `--document-password-file`), tried for each
   input. Before, `merge` couldn't open a protected input, and `form gather` left every protected form out
   ([Command line](docs/cli.md)).
