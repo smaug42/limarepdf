@@ -73,7 +73,11 @@ foreach ($file in Get-ChildItem $copies -Recurse -File) {
   }
   [IO.File]::WriteAllText($file.FullName, $text.Replace($release, $served))
 }
-if ($named -ne 4) { throw "The manifests name $named release files, not 4" }
+# Two MSIs for each winget identifier and two zips for Scoop; until 0.18.0, update.sh also writes the old
+# identifier's copy, which names the two MSIs again.
+$moved = "manifests\c\ClaytonCornell\LimarePDF\$version"
+$expected = if (Test-Path (Join-Path $copies "winget-pkgs\$moved")) { 6 } else { 4 }
+if ($named -ne $expected) { throw "The manifests name $named release files, not $expected" }
 $server = Start-Process python -ArgumentList '-m', 'http.server', $port, '--bind', '127.0.0.1', '--directory', $Dist -PassThru
 try {
   for ($i = 0; $i -lt 40; $i++) {
@@ -105,8 +109,11 @@ try {
     }
     Write-Output "winget: $have"
   }
-  $manifest = "manifests\c\ClaytonCornell\LimarePDF\$version"
+  $manifest = "manifests\l\LimarePDF\LimarePDF\$version"
   winget validate --manifest (Join-Path $Manifests "winget-pkgs\$manifest")
+  if (Test-Path (Join-Path $Manifests "winget-pkgs\$moved")) {
+    winget validate --manifest (Join-Path $Manifests "winget-pkgs\$moved")
+  }
   winget settings --enable LocalManifestFiles
   $winget = Join-Path $copies "winget-pkgs\$manifest"
   $log = Join-Path $work 'winget.log'

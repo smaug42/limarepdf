@@ -609,8 +609,8 @@ AppImage, and removes them, and a release waits for it. For Arch Linux, two pack
 x86_64 and aarch64; CI builds both from each change's files in a current Arch Linux container, checks them, and
 installs, upgrades, replaces and removes them on x86_64, opening the app's window under X11 and Wayland after each
 step, and a release waits for it. They aren't on the AUR, which isn't taking new accounts (#319), so the release has
-`limarepdf` built for x86_64, installed with `pacman -U`. For Windows, winget (`ClaytonCornell.LimarePDF`, the
-MSI; in winget since 2026-12-31, with 0.14.1) and a Scoop bucket (`smaug42/scoop-limarepdf`, the zip), for
+`limarepdf` built for x86_64, installed with `pacman -U`. For Windows, winget (`LimarePDF.LimarePDF`, the
+MSI; in winget since 2026-12-31, with 0.14.1 as `ClaytonCornell.LimarePDF`, moved with 0.17.0) and a Scoop bucket (`smaug42/scoop-limarepdf`, the zip), for
 x64 and Arm64 (since 0.14.1): a script writes their manifests from a release's signed `SHA256SUMS` and its MSIs,
 and CI writes them from each change's files and, on Windows x64 and Arm64, installs and removes LimarePDF with
 each, and a release waits for it. The archives stay, with the guide inside. Support for every system is

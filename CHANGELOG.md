@@ -263,9 +263,11 @@
 - The statuses and check marks Acrobat saves as hidden replies show as the comment's status and ticks: they are
   no longer listed as replies, in the Comments view, the inspector, the spelling check and `limarepdf-cli annot
   list`. File attachments are listed as File attachment (`attachment`), not `FileAttachment` (#244, #245).
-- winget has LimarePDF: `winget install ClaytonCornell.LimarePDF` installs it, and each new version arrives a day
-  or so after its release, once winget's moderators have checked it; 0.15.0's notes said it wasn't there yet
-  ([winget and Scoop](docs/install.md#winget-and-scoop)).
+- winget has LimarePDF: `winget install LimarePDF.LimarePDF` installs it, and each new version arrives a day or so
+  after its release, once winget's moderators have checked it; 0.15.0's notes said it wasn't there yet
+  ([winget and Scoop](docs/install.md#winget-and-scoop)). 0.14.1 went in as `ClaytonCornell.LimarePDF`: if you
+  installed it then, `winget upgrade --all` brings this version, and from then on winget lists it as
+  `LimarePDF.LimarePDF`.
 
 ### Fixed
 

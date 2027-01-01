@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
-PackageIdentifier: ClaytonCornell.LimarePDF
+PackageIdentifier: LimarePDF.LimarePDF
 PackageVersion: @VERSION@
 PackageLocale: en-US
 Publisher: @PUBLISHER@
 PublisherUrl: https://github.com/smaug42
 PublisherSupportUrl: https://github.com/smaug42/limarepdf/issues
-Author: Clayton Cornell
+Author: LimarePDF contributors
 PackageName: @NAME@
 PackageUrl: https://github.com/smaug42/limarepdf
 License: MIT OR Apache-2.0
