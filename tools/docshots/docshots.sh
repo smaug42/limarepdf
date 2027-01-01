@@ -5,7 +5,7 @@
 #   tools/docshots/docshots.sh OUT try FILE STEP...   one run, to find click points: OUT/try.png
 #
 # Build first (`cargo build --release`); B and C name other app and command-line binaries. Needs Xvfb,
-# xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
+# xrandr, xdotool, ImageMagick 7 and the DejaVu Sans Bold (the window tour's numbers), DejaVu Serif,
 # Liberation Serif and Liberation Sans fonts. The made-up report and form (mkreport.py; the form also as
 # printed, without fields, for Detect fields, and as made for Adobe Reader alone, filled in; the survey's
 # contacts, with phone numbers, email addresses and dates, for Redaction by pattern), the field notes
@@ -222,8 +222,10 @@ shot() {
   # The desktop's bus at a socket that isn't there: the app can't read the desktop's accent or settings.
   # The app's output goes to OUT/app-NAME.log, kept to tell why when it shows no window (#395).
   DISPLAY=":$(head -n 1 "$display")" B=$B FILE=$file CFG=$cfg STEPS=$steps PICTURE=$picture W=$W H=$H \
-    NOBUS="unix:path=$cfg/no-such-bus" LOG="$OUT/app-$name.log" HERE=$HERE bash -c '
+    SCREEN=$SCREEN NOBUS="unix:path=$cfg/no-such-bus" LOG="$OUT/app-$name.log" HERE=$HERE bash -c '
     set -u
+    . "$HERE/steps.sh"
+    full_monitor "$SCREEN"
     env -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS=$NOBUS WINIT_X11_SCALE_FACTOR=2 \
       XDG_CONFIG_HOME=$CFG XDG_STATE_HOME=$CFG/state "$B" "$FILE" >"$LOG" 2>&1 &
     app=$!
@@ -245,7 +247,6 @@ shot() {
     xdotool windowfocus --sync $win
     xdotool mousemove $((W / 2)) $((H - 12)) click 1
     sleep 0.5
-    . "$HERE/steps.sh"
     steps "$STEPS" "${PICTURE%.png}"
     sleep 0.8
     grab "$PICTURE"

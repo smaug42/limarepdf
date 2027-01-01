@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
 
-PackageIdentifier: ClaytonCornell.LimarePDF
+PackageIdentifier: LimarePDF.LimarePDF
 PackageVersion: @VERSION@
 DefaultLocale: en-US
 ManifestType: version

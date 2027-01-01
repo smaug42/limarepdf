@@ -95,11 +95,15 @@ How a release is made, for maintainers.
    `sign` job waits for approval in the same way, on the `packages` run the release started.
 6. Update winget and Scoop ([winget and Scoop](#winget-and-scoop)): with the clones in `win/winget-pkgs` and
    `win/scoop-limarepdf`, run `bash packaging/windows/update.sh X.Y.Z win`. It checks the published `SHA256SUMS`
-   against the release key, downloads the MSIs to read their codes, and writes winget's three manifests and Scoop's
-   `bucket/limarepdf.json`. In the bucket, read the change, commit it with the message `limarepdf: Update to version
-   X.Y.Z` and push. In winget-pkgs, on a new branch from the fork's updated `master`, commit the new folder with the
-   message `New version: ClaytonCornell.LimarePDF version X.Y.Z`, push it and open a pull request to
-   `microsoft/winget-pkgs`; its checks and a moderator's review take a day or more.
+   against the release key, downloads the MSIs to read their codes, and writes winget's three manifests for
+   `LimarePDF.LimarePDF`, until 0.18.0 their copy under the identifier LimarePDF had before (`ClaytonCornell.LimarePDF`,
+   [below](#winget-and-scoop)), and Scoop's `bucket/limarepdf.json`. In the bucket, read the change, commit it with
+   the message `limarepdf: Update to version X.Y.Z` and push. winget-pkgs takes one package version a pull request,
+   so each identifier's folder is one of its own: on a new branch from the fork's updated `master`, commit
+   `manifests/l/LimarePDF/LimarePDF/X.Y.Z` with the message `New version: LimarePDF.LimarePDF version X.Y.Z`
+   (`New package:` for 0.17.0, the first), push it and open a pull request to `microsoft/winget-pkgs`; then the same
+   on another branch for `manifests/c/ClaytonCornell/LimarePDF/X.Y.Z` (`New version: ClaytonCornell.LimarePDF version
+   X.Y.Z`). Their checks and a moderator's review take a day or more.
 
 Do not create the release on GitHub by hand, or the tag from GitHub's release form: the `release` job then finds a
 release already there and fails.
@@ -302,7 +306,7 @@ install.md's Arch Linux section names the AUR.
 
 ### winget and Scoop
 
-`packaging/windows/` holds the templates of winget's three manifests for `ClaytonCornell.LimarePDF` (`winget/`:
+`packaging/windows/` holds the templates of winget's three manifests for `LimarePDF.LimarePDF` (`winget/`:
 version, installer and the en-US locale), which install the x64 and Arm64 MSIs, and of Scoop's manifest
 (`scoop/limarepdf.json`), which unpacks the Windows zip of the computer's architecture. Each fill-in is written
 `@NAME@`. `packaging/windows/update.sh <version> <out> [<dist>]` fills them in: the version, the checksums (for a
@@ -310,15 +314,28 @@ release, from its `SHA256SUMS` once the signature checks against `docs/limarepdf
 from the files there), and each MSI's product code with the upgrade code, publisher and name they share, read with
 msitools' `msiinfo`. It fails when an MSI doesn't match `SHA256SUMS`, isn't for the version, or the two differ in
 those, and when a fill-in is left. It writes winget's into
-`<out>/winget-pkgs/manifests/c/ClaytonCornell/LimarePDF/<version>/` and Scoop's into
+`<out>/winget-pkgs/manifests/l/LimarePDF/LimarePDF/<version>/` and Scoop's into
 `<out>/scoop-limarepdf/bucket/limarepdf.json`. The manifests name no dependencies: the programs need nothing Windows
 doesn't have. 0.14.1's installer manifest names the Visual C++ runtime (`Microsoft.VCRedist.2015+.x64` and `.arm64`,
 added by hand), which its programs needed (#324).
 
+Before 0.17.0, winget had LimarePDF as `ClaytonCornell.LimarePDF`. winget-pkgs' FAQ ("What should I do if a package is
+being published by a new publisher?") has a package that moves keep both identifiers for a while, so that installs
+made under the old one aren't left behind. Until 0.18.0, then, `update.sh` also writes each version under the old
+identifier, into `<out>/winget-pkgs/manifests/c/ClaytonCornell/LimarePDF/<version>/`: the version and locale
+manifests with its identifier, and the installer manifest from `winget-moved/`, whose apps-and-features entries keep
+the publisher and name neither product codes nor the upgrade code. `winget upgrade` brings an install made under the
+old identifier to that version, and then finds it under `LimarePDF.LimarePDF` by its product code. At 0.18.0's
+release, take `old_id`'s lines and `winget-moved/` out of `update.sh` and the old identifier's count and validation out
+of `check-manifests.ps1`, and open a pull request to `microsoft/winget-pkgs` removing each version under
+`manifests/c/ClaytonCornell/LimarePDF` (`Remove version: ClaytonCornell.LimarePDF version X.Y.Z`), one a pull request
+as for new versions (#537).
+
 After the builds, the `winget-scoop` job writes the manifests from the MSIs and zips, and `winget-scoop-check` checks
 them on Windows x64 and Arm64 with `packaging/windows/check-manifests.ps1 <manifests> <dist>`. Every download address
-in them must be the release's, for one of the four files; copies then point at the files served on the runner
-(Python's `http.server`) in place of the release. winget validates its manifests as written, installs LimarePDF from
+in them must be the release's, for one of the four files (six addresses in all while the old identifier's copy is
+written); copies then point at the files served on the runner (Python's `http.server`) in place of the release.
+winget validates its manifests as written (the old identifier's too), installs LimarePDF from
 the copies and removes it again; Scoop then installs it from its copy and removes it. After each install, the
 programs are the same as in the architecture's zip and `limarepdf-cli --version` names the version (through Scoop's
 shim, for Scoop), with Scoop's Start menu shortcut there; after each removal, nothing is left. A runner's winget
@@ -336,7 +353,7 @@ cloned sparse:
 ```
 gh repo fork microsoft/winget-pkgs --clone=false
 git clone --filter=blob:none --sparse https://github.com/smaug42/winget-pkgs win/winget-pkgs
-git -C win/winget-pkgs sparse-checkout set manifests/c/ClaytonCornell
+git -C win/winget-pkgs sparse-checkout set manifests/l/LimarePDF manifests/c/ClaytonCornell
 ```
 
 Before each version, bring the fork up to date (`gh repo sync smaug42/winget-pkgs`, then `git -C win/winget-pkgs

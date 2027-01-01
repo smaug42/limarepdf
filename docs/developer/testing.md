@@ -1022,6 +1022,19 @@ picture was taken again and compared with ImageMagick (8 % fuzz): twenty-five we
 the app wrote, `forms` in the text cursor's edge and `organise` in a page's text edges, so none was retaken: the gap
 moves nothing that doesn't wrap.
 
+For release 0.17.0 (2026-12-31, with main's CI build of `3fa0a3c2`, B and C set) 27 of the 33 differed in the
+first run, most showing something else: `minimal` the Full window's Protect band, `organise` no grid,
+`several-comments` nothing selected. Clicks missed, or hit other controls: one on Print chose the Protect tab, and the Minimal switch didn't
+light up under the pointer. The published 0.16.0 did the same, so it was the display, not the app: Xvfb 26.1 (on
+this computer since 2026-12-28) makes its one monitor 1280 x 1024 whatever the screen's size, and with the app's
+window past that monitor's edge the pointer reached the app elsewhere. `steps.sh`'s `full_monitor`, which both
+scripts call before the app starts, makes the monitor the screen's size with `xrandr`. Taken again, 22 were alike to
+the pixel; `several-comments` showed the Colour button with its caret (#534) and `redaction` the Codes button's caret
+(#534), so both were retaken; `callouts-and-turned-shapes`, `polygons-and-clouds`, `document-properties` and
+`fill-and-sign` differed in the dates the app wrote, `forms` in the text cursor, `organise` in its thumbnails' text
+edges, and `recognised-text`, `reduce-file-size`, `limarepdf` and `window-tour` in rendering noise (no pixel past a
+10 % fuzz). The four taken by hand show windows unchanged since 0.16.0, when they were last compared.
+
 `tools/docshots/session.sh` keeps one release app running on a virtual display of its own, to use it a step at a
 time and look between steps, as #355's click-through did: `start` opens a file, `do` takes `docshots.sh`'s steps
 (shared in `steps.sh`) and saves the screen, `open` restarts the app on another file with its settings kept, and

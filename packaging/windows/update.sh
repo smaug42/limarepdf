@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Writes the winget and Scoop manifests for a release from the templates beside this script (winget/ and scoop/),
 # with the version, the release files' checksums, and the MSIs' product codes, upgrade code, publisher and name
-# filled in: winget's in <out>/winget-pkgs/manifests/c/ClaytonCornell/LimarePDF/<version> (a clone of the
-# maintainer's fork of microsoft/winget-pkgs, say), Scoop's in <out>/scoop-limarepdf/bucket/limarepdf.json (the
-# bucket's clone). The templates are left as they are.
+# filled in: winget's in <out>/winget-pkgs/manifests/l/LimarePDF/LimarePDF/<version> (a clone of the
+# maintainer's fork of microsoft/winget-pkgs, say), with a copy under the identifier LimarePDF had before in
+# manifests/c/ClaytonCornell/LimarePDF/<version> until 0.18.0 (see old_id below); Scoop's in
+# <out>/scoop-limarepdf/bucket/limarepdf.json (the bucket's clone). The templates are left as they are.
 #
 #   packaging/windows/update.sh <version> <out> [<dist>]
 #
@@ -79,10 +80,12 @@ name=$(property "$x64_msi" ProductName)
 [[ $upgrade =~ $guid ]] || fail "$x64_msi has no upgrade code"
 [ -n "$publisher" ] && [ -n "$name" ] || fail "$x64_msi has no publisher or name"
 
-# A template with every @NAME@ filled in. winget's checksums are written in capitals, as its tools write them.
+# A template with every @NAME@ filled in, and given a third argument, that identifier in place of
+# LimarePDF.LimarePDF. winget's checksums are written in capitals, as its tools write them.
 fill() {
     local text
     text=$(< "$1")
+    [ -z "${3:-}" ] || text=${text//"PackageIdentifier: LimarePDF.LimarePDF"/"PackageIdentifier: $3"}
     text=${text//@VERSION@/"$version"}
     text=${text//@PUBLISHER@/"$publisher"}
     text=${text//@NAME@/"$name"}
@@ -96,12 +99,27 @@ fill() {
     [[ ! $text =~ @[A-Z0-9_]+@ ]] || fail "$1: ${BASH_REMATCH[0]} isn't filled in"
     printf '%s\n' "$text" > "$2"
 }
-winget=$out/winget-pkgs/manifests/c/ClaytonCornell/LimarePDF/$version
+winget=$out/winget-pkgs/manifests/l/LimarePDF/LimarePDF/$version
 scoop=$out/scoop-limarepdf/bucket
 mkdir -p "$winget" "$scoop"
 for f in "$here"/winget/*.yaml; do
     fill "$f" "$winget/${f##*/}"
 done
+echo "$winget: LimarePDF.LimarePDF $version"
+
+# The identifier LimarePDF was in winget under before 0.17.0. As winget-pkgs' FAQ says for a package that moves, each
+# version goes under it too, so that `winget upgrade` brings installs made under it to the new version, which then
+# finds them under LimarePDF.LimarePDF: the version and locale manifests with its identifier, and an installer
+# manifest of its own (winget-moved/), whose apps-and-features entries keep the publisher and name neither product
+# codes nor the upgrade code, which LimarePDF.LimarePDF's name. Taken out at 0.18.0's release, with its folder in
+# winget-pkgs (docs/developer/releasing.md).
+old_id=ClaytonCornell.LimarePDF
+moved=$out/winget-pkgs/manifests/c/ClaytonCornell/LimarePDF/$version
+mkdir -p "$moved"
+fill "$here/winget/LimarePDF.LimarePDF.yaml" "$moved/$old_id.yaml" "$old_id"
+fill "$here/winget/LimarePDF.LimarePDF.locale.en-US.yaml" "$moved/$old_id.locale.en-US.yaml" "$old_id"
+fill "$here/winget-moved/$old_id.installer.yaml" "$moved/$old_id.installer.yaml"
+echo "$moved: $old_id $version"
+
 fill "$here/scoop/limarepdf.json" "$scoop/limarepdf.json"
-echo "$winget: ClaytonCornell.LimarePDF $version"
 echo "$scoop/limarepdf.json: limarepdf $version"

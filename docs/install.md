@@ -62,11 +62,13 @@ winget, Windows' own package manager, installs the [installer](#windows-installe
 and brings new versions, each a day or so after its release, once winget's moderators have checked it:
 
 ```
-winget install ClaytonCornell.LimarePDF
+winget install LimarePDF.LimarePDF
 ```
 
 It installs for all users, so Windows asks for an administrator's permission. `winget upgrade --all` (or `winget
-upgrade ClaytonCornell.LimarePDF`) brings new versions, and `winget uninstall ClaytonCornell.LimarePDF` removes it.
+upgrade LimarePDF.LimarePDF`) brings new versions, and `winget uninstall LimarePDF.LimarePDF` removes it. Before
+0.17.0, winget had LimarePDF as `ClaytonCornell.LimarePDF`: if you installed it then, `winget upgrade --all` brings
+0.17.0, and from then on winget lists it as `LimarePDF.LimarePDF`.
 
 [Scoop](https://scoop.sh) installs LimarePDF for you alone, without an administrator, from the
 [archive](#archives):
