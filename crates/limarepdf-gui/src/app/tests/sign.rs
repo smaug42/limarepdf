@@ -5,7 +5,7 @@ use super::*;
 use crate::signing::{Entry, Saved};
 use egui::accesskit::{Node, NodeId, Role, Toggled, TreeUpdate};
 use limarepdf_core::{AnnotKind, ObjectKind, SignRole, SignStyle};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 /// Why Finish signing… is greyed with nothing put down.
 const NOTHING_PLACED: &str = "Put a signature, the date or a mark on the page first.";
@@ -160,51 +160,6 @@ fn menu_item(tree: &TreeUpdate, name: &str) -> Option<(egui::Rect, bool)> {
     Some((item.1, item.2))
 }
 
-/// The window drawn as [`Typist::frame`] draws it, and the characters drawn in it that
-/// have no glyph in their font (egui draws a box for them), each with the text it is in.
-fn missing_glyphs(app: &mut App, ty: &Typist) -> BTreeSet<String> {
-    ty.time.set(ty.time.get() + 0.05);
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1400.0, TEST_HEIGHT),
-        )),
-        time: Some(ty.time.get()),
-        ..Default::default()
-    };
-    let (ctx, mut frame) = (ty.ctx, eframe::Frame::_new_kittest());
-    let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
-    out.textures_delta.clear();
-    // Each section of each text drawn: its font and its text.
-    fn walk(s: &egui::Shape, out: &mut Vec<(egui::FontId, String)>) {
-        match s {
-            egui::Shape::Text(t) => {
-                let job = &t.galley.job;
-                for section in &job.sections {
-                    let r = &section.byte_range;
-                    let text = job.text[r.start.0..r.end.0].to_string();
-                    out.push((section.format.font_id.clone(), text));
-                }
-            }
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    for c in &out.shapes {
-        walk(&c.shape, &mut texts);
-    }
-    let mut missing = BTreeSet::new();
-    for (font, text) in texts {
-        for c in text.chars().filter(|c| !c.is_whitespace()) {
-            if !ctx.fonts_mut(|f| f.has_glyph(&font, c)) {
-                missing.insert(format!("{c} (U+{:04X}) in {text:?}", c as u32));
-            }
-        }
-    }
-    missing
-}
-
 /// Fill and sign's pane offers one way to make a signature and one to make initials, with
 /// none saved and with some: one "Create signature…" button and one "Create initials…",
 /// and no "New…" button.
@@ -295,20 +250,20 @@ fn no_character_in_fill_and_sign_lacks_a_glyph() {
     app.act(&ctx, Act::Tool(Tool::Sign));
     let tree = ty.pause(&mut app);
     assert!(node(&tree, "Tick").is_some(), "no pane");
-    let mut pane = missing_glyphs(&mut app, &ty);
+    let mut pane = ty.missing_glyphs(&mut app);
     // With the tooltip of the name's field shown too.
     let (r, _) = node(&tree, "Your name").expect("the name's field");
     ty.frame(&mut app, vec![egui::Event::PointerMoved(r.center())]);
     let tree = ty.pause(&mut app);
     assert!(says(&tree, "Also signs your comments"), "no tooltip");
-    pane.extend(missing_glyphs(&mut app, &ty));
+    pane.extend(ty.missing_glyphs(&mut app));
     ty.frame(&mut app, vec![egui::Event::PointerGone]);
     app.band = Band::Forms;
     click_on(&mut app, &ty, "Fill and sign choices");
     assert!(egui::Popup::is_any_open(&ctx), "the menu isn't open");
     let tree = ty.pause(&mut app);
     assert!(menu_item(&tree, "Tick").is_some(), "no Tick in the menu");
-    let menu = missing_glyphs(&mut app, &ty);
+    let menu = ty.missing_glyphs(&mut app);
     assert!(
         pane.is_empty() && menu.is_empty(),
         "no glyph for, with the pane: {pane:?}; with the menu open: {menu:?}"

@@ -199,20 +199,40 @@ fn shift_keeps_a_side_at_45_degrees() {
     assert!(near(&made, &want), "{made:?} not {want:?}");
 }
 
-/// Too few corners make nothing: two for a polygon, one for a polyline; the tool stays on.
+/// Too few corners make nothing, saying so: two for a polygon or a cloud, one for a
+/// polyline; the tool stays on.
 #[test]
 fn too_few_corners_make_nothing() {
     let ctx = test_ctx();
     let ty = Typist::new(&ctx);
     let mut app = with_tool(&ty, Tool::Polygon);
+    let said = |app: &mut App| {
+        let said = app.toasts.last().map(|t| t.text.clone());
+        app.toasts.clear();
+        said.unwrap_or_default()
+    };
     corners(&mut app, &ty, &[(100.0, 100.0), (200.0, 100.0)]);
     tap_key(&mut app, &ty, Key::Enter);
+    let polygon = "A polygon needs three corners or more, so nothing was made.";
+    assert_eq!(said(&mut app), polygon);
     app.act(&ctx, Act::Tool(Tool::Polyline));
     corner(&mut app, &ty, (100.0, 300.0), false);
     tap_key(&mut app, &ty, Key::Enter);
+    let polyline = "A polyline needs two points or more, so nothing was made.";
+    assert_eq!(said(&mut app), polyline);
     double_click(&mut app, &ty, (100.0, 400.0));
+    assert_eq!(said(&mut app), polyline);
+    app.act(&ctx, Act::Tool(Tool::Cloud));
+    corners(&mut app, &ty, &[(300.0, 100.0), (400.0, 100.0)]);
+    tap_key(&mut app, &ty, Key::Enter);
+    let cloud = "A cloud needs three corners or more, so nothing was made.";
+    assert_eq!(said(&mut app), cloud);
+    // Backspace taking back the only corner says nothing.
+    corner(&mut app, &ty, (300.0, 300.0), false);
+    tap_key(&mut app, &ty, Key::Backspace);
+    assert_eq!(said(&mut app), "");
     assert!(comments(&app).is_empty(), "{:?}", comments(&app));
-    assert_eq!(app.tabs[0].ed.tool, Tool::Polyline);
+    assert_eq!(app.tabs[0].ed.tool, Tool::Cloud);
     assert!(!app.tabs[0].ed.placing_corners());
 }
 

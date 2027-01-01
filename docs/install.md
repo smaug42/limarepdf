@@ -58,10 +58,8 @@ Settings > Apps.
 
 ## winget and Scoop
 
-**Not in winget yet:** LimarePDF goes there once winget's moderators accept it. Scoop has it.
-
 winget, Windows' own package manager, installs the [installer](#windows-installer) (the Arm64 one on Windows on Arm)
-and brings new versions:
+and brings new versions, each a day or so after its release, once winget's moderators have checked it:
 
 ```
 winget install ClaytonCornell.LimarePDF

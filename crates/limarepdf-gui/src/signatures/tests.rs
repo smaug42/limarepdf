@@ -784,11 +784,24 @@ fn stand_in(says: Option<limarepdf_core::revocation_seam::Says>) -> Online {
         };
         server.serve("/root.crl", Reply::Body(root.crl(&crl)));
     }
+    let bytes = signed_now(&leaf.id(&[&inter]));
+    let mut list = TrustList::default();
+    list.add(&root.cert(), TrustRole::Authority, None).unwrap();
+    let report = limarepdf_core::verify_signatures(&bytes, None, &list).unwrap();
+    Online {
+        server,
+        list,
+        report,
+        bytes,
+    }
+}
+
+/// A blank page signed now with `id`, without a timestamp.
+fn signed_now(id: &limarepdf_core::UnlockedId) -> Vec<u8> {
     let mut pdf = Pdf::new();
     pdf.insert_blank(0, 300.0, 200.0).unwrap();
-    let id = leaf.id(&[&inter]);
     let req = limarepdf_core::SignRequest {
-        id: &id,
+        id,
         place: limarepdf_core::SignPlace::NewBox {
             page: 0,
             rect: [20.0, 20.0, 200.0, 60.0],
@@ -803,16 +816,7 @@ fn stand_in(says: Option<limarepdf_core::revocation_seam::Says>) -> Online {
         timestamp: None,
     };
     let signed = limarepdf_core::sign_document(&pdf.to_bytes().unwrap(), None, &req);
-    let bytes = signed.unwrap().bytes;
-    let mut list = TrustList::default();
-    list.add(&root.cert(), TrustRole::Authority, None).unwrap();
-    let report = limarepdf_core::verify_signatures(&bytes, None, &list).unwrap();
-    Online {
-        server,
-        list,
-        report,
-        bytes,
-    }
+    signed.unwrap().bytes
 }
 
 struct Online {
@@ -832,9 +836,9 @@ impl Online {
 }
 
 /// #252: what asking online found shows in Details, each answer said to be fetched
-/// online, and the status bar says what came of it: every certificate answered, one
-/// withdrawn (its signer then not trusted), or servers that gave nothing; and nothing to
-/// ask for a signer not trusted, or once everything is answered.
+/// online, and the status bar says what came of it, counting the certificates checked:
+/// every one answered, one withdrawn (its signer then not trusted), or servers that gave
+/// nothing; and nothing to ask for a signer not trusted, or once everything is answered.
 #[test]
 fn asking_online_is_said_in_details_and_the_status_bar() {
     use crate::dialogs::drawn;
@@ -865,7 +869,7 @@ fn asking_online_is_said_in_details_and_the_status_bar() {
     assert!(inter.starts_with(listed), "{inter}");
     assert_eq!(
         online_status("walrus.pdf", &s.report, &found),
-        "Checked walrus.pdf online: every certificate checked has an answer."
+        "Checked walrus.pdf online: the 2 certificates checked all have an answer."
     );
     assert_eq!(level(&s.report.signatures[0]), Level::Good);
     // Asked again, nothing is left to ask.
@@ -873,8 +877,8 @@ fn asking_online_is_said_in_details_and_the_status_bar() {
     assert!(again.is_empty());
     assert_eq!(
         online_status("walrus.pdf", &s.report, &again),
-        "Nothing to ask online for walrus.pdf: the answers it holds cover every \
-             certificate checked."
+        "Nothing to ask online for walrus.pdf: the answers it holds cover the 2 \
+             certificates checked."
     );
 
     let mut s = stand_in(Some(Says::Revoked(from_now(-2), Some(1))));
@@ -896,7 +900,7 @@ fn asking_online_is_said_in_details_and_the_status_bar() {
     assert!(alice.starts_with(refused), "{alice}");
     assert_eq!(
         online_status("walrus.pdf", &s.report, &found),
-        "Checked walrus.pdf online: some certificates still have no answer. The \
+        "Checked walrus.pdf online: the 2 certificates checked still have no answer. The \
              signatures' details say why."
     );
     assert_eq!(s.server.heard().len(), 2, "each server once");
@@ -909,6 +913,52 @@ fn asking_online_is_said_in_details_and_the_status_bar() {
         online_status("walrus.pdf", &untrusted, &found),
         "Nothing to ask online for walrus.pdf: LimarePDF checks whether certificates were \
              withdrawn only for the signers and timestamp authorities it trusts."
+    );
+}
+
+/// When no certificate was checked, the status bar says why rather than that each one has
+/// an answer: nothing trusted even with the certificates fetched (the usual case at home,
+/// with no authority added to the trust list), and a certificate that couldn't be fetched;
+/// or signers trusted by their own certificates, which need no answer.
+#[test]
+fn the_status_bar_says_why_no_certificate_was_checked() {
+    use limarepdf_core::revocation_seam::{self as seam, Ca, Issue, Reply, Role};
+    let server = seam::StandIn::start();
+    let root = Ca::root("Stand-in Root");
+    let inter = root.issue(&Issue {
+        name: "Stand-in Intermediate".into(),
+        role: Role::Authority,
+        ..Issue::default()
+    });
+    let leaf = inter.issue(&Issue {
+        name: "Alice".into(),
+        serial: 1001,
+        issuers: Some(server.address("/inter.cer")),
+        ..Issue::default()
+    });
+    // Only Alice's certificate in it: her issuer's is fetched from where hers says.
+    let bytes = signed_now(&leaf.id(&[]));
+    let status = |list: &TrustList| {
+        let mut r = limarepdf_core::verify_signatures(&bytes, None, list).unwrap();
+        let found = ask_online(&r, list).unwrap();
+        r.add_online(found.clone(), list);
+        online_status("walrus.pdf", &r, &found)
+    };
+    let none = "Checked walrus.pdf online: LimarePDF still trusts none of its signers or \
+                timestamp authorities, so no certificate was checked for withdrawal.";
+    let unfetched = status(&TrustList::default());
+    let failed = " A certificate it needed couldn't be fetched: the certificate server 127.0.0.1 ";
+    let said = unfetched.strip_prefix(none).unwrap_or_default();
+    let why = said.starts_with(failed) && said.contains("404");
+    assert!(why, "{unfetched}");
+    server.serve("/inter.cer", Reply::Body(inter.cert()));
+    assert_eq!(status(&TrustList::default()), none);
+    let mut direct = TrustList::default();
+    direct.add(&leaf.cert(), TrustRole::Signer, None).unwrap();
+    assert_eq!(
+        status(&direct),
+        "Nothing to ask online for walrus.pdf: the signers it trusts are trusted by their own \
+         certificates, which need no answer."
     );
 }
 

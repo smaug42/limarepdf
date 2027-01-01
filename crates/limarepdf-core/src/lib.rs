@@ -212,8 +212,8 @@ pub use labels::{LabelRange, LabelStyle};
 pub use layout::{fallback_faces, fallbacks, set_in, set_unseen, warm_fallbacks, SetIn};
 pub use links::{email_link, web_link, Link, LinkId, LinkTarget, Unfollowed};
 pub use ltv::{
-    add_validation, validation_servers, NothingToAdd, OfflineCheck, Validated, ValidationAdded,
-    ValidationRequest,
+    add_validation, add_validation_unless, validation_servers, NothingToAdd, OfflineCheck,
+    Validated, ValidationAdded, ValidationRequest,
 };
 pub use object_copy::CopiedObjects;
 pub use objects::{words_text, ObjectKind, PageObject, PageWord, TextSpan};
@@ -257,8 +257,8 @@ pub use security::{Cipher, Encryption, Restrictions};
 pub use sig_changes::{Change, ChangeKind, Refusal};
 pub use sig_save::{append_edits, AppendedEdits};
 pub use sig_sign::{
-    sign_document, sign_locks, signing_not_allowed, signing_refused, DisallowedChanges, SignLocks,
-    SignPlace, SignRequest, SignedDocument, MIN_SIGNATURE_BOX,
+    sign_document, sign_document_unless, sign_locks, signing_not_allowed, signing_refused,
+    DisallowedChanges, SignLocks, SignPlace, SignRequest, SignedDocument, MIN_SIGNATURE_BOX,
 };
 pub use sig_verify::{
     verify_signatures, DigitalSignature, EmptySignatureField, FieldLock, LockAction, Permissions,

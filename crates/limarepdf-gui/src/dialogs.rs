@@ -502,9 +502,23 @@ pub fn slider<N: egui::emath::Numeric>(
     suffix: &str,
     name: &str,
 ) -> egui::Response {
+    mixed_slider(ui, value, range, suffix, name, false)
+}
+
+/// [`slider`] for things whose values differ, `mixed`: the box shows no number (the slider
+/// the value given) until one is typed, stepped or slid.
+pub fn mixed_slider<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    suffix: &str,
+    name: &str,
+    mixed: bool,
+) -> egui::Response {
     let r = ui.add(egui::Slider::new(value, range.clone()).show_value(false));
     set_name(&r, name);
-    let n = ui.add(Spin::new(value, range).suffix(suffix).name(name));
+    let spin = Spin::new(value, range).suffix(suffix).name(name);
+    let n = ui.add(spin.mixed(mixed));
     r | n
 }
 
@@ -1986,7 +2000,8 @@ pub fn sheet_row(ctx: &Context, file: Option<&str>, s: &mut SheetRow) -> Outcome
         if let Some(row) = moved {
             (s.chosen, s.reveal) = (row, true);
         }
-        let mut enter = ui.input(|i| i.key_pressed(Key::Enter));
+        // Not the Enter that opened it.
+        let mut enter = on_top(ui) && ui.input(|i| i.key_pressed(Key::Enter));
         let step = theme::DIALOG_CONTROL + ui.spacing().item_spacing.y;
         let mut area = egui::ScrollArea::vertical()
             .max_height(320.0)
@@ -2578,13 +2593,18 @@ fn enter_presses(ui: &Ui, buttons: &[Btn], cancel: Option<usize>) -> Option<usiz
         Look::Plain => return None,
     };
     let (ctx, layer) = (ui.ctx(), ui.layer_id());
-    let on_top = ctx.memory(|m| m.top_modal_layer()) == Some(layer);
     let held = ctx.memory(|m| m.focused()).is_some_and(|id| {
         ctx.viewport(|v| v.this_pass.widgets.get_layer(layer).any(|w| w.id == id))
     });
-    let free = on_top && !held && !egui::Popup::is_any_open(ctx);
+    let free = on_top(ui) && !held && !egui::Popup::is_any_open(ctx);
     let enter = free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
     enter.then_some(press)
+}
+
+/// Whether the dialog `ui` is in was on top last frame: until it was, keys pressed are the
+/// ones that opened it, and answer nothing in it (#459).
+fn on_top(ui: &Ui) -> bool {
+    ui.ctx().memory(|m| m.top_modal_layer()) == Some(ui.layer_id())
 }
 
 /// A message, with OK, and Copy for passing on what it says (an error's details, say).

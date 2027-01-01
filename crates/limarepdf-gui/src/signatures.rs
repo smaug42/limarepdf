@@ -146,37 +146,78 @@ fn revocation_checks(r: &SignatureReport) -> impl Iterator<Item = &RevocationChe
 
 /// What the status bar says once asking online for document `doc` is done: `found` is what
 /// the servers gave (nothing when there was nothing to ask), `r` the report judged with it.
+/// It counts the certificates checked, and says why none were: nothing trusted (asking can
+/// fetch the certificates a chain lacks, and then trust it), or only signers trusted by their
+/// own certificates, which need no answer.
 pub fn online_status(doc: &str, r: &SignatureReport, found: &OnlineAnswers) -> String {
     let doc = clean(doc);
+    // Each certificate once, though several chains share it: without an answer if any check
+    // of it has none.
+    let mut checked: Vec<(&str, bool)> = Vec::new();
+    for c in revocation_checks(r).flat_map(|c| &c.certs) {
+        let open = matches!(c.status, RevocationStatus::NotChecked(_));
+        match checked.iter_mut().find(|(sha, _)| *sha == c.cert.sha256) {
+            Some((_, o)) => *o |= open,
+            None => checked.push((c.cert.sha256.as_str(), open)),
+        }
+    }
+    let (n, open) = (checked.len(), checked.iter().filter(|c| c.1).count());
+    let trusted = revocation_checks(r).next().is_some();
+    let direct = "the signers it trusts are trusted by their own certificates, which need no \
+                  answer";
     if found.is_empty() {
-        return if revocation_checks(r).next().is_none() {
-            format!(
+        return match (trusted, n) {
+            (false, _) => format!(
                 "Nothing to ask online for {doc}: LimarePDF checks whether certificates were \
                  withdrawn only for the signers and timestamp authorities it trusts."
-            )
-        } else {
-            format!(
-                "Nothing to ask online for {doc}: the answers it holds cover every certificate \
+            ),
+            (true, 0) => format!("Nothing to ask online for {doc}: {direct}."),
+            (true, 1) => format!(
+                "Nothing to ask online for {doc}: the answers it holds cover the certificate \
                  checked."
-            )
+            ),
+            (true, n) => format!(
+                "Nothing to ask online for {doc}: the answers it holds cover the {n} \
+                 certificates checked."
+            ),
         };
     }
-    let status = |f: fn(&RevocationStatus) -> bool| {
-        revocation_checks(r).any(|c| c.certs.iter().any(|c| f(&c.status)))
-    };
-    if status(|s| matches!(s, RevocationStatus::Revoked(_))) {
-        format!(
-            "Checked {doc} online: a certificate was withdrawn, so its signer isn't trusted. The \
-             signature's details say which."
-        )
-    } else if status(|s| matches!(s, RevocationStatus::NotChecked(_))) {
-        format!(
-            "Checked {doc} online: some certificates still have no answer. The signatures' \
-             details say why."
-        )
+    let withdrawn = revocation_checks(r)
+        .any(|c| (c.certs.iter()).any(|c| matches!(c.status, RevocationStatus::Revoked(_))));
+    let said = if withdrawn {
+        "a certificate was withdrawn, so its signer isn't trusted. The signature's details say \
+         which."
+            .to_string()
+    } else if open > 0 {
+        let still = match (open, n) {
+            (1, 1) => "the certificate checked still has no answer".to_string(),
+            (o, n) if o == n => format!("the {n} certificates checked still have no answer"),
+            (1, n) => format!("1 of the {n} certificates checked still has no answer"),
+            (o, n) => format!("{o} of the {n} certificates checked still have no answer"),
+        };
+        format!("{still}. The signatures' details say why.")
+    } else if n > 0 {
+        match n {
+            1 => "the certificate checked has an answer.".to_string(),
+            n => format!("the {n} certificates checked all have an answer."),
+        }
     } else {
-        format!("Checked {doc} online: every certificate checked has an answer.")
-    }
+        let none = match trusted {
+            true => direct,
+            false => {
+                "LimarePDF still trusts none of its signers or timestamp authorities, so no \
+                 certificate was checked for withdrawal"
+            }
+        };
+        match found.failures().next() {
+            Some(why) => {
+                let why = display_line(why.trim_end_matches('.'), 200);
+                format!("{none}. A certificate it needed couldn't be fetched: {why}.")
+            }
+            None => format!("{none}."),
+        }
+    };
+    format!("Checked {doc} online: {said}")
 }
 
 // ------------------------------------------------------------------ verdicts

@@ -795,6 +795,9 @@ pub struct Ctx {
     /// type (#245).
     pub annot_file: bool,
     pub annot_opens: bool,
+    /// The selected comment is a file attachment whose file the document only names: a file
+    /// elsewhere, with nothing to open or save ([`NOT_HELD`]).
+    pub annot_named: bool,
     /// Form fields are selected (#231, #402); whether any is locked, and whether every one
     /// can be moved, changed or deleted now (not locked, nor a signed signature field).
     pub field_sel: bool,
@@ -1075,6 +1078,8 @@ fn opens_attached(c: &Ctx) -> bool {
 /// Why a program, a script or a file with no type isn't opened (#245, the plan's Q2).
 pub const OPENS_NOT: &str = "LimarePDF doesn't open programs, scripts or files with no type: \
                              they could harm your computer. Save it instead.";
+/// Why a file attachment's file is neither opened nor saved when the document only names it.
+pub const NOT_HELD: &str = "The document only names this file: it doesn't hold it.";
 /// What a status's command says.
 const STATUS_HINT: &str = "Set the selected comment's status, under your comment name. Its \
                            earlier statuses are kept, with who set them.";
@@ -3738,17 +3743,31 @@ pub fn why_not(c: &Ctx, a: &Action) -> &'static str {
     if matches!(a.act, Act::Flip(_)) && lines_among(c) {
         return "Lines of text can't be flipped.";
     }
-    // A comment that turns, which isn't flipped; a text box turned by quarter turns (#247).
-    if matches!(a.act, Act::Flip(_)) && c.annot_turns && !c.held {
-        return "Comments can't be flipped.";
+    // A file attachment whose file is elsewhere: said as that, not as no attachment selected.
+    if matches!(a.act, Act::OpenAttached | Act::SaveAttached) && c.annot_named {
+        return NOT_HELD;
+    }
+    // Comments selected, which these never act on, a task under way or not: said as that,
+    // not as text or something else to select (the stage 4 audit's A2.8; a comment that
+    // turns isn't flipped, #247).
+    if c.annot {
+        match a.act {
+            Act::Copy | Act::Cut | Act::Duplicate => {
+                return "Comments can't be cut, copied or duplicated.";
+            }
+            Act::Order(_) => return "Comments are always drawn above the page's own content.",
+            Act::Align(_) | Act::Distribute(_) => {
+                return "Comments can't be aligned or spaced out.";
+            }
+            Act::Flip(_) => return "Comments can't be flipped.",
+            _ => {}
+        }
     }
     // Several comments, which move together but turn one at a time (#246).
     if matches!(a.act, Act::Turn(_)) && c.annots > 1 && !c.held {
         return "Comments turn one at a time: select one to turn it.";
     }
-    if matches!(a.act, Act::Flip(_)) && c.annots > 1 && !c.held {
-        return "Comments can't be flipped.";
-    }
+    // A text box turned by quarter turns (#247).
     if matches!(a.act, Act::Turn(_)) && c.annot_turns && !c.annot_steps && !c.held {
         return "A text box turns by quarter turns: Rotate clockwise or counter-clockwise 90°, \
                 or its turn handle.";

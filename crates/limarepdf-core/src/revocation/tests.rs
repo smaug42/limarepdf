@@ -341,6 +341,15 @@ fn current_and_later_answers() {
     let s = said("2026-06-03 00:00", None);
     assert_eq!(made_at(&s), at("2026-06-03 00:00"));
     not_checked(&said("2026-06-20 00:00", None), "run out");
+    // One that gives no next update is current for a day after it was made (newer
+    // information is there all the time, RFC 6960 4.2.2.1), with no trusted timestamp too;
+    // more than a day before, it has run out.
+    let fresh = made("2026-05-31 18:00", None);
+    let s = alice_status(&ch, std::slice::from_ref(&fresh));
+    assert_eq!(made_at(&s), at("2026-05-31 18:00"));
+    let s = pool(&[fresh], &[]).status(&cert(&ch.leaf), &cert(&ch.inter), at(AT), false, 0);
+    assert_eq!(made_at(&s), at("2026-05-31 18:00"));
+    not_checked(&said("2026-05-31 11:00", None), "run out");
     // Which counts.
     let current = [
         made("2026-05-31 00:00", Some("2026-06-07 00:00")),
@@ -474,6 +483,53 @@ fn fuzz_input_is_checked() {
         good(s, AnswerKind::Ocsp, "Stand-in Intermediate");
     }
     assert_eq!(fuzz_answer(&input[..3]), None);
+}
+
+/// A check stops asking by itself once its time is up, saying so, however many servers are
+/// left: 64 that never answer would otherwise take half an hour (the user's 2 minutes in
+/// all, 2026-12-31).
+#[test]
+fn a_check_stops_asking_when_its_time_is_up() {
+    let silent: Vec<StandIn> = (0..3)
+        .map(|_| {
+            let s = StandIn::start();
+            s.serve("/ocsp", Reply::Silent);
+            s
+        })
+        .collect();
+    let start = Instant::now();
+    let until = Until::after(Duration::from_millis(1500));
+    let mut fetcher = Fetcher::new(Duration::from_secs(1), until, &|| false);
+    let got: Vec<String> = (silent.iter())
+        .map(|s| fetcher.get(&s.address("/ocsp"), Ask::Ocsp, Some(b"asked".to_vec())))
+        .map(|got| got.unwrap_err())
+        .collect();
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(2300), "{took:?} {got:?}");
+    let own = "the OCSP server 127.0.0.1 didn't answer";
+    assert!(got[0].starts_with(own), "{}", got[0]);
+    let up = "LimarePDF already asked for as long as it does in one check, 2 seconds";
+    assert_eq!(got[1..], [up, up]);
+    assert!(silent[2].heard().is_empty());
+    // As the app says it.
+    let words = [ALL, Duration::from_secs(60), Duration::from_millis(900)].map(in_words);
+    assert_eq!(words, ["2 minutes", "1 minute", "1 second"]);
+}
+
+/// Once the user stops a check (the window's Cancel), no server more is asked.
+#[test]
+fn a_stopped_check_asks_nothing_more() {
+    let server = StandIn::start();
+    server.serve("/a.crl", Reply::Body(b"a list".to_vec()));
+    let stopped = std::cell::Cell::new(false);
+    let stop = || stopped.get();
+    let mut fetcher = Fetcher::new(Duration::from_secs(2), Until::after(ALL), &stop);
+    let a = fetcher.get(&server.address("/a.crl"), Ask::Crl, None);
+    assert_eq!(a.unwrap(), b"a list");
+    stopped.set(true);
+    let b = fetcher.get(&server.address("/b.crl"), Ask::Crl, None);
+    assert_eq!(b.unwrap_err(), "the check was stopped");
+    assert_eq!(server.heard().len(), 1);
 }
 
 /// Fetching follows no redirect, asks over plain HTTP only, and says why nothing came.

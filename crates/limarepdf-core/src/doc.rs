@@ -1094,6 +1094,8 @@ impl Pdf {
         self.check_indices(idx)?;
         self.flatten()?;
         let ids = self.page_ids();
+        // The record of a page's paragraphs stays as it is: turned, their lines are turned
+        // text, edited a line at a time; turned back, they are where it says.
         for &i in idx {
             let cur = self.page_rotation(ids[i]);
             self.doc
@@ -1124,15 +1126,17 @@ impl Pdf {
     }
 
     /// Set the crop box of a page; `rect` is `[left, bottom, right, top]` in user space.
+    /// LimarePDF's record of the page's paragraphs moves with the page's corner as shown.
     pub fn crop_page(&mut self, index: usize, rect: [f32; 4]) -> Result<()> {
         self.check_indices(&[index])?;
         if rect[2] <= rect[0] || rect[3] <= rect[1] {
             bail!("empty crop rectangle");
         }
         let id = self.page_ids()[index];
+        let was = self.visual_matrix(id);
         let v: Vec<Object> = rect.iter().map(|&f| Object::from(f)).collect();
         self.doc.get_dictionary_mut(id)?.set("CropBox", v);
-        Ok(())
+        self.frames_follow_crop(id, was)
     }
 
     /// How far a page is cropped in from its full (media) box, in points:

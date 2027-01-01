@@ -28,8 +28,8 @@ A selection across pages gets one highlight on each page, all in one undo step.
 ## Add a note or a text box
 
 **Review** in the command band holds the commenting tools: **Note**, **Text box** (its ▾ has callouts), **Draw**
-(the pen; its ▾ has rectangles, ellipses and lines), **Stamp** and **Attach file** ([Attach a file](#attach-a-file);
-also in ☰ > Review).
+(the pen; its ▾ has rectangles, ellipses, polygons, clouds, lines and polylines), **Stamp** and **Attach file**
+([Attach a file](#attach-a-file); also in ☰ > Review).
 
 **A note** (a sticky note with a comment):
 
@@ -50,7 +50,8 @@ also in ☰ > Review).
    an open arrowhead at the point.
 3. Type, and finish as for a text box.
 
-Esc before the box is down drops the point, and the next click puts down a new one.
+Esc before the box is down drops the point, and the next click puts down a new one. A box dragged before the point
+is down makes nothing, and LimarePDF says to click the point first.
 
 <img src="images/callouts-and-turned-shapes.png" width="815" alt="A report page with a callout whose line, bent once, points with an open arrowhead at the last word of the first paragraph from a box in the margin that says Check these figures, and a yellow rectangle turned 30° below the box, beside the second paragraph; the rectangle is selected, its eight square handles along its own turned sides and the turn handle above it, and the inspector at the right shows its Outline, Fill and Cloudy border">
 
@@ -111,9 +112,9 @@ polyline tools too.
 - **Polygon, polyline:** click for each corner, as in Acrobat; the shape so far shows, with the side to the pointer.
   Double-click to put down the last corner and finish, or press Enter; a click on a polygon's first corner closes
   it too. Backspace takes back the last corner, Esc drops the shape, and Shift keeps a side at a multiple of 45°.
-  A polygon needs three corners and a polyline two: with fewer, nothing is made. A polyline is open, its last point
-  not joined to its first, and can have an arrowhead at its end. A shape is drawn on one page: while it is under
-  way, clicks on other pages put down nothing.
+  A polygon needs three corners and a polyline two: with fewer, nothing is made, and LimarePDF says so. A polyline
+  is open, its last point not joined to its first, and can have an arrowhead at its end. A shape is drawn on one
+  page: while it is under way, clicks on other pages put down nothing.
 - **Cloud:** a polygon with a cloudy border, as reviewers draw round something that changed. Drag a box round it
   for a rectangular cloud (Shift keeps a square), or click its corners as for a polygon; once the first corner is
   down, a drag puts a corner where you let go.
@@ -148,7 +149,8 @@ card), in ☰ > Review, or with a double-click on its icon.
 
 - A PDF opens in a tab of its own, as a new document with no file yet: Save asks where to save it.
 - Programs and scripts (.exe, .bat, .sh, .js and the like) and files with no type are never opened, as they could
-  harm your computer: Open file is greyed, saying why. Save them instead.
+  harm your computer: Open file is greyed, saying why, and a double-click on the icon says it too. Save them
+  instead.
 - Any other file opens with the app your system has for its type, after a warning, every time: "Files attached to
   a document can harm your computer. Open it only if you trust who sent it." It is written, read-only, into a folder
   of LimarePDF's own in your system's temporary folder, which goes when LimarePDF closes (or at its next start, if
@@ -156,7 +158,9 @@ card), in ☰ > Review, or with a double-click on its icon.
   that opens it takes the same care.
 
 **Save file…** (in the same places) saves the attached file where you choose. Neither changes the document. An
-attachment that only names a file elsewhere, without holding it, shows the name and is never opened.
+attachment that only names a file elsewhere, without holding it, shows the name and is never opened or saved: the
+inspector says the document doesn't hold the file, Open file and Save file… are greyed saying so, and a
+double-click on its icon says it.
 
 ## Change, move or delete a comment
 
@@ -207,7 +211,8 @@ Some things to know:
   angle shows while you drag, and Shift keeps to steps of 15°. **Edit > Rotate ▾** (also in ☰ > Edit > Rotate and
   the command search) turns the selected comment a quarter turn either way, and Alt+→ and Alt+← (Option on a Mac)
   15°, as for objects ([Rotate objects](content-editing.md#rotate-objects)). Each turn is one undo step, and the
-  comment stays selected. Comments can't be flipped: the flips are greyed, saying so.
+  comment stays selected. Comments can't be flipped: the flips are greyed, saying so, and so are Cut, Copy and
+  Duplicate, Order (comments are always drawn above the page's own content), Align and Distribute.
 - A text box or callout turns by quarter turns only, as its text is written up, down or across the page: its turn
   handle snaps to them, and Alt+→ and Alt+← are greyed for it, saying why. A callout's line turns with its box. Typed
   in, it shows upright while you type and turns back when you finish, as one another app turned does.
@@ -242,7 +247,10 @@ pictures, shapes or text of the page: Shift+click one of those and it takes thei
   only when each has it.
 - **Colour and opacity:** the inspector's **Colour** and **Opacity** change them for all, in one step. Colour shows
   while each has a colour of its own: not with a text box, callout or stamp among them, whose colours are set with
-  their text or are part of their drawing. Their comments and other looks change with each one selected alone.
+  their text or are part of their drawing. While their colours differ, Colour shows them side by side and its
+  picker offers each, to make them all that colour; while their opacities differ, Opacity's box is empty. A shape
+  with a fill and no outline takes the colour as its fill, without an outline. Their comments and other looks
+  change with each one selected alone.
 - They have no handles: resize and turn them one at a time. **Rotate** is greyed while several are selected,
   saying so.
 - A locked comment is left out of them, and LimarePDF says so ("1 locked comment left out: it can't be moved or
@@ -269,7 +277,7 @@ one annotation on several pages: each of them shows it, and it has one card, und
   the page. With nothing selected, Next starts from the page you are reading.
 - **Search** with the box at the top: the cards whose comment, replies or marked words hold what you type stay.
 - **Filter ▾** shows only some types (Note, Highlight and so on), some authors, some statuses (None, Accepted,
-  Rejected, Cancelled, Completed), those you ticked or not, or the page you are reading (with any annotation on it
+  Cancelled, Completed, Rejected), those you ticked or not, or the page you are reading (with any annotation on it
   that an earlier page has too). **Clear filters** shows them all again. The count above the
   cards says how many show, such as "4 of 12 comments". The filter and the search belong to the document's tab, and
   nothing about them is saved in the file.

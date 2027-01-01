@@ -17,9 +17,9 @@ use crate::signing::protect;
 use limarepdf_core::revocation_seam::{self as seam, from_now, Ca, Issue, Reply, Role, StandIn};
 use limarepdf_core::timestamp_seam::{Answer, StandIn as TsaStandIn};
 use limarepdf_core::{
-    sign_document, verify_signatures, Cipher, NothingToAdd, OfflineCheck, Pdf, Restrictions,
-    SigKind, SigStatus, SignPlace, SignRequest, TimestampFailed, TimestampServer, TrustList,
-    Validated, ValidationAdded, ValidationRequest,
+    add_validation_unless, sign_document, verify_signatures, Cipher, NothingToAdd, OfflineCheck,
+    Pdf, Restrictions, SigKind, SigStatus, SignPlace, SignRequest, TimestampFailed,
+    TimestampServer, TrustList, Validated, ValidationAdded, ValidationRequest,
 };
 use lopdf::{dictionary, Dictionary, Document, Object};
 use sha1::Digest;
@@ -450,6 +450,30 @@ fn without_the_timestamp_nothing_is_added() {
          server 127.0.0.1 refused to give a timestamp: request not accepted; it doesn't take \
          the digest used"
     );
+}
+
+/// Stopped by the user (the window's Cancel), adding asks no server more, nor the timestamp
+/// server once stopped before it, and adds nothing.
+#[test]
+fn stopped_it_asks_nothing_more_and_adds_nothing() {
+    let server = StandIn::start();
+    let ch = served_chain(&server);
+    answering(&server, &ch);
+    let (_ca, tsa, ts) = timestamps(&server, &ch);
+    let list = trusted(&ch);
+    let pdf = signed(&ch, stamped());
+    let req = request(&list, Some(&ts));
+    let stopped = "stopped as asked, so no long-term validation was added";
+    // Stopped at once: nothing asked.
+    let e = add_validation_unless(&pdf, &req, &|| true).unwrap_err();
+    assert_eq!(e.to_string(), stopped);
+    assert!(heard(&server).is_empty() && tsa.requests().is_empty());
+    // Stopped once a server has answered: none more, and no timestamp asked for.
+    let once = || !server.heard().is_empty();
+    let e = add_validation_unless(&pdf, &req, &once).unwrap_err();
+    assert_eq!(e.to_string(), stopped);
+    assert_eq!(heard(&server).len(), 1);
+    assert!(tsa.requests().is_empty());
 }
 
 /// What the document's validation information holds is kept and used: an answer it lists

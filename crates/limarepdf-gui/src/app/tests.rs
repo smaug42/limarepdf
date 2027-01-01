@@ -6438,6 +6438,101 @@ fn question(app: &App, long: &str, i: usize) -> Option<(String, Vec<&'static str
                 certify: false,
             })),
         ),
+        37 => (
+            "Copy fields to other pages".into(),
+            two("Copy"),
+            Dialog::CopyFields(
+                app.asked(),
+                Box::new(dlg::CopyFields {
+                    page: 0,
+                    ids: vec![(1, 0)],
+                    total: 3,
+                    all: false,
+                    pages: long.into(),
+                    same: true,
+                    signature: false,
+                    error: Some(format!("There's no page {long}.")),
+                }),
+            ),
+        ),
+        38 => (
+            "Detect fields".into(),
+            two("Detect"),
+            Dialog::DetectFields(
+                app.asked(),
+                Box::new(dlg::DetectFields {
+                    page: 0,
+                    total: 3,
+                    which: dlg::DetectOn::All,
+                    pages: long.into(),
+                    error: Some(format!("There's no page {long}.")),
+                }),
+            ),
+        ),
+        39 => (
+            "Open attached file?".into(),
+            two("Open"),
+            Dialog::OpenAttached(app.asked(), format!("{long}.exe"), (1, 0)),
+        ),
+        40 => (
+            "Import form data".into(),
+            two("Choose file…"),
+            Dialog::ButtonImport(app.asked(), format!("{long}.fdf")),
+        ),
+        41 => (
+            "Send the form yourself".into(),
+            vec!["Save and email", "Copy address", "Cancel"],
+            Dialog::ButtonSend(
+                app.asked(),
+                Box::new(limarepdf_core::Sending {
+                    to: format!("mailto:{long}@example.com"),
+                    what: limarepdf_core::Sent::Pdf,
+                }),
+            ),
+        ),
+        42 => (
+            "Redaction codes".into(),
+            two("Save"),
+            Dialog::RedactionCodes(Box::new(crate::redact_codes::CodesEdit::new(&[
+                crate::redact_codes::CodeList {
+                    name: long[..crate::redact_codes::MAX_NAME].into(),
+                    codes: vec![(long[..crate::redact_codes::MAX_CODE].into(), long.into())],
+                },
+            ]))),
+        ),
+        43 => {
+            use limarepdf_core::metadata::{Field, Metadata, Value, DC};
+            let mut m = Metadata::default();
+            m.fields = vec![Field::new(DC, "source", Value::Text(long.into()))];
+            let edit = crate::more_metadata::MetaEdit::new(m);
+            let more = Dialog::MoreMetadata(app.asked(), Box::new(edit));
+            ("More metadata".into(), two("OK"), more)
+        }
+        // As it opens: once something is typed, Esc keeps it open, so as not to lose it; Add
+        // is greyed until a pattern is.
+        44 => (
+            "Add a pattern".into(),
+            vec!["Cancel"],
+            Dialog::AddPattern(Box::default()),
+        ),
+        45 => {
+            let labels = (0..8).map(|i| format!("{long} {i}")).collect();
+            let choice = dlg::SheetRow::new(format!("{long}.csv"), labels);
+            let sheet = limarepdf_core::Sheet::new(limarepdf_core::DataFormat::Csv);
+            let ask = SheetRowAsk { choice, sheet };
+            let row = Dialog::SheetRow(app.asked(), Box::new(ask));
+            ("Import form data".into(), two("Import"), row)
+        }
+        46 => (
+            GATHER_JOB.into(),
+            vec!["New sheet…", "Add to a sheet…", "Cancel"],
+            Dialog::GatherInto(vec![PathBuf::from(format!("/home/sam/{long}.pdf")); 3]),
+        ),
+        47 => (
+            "Quit now?".into(),
+            two("Quit now"),
+            Dialog::ConfirmStopTasks(format!("{long} is still running. {long}"), false),
+        ),
         _ => return None,
     };
     Some(q)
@@ -6593,7 +6688,7 @@ fn every_question_fits_and_is_answered_from_the_keyboard() {
     ];
     for i in 0.. {
         let Some((title, _, _)) = question(&app, &long, i) else {
-            assert_eq!(i, 37, "a question was left out");
+            assert_eq!(i, 48, "a question was left out");
             break;
         };
         for (size, scale) in sizes
@@ -7784,7 +7879,7 @@ fn checking_online_asks_in_the_background_and_keeps_what_is_found() {
     assert_eq!(actions::why_not(&c, check), waits);
     app.ask_online(&ctx, 0, list.clone());
     wait(&mut app, answered);
-    let said = "Checked signed.pdf online: every certificate checked has an answer.";
+    let said = "Checked signed.pdf online: the 2 certificates checked all have an answer.";
     assert_eq!(app.status, said);
     assert!(matches!(alice(&app), Some(RevocationStatus::Good(a)) if a.online));
     let heard = server.heard().into_iter().map(|h| (h.method, h.path));
@@ -8253,6 +8348,51 @@ impl<'a> Typist<'a> {
             self.frame(app, vec![]);
         }
         self.frame(app, vec![])
+    }
+
+    /// The window drawn as [`Typist::frame`] draws it, and the characters drawn in it that
+    /// have no glyph in their font (egui draws a box for them), each with the text it is in.
+    fn missing_glyphs(&self, app: &mut App) -> std::collections::BTreeSet<String> {
+        self.time.set(self.time.get() + 0.05);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(self.width, TEST_HEIGHT),
+            )),
+            time: Some(self.time.get()),
+            ..Default::default()
+        };
+        let (ctx, mut frame) = (self.ctx, eframe::Frame::_new_kittest());
+        let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
+        out.textures_delta.clear();
+        // Each section of each text drawn: its font and its text.
+        fn walk(s: &egui::Shape, out: &mut Vec<(egui::FontId, String)>) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let job = &t.galley.job;
+                    for section in &job.sections {
+                        let r = &section.byte_range;
+                        let text = job.text[r.start.0..r.end.0].to_string();
+                        out.push((section.format.font_id.clone(), text));
+                    }
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for c in &out.shapes {
+            walk(&c.shape, &mut texts);
+        }
+        let mut missing = std::collections::BTreeSet::new();
+        for (font, text) in texts {
+            for c in text.chars().filter(|c| !c.is_whitespace()) {
+                if !ctx.fonts_mut(|f| f.has_glyph(&font, c)) {
+                    missing.insert(format!("{c} (U+{:04X}) in {text:?}", c as u32));
+                }
+            }
+        }
+        missing
     }
 
     /// Press `key` with `modifiers`; the window as it then is.

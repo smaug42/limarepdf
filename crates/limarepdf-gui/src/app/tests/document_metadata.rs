@@ -370,6 +370,15 @@ fn more_metadata_changes_the_other_fields_as_one_undo_step() {
         fields(),
         "kept before OK"
     );
+    // OK adds what Add a field holds; refused, it stays, saying why.
+    click_named(&mut app, &ctx, "OK");
+    let why = dialog(&mut app).problem.clone().unwrap_or_default();
+    assert!(why.contains("is in Properties"), "{why:?}");
+    let tree = settle(&mut app, &ctx);
+    window(&mut app, &ctx, 1400.0, click_at(field(&tree, "dc:title")));
+    let all = key_with(Key::A, egui::Modifiers::COMMAND);
+    window(&mut app, &ctx, 1400.0, vec![all]);
+    type_text(&mut app, &ctx, "dc:coverage");
     click_named(&mut app, &ctx, "OK");
     assert!(matches!(app.dialog, Dialog::None));
     let value = |app: &App, label: &str| {
@@ -388,12 +397,70 @@ fn more_metadata_changes_the_other_fields_as_one_undo_step() {
         Some("Ann")
     );
     assert_eq!(value(&app, "dc:source"), None);
+    assert_eq!(value(&app, "dc:coverage").as_deref(), Some("Other"));
     assert_eq!(
         value(&app, "xmpMM:DocumentID").as_deref(),
         Some("uuid:walrus-7")
     );
     app.tabs[0].undo(&ctx);
     assert_eq!(app.tabs[0].pdf.metadata().fields, fields(), "one undo step");
+}
+
+/// Esc doesn't close More metadata while Add a field holds what was typed in it, as it
+/// doesn't once a field is changed; emptied again, it closes.
+#[test]
+fn more_metadata_keeps_a_field_being_added_on_esc() {
+    let ctx = test_ctx();
+    let mut app = app_with_metadata(&ctx, &meta(Vec::new(), fields()));
+    let tree = click_named(&mut app, &ctx, "More metadata…");
+    window(
+        &mut app,
+        &ctx,
+        1400.0,
+        click_at(middle(&tree, "New field's name")),
+    );
+    type_text(&mut app, &ctx, "dc:coverage");
+    press(&mut app, &ctx, Key::Escape);
+    let tree = settle(&mut app, &ctx);
+    assert!(matches!(app.dialog, Dialog::MoreMetadata(..)), "closed");
+    let typed = field(&tree, "dc:coverage");
+    window(&mut app, &ctx, 1400.0, click_at(typed));
+    press(&mut app, &ctx, Key::End);
+    for _ in 0.."dc:coverage".len() {
+        press(&mut app, &ctx, Key::Backspace);
+    }
+    press(&mut app, &ctx, Key::Escape);
+    settle(&mut app, &ctx);
+    assert!(matches!(app.dialog, Dialog::None), "kept open");
+}
+
+/// A save finishing while More metadata is open leaves it asking about the document as
+/// saved: OK makes the change typed, not "Nothing was done" (it wasn't among the questions
+/// carried over a save).
+#[test]
+fn more_metadata_keeps_its_changes_over_a_save() {
+    let ctx = test_ctx();
+    let mut app = app_with_metadata(&ctx, &meta(Vec::new(), fields()));
+    let path = std::env::temp_dir().join(format!(
+        "limarepdf-app-{}-more-metadata.pdf",
+        std::process::id()
+    ));
+    app.tabs[0].path = Some(path.clone());
+    assert!(app.tabs[0].edit(&ctx, |p| p.insert_blank(1, 612.0, 792.0)));
+    let tree = click_named(&mut app, &ctx, "More metadata…");
+    window(&mut app, &ctx, 1400.0, click_at(field(&tree, "Scan 3")));
+    press(&mut app, &ctx, Key::End);
+    type_text(&mut app, &ctx, " again");
+    app.act(&ctx, Act::Save);
+    saves_done(&mut app, &ctx);
+    let _ = std::fs::remove_file(&path);
+    assert!(!app.tabs[0].dirty, "not saved");
+    click_named(&mut app, &ctx, "OK");
+    assert!(matches!(app.dialog, Dialog::None), "not done");
+    let m = app.tabs[0].pdf.metadata();
+    let source = m.fields.iter().find(|f| f.label() == "dc:source");
+    let source = source.map(|f| f.value.shown());
+    assert_eq!(source.as_deref(), Some("Scan 3 again"));
 }
 
 #[test]

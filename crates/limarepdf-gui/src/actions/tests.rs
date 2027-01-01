@@ -1,5 +1,52 @@
 use super::*;
 
+/// Drawn comments selected (an arrow, a rectangle, a text box, a note): the commands that
+/// don't act on comments say so, not that text or something else should be selected (the
+/// stage 4 audit's A2.8).
+#[test]
+fn commands_greyed_for_comments_say_so() {
+    let open = Ctx {
+        doc: true,
+        tool: Some(Tool::Select),
+        ..Ctx::default()
+    };
+    let one = Ctx {
+        annot: true,
+        annots: 1,
+        annot_moves: true,
+        ..open
+    };
+    let turning = Ctx {
+        annot_turns: true,
+        annot_steps: true,
+        ..one
+    };
+    let several = Ctx { annots: 3, ..one };
+    // A task under way changes nothing: they never act on comments.
+    let held = Ctx { held: true, ..one };
+    let copied = "Comments can't be cut, copied or duplicated.";
+    let ordered = "Comments are always drawn above the page's own content.";
+    let lined_up = "Comments can't be aligned or spaced out.";
+    let flipped = "Comments can't be flipped.";
+    let acts = [
+        (Act::Copy, copied),
+        (Act::Cut, copied),
+        (Act::Duplicate, copied),
+        (Act::Order(Order::Front), ordered),
+        (Act::Order(Order::Backward), ordered),
+        (Act::Align(Align::Left), lined_up),
+        (Act::Align(Align::Middle), lined_up),
+        (Act::Distribute(Axis::Across), lined_up),
+        (Act::Flip(limarepdf_core::Flip::Horizontal), flipped),
+    ];
+    for c in [&one, &turning, &several, &held] {
+        for (a, why) in acts {
+            assert!(!(get(a).enabled)(c), "{a:?} can be used");
+            assert_eq!(why_not(c, get(a)), why, "{a:?}, {} selected", c.annots);
+        }
+    }
+}
+
 /// A greyed command says why on hover: the first thing it waits for, in the order
 /// people meet them, and never only that it can't be used (for the usual states: no
 /// document; one open with each tool and nothing selected; words, a line or a picture

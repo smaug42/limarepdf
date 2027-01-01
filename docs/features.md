@@ -21,12 +21,14 @@ source.
 - **Find and replace:** search a whole document as you type, with every match highlighted on the page, then
   replace words a match at a time or all at once, told first what replacing them all will change.
 - **Edit text where it is:** double-click a line to change it, or switch it to Paragraph to edit the whole
-  paragraph, its lines rewrapping as you type; make words bold, italic, underlined, struck through, or another
-  font, size or colour, or just select them as you read and press Ctrl+B.
+  paragraph, its lines rewrapping as you type, and set its indents, line spacing and space before and after as in
+  Word; make words bold, italic, underlined, struck through, or another font, size or colour, or just select them
+  as you read and press Ctrl+B.
 - **Write in many languages:** Latin, Greek and Cyrillic letters, Chinese, Japanese and Korean, in any font: as in
   a word processor, a word your font lacks is written in an installed font that has it.
 - **Add and arrange content:** add text, pictures and shapes (or paste a picture or screenshot), and move,
-  resize, restyle or delete what is already on the page, one thing or several at once; copy and paste them between
+  resize, turn, flip, restyle or delete what is already on the page, one thing or several at once, or crop a
+  picture; copy and paste them between
   pages and documents, looking as they did; line things up or space them out evenly, and they snap into line with
   the page and each other as you drag, and to a grid and guides of your own, with rulers in inches, millimetres or
   points; put things in front of others or behind them.
@@ -54,8 +56,10 @@ source.
   put the same field on every page.
 - **Fill and sign any document:** add your signature (drawn, typed or from a picture), your initials, the date and
   ticks, even where the document has no form fields.
-- **Sign digitally:** sign with your own digital ID, check the signatures on documents you receive (and whether
-  their certificates were withdrawn), and keep them valid when you add to a signed document.
+- **Sign digitally:** sign with your own digital ID, with a trusted timestamp if you like, password-protected
+  documents too; check the signatures on documents you receive (and whether their certificates were withdrawn);
+  add long-term validation so they can still be checked once their certificates have run out; and keep them valid
+  when you add to a signed document.
 - **Headers, footers, watermarks and stamps:** page numbers, Bates numbers, DRAFT across every page, and stamps
   such as APPROVED.
 - **Make scans useful:** turn photos and scans into PDFs, straighten and shrink them, and make their text
@@ -66,6 +70,8 @@ source.
   email address or card number at once if you like, with a redaction code such as (b)(6) written in its place,
   and strip hidden information such as metadata, scripts and attachments before you share a document.
 - **Protect documents:** add a password and choose what others may do with a document, or open a protected one.
+- **Document properties:** set a document's title, author, subject and keywords, properties of your own, and the
+  rest of its metadata (XMP), such as its copyright.
 - **Print and export:** print, save pages as pictures, save the pictures in a document, or save its text.
 - **Keep your work safe:** undo and redo your changes, and recovery copies bring back your recent unsaved work
   after a crash.

@@ -726,8 +726,7 @@ impl Tab {
     /// whichever is being read, scrolled only as far as it must be (#460); on another, that
     /// page at the box.
     pub(super) fn show_mark(&mut self, page: usize, bbox: [f32; 4]) {
-        let on_screen = (self.in_view).is_some_and(|(first, last)| (first..=last).contains(&page));
-        if on_screen || page == self.current {
+        if self.on_screen(page) || page == self.current {
             self.reveal = Some((page, bbox));
         } else {
             self.go_to(page);

@@ -14,8 +14,12 @@ use limarepdf_core::{
     ValidationAdded, ValidationRequest,
 };
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
+
+/// What the window says once adding is cancelled.
+const CANCELLED: &str = "Adding long-term validation was cancelled: nothing was added.";
 
 /// What adding needs from the tab, gathered by the app once Add is clicked.
 pub struct Input {
@@ -54,7 +58,8 @@ pub struct Written {
 
 /// The window's work in the background.
 enum Task {
-    Adding(Receiver<limarepdf_core::Result<Unsaved>>),
+    /// Adding, and what tells it to stop (Cancel).
+    Adding(Receiver<limarepdf_core::Result<Unsaved>>, Arc<AtomicBool>),
     Saving(Receiver<limarepdf_core::Result<Written>>),
 }
 
@@ -158,13 +163,16 @@ impl ValidationWindow {
         self.nothing = None;
         self.added = None;
         self.error = None;
-        self.task = Some(Task::Adding(spawn(ctx, move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let adding = spawn(ctx, move || {
             let req = ValidationRequest {
                 password: input.password.as_deref(),
                 trust: &input.trust,
                 timestamp: timestamp.as_ref(),
             };
-            let v = limarepdf_core::add_validation(&input.base, &req)?;
+            let stop = || stopped.load(Ordering::Relaxed);
+            let v = limarepdf_core::add_validation_unless(&input.base, &req, &stop)?;
             Ok(Unsaved {
                 bytes: Arc::from(v.bytes),
                 signatures: v.signatures,
@@ -172,7 +180,19 @@ impl ValidationWindow {
                 stamped_by: v.timestamp.and(host),
                 password: input.password,
             })
-        })));
+        });
+        self.task = Some(Task::Adding(adding, stop));
+    }
+
+    /// Cancel while adding: the work is told to stop (it asks no server more) and left to
+    /// end on its own, unread; the window goes back to its first page, saying nothing was
+    /// added.
+    fn cancel(&mut self) {
+        if let Some(Task::Adding(_, stop)) = &self.task {
+            stop.store(true, Ordering::Relaxed);
+            self.task = None;
+            self.error = Some(CANCELLED.into());
+        }
     }
 
     /// Writes what was added to `out` in the background, not over the tab's own file there
@@ -214,7 +234,7 @@ impl ValidationWindow {
     /// the window saying why.
     fn finished(&mut self) -> Option<ValidationOut> {
         let ended = match self.task.as_ref()? {
-            Task::Adding(rx) => poll(rx)?.map(Ended::Added),
+            Task::Adding(rx, _) => poll(rx)?.map(Ended::Added),
             Task::Saving(rx) => poll(rx)?.map(Ended::Written),
         };
         self.task = None;
@@ -249,22 +269,27 @@ impl ValidationWindow {
         }
         let mut out = ValidationOut::Open;
         let busy = match (&self.task, &self.asking) {
-            (Some(Task::Adding(_)), Some(server)) => Some(format!(
+            (Some(Task::Adding(..)), Some(server)) => Some(format!(
                 "Asking the certificates' servers, then {server} for a document timestamp…"
             )),
-            (Some(Task::Adding(_)), None) => Some("Asking the certificates' servers…".into()),
+            (Some(Task::Adding(..)), None) => Some("Asking the certificates' servers…".into()),
             (Some(Task::Saving(_)), _) => Some("Saving…".to_string()),
             (None, _) => None,
         };
+        let adding = matches!(self.task, Some(Task::Adding(..)));
         let name = self.name.clone();
-        // Esc closes it until something was added.
+        // Esc closes it until something was added; while adding, it is Cancel.
         let esc_closes = busy.is_none() && self.added.is_none();
         let (_, esc) = window("Add long-term validation", "add validation")
             .file(Some(&name))
-            .esc(esc_closes)
+            .esc(esc_closes || adding)
             .show(ctx, |ui| {
                 if let Some(what) = &busy {
                     busy_ui(ui, what);
+                    // Saving can't be stopped: what is half written would be worse.
+                    if adding && dialogs::footer(ui, None, &[Btn::cancel()]).is_some() {
+                        self.cancel();
+                    }
                     return;
                 }
                 if let Some(why) = self.no_timestamp.clone() {
@@ -320,7 +345,9 @@ impl ValidationWindow {
                     None => {}
                 }
             });
-        if esc {
+        if esc && adding {
+            self.cancel();
+        } else if esc {
             out = ValidationOut::Cancel;
         }
         out

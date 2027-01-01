@@ -822,6 +822,19 @@ impl Tab {
         self.sizes.len()
     }
 
+    /// Whether page `page` was on screen last frame, in part or whole.
+    pub fn on_screen(&self, page: usize) -> bool {
+        (self.in_view).is_some_and(|(first, last)| (first..=last).contains(&page))
+    }
+
+    /// The objects or form fields selected brought into view, as a comment's mark is: only
+    /// as far as they must be (#460).
+    fn show_selected(&mut self) {
+        if let Some((page, bbox)) = self.ed.selected_box(&self.pdf) {
+            self.show_mark(page, bbox);
+        }
+    }
+
     /// What to call page `p` (0-based): its label, unless the document's labels aren't to
     /// be shown ([`Tab::use_labels`]), or its number.
     pub fn page_name(&self, p: usize) -> String {
@@ -1811,11 +1824,22 @@ impl Tab {
                 Action::SetRedactLooks(p, ids, look) => {
                     self.edit_pages(ctx, &[p], |pdf| pdf.set_redaction_look(&ids, &look));
                 }
+                // A shape with only a fill takes the colour as its fill, no outline added
+                // (the stage 4 audit's Q2 B).
                 Action::SetAnnotLooks(p, ids, color, opacity) => {
                     self.edit_pages(ctx, &[p], |pdf| {
                         ids.iter().try_for_each(|&id| {
                             let a = pdf.annotation(id)?;
-                            let (c, o) = (color.or(a.color), opacity.unwrap_or(a.opacity));
+                            let fill = color.filter(|_| crate::editor::only_fill(&a).is_some());
+                            if let (Some(c), Some(look)) = (fill, a.shape) {
+                                let filled = ShapeLook {
+                                    fill: Some(c),
+                                    ..look
+                                };
+                                pdf.set_shape_look(id, &filled)?;
+                            }
+                            let c = fill.map_or(color, |_| None).or(a.color);
+                            let o = opacity.unwrap_or(a.opacity);
                             pdf.set_annotation(id, c, o, &a.contents)
                         })
                     });
@@ -1927,6 +1951,7 @@ impl Tab {
                     };
                     if self.edit_pages(ctx, &[p], paste) {
                         self.ed.pasted_fields(p, &new);
+                        self.show_selected();
                         self.notice = Some(match new.len() {
                             1 => "Added a copy of the field".into(),
                             n => format!("Added copies of {n} fields"),
@@ -1948,6 +1973,7 @@ impl Tab {
                         self.ed.objects(&self.pdf, p);
                         self.ed.select_objects(p, new.iter().copied());
                         self.ed.selection.set_loose(true);
+                        self.show_selected();
                         self.notice = Some(match new.len() {
                             1 => "Added a copy of the object".into(),
                             n => format!("Added copies of {n} objects"),
@@ -2280,6 +2306,9 @@ impl Tab {
             self.info = Some(said);
         }
         if let Some(said) = self.ed.select_note.take() {
+            self.info = Some(said);
+        }
+        if let Some(said) = self.ed.tool_note.take() {
             self.info = Some(said);
         }
         self.show_whole_picture(ctx);
@@ -3423,6 +3452,35 @@ impl Tab {
         Some((said, why.join("\n")))
     }
 
+    /// What Search results says of the pages the search shown looked in that are scans
+    /// without text, if any, and for several, which they are, for its tooltip: nothing is
+    /// found on them, by words or by patterns, until their text is recognised.
+    fn scans_said(&self) -> Option<(String, Option<String>)> {
+        let scans = &self.search.scans;
+        if scans.is_empty() || !self.search.shows(&self.sought()) {
+            return None;
+        }
+        if let [p] = scans.as_slice() {
+            let said = format!(
+                "Page {} is a scan without text, so nothing on it is found.",
+                self.page_name(*p)
+            );
+            return Some((said, None));
+        }
+        const LISTED: usize = 20;
+        let mut which: Vec<String> = (scans.iter().take(LISTED))
+            .map(|&p| self.page_name(p))
+            .collect();
+        if scans.len() > LISTED {
+            which.push(format!("and {} more", scans.len() - LISTED));
+        }
+        let said = format!(
+            "{} pages are scans without text, so nothing on them is found.",
+            scans.len()
+        );
+        Some((said, Some(format!("Pages {}", which.join(", ")))))
+    }
+
     /// The Search results view: the search field and its options, Replace's field and
     /// button while it is shown, the steps between matches and their count, then the
     /// matches under their pages' headings, the match in bold. Only the rows in view are
@@ -3485,6 +3543,24 @@ impl Tab {
         });
         if let Some((said, why)) = self.unread_said() {
             ui.label(said).on_hover_text(why);
+        }
+        // Scans' words are found once recognised: the way to it beside them.
+        if let Some((said, which)) = self.scans_said() {
+            let r = ui.label(said);
+            if let Some(which) = which {
+                r.on_hover_text(which);
+            }
+            let a = actions::get(Act::Ocr);
+            let enabled = (a.enabled)(c);
+            let r = ui.add_enabled(enabled, egui::Button::new("Recognise text…"));
+            let r = r.on_disabled_hover_ui(|ui| actions::greyed_tip(ui, a, c));
+            let tip = format!(
+                "Recognise the text of scanned pages, so that their words can be found ({})",
+                crate::menu::way(Act::Ocr)
+            );
+            if r.on_hover_text(tip).clicked() {
+                act = Some(Act::Ocr);
+            }
         }
         if !self.hits.is_empty() {
             // The ticked matches (#254's Q4), all of them to start with.
@@ -3982,9 +4058,11 @@ impl Tab {
         c.annot_status = states().next().filter(|s| states().all(|t| t == *s));
         let me = &self.ed.author;
         c.annot_ticked = c.annot && annots.iter().all(|a| a.is_ticked_by(me));
-        let file = (annot.and_then(|a| a.file.as_ref())).filter(|f| f.embedded);
+        let attached = annot.and_then(|a| a.file.as_ref());
+        let file = attached.filter(|f| f.embedded);
         c.annot_file = file.is_some();
         c.annot_opens = file.is_some_and(|f| crate::opened::can_open(&f.name));
+        c.annot_named = attached.is_some_and(|f| !f.embedded);
         c.annot_moves = self.ed.annot_moves();
         (c.annot_turns, c.annot_steps) = self.ed.annot_turns();
         c.point_side = self.ed.point_side() && !c.annot_locked;
@@ -4427,6 +4505,9 @@ impl Tab {
         let (mut want_tiles, mut keep_tiles) = (Vec::new(), HashSet::new());
         let mut tiled = false;
         let mut visible = (usize::MAX, 0usize);
+        // Of those, the pages some of which shows: not the one above whose foot is just above
+        // the view, drawn all the same.
+        let mut seen = (usize::MAX, 0usize);
         let mut probe = shown;
         // The pages drawn, and where on the screen, for the rulers.
         let mut drawn_at: Vec<(usize, Rect)> = Vec::new();
@@ -4471,6 +4552,10 @@ impl Tab {
                 let (i, place) = i;
                 visible.0 = visible.0.min(i);
                 visible.1 = visible.1.max(i);
+                let top = page_top(i).unwrap_or(0.0);
+                if top < vp.max.y && top + page_h[i] > vp.min.y {
+                    seen = (seen.0.min(i), seen.1.max(i));
+                }
                 let r = page_rect(i, place);
                 drawn_at.push((i, r));
                 painter.add(theme::page_shadow(dark).as_shape(r, 0));
@@ -4626,7 +4711,7 @@ impl Tab {
                 self.worker.request(key, scale);
             }
         }
-        self.in_view = (visible.0 != usize::MAX).then_some(visible);
+        self.in_view = (seen.0 != usize::MAX).then_some(seen);
         // Prefetch one page either side.
         if visible.0 != usize::MAX {
             let n = self.page_count();

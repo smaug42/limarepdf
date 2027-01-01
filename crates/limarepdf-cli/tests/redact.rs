@@ -398,6 +398,47 @@ fn the_areas_get_the_look_asked_for() {
     }
 }
 
+/// Nothing is found on a scan until its text is recognised: `redact` with a text or a pattern
+/// names the pages that are scans without text, saying to recognise their text first, also
+/// when it finds nothing to redact; areas alone say nothing of them.
+#[test]
+fn texts_and_patterns_name_the_scans_without_text() {
+    let dir = folder("scans");
+    let picture = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                   /BitsPerComponent 8";
+    let scan = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 7 0 R \
+                /Resources << /XObject << /Im1 8 0 R >> >> >>";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 6 0 R \
+         /Resources << /Font << /F1 9 0 R >> >> >>"
+            .into(),
+        scan.into(),
+        scan.into(),
+        stream("", "BT /F1 14 Tf 20 150 Td (Call 613-555-0123 now) Tj ET"),
+        stream("", "q 300 0 0 200 0 0 cm /Im1 Do Q"),
+        stream(picture, "0"),
+        HELVETICA.into(),
+    ];
+    write_pdf(&dir, &objects);
+    let said = "pages 2, 3 are scans without text, so nothing on them is found: recognise \
+                their text first (limarepdf-cli ocr)";
+    let to = ["redact", "in.pdf", "-o"];
+    let phone = [&to[..], &["out.pdf", "--pattern", "phone"]].concat();
+    let res = run(&dir, &phone);
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(res.status.success() && err.contains(said), "{err}");
+    assert!(!text_of(&dir.join("out.pdf")).contains("613-555"));
+    let err = refused_unwritten(&dir, &[&to[..], &["bad.pdf", "--text", "walrus"]].concat());
+    let nothing = err.contains("nothing to redact");
+    assert!(err.contains(said) && nothing, "{err}");
+    let area = [&to[..], &["area.pdf", "--area", "1:20,40,100,20"]].concat();
+    let res = run(&dir, &area);
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(res.status.success() && !err.contains("scan"), "{err}");
+}
+
 /// Text found by its form (#254): `--pattern` for a kind LimarePDF knows, `--shape` and
 /// `--regex` for your own. What fits is removed and the rest kept; what fits nothing is
 /// nothing to redact. A kind there isn't, a shape with nothing wild in it and an expression

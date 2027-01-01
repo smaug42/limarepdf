@@ -138,6 +138,57 @@ fn a_marks_look_changes_in_one_step_and_one_look_is_given_to_several() {
     assert!(marks(&app).iter().all(|m| m.redaction == Some(code_look())));
 }
 
+/// Two marks selected, their look once applied changed in the inspector (Fill unticked),
+/// then Undo with the inspector still showing them: the look stays as it was, Redo there to
+/// do it again; the inspector, holding the new look, gave it back at once. And overlay text
+/// still being typed for them is pending, kept before a save, as one mark's is.
+#[test]
+fn several_marks_look_undone_stays_undone_and_saving_keeps_their_text() {
+    let ctx = test_ctx();
+    let mut app = objects_tab(&ctx);
+    mark_one(&mut app, &ctx);
+    let other = [70.0, 106.0, 166.0, 126.0];
+    assert!(app.tabs[0].edit(&ctx, |p| p.add_redaction_mark(0, &[other], "").map(drop)));
+    let ids: Vec<(u32, u16)> = marks(&app).iter().map(|m| m.id).collect();
+    app.tabs[0].ed.selection = crate::selection::Selection::annots_from(0, ids);
+    let looks = |app: &App| -> Vec<RedactLook> {
+        (marks(app).into_iter())
+            .map(|m| m.redaction.unwrap_or_default())
+            .collect()
+    };
+    let filled = |app: &App| -> Vec<bool> { looks(app).iter().map(|l| l.fill.is_some()).collect() };
+    assert_eq!(filled(&app), [true, true]);
+    let steps = app.tabs[0].history().1;
+    click_named(&mut app, &ctx, "Fill");
+    settle(&mut app, &ctx);
+    assert_eq!(filled(&app), [false, false], "not unfilled");
+    assert_eq!(app.tabs[0].history().1, steps + 1, "not one undo step");
+
+    app.act(&ctx, Act::Undo);
+    for _ in 0..3 {
+        settle(&mut app, &ctx);
+    }
+    assert_eq!(filled(&app), [true, true], "put straight back");
+    assert_eq!(app.tabs[0].history().2, 1, "nothing to redo");
+    app.act(&ctx, Act::Redo);
+    settle(&mut app, &ctx);
+    assert_eq!(filled(&app), [false, false], "not done again");
+
+    let ty = Typist::new(&ctx);
+    let field = middle(&ty.pause(&mut app), "Overlay text");
+    ty.click(&mut app, field);
+    ty.text(&mut app, "(b)(6)");
+    assert!(app.tabs[0].ed.pending(), "the text typed isn't pending");
+    // What Save does first, before it asks about the marks (whose window would take the
+    // keyboard, and the typing settle by itself).
+    assert!(app.tabs[0].keep_typing(&ctx), "not kept");
+    let texts: Vec<String> = (marks(&app).into_iter())
+        .filter_map(|a| a.redaction.map(|l| l.text))
+        .collect();
+    assert_eq!(texts, ["(b)(6)", "(b)(6)"]);
+    assert!(!app.tabs[0].ed.pending(), "still pending once kept");
+}
+
 #[test]
 fn pointing_at_a_mark_shows_its_look_once_applied() {
     let ctx = test_ctx();
@@ -212,6 +263,47 @@ fn patterns_are_found_and_the_ticked_matches_marked() {
     assert!(app.tabs[0].unticked.is_empty());
 }
 
+/// Patterns find nothing on a scan until its text is recognised: Search results says how
+/// many pages are scans without text, or which one, beside Recognise text…, which opens
+/// Recognise text.
+#[test]
+fn scans_without_text_are_named_beside_recognise_text() {
+    let ctx = test_ctx();
+    let mut app = App::with(Settings::from_file(None), Recent::from_file(None));
+    let png = super::ocr_area::lines_png();
+    let opts = limarepdf_core::ImageImport {
+        dpi: Some(300.0),
+        ..Default::default()
+    };
+    let mut pdf = Pdf::from_images(&[png.clone(), png], &opts).unwrap();
+    let font = FontChoice::default();
+    pdf.insert_blank(0, 288.0, 144.0).unwrap();
+    pdf.add_text(0, (16.0, 40.0), "Call 613-555-0123", font, 14.0, [0.0; 3])
+        .unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    app.act(&ctx, Act::MarkPatternsRedact);
+    let t = &mut app.tabs[0];
+    t.kinds_ticked = vec![PatternKind::Phone];
+    t.run_search();
+    searched(&mut app, &ctx);
+    assert_eq!(app.tabs[0].hits.len(), 1);
+    let tree = settle(&mut app, &ctx);
+    let said = "2 pages are scans without text, so nothing on them is found.";
+    assert!(shows(&tree, said));
+    // Text on the last, only the one is named.
+    let words = |p: &mut Pdf| p.add_text(2, (16.0, 100.0), "Filed", font, 14.0, [0.0; 3]);
+    assert!(app.tabs[0].edit(&ctx, words));
+    searched(&mut app, &ctx);
+    let tree = settle(&mut app, &ctx);
+    let said = "Page 2 is a scan without text, so nothing on it is found.";
+    assert!(shows(&tree, said));
+    assert!(!shows(&tree, "2 pages are scans"));
+    let recognise = click_at(middle(&tree, "Recognise text…"));
+    window(&mut app, &ctx, 1400.0, recognise);
+    settle(&mut app, &ctx);
+    assert_eq!(app.tabs[0].forms.task, Some(Section::Ocr));
+}
+
 /// Whether a control named `name` is in the window.
 fn has_name(tree: &TreeUpdate, name: &str) -> bool {
     tree.nodes.iter().any(|(_, n)| n.label() == Some(name))
@@ -274,4 +366,47 @@ fn each_tabs_search_results_keep_their_own_place() {
     let tree = settle(&mut app, &ctx);
     let rows = result_rows(&tree);
     assert_eq!(rows.first().map(String::as_str), Some("Page 1"), "{rows:?}");
+}
+
+/// Every character drawn with the redaction tool's look in the inspector, and with its Codes
+/// menu open, has a glyph in its font: the ▾ after "Codes" was a missing-glyph box (the
+/// interface fonts have none).
+#[test]
+fn no_character_in_the_redaction_look_lacks_a_glyph() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = objects_tab(&ctx);
+    app.act(&ctx, Act::Tool(Tool::Redact));
+    let tree = ty.pause(&mut app);
+    let look = ty.missing_glyphs(&mut app);
+    assert!(look.is_empty(), "no glyph for, with the look: {look:?}");
+    let (codes, _) = node(&tree, "Codes").expect("the Codes button");
+    ty.click(&mut app, codes.center());
+    assert!(egui::Popup::is_any_open(&ctx), "the Codes menu isn't open");
+    let menu = ty.missing_glyphs(&mut app);
+    assert!(
+        menu.is_empty(),
+        "no glyph for, with the menu open: {menu:?}"
+    );
+}
+
+/// The same in Redaction codes, with its built-in lists open: the ▾ after "Copy a built-in
+/// list" was a box too.
+#[test]
+fn no_character_in_redaction_codes_lacks_a_glyph() {
+    let ctx = test_ctx();
+    let ty = Typist::new(&ctx);
+    let mut app = objects_tab(&ctx);
+    app.act(&ctx, Act::RedactionCodes);
+    let tree = ty.pause(&mut app);
+    let window = ty.missing_glyphs(&mut app);
+    assert!(window.is_empty(), "no glyph for, in the window: {window:?}");
+    let (copy, _) = node(&tree, "Copy a built-in list").expect("the built-in lists");
+    ty.click(&mut app, copy.center());
+    assert!(egui::Popup::is_any_open(&ctx), "the lists aren't open");
+    let menu = ty.missing_glyphs(&mut app);
+    assert!(
+        menu.is_empty(),
+        "no glyph for, with the lists open: {menu:?}"
+    );
 }

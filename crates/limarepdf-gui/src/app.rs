@@ -36,7 +36,7 @@ use limarepdf_core::{
     ParagraphFormat, Pdf, PictureFormat, Query, ScanResult, SplitBy, Tilt, TrustEntry, TrustList,
     TrustRole,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -188,13 +188,12 @@ struct CopiedPages {
 /// nothing newer is copied or cut, in LimarePDF or another app.
 struct Held<T> {
     what: Arc<T>,
-    /// The tab and page they were cut or copied from: pasted there, they go 10 points right
-    /// and down each time.
+    /// The tab they were cut or copied from.
     tab: u64,
-    page: usize,
-    /// How many times 10 points the next paste there goes: 1 after Copy, 0 after Cut, where
-    /// they were.
-    step: usize,
+    /// For each page pasted on, by tab and page, how many times 10 points right and down
+    /// the next paste there goes: each paste goes on from the last. On the page they came
+    /// from 1 at first after Copy, 0 after Cut; on another 0, where they were.
+    steps: HashMap<(u64, usize), usize>,
     /// They come from a password-protected document.
     protected: bool,
 }
@@ -1186,42 +1185,9 @@ enum Dialog {
 }
 
 impl Dialog {
-    /// The tab the dialog is about, if it is about one.
-    fn asked(&self) -> Option<&Asked> {
-        match self {
-            Dialog::ConfirmClose(a, _)
-            | Dialog::ConfirmReplace(a, ..)
-            | Dialog::ConfirmFlatten(a)
-            | Dialog::ConfirmFlattenAnnots(a)
-            | Dialog::ConfirmSaveSigned(a, ..)
-            | Dialog::ConfirmSaveRepaired(a)
-            | Dialog::ConfirmApplyRedactions(a, _)
-            | Dialog::ConfirmFinishSigning(a, _)
-            | Dialog::RemoveHidden(a, _)
-            | Dialog::ReduceSize(a, _)
-            | Dialog::CopyFields(a, _)
-            | Dialog::DetectFields(a, _)
-            | Dialog::ConfirmSaveMarks(a, ..)
-            | Dialog::Print(a, _)
-            | Dialog::SaveSelection(a, _)
-            | Dialog::Link(a, _)
-            | Dialog::ConfirmSignRecovered(a)
-            | Dialog::ConfirmStale(a, _)
-            | Dialog::ButtonImport(a, _)
-            | Dialog::ButtonSend(a, _)
-            | Dialog::SheetRow(a, _)
-            | Dialog::OpenAttached(a, ..)
-            | Dialog::ConfirmReload(a) => Some(a),
-            Dialog::ConfirmSaveDisallowed(s) => Some(&s.asked),
-            Dialog::PermissionsPassword(q) => Some(&q.asked),
-            Dialog::ConfirmPrintFields(q) => Some(&q.asked),
-            Dialog::ConfirmAppendForms(q) => Some(&q.asked),
-            Dialog::ConfirmReplaceAll(q) => Some(&q.asked),
-            _ => None,
-        }
-    }
-
-    /// The same, to change.
+    /// The tab the dialog is about, if it is about one: what names its file under the title
+    /// and what a save finishing carries over. Every dialog is named, so a new one has to
+    /// say (More metadata was left out of the lists this replaced, and lost its edits).
     fn asked_mut(&mut self) -> Option<&mut Asked> {
         match self {
             Dialog::ConfirmClose(a, _)
@@ -1246,13 +1212,26 @@ impl Dialog {
             | Dialog::ButtonSend(a, _)
             | Dialog::SheetRow(a, _)
             | Dialog::OpenAttached(a, ..)
+            | Dialog::MoreMetadata(a, _)
             | Dialog::ConfirmReload(a) => Some(a),
             Dialog::ConfirmSaveDisallowed(s) => Some(&mut s.asked),
             Dialog::PermissionsPassword(q) => Some(&mut q.asked),
             Dialog::ConfirmPrintFields(q) => Some(&mut q.asked),
             Dialog::ConfirmAppendForms(q) => Some(&mut q.asked),
             Dialog::ConfirmReplaceAll(q) => Some(&mut q.asked),
-            _ => None,
+            Dialog::None
+            | Dialog::Password(..)
+            | Dialog::Message(..)
+            | Dialog::ConfirmQuit
+            | Dialog::OpenLink(_)
+            | Dialog::CommentName(_)
+            | Dialog::RedactionCodes(_)
+            | Dialog::AddPattern(_)
+            | Dialog::Settings(_)
+            | Dialog::About(_)
+            | Dialog::FileMessage { .. }
+            | Dialog::GatherInto(_)
+            | Dialog::ConfirmStopTasks(..) => None,
         }
     }
 
@@ -1327,8 +1306,6 @@ fn trust_unsure(why: Option<String>) -> String {
     })
 }
 
-/// Why a document set to be saved with a password isn't signed: signing writes it with the
-/// protection its file has, so the signed file wouldn't have the password set (#251).
 /// A file LimarePDF wrote from a tab, to open in its place ([`App::open_written`]).
 struct WrittenFile {
     path: PathBuf,
@@ -1339,6 +1316,8 @@ struct WrittenFile {
     confirmed: bool,
 }
 
+/// Why a document set to be saved with a password isn't signed: signing writes it with the
+/// protection its file has, so the signed file wouldn't have the password set (#251).
 fn protected_save_not_signed() -> String {
     format!(
         "You set a password that applies when you save, but signing writes the document with \
@@ -3930,8 +3909,9 @@ impl App {
     }
 
     /// Open the selected file attachment's file (#245, the plan's Q2): a PDF in a tab of its
-    /// own; a program, a script or a file with no type never (the command is greyed); any
-    /// other file after the warning, asked every time ([`Self::open_outside`]).
+    /// own; a program, a script or a file with no type never (the command is greyed, and a
+    /// double-click says why), nor a file the document only names; any other file after the
+    /// warning, asked every time ([`Self::open_outside`]).
     fn open_attached(&mut self, ctx: &egui::Context) {
         let Some(t) = self.tabs.get(self.active) else {
             return;
@@ -3939,12 +3919,16 @@ impl App {
         let Some(a) = t.ed.selected_annot() else {
             return;
         };
-        let Some(f) = a.file.as_ref().filter(|f| f.embedded) else {
+        let Some(f) = a.file.as_ref() else {
             return;
         };
+        if !f.embedded {
+            self.notify(ctx, self.active, actions::NOT_HELD.into(), false);
+            return;
+        }
         let (id, name) = (a.id, f.name.clone());
         match crate::opened::opens(&name) {
-            Opens::SaveOnly => {}
+            Opens::SaveOnly => self.notify(ctx, self.active, actions::OPENS_NOT.into(), false),
             Opens::Here => self.open_attached_pdf(ctx, id),
             Opens::Outside => {
                 let asked = self.asked();
@@ -5874,10 +5858,8 @@ impl App {
                     _ => Clip::Paste,
                 };
                 // The clipboard holds one thing, as a word processor's: what is copied or cut
-                // now replaces the pages copied or cut before.
-                if clip != Clip::Paste {
-                    self.let_go();
-                }
+                // now replaces the pages, fields or objects copied or cut before, once it is
+                // (a Copy or Cut refused leaves them).
                 let t = &mut self.tabs[self.active];
                 let fields = t.ed.selection.fields().is_some();
                 let objects = t.ed.selection.objects().is_some();
@@ -5886,6 +5868,9 @@ impl App {
                     // what is selected in it, or pastes at its caret.
                     (Some(id), _) => {
                         t.ed.refocus_typing();
+                        if clip != Clip::Paste {
+                            self.let_go();
+                        }
                         self.clip = Some((clip, id));
                     }
                     // Over words selected while reading: the system pastes, and what it
@@ -5913,6 +5898,9 @@ impl App {
                         let chosen = t.ed.selection.pages().cloned().unwrap_or_default();
                         let chosen: Vec<usize> = chosen.into_iter().collect();
                         let names = pages_named(t, &chosen);
+                        // Before they are cut: letting go takes back pages cut before.
+                        self.let_go();
+                        let t = &mut self.tabs[self.active];
                         ctx.copy_text(names.clone());
                         self.gave = Some(Gave::Text(names));
                         let n = t.cut_selected_pages();
@@ -5925,6 +5913,7 @@ impl App {
                     (None, Clip::Copy) if t.ed.selection.pages().is_some() => self.copy_pages(ctx),
                     (None, Clip::Copy) => {
                         if let Some(text) = t.ed.selected_text() {
+                            self.let_go();
                             ctx.copy_text(text);
                             self.status = "Copied the selected text.".into();
                         }
@@ -5932,6 +5921,8 @@ impl App {
                     // The words copied, then deleted as Delete deletes them.
                     (None, Clip::Cut) => {
                         if let Some(text) = t.ed.selected_text() {
+                            self.let_go();
+                            let t = &mut self.tabs[self.active];
                             ctx.copy_text(text);
                             self.status = match t.ed.delete_words(&t.pdf) {
                                 None => "Cut the selected text.".into(),
@@ -6993,9 +6984,11 @@ impl App {
             }
         };
         let names = pages_named(t, &chosen);
+        let (name, protected) = (t.name(), t.is_protected());
+        // Done: what was held before is let go of only now, kept if this failed.
+        self.let_go();
         ctx.copy_text(names.clone());
         self.gave = Some(Gave::Text(names));
-        let (name, protected) = (t.name(), t.is_protected());
         self.copied_pages = Some(CopiedPages {
             doc,
             name,
@@ -7040,15 +7033,17 @@ impl App {
             }
             t.notice = Some(format!("Cut {said}"));
         }
+        let (tab, protected) = (t.id, t.is_protected());
+        // Done: what was held before is let go of only now, kept if this was refused.
+        self.let_go();
         let names = fields.names().join("\n");
         ctx.copy_text(names.clone());
         self.gave = Some(Gave::Text(names));
         self.copied_fields = Some(Held {
             what: Arc::new(fields),
-            tab: t.id,
-            page,
-            step: usize::from(!cut),
-            protected: t.is_protected(),
+            tab,
+            steps: HashMap::from([((tab, page), usize::from(!cut))]),
+            protected,
         });
         let them = if ids.len() == 1 { "it" } else { "them" };
         let done = if cut { "Cut" } else { "Copied" };
@@ -7097,12 +7092,14 @@ impl App {
             // Undo's toast says what was done: cut, not deleted.
             t.notice = Some(format!("Cut {said}"));
         }
+        let (tab, protected) = (t.id, t.is_protected());
+        // Done: what was held before is let go of only now, kept if this was refused.
+        self.let_go();
         self.copied_objects = Some(Held {
             what: copied.clone(),
-            tab: t.id,
-            page,
-            step: usize::from(!cut),
-            protected: t.is_protected(),
+            tab,
+            steps: HashMap::from([((tab, page), usize::from(!cut))]),
+            protected,
         });
         let (them, its) = match ids.len() {
             1 => ("it", "its"),
@@ -7153,11 +7150,12 @@ impl App {
     }
 
     /// Pastes the form fields or objects that `held` holds, `what` they are, in the tab in
-    /// front, on the page of the fields or objects selected there, else the page in view, in
-    /// one step, selected: on the page they came from 10 points further right and down each
-    /// time, on another where they were. Those of a password-protected document withdraw
-    /// this one's recovery copies first, as its pages do. It waits for a task changing this
-    /// document (#444).
+    /// front, on the page of the fields or objects selected there while it shows, else the
+    /// page in view, in one step, selected and brought into view: on another page first
+    /// where they were, on the page they came from 10 points right and down after Copy, and
+    /// each paste on a page 10 points on from the last there. Those of a password-protected
+    /// document withdraw this one's recovery copies first, as its pages do. It waits for a
+    /// task changing this document (#444).
     fn paste_on_page<T>(
         &mut self,
         ctx: &egui::Context,
@@ -7178,13 +7176,14 @@ impl App {
         }
         let s = &t.ed.selection;
         let on = (s.fields().map(|(p, _)| p)).or(s.objects().map(|(p, _)| p));
-        let page = on.unwrap_or(t.current);
+        // Copied, they stay selected: scrolled out of sight, their page isn't the paste's.
+        let page = on.filter(|&p| t.on_screen(p)).unwrap_or(t.current);
         let (tab, revision) = (t.id, t.revision);
         let Some(c) = held(self).as_ref() else {
             return;
         };
-        let here = c.tab == tab && c.page == page;
-        let by = if here { 10.0 * c.step as f32 } else { 0.0 };
+        let step = c.steps.get(&(tab, page)).copied().unwrap_or(0);
+        let by = 10.0 * step as f32;
         let protected = c.protected && c.tab != tab;
         let copies = c.what.clone();
         if protected {
@@ -7199,8 +7198,8 @@ impl App {
         t.apply_actions(ctx);
         if t.revision != revision {
             t.copy.protected |= protected;
-            if let Some(c) = held(self).as_mut().filter(|_| here) {
-                c.step += 1;
+            if let Some(c) = held(self).as_mut() {
+                c.steps.insert((tab, page), step + 1);
             }
         }
     }
@@ -8013,7 +8012,7 @@ impl App {
         let mut done = false;
         // The document a question is about, named under its title.
         let file = dialog
-            .asked()
+            .asked_mut()
             .and_then(|a| self.tabs.iter().find(|t| t.id == a.tab))
             .map(Tab::title);
         let file = file.as_deref();

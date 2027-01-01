@@ -6,8 +6,9 @@ Check the digital signatures on a PDF you receive, see what changed after each o
 own digital ID. A valid signature proves that what it signed hasn't changed since the signer's key signed it; whose
 key that is, you confirm once, by trusting the signer. Checking needs nothing: no network, no account, no
 certificates installed. LimarePDF goes online only when you ask it to: to check a signature ([Withdrawn
-certificates](#withdrawn-certificates)) or to add what checks it offline ([Long-term
-validation](#long-term-validation)). It follows Adobe Acrobat's rules so
+certificates](#withdrawn-certificates)), to add what checks it offline ([Long-term
+validation](#long-term-validation)), and to ask the timestamp server you set for a timestamp when you sign
+([Timestamps](#timestamps)). It follows Adobe Acrobat's rules so
 signed documents can go back and forth between them; round trips with Acrobat itself are still to be tested (see
 [Compatibility](#compatibility)). It trusts only the signers and authorities you add, and a password-protected
 document it signs keeps its protection ([Password protection](security.md#sign-a-protected-document)).
@@ -122,10 +123,13 @@ it, was withdrawn, and the **Revocation** group in Details has a line for each:
 The answers come first from the document: those the signer's software put into the signature, and those added for
 long-term checking. To ask the servers the certificates name, press **Check online** in Details, or choose **Forms
 and sign > Digital signature > Check signatures online** (also ☰ > Forms and sign > Digital signature). The
-Digital signatures view says *Asking the certificates' servers…* meanwhile, and the status bar says what came of it.
-Only which certificates LimarePDF asks about is sent, nothing of the document; it asks over plain HTTP only, straight
-to each server, never through a proxy, and waits 30 seconds at most for each. What the servers answer is kept while
-the document is open, never written into it: to keep it in the document, add long-term validation.
+Digital signatures view says *Asking the certificates' servers…* meanwhile, and the status bar says what came of it:
+how many certificates were checked and how many still have no answer, or why none was checked (no signer trusted,
+even with the certificates fetched, or signers trusted by their own certificates, which need no answer). Only which
+certificates LimarePDF asks about is sent, nothing of the document; it asks over plain HTTP only, straight to each
+server, never through a proxy, and waits 30 seconds at most for each and 2 minutes in all: a certificate it didn't
+get to by then is *not checked*, saying so. What the servers answer is kept while the document is open, never
+written into it: to keep it in the document, add long-term validation.
 
 How the answers are judged, and what is asked: [Revocation in depth](signatures-in-depth.md#revocation).
 
@@ -143,7 +147,8 @@ checkable after the certificates expire.
 3. The window names the servers it will ask. With a timestamp server set in **Settings > Signing**
    ([Timestamps](#timestamps)), **Add a document timestamp from** *the server* is ticked.
 4. Press **Add…**. The window says *Asking the certificates' servers…* meanwhile, then what was added and, for each
-   signature, whether it will check offline, and why not.
+   signature, whether it will check offline, and why not. **Cancel** (or Esc) while it asks stops it, adding nothing,
+   and goes back to the window.
 5. Press **Save…** and choose where. The new file opens in place of the document.
 
 What is added goes after the signatures, so they stay valid (under a certification allowing no changes too), and a
@@ -242,10 +247,11 @@ for its permissions password first ([Sign a protected document](security.md#sign
    handwriting. **Digital IDs…** opens the Digital IDs window, to make or import one: the ID you make, import or
    make the default there is then picked here. The list marks the default, and tells IDs of the same name apart
    as the Digital IDs window does.
-4. **Sign…** (or **Certify…**) signs in the background, then asks where to save the signed document, suggesting
-   `NAME-signed.pdf` beside the original. The signed document opens in place of the one you signed, and is checked
-   as any signed document is. If the document changes while it is being signed (an edit, a password set, text
-   being typed), it stays open as it is, and the signed copy opens in a new tab.
+4. **Sign…** (or **Certify…**) signs in the background (**Cancel** or Esc meanwhile stops it, signing nothing, with
+   what you typed kept), then asks where to save the signed document, suggesting `NAME-signed.pdf` beside the
+   original. The signed document opens in place of the one you signed, and is checked as any signed document is.
+   If the document changes while it is being signed (an edit, a password set, text being typed), it stays open as
+   it is, and the signed copy opens in a new tab.
 
 A missing or wrong password is said under the password, where the keyboard goes, before you are asked where to
 save; any other problem is said at the end of the window. Cancel in the save dialog writes nothing and goes back to
@@ -283,7 +289,8 @@ yours (it sees your network address, as any server you connect to does). LimareP
 it answers is signed by the authority, and LimarePDF checks it before using it, so nothing is lost: a changed answer
 doesn't check. An `https://` address is refused, saying so in Settings, and LimarePDF doesn't follow a server that
 sends it elsewhere, but says where it was sent. It connects straight to the server, never through a proxy, so a network
-that allows only a proxy can't reach one. It waits 30 seconds at most.
+that allows only a proxy can't reach one. It waits 30 seconds at most; **Cancel** in the signing window stops sooner,
+signing nothing.
 
 When no timestamp comes (the server can't be reached, refuses, answers with something that doesn't check or
 doesn't answer in time), nothing is signed and the window says why. **Sign without timestamp** signs straight

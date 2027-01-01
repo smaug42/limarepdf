@@ -77,8 +77,8 @@ fn patterns_compare_by_variant_and_source() {
 
 #[test]
 fn built_in_expressions_compile() {
-    assert!(DATES.is_some());
-    assert_eq!(IDENTITIES.len(), 5);
+    assert!(DATES.is_some() && NAMES.is_some());
+    assert_eq!(IDENTITIES.len(), 6);
 }
 
 #[test]
@@ -342,15 +342,53 @@ fn cards() {
 fn identity_numbers_of_canada() {
     check(
         Identity,
-        &["130 692 544", "130-692-544", "130692544", "123 456 782"],
+        &["130 692 544", "130-692-544", "123 456 782"],
         &[
             "130 692 545",
             "046 454 286",
             "1130 692 544",
             "130 692 5441",
             "130-692 544",
+            "Order 130692544",
         ],
     );
+}
+
+/// Nine digits not spaced or dashed are an identity number only right after its name: an
+/// order or account number passing the check isn't one (about 1 in 6 do).
+#[test]
+fn bare_nine_digits_only_after_a_label() {
+    for labelled in [
+        "SIN 130692544",
+        "SIN: 130692544",
+        "S.I.N. 130692544",
+        "sin #130692544",
+        "NAS n° 130692544",
+        "Social Insurance Number: 130692544",
+        "Social insurance no. 130692544",
+        "Numéro d'assurance sociale : 130692544",
+        "numéro d’assurance sociale 130692544",
+        "TFN 876543210",
+        "Tax file number No. 876543210",
+    ] {
+        let found = kind(Identity, &format!("Write {labelled} here."));
+        let number = &labelled[labelled.len() - 9..];
+        assert_eq!(found, [number], "{labelled}");
+    }
+    for bare in [
+        "Order 130692544",
+        "SIN 130692545",
+        "SIN and order 130692544",
+        "SIN, then Order No. 130692544",
+        "the SINGLE 130692544",
+        "BASIN 130692544",
+        "Tax file 876543210",
+    ] {
+        assert_eq!(kind(Identity, bare), Vec::<String>::new(), "{bare}");
+    }
+    // The name close before it, within a line or two.
+    let far = format!("SIN: {} 130692544", "x".repeat(40));
+    assert_eq!(kind(Identity, &far), Vec::<String>::new());
 }
 
 #[test]
@@ -424,8 +462,8 @@ fn identity_numbers_of_germany() {
 fn identity_numbers_of_australia() {
     check(
         Identity,
-        &["876 543 210", "876543210", "865 414 088"],
-        &["876 543 211", "876-543-210", "000 000 000"],
+        &["876 543 210", "865 414 088"],
+        &["876 543 211", "876-543-210", "000 000 000", "876543210"],
     );
 }
 

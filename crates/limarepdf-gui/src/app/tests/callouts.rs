@@ -131,6 +131,30 @@ fn the_callout_tool_takes_its_point_then_its_box_then_typing() {
     );
 }
 
+/// A box dragged with the Callout tool before its point is down makes nothing, saying to
+/// click the point first; the tool stays, and the next click is the point.
+#[test]
+fn a_callout_s_box_dragged_before_its_point_says_to_click_the_point() {
+    let (ctx, mut app) = super::paragraphs::new_app();
+    let mut pdf = Pdf::new();
+    pdf.insert_blank(0, 612.0, 792.0).unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    settle(&mut app, &ctx);
+    app.act(&ctx, Act::Tool(Tool::Callout));
+    drag_with(&mut app, &ctx, (300.0, 200.0), (500.0, 260.0), NONE);
+    settle(&mut app, &ctx);
+    let said = app.toasts.last().map(|t| t.text.clone());
+    let want = "Click where the callout's line points first, then drag its box.";
+    assert_eq!(said.as_deref(), Some(want));
+    assert!(app.tabs[0].pdf.page_annotations(0).unwrap().is_empty());
+    assert!(app.tabs[0].ed.writing.is_none(), "typing without a point");
+    assert_eq!(app.tabs[0].ed.tool, Tool::Callout, "the tool went");
+    click_page(&mut app, &ctx, POINT, false);
+    assert!(app.tabs[0].ed.writing.is_none(), "not the point");
+    click_page(&mut app, &ctx, (BOX[0], BOX[1]), false);
+    assert!(app.tabs[0].ed.writing.is_some(), "no box after the point");
+}
+
 /// A selected callout's box dragged moves alone, its point and knee staying, its line's end
 /// following to the box's nearest side; one undo step, still selected.
 #[test]

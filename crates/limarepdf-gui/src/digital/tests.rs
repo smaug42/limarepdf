@@ -105,7 +105,7 @@ fn ended(w: &mut SignWindow) {
         again
     }
     w.task = match w.task.take() {
-        Some(SignTask::Signing(rx)) => Some(SignTask::Signing(wait(rx))),
+        Some(SignTask::Signing(rx, stop)) => Some(SignTask::Signing(wait(rx), stop)),
         Some(SignTask::Saving(rx)) => Some(SignTask::Saving(wait(rx))),
         None => None,
     };
@@ -131,6 +131,103 @@ fn drawn(w: &mut SignWindow) -> (SignOut, egui::accesskit::TreeUpdate) {
     frame.textures_delta.clear();
     assert!(!w.busy());
     (out, frame.platform_output.accesskit_update.unwrap())
+}
+
+/// The signing window drawn on `ctx` as the app draws it, `events` given in the last of a few
+/// frames, its work left running: whether it closed, and its widgets then.
+fn drawn_busy(
+    w: &mut SignWindow,
+    ctx: &Context,
+    events: Vec<egui::Event>,
+) -> (bool, egui::accesskit::TreeUpdate) {
+    let (mut closed, mut tree) = (false, None);
+    for events in [vec![], vec![], events] {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            closed |= matches!(w.ui(ui.ctx()), SignOut::Cancel);
+        });
+        out.textures_delta.clear();
+        tree = out.platform_output.accesskit_update;
+    }
+    (closed, tree.unwrap())
+}
+
+/// While signing waits for the timestamp server, Cancel (and Esc) stops it and goes back to
+/// the form, saying nothing was signed, what was typed kept; the server's late answer (here,
+/// its going away) changes nothing.
+#[test]
+fn cancel_while_waiting_for_a_timestamp_goes_back_to_the_form() {
+    use egui::accesskit::Role;
+    use limarepdf_core::timestamp_seam::{Answer, StandIn};
+    let (mut w, dir) = window("cancel");
+    let mut doc = Pdf::from_text("Hello", (612.0, 792.0)).unwrap();
+    let base = doc.to_bytes().unwrap();
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    crate::theme::install(&ctx);
+    let cancelled = "Signing was cancelled: the document wasn't signed.";
+    for esc in [false, true] {
+        // Each stand-in goes silent once, then answers no one.
+        let silent = StandIn::start(vec![Answer::Silent]);
+        let server = TimestampServer::parse(&silent.address()).unwrap();
+        w = w.with_timestamp(Some(server), true);
+        w.password = Secret(PASSWORD.into());
+        w.reason = "Approved".into();
+        w.start(&ctx, input(&base, None));
+        for _ in 0..3000 {
+            if !silent.requests().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let asked = silent.requests().len();
+        assert_eq!(asked, 1, "the timestamp server wasn't asked");
+        assert!(w.busy());
+        let (_, tree) = drawn_busy(&mut w, &ctx, vec![]);
+        let events = if esc {
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }]
+        } else {
+            let b = (tree.nodes.iter())
+                .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Cancel"))
+                .and_then(|(_, n)| n.bounds())
+                .expect("a Cancel button while signing");
+            let at = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            vec![egui::Event::PointerMoved(at), press(true), press(false)]
+        };
+        let (closed, _) = drawn_busy(&mut w, &ctx, events);
+        assert!(!closed, "the window closed");
+        assert!(!w.busy(), "still signing");
+        assert_eq!(w.error.as_deref(), Some(cancelled));
+        assert_eq!(w.password.0, PASSWORD);
+        assert_eq!(w.reason, "Approved");
+        drop(silent);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (_, tree) = drawn_busy(&mut w, &ctx, vec![]);
+        assert!(!w.busy());
+        assert_eq!(w.error.as_deref(), Some(cancelled));
+        let says = |n: &egui::accesskit::Node| [n.label(), n.value()].contains(&Some(cancelled));
+        assert!(tree.nodes.iter().any(|(_, n)| says(n)), "not said");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -525,7 +622,7 @@ fn a_timestamp_is_asked_for_and_signing_without_one_offered_when_none_comes() {
 
     // While it is asked, the busy text says so.
     let (_tx, rx) = channel();
-    w.task = Some(SignTask::Signing(rx));
+    w.task = Some(SignTask::Signing(rx, Arc::default()));
     w.asking = Some("127.0.0.1".into());
     let (tree, _) = drawn_window(size, |ctx| {
         w.ui(ctx);

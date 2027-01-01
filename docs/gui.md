@@ -393,11 +393,12 @@ window, which takes no clicks or shortcuts until the dialog closes. Each names i
 acts on one. The button that does the task is highlighted, or red when what it does can't be taken back with Undo,
 or breaks signatures; on Windows and Linux it comes before Cancel, on macOS after. Esc is Cancel, except in a window
 holding work you would lose (a signature drawn, typed or chosen; a digital ID form; a signing form with something
-typed), where only Cancel closes it. In a message, Enter is OK; in a question, Enter presses the highlighted button
-(Save in Save changes?), or Cancel when that button is red (Quit now, Discard), as the system's own dialogs keep
-Cancel the default then. A button you reach with Tab takes Enter itself, and the Enter that opened a dialog
-answers nothing. A message's Copy button copies what it says, to pass on an error. Reasons and technical lists in
-a question are under Details.
+typed), where only Cancel closes it. While a window waits on a server (signing with a timestamp, adding long-term
+validation), Cancel and Esc stop the wait and go back to the window. In a message, Enter is OK; in a question,
+Enter presses the highlighted button (Save in Save changes?), or Cancel when that button is red (Quit now, Discard),
+as the system's own dialogs keep Cancel the default then. A button you reach with Tab takes Enter itself, and the
+Enter that opened a dialog answers nothing. A message's Copy button copies what it says, to pass on an error.
+Reasons and technical lists in a question are under Details.
 
 A dialog fits the window, also as it is resized: narrower in a narrow one, with smaller margins under 600 points
 wide, and in a short one its content scrolls while its buttons stay in view. A dialog opens centred and then stays
@@ -537,6 +538,8 @@ click a section's name to open or fold it.
 | A form field selected with the arrow or a field tool | Headed **Form field**: its properties: **Name** (a new field's selected, ready to type over), Description, Required, Read only, Locked, Shown, its default, its look (font or mark, size, colours, border, background, alignment) and what its kind has of its own (a text field's lines, password and character limit, a checkbox's value, a radio button's choice, a list's options, a button's label and actions, with Add action ▾: [Buttons](making-forms.md#buttons)); typing is kept on Enter, when you leave the box or before a command, and a tick or a choice at once, one undo step each. Then Kind and Page, and for a field on several pages its **Copies** ("3, on pages 1, 2 and 5"), that what is filled in one shows in all, and **Make this one separate**; why it can't change when it is locked (all greyed but Locked) or digitally signed, and Delete. The right-click menu has **Cut**, **Copy**, **Paste**, **Duplicate** and **Copy fields to other pages…** ([Copy fields to other pages](making-forms.md#copy-fields-to-other-pages)), **Lock field** or **Unlock field**, **Use this look for new fields**, **Align objects** and **Delete the selection** ([Making forms](making-forms.md#set-a-fields-properties)) |
 | Several form fields selected | Headed with how many (**3 form fields**). What they share, changed for all in one undo step: Required, Read only, Locked, Shown and the look (mark, font, size, colours, border, background, alignment), **Mixed** (or half ticked) where they differ. Facts: Fields (how many of each kind) and Page; why any of them can't change, naming it (all greyed but Locked when one is locked); Delete. The right-click menu's **Align objects** also has Same width, Same height and Same size ([Select several fields](making-forms.md#select-several-fields), [Line fields up and size them](making-forms.md#line-fields-up-and-size-them)) |
 | Several objects | Headed by how many (3 objects), with a line saying what they are: the font and size of the lines of text among them (changed in Edit > Font), the look of the shapes, blank or mixed where they differ, their position (X and Y) and Delete ([Select several objects](content-editing.md#select-several-objects)) |
+| A comment | Headed by what it is (Highlight, Note, Callout): who made it and when, its page, its Status and Tick, its colour, opacity and comment; a shape's width, fill, cloudy border and arrowhead; a text box's or callout's text, size, colours, background and border, and a callout's arrowhead; a file attachment's file, icon and description, with Open file and Save file…; then its replies, a box to reply and Delete ([Change, move or delete a comment](comments-and-markup.md#change-move-or-delete-a-comment)) |
+| Several comments | Headed by how many (**2 comments**): their page; Status and Tick, set on them all; their Colour, while each has one of its own, and Opacity, changed for all, shown mixed where they differ; Delete ([Select several comments](comments-and-markup.md#select-several-comments)) |
 | Words | Headed **Selected text**: Editing (Selected words), their font and size, Mixed where they differ; their look is changed in Edit > Font ([Style words you select while reading](content-editing.md#style-words-you-select-while-reading)). Invisible recognised text alone has none, and the inspector stays on the document or pages. Cut, Copy, Paste in their place, Bold, Italic, Underline, Strikethrough, highlight, redact, print and save the selection from the floating toolbar (or the docked buttons) and the right-click menu, which also has **Link…** |
 | A link (clicked with the Link tool, or right-clicked with it or the read tool) | Headed **Link**: the page it is on, Link to, the address or page, and Show as a link; each change applies at once. The right-click menu has **Edit link…**, **Open link**, **Copy link address** (web and email links) and **Remove link**; Delete removes it ([Change or remove a link](reading-and-finding.md#change-or-remove-a-link)) |
 
@@ -656,7 +659,8 @@ asset managers and PDF/A read:
   template…** puts one on the document, LimarePDF's or one Acrobat saved, replacing the fields of the same names
   and keeping the rest.
 
-OK keeps the dialog's changes as one undo step.
+OK keeps the dialog's changes as one undo step, adding a field typed in Add a field but not added yet; if it can't
+be added, the dialog stays and says why. Esc closes the dialog only while nothing is changed or typed there.
 
 <img src="images/more-metadata.png" width="604" alt="The More metadata dialog: Author title Field officer, Description writer empty, Copyright notice © 2026 Northern Water Survey, Copyright info URL https://example.org/rights and Copyright status Copyrighted; under Description, dc:source Gauge log, Station 7 and dc:contributor Sam Lee; Alex Kim, each with its ×; Add a field, with a name, a value and Add; Save as template… and Apply template…; OK and Cancel">
 

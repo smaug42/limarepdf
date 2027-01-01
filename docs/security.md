@@ -74,9 +74,10 @@ filling in form fields (or commenting) allowed, and a new signature box, or cert
 as well. When they don't allow what you chose, LimarePDF asks for the document's **Permissions password** before
 the signing window opens: it lifts the permissions, and is asked for once. The signed file keeps them, for others.
 
-A password set in Password security to apply when you save isn't used by signing: signing writes the document with
-the protection its file already has. To sign with the new password, save the document, reload it (☰ > Reload from
-disk), and sign it.
+While a password set in Password security waits to apply when you save, signing is refused, saying why: signing
+writes the document with the protection its file already has, so the signed file wouldn't have the new password. To
+sign with it, save the document, reload it (☰ > Reload from disk), and sign it; to sign without it, take the
+password off first.
 
 ## Take the protection off
 

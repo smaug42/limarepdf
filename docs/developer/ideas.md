@@ -52,14 +52,12 @@ Small or medium additions that build on what LimarePDF already has:
   bidirectional layout and these scripts' shaping); Chinese, Japanese and Korean when no installed font has them
 - Bold and italic made up for an installed family that lacks them, as word processors do: thicker strokes and a
   slant (M: the writers and the drawing while typing)
-- Background images (S: a picture watermark at 100%, opaque and behind the content comes close; filling the page
-  edge to edge is what's missing)
 - QR codes and barcodes stamped onto pages (S–M, needs a crate)
 
 ## Annotations and review
 
 - Stamps made from selected content (S–M)
-- Carets, typewriter text, an eraser for pen strokes (M each)
+- Typewriter text, an eraser for pen strokes (M each)
 - Measurement tools with scale calibration and CSV export (L)
 - Comment summary and export, saved comment styles (M)
 - XFDF and FDF import and export (M)

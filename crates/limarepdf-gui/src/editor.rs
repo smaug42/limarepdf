@@ -279,6 +279,19 @@ fn fewest_points(closed: bool) -> usize {
     }
 }
 
+/// What to say when the Polygon, Cloud or Polyline tool `tool` finishes with fewer corners
+/// than [`fewest_points`].
+fn too_few_corners(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Polyline => "A polyline needs two points or more, so nothing was made.",
+        Tool::Cloud => "A cloud needs three corners or more, so nothing was made.",
+        _ => "A polygon needs three corners or more, so nothing was made.",
+    }
+}
+
+/// What the Callout tool says to a box dragged before the point its line points to.
+const POINT_FIRST: &str = "Click where the callout's line points first, then drag its box.";
+
 /// Whether `p` is inside the polygon of points `pts` (even-odd).
 fn in_polygon(p: Pos2, pts: &[(f32, f32)]) -> bool {
     let mut inside = false;
@@ -319,6 +332,11 @@ pub enum Typed {
     Field,
     /// The selected comment's changes in the inspector.
     Comment,
+    /// The colour or opacity of several comments selected, changed in the inspector.
+    Comments,
+    /// The look once applied of several redaction marks selected, changed in the
+    /// inspector: their overlay text too.
+    Marks,
     /// A reply to a comment: every draft reply, one at a time (see [`Editor::draft`]).
     Reply,
     /// The look of words selected with the read tool, or of lines among several objects
@@ -332,13 +350,15 @@ pub enum Typed {
 }
 
 impl Typed {
-    pub const ALL: [Typed; 10] = [
+    pub const ALL: [Typed; 12] = [
         Typed::Text,
         Typed::Writing,
         Typed::Object,
         Typed::Paragraph,
         Typed::Field,
         Typed::Comment,
+        Typed::Comments,
+        Typed::Marks,
         Typed::Reply,
         Typed::Words,
         Typed::Objects,
@@ -348,13 +368,15 @@ impl Typed {
     /// What Undo and Redo keep first: all but draft replies, which stay drafts, as Word and
     /// Google Docs keep them. Added first, Undo would take one back instead of the change
     /// before.
-    pub const BUT_DRAFTS: [Typed; 9] = [
+    pub const BUT_DRAFTS: [Typed; 11] = [
         Typed::Text,
         Typed::Writing,
         Typed::Object,
         Typed::Paragraph,
         Typed::Field,
         Typed::Comment,
+        Typed::Comments,
+        Typed::Marks,
         Typed::Words,
         Typed::Objects,
         Typed::FieldProps,
@@ -388,7 +410,11 @@ enum Kept {
     Paragraph(Box<ParaEdit>),
     /// The value the field had before.
     Field(String),
+    /// Changes the inspector holds, which stay in it ([`Typed::Comment`],
+    /// [`Typed::Comments`], [`Typed::Marks`]).
     Comment,
+    Comments,
+    Marks,
     /// The draft and the comment it answers.
     Reply((u32, u16), Draft),
     Words(Box<Chosen>),
@@ -596,6 +622,11 @@ struct CropDrag {
 /// The least a crop leaves of a picture, across and down, in points: as the page crop's.
 const MIN_PART: f32 = 4.0;
 
+/// Less than this, in points, is no room to move a picture under its crop: what f32 loses
+/// rebuilding the part shown, even on the largest page (14,400 points, where a last bit is
+/// a thousandth); less than a pixel at any zoom.
+const HAIR: f32 = 0.01;
+
 /// The whole picture `whole` and the part that shows `part` (each turned `turn` about its
 /// middle) put in the whole one's own space unturned, about its middle: the whole one is as
 /// it was, the part where it is on it.
@@ -617,6 +648,16 @@ fn size_of(b: [f32; 4]) -> (f32, f32) {
     (b[2] - b[0], b[3] - b[1])
 }
 
+/// Where the caret goes along a line from `b0` to `b1` (along the line, `b0` first) that
+/// ↓ or ↑ goes on to: at `caret`, the caret's place on the line it left, kept half a point
+/// in from the line's ends (at the middle of a line shorter than a point); with none, at
+/// the line's start. Not `clamp`: on a line under a point long near the page's edge, f32
+/// can put the two limits an ulp the wrong way round, which it panics on.
+fn caret_onto(caret: Option<f32>, b0: f32, b1: f32) -> f32 {
+    let inset = ((b1 - b0) / 2.0).min(0.5);
+    caret.map_or(b0, |t| t.max(b0 + inset).min(b1 - inset))
+}
+
 /// A crop dragged `d` (page points) from `from` (whole, part), turned `turn`: by handle
 /// `handle` its sides go along with the pointer, inside the whole picture and leaving
 /// [`MIN_PART`] of it; with none the whole picture moves under the part, which stays inside
@@ -628,14 +669,24 @@ fn crop_dragged(
     handle: Option<usize>,
     d: (f32, f32),
 ) -> ([f32; 4], [f32; 4]) {
+    if d == (0.0, 0.0) {
+        return from;
+    }
     let (whole, part) = from;
     let (dx, dy) = frame::turned(d, (0.0, 0.0), -turn);
     let mut p = crop_unturned(whole, part, turn);
     let w = whole;
     let Some(h) = handle else {
-        // The part stays inside: the whole one's sides go no further than its own.
-        let dx = dx.clamp(p[2] - w[2], p[0] - w[0]);
-        let dy = dy.clamp(p[3] - w[3], p[1] - w[1]);
+        // The part stays inside: the whole one's sides go no further than its own. Rebuilt
+        // about its middle in f32, the part can stand a hair outside the whole one or
+        // inside it, as when they are the same box (never cropped): a hair is no room, and
+        // the bounds always allow no move, as `clamp` panics on bounds the wrong way round.
+        let room = |v: f32| if v.abs() < HAIR { 0.0 } else { v };
+        let dx = dx.clamp(room(p[2] - w[2]).min(0.0), room(p[0] - w[0]).max(0.0));
+        let dy = dy.clamp(room(p[3] - w[3]).min(0.0), room(p[1] - w[1]).max(0.0));
+        if (dx, dy) == (0.0, 0.0) {
+            return from;
+        }
         let moved = shifted(w, dx, dy);
         return (crop_turned(moved, whole, turn), crop_turned(p, whole, turn));
     };
@@ -658,12 +709,34 @@ fn crop_dragged(
 pub type AnnotBox = ((u32, u16), [f32; 4]);
 
 /// Several comments' colour and opacity as the inspector changes them (#246's Q4 B): for
-/// which, the colour while each has one of its own, and the opacity.
+/// which, and the colour and opacity chosen for them all, none until one is.
 struct AnnotsLook {
     ids: Vec<(u32, u16)>,
     colour: Option<[f32; 3]>,
-    opacity: f32,
+    opacity: Option<f32>,
 }
+
+/// A shape's fill where it has no outline: what several comments' Colour shows and sets for
+/// it (the stage 4 audit's Q2 B), not an outline added.
+pub fn only_fill(a: &Annot) -> Option<[f32; 3]> {
+    let fill = a.shape.and_then(|s| s.fill);
+    fill.filter(|_| a.color.is_none())
+}
+
+/// Comment `a`'s colour as several comments' Colour shows it: its own, a shape's fill where
+/// it has only a fill, else black.
+fn shared_colour(a: &Annot) -> [f32; 3] {
+    a.color.or_else(|| only_fill(a)).unwrap_or([0.0; 3])
+}
+
+/// Several comments' Colour button ([`colors_button`]).
+const COMMENTS_SWATCH: Swatch = Swatch {
+    name: "Colour",
+    letter: false,
+    within: "in the comments",
+    offered: "In the comments",
+    all: "Make them all this colour",
+};
 
 /// A change requested by the interface, applied by the tab after the frame is drawn.
 pub enum Action {
@@ -2408,6 +2481,9 @@ pub struct Editor {
     /// What to say about comments being selected or moved together (#246): locked ones left
     /// out, marks on text staying on it. The tab says it.
     pub select_note: Option<String>,
+    /// Why a tool used on the page made nothing (too few corners, a callout's box before its
+    /// point). The tab says it.
+    pub tool_note: Option<String>,
     /// Several comments' shared colour and opacity being changed in the inspector (#246's
     /// Q4 B), until the change is made.
     annots_insp: Option<AnnotsLook>,
@@ -2638,6 +2714,7 @@ impl Default for Editor {
             left_composing: None,
             align_note: None,
             select_note: None,
+            tool_note: None,
             annots_insp: None,
             lang: None,
             show_hidden: false,
@@ -3186,6 +3263,10 @@ impl Editor {
         self.fields_insp = None;
         self.annots.clear();
         self.annot_insp = None;
+        // Read again from the document: holding a look changed before, they would give it
+        // back after Undo.
+        self.annots_insp = None;
+        self.redact_many = None;
         self.ink = None;
     }
 
@@ -3340,6 +3421,8 @@ impl Editor {
                 (acts.pop()?, Kept::Field(original))
             }
             Typed::Comment => (self.annot_changes()?, Kept::Comment),
+            Typed::Comments => (self.annots_change()?, Kept::Comments),
+            Typed::Marks => (self.marks_change()?, Kept::Marks),
             // One draft at a time: one that can't be added is put back alone.
             Typed::Reply => {
                 let id = *self.drafts.iter().find(|(_, d)| d.ready())?.0;
@@ -3385,7 +3468,7 @@ impl Editor {
                 self.para = Some(*pe);
             }
             Kept::Field(original) => self.form.uncommit(original),
-            Kept::Comment => {}
+            Kept::Comment | Kept::Comments | Kept::Marks => {}
             Kept::Reply(id, d) => {
                 self.drafts.insert(id, d);
             }
@@ -3493,15 +3576,18 @@ impl Editor {
     }
 
     /// Whether something typed isn't in the document yet: new text, a note or text box
-    /// being typed on the page, a form field being typed in, the selected comment's
-    /// changes in the inspector, a draft reply to a comment, the selected words' or
-    /// objects' look changed in the inspector, or the selected form field's name typed there.
-    /// Saving keeps it first, and closing asks, as for unsaved changes.
+    /// being typed on the page, a form field being typed in, the selected comment's or
+    /// comments' or redaction marks' changes in the inspector, a draft reply to a comment,
+    /// the selected words' or objects' look changed in the inspector, or the selected form
+    /// field's name typed there. Saving keeps it first, and closing asks, as for unsaved
+    /// changes.
     pub fn pending(&self) -> bool {
         self.adding.as_ref().is_some_and(PageText::has_text)
             || self.writing.as_ref().is_some_and(Writing::changed)
             || self.form.typing()
             || self.annot_changes().is_some()
+            || self.annots_change().is_some()
+            || self.marks_change().is_some()
             || self.drafts.values().any(Draft::ready)
             || self.insp_change().is_some()
             || self.para_change().is_some()
@@ -3517,6 +3603,50 @@ impl Editor {
             .selected_annot()
             .filter(|a| a.id == *id && !a.locked())?;
         (!e.same_as(&AnnotEdit::of(a))).then(|| Action::SetAnnot(a.page, a.id, e.clone()))
+    }
+
+    /// Several comments selected: their page and those whose looks were read (one too
+    /// large to read can only be deleted), and whether each has a colour of its own (not a
+    /// text box's or callout's, set with its text, nor a stamp's), which the inspector's
+    /// Colour shows.
+    fn read_annots(&self) -> Option<(usize, Vec<&Annot>, bool)> {
+        let (page, _) = self.selection.annots()?;
+        let read: Vec<&Annot> = (self.selected_annots().into_iter())
+            .filter(|a| !a.unread)
+            .collect();
+        let own = |a: &&Annot| a.text_style.is_none() && a.kind != AnnotKind::Stamp;
+        let coloured = !read.is_empty() && read.iter().all(own);
+        Some((page, read, coloured))
+    }
+
+    /// Several comments' colour or opacity changed in the inspector and not yet in the
+    /// document, as the change that makes it: one chosen that any of them doesn't have,
+    /// so that the first one's, given to them all, is one too (the stage 4 audit's A2.16).
+    fn annots_change(&self) -> Option<Action> {
+        let look = self.annots_insp.as_ref()?;
+        let (page, read, coloured) = self.read_annots()?;
+        let ids: Vec<(u32, u16)> = read.iter().map(|a| a.id).collect();
+        if ids != look.ids {
+            return None;
+        }
+        let differs = |c: [f32; 3]| read.iter().any(|a| !same_color(shared_colour(a), c));
+        let new_colour = look.colour.filter(|&c| coloured && differs(c));
+        let apart = |o: f32| read.iter().any(|a| (a.opacity - o).abs() > 1e-4);
+        let new_opacity = look.opacity.filter(|&o| apart(o));
+        (new_colour.is_some() || new_opacity.is_some())
+            .then(|| Action::SetAnnotLooks(page, ids, new_colour, new_opacity))
+    }
+
+    /// Several redaction marks' look once applied changed in the inspector and not yet in
+    /// the document, as the change that gives it to them all. It shows the first one's.
+    fn marks_change(&self) -> Option<Action> {
+        let (ids, shared) = self.redact_many.as_ref()?;
+        let (page, read, ..) = self.read_annots()?;
+        let marks = read.iter().all(|a| a.kind == AnnotKind::Redact);
+        let same = read.iter().map(|a| a.id).eq(ids.iter().copied());
+        let first = read.first()?.redaction.clone().unwrap_or_default();
+        (marks && same && !same_look(shared, &first))
+            .then(|| Action::SetRedactLooks(page, ids.clone(), shared.clone()))
     }
 
     /// The selected object's changes in the inspector, or typed over its line on the page,
@@ -3918,8 +4048,7 @@ impl Editor {
         let b = l.bbox;
         let centre = Pos2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         let (b0, b1) = span(b, &along);
-        let inset = ((b1 - b0) / 2.0).min(0.5);
-        let t = caret.map_or(b0, |t| t.clamp(b0 + inset, b1 - inset));
+        let t = caret_onto(caret, b0, b1);
         let by = t - along(centre.x, centre.y);
         Some(centre + Vec2::new(dx, dy) * by)
     }
@@ -5064,6 +5193,20 @@ impl Editor {
     /// ([`Self::held`]).
     fn held_boxes(&self, page: usize) -> Vec<(usize, [f32; 4])> {
         (self.held(page).iter()).map(|h| (h.id, h.bbox)).collect()
+    }
+
+    /// The page of the objects or form fields selected, and the box round them all (page
+    /// points), to bring them into view.
+    pub fn selected_box(&mut self, pdf: &limarepdf_core::Pdf) -> Option<(usize, [f32; 4])> {
+        if let Some((page, held)) = self.selection.objects() {
+            return Some((page, held.iter().map(|h| h.bbox).reduce(union)?));
+        }
+        let (page, ids) = self.selection.fields()?;
+        self.form.load(pdf);
+        let boxes = ids
+            .iter()
+            .filter_map(|&id| self.form.widget(id).map(|(_, w)| w.bbox));
+        Some((page, boxes.reduce(union)?))
     }
 
     /// The selected object's page and index.
@@ -6801,6 +6944,10 @@ impl Editor {
                     let drawn = self.draw.take().filter(|d| d.page == page);
                     if still_click.is_none() {
                         finish = drawn.map(|d| (d.start, d.cur));
+                        // A callout's box dragged before its point makes nothing.
+                        if point_first {
+                            self.tool_note = Some(POINT_FIRST.into());
+                        }
                     }
                 }
                 if click.is_some() && self.tool == Tool::Sign {
@@ -7032,11 +7179,13 @@ impl Editor {
                         self.corners.take_if(|c| c.points.is_empty());
                     }
                 }
-                // Too few corners make nothing.
+                // Too few corners make nothing, saying so.
                 if let Some(c) = finish.then(|| self.corners.take()).flatten() {
                     if c.points.len() >= fewest_points(closed) {
                         let points = c.points.iter().map(|p| (p.x, p.y)).collect();
                         self.actions.push(Action::AddPolygon(page, points, tool));
+                    } else {
+                        self.tool_note = Some(too_few_corners(tool).into());
                     }
                 }
                 // The shape so far and the side to the pointer, the corners marked; a polygon's
@@ -9665,44 +9814,57 @@ impl Editor {
         });
         ui.separator();
         // Those whose looks were read: one too large to read can only be deleted.
-        let read: Vec<&Annot> = all.iter().filter(|a| !a.unread).collect();
+        let Some((_, read, coloured)) = self.read_annots() else {
+            return;
+        };
+        let read: Vec<Annot> = read.into_iter().cloned().collect();
         let read_ids: Vec<(u32, u16)> = read.iter().map(|a| a.id).collect();
-        let own = |a: &&Annot| a.text_style.is_none() && a.kind != AnnotKind::Stamp;
-        let coloured = !read.is_empty() && read.iter().all(own);
-        let colour_now = coloured.then(|| read.iter().find_map(|a| a.color).unwrap_or([0.0; 3]));
-        let opacity_now = read.first().map_or(1.0, |a| a.opacity);
         if (self.annots_insp.as_ref()).is_none_or(|l| l.ids != read_ids) {
             self.annots_insp = Some(AnnotsLook {
                 ids: read_ids.clone(),
-                colour: colour_now,
-                opacity: opacity_now,
+                colour: None,
+                opacity: None,
             });
         }
         let Some(look) = self.annots_insp.as_mut() else {
             return;
         };
         ui.add_enabled_ui(!read.is_empty(), |ui| {
-            if let Some(c) = look.colour.as_mut() {
+            // Their colours side by side while they differ, until one is chosen.
+            if coloured {
                 ui.horizontal(|ui| {
                     ui.label("Colour");
-                    color_button(ui, c, "Colour");
+                    let mut shown: Vec<[f32; 3]> = look.colour.into_iter().collect();
+                    if shown.is_empty() {
+                        for c in read.iter().map(shared_colour) {
+                            if !shown.iter().any(|&s| same_color(s, c)) {
+                                shown.push(c);
+                            }
+                        }
+                    }
+                    if let Some(c) = colors_button(ui, &shown, COMMENTS_SWATCH) {
+                        look.colour = Some(c);
+                    }
                 });
             }
             ui.horizontal(|ui| {
                 ui.label("Opacity");
-                let mut pct = look.opacity * 100.0;
-                let r = dialogs::slider(ui, &mut pct, 0.0..=100.0, " %", "Opacity");
+                let first = read.first().map_or(1.0, |a| a.opacity);
+                let apart = read.iter().any(|a| (a.opacity - first).abs() > 1e-4);
+                let mixed = look.opacity.is_none() && apart;
+                let mut pct = look.opacity.unwrap_or(first) * 100.0;
+                let r = dialogs::mixed_slider(ui, &mut pct, 0.0..=100.0, " %", "Opacity", mixed);
                 if r.changed() {
-                    look.opacity = pct / 100.0;
+                    look.opacity = Some(pct / 100.0);
                 }
             });
         });
         // Redaction marks share their look once applied (#253), shown as the first's and
         // given to them all once a change settles.
         if !read.is_empty() && read.iter().all(|a| a.kind == AnnotKind::Redact) {
-            let first = read[0].redaction.clone().unwrap_or_default();
             if (self.redact_many.as_ref()).is_none_or(|(i, _)| *i != read_ids) {
-                self.redact_many = Some((read_ids.clone(), first.clone()));
+                let first = read[0].redaction.clone().unwrap_or_default();
+                self.redact_many = Some((read_ids.clone(), first));
             }
             if let Some((_, shared)) = self.redact_many.as_mut() {
                 ui.separator();
@@ -9714,24 +9876,18 @@ impl Editor {
                 if r.clicked() {
                     self.redact_look = shared.clone();
                 }
-                if !same_look(shared, &first) && settled(ui.ctx()) {
-                    let ids = read_ids.clone();
-                    let change = Action::SetRedactLooks(page, ids, shared.clone());
-                    self.actions.push(change);
-                    self.redact_many = None;
-                }
             }
         }
         // Each change made once it settles, as one comment's is.
-        let new_colour = match (look.colour, colour_now) {
-            (Some(c), Some(was)) if !same_color(c, was) => Some(c),
-            _ => None,
-        };
-        let new_opacity = Some(look.opacity).filter(|o| (o - opacity_now).abs() > 1e-4);
-        if (new_colour.is_some() || new_opacity.is_some()) && settled(ui.ctx()) {
-            let change = Action::SetAnnotLooks(page, read_ids, new_colour, new_opacity);
-            self.actions.push(change);
-            self.annots_insp = None;
+        if settled(ui.ctx()) {
+            if let Some(change) = self.marks_change() {
+                self.actions.push(change);
+                self.redact_many = None;
+            }
+            if let Some(change) = self.annots_change() {
+                self.actions.push(change);
+                self.annots_insp = None;
+            }
         }
         if theme::glyph_button(ui, icon::TRASH, "Delete").clicked() {
             self.actions.push(Action::DeleteAnnots(page, ids));
@@ -9752,7 +9908,7 @@ impl Editor {
         }
         ui.label(line);
         if !f.embedded {
-            note(ui, "The document only names this file: it doesn't hold it.");
+            note(ui, crate::actions::NOT_HELD);
             return;
         }
         let opens = crate::opened::can_open(&f.name);

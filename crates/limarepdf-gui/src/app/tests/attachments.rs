@@ -15,6 +15,7 @@ use crate::launch::{Launched, LAUNCHED};
 use crate::opened::{Opened, WARNING};
 use egui::accesskit::{Role, TreeUpdate};
 use limarepdf_core::{AnnotKind, MAX_ATTACHED};
+use lopdf::{Object, StringFormat};
 
 /// The attachments' colour in these tests.
 const BLUE: [f32; 3] = [0.2, 0.4, 0.9];
@@ -265,8 +266,23 @@ fn opening_a_file_warns_every_time_then_opens_a_read_only_copy() {
     }
 }
 
+/// What the last toast said.
+fn toast(app: &App) -> String {
+    app.toasts.last().map_or(String::new(), |t| t.text.clone())
+}
+
+/// Two clicks at `p` in a row, a double-click; settled.
+fn double_click_at(app: &mut App, ctx: &egui::Context, p: egui::Pos2) {
+    let moved = egui::Event::PointerMoved(p);
+    let click = || vec![moved.clone(), press(p, true), press(p, false)];
+    window(app, ctx, 1400.0, click());
+    window(app, ctx, 1400.0, click());
+    settle(app, ctx);
+}
+
 /// Q2: programs, scripts and files with no type are never opened: Open file is greyed,
-/// saying why, and isn't in the right-click menu; Save file… still saves them.
+/// saying why, and isn't in the right-click menu; a double-click on the icon says why;
+/// Save file… still saves them.
 #[test]
 fn programs_scripts_and_files_with_no_type_are_only_saved() {
     let ctx = test_ctx();
@@ -285,12 +301,53 @@ fn programs_scripts_and_files_with_no_type_are_only_saved() {
         app.act(&ctx, Act::OpenAttached);
         settle(&mut app, &ctx);
         assert!(!warned(&app) && launched().is_empty(), "{name} opened");
+        app.toasts.clear();
+        let p = on_page(&mut app, &ctx, id);
+        double_click_at(&mut app, &ctx, p);
+        assert!(!warned(&app) && launched().is_empty(), "{name} opened");
+        let why = toast(&app);
+        assert_eq!(why, actions::OPENS_NOT, "{name}: no reason");
         let p = on_page(&mut app, &ctx, id);
         let tree = right_click_at(&mut app, &ctx, p);
         assert!(!listed(&tree, "Open file"), "{name}: in the menu");
         assert!(listed(&tree, "Save file…"), "{name}: no Save file…");
         escape(&mut app, &ctx);
     }
+}
+
+/// An attachment that only names a file elsewhere, without holding it, is never opened or
+/// saved: the inspector says so in place of Open file and Save file…, the commands are
+/// greyed saying it, and a double-click on its icon says it.
+#[test]
+fn an_attachment_only_naming_its_file_says_it_holds_none() {
+    let ctx = test_ctx();
+    let scratch = Scratch::new("named");
+    let (mut pdf, id) = attached("budget.xlsx", BUDGET);
+    let name = Object::String(b"budget.xlsx".to_vec(), StringFormat::Literal);
+    pdf.doc.get_dictionary_mut(id).unwrap().set("FS", name);
+    let pdf = Pdf::from_bytes(&pdf.to_bytes().unwrap(), None).unwrap();
+    let list = pdf.annotations();
+    let file = list[0].file.as_ref().expect("no file named");
+    assert_eq!((file.name.as_str(), file.embedded), ("budget.xlsx", false));
+    let id = list[0].id;
+    let mut app = app_of(&ctx, pdf, &scratch);
+    launched();
+    select(&mut app, &ctx, id);
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    assert_eq!(usable(&tree, "Open file"), None);
+    assert_eq!(usable(&tree, "Save file…"), None);
+    let noted = (tree.nodes.iter()).any(|(_, n)| n.value() == Some(actions::NOT_HELD));
+    assert!(noted, "the inspector doesn't say it");
+    let c = app.state(&ctx);
+    for act in [Act::OpenAttached, Act::SaveAttached] {
+        let why = actions::why_not(&c, actions::get(act));
+        assert_eq!(why, actions::NOT_HELD, "{act:?}");
+    }
+    let p = on_page(&mut app, &ctx, id);
+    double_click_at(&mut app, &ctx, p);
+    assert!(!warned(&app) && launched().is_empty(), "opened");
+    let why = toast(&app);
+    assert_eq!(why, actions::NOT_HELD, "a double-click didn't say why");
 }
 
 /// An attached PDF opens in a LimarePDF tab of its own, named as the file, with no file on
@@ -322,11 +379,7 @@ fn a_double_click_and_the_menus_open_the_file() {
     let (pdf, id) = attached("budget.xlsx", BUDGET);
     let mut app = app_of(&ctx, pdf, &scratch);
     let p = on_page(&mut app, &ctx, id);
-    let moved = egui::Event::PointerMoved(p);
-    let click = || vec![moved.clone(), press(p, true), press(p, false)];
-    window(&mut app, &ctx, 1400.0, click());
-    window(&mut app, &ctx, 1400.0, click());
-    settle(&mut app, &ctx);
+    double_click_at(&mut app, &ctx, p);
     assert!(warned(&app), "a double-click didn't open it");
     click_named(&mut app, &ctx, "Cancel");
     settle(&mut app, &ctx);

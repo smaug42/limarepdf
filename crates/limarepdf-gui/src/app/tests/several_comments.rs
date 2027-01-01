@@ -359,6 +359,52 @@ fn the_toolbar_keeps_off_a_note_s_icon_when_zoomed_out() {
     assert!(bottom >= foot - 0.01, "two: {bottom} above {foot}");
 }
 
+/// The inspector's Opacity slider pressed in its middle and let go, as people do; the
+/// window settled after.
+fn opacity_halfway(app: &mut App, ctx: &egui::Context) {
+    let tree = settled_at(app, ctx, 1400.0);
+    let slider = (tree.nodes.iter())
+        .find(|(_, n)| n.label() == Some("Opacity") && n.role() == egui::Role::Slider)
+        .and_then(|(_, n)| n.bounds())
+        .expect("the slider");
+    let p = egui::pos2(
+        ((slider.x0 + slider.x1) / 2.0) as f32,
+        ((slider.y0 + slider.y1) / 2.0) as f32,
+    );
+    let down = vec![egui::Event::PointerMoved(p), press(p, true)];
+    window(app, ctx, 1400.0, down);
+    window(app, ctx, 1400.0, vec![press(p, false)]);
+    settle(app, ctx);
+    settled_at(app, ctx, 1400.0);
+}
+
+/// Several comments' opacity changed, then Undo with the inspector still showing them: it
+/// stays undone, with Redo there to do it again; the inspector, holding the new opacity,
+/// gave it back at once. Selected again later, they stay as they are.
+#[test]
+fn undo_of_several_comments_look_stays_undone() {
+    let (ctx, mut app, c) = comments_tab();
+    note_and(&mut app, &ctx, &[mid(RECT)]);
+    let opacity =
+        |app: &App| [c.note, c.rect].map(|id| app.tabs[0].pdf.annotation(id).unwrap().opacity);
+    let was = opacity(&app);
+    opacity_halfway(&mut app, &ctx);
+    let half = opacity(&app);
+    assert!(half.iter().all(|o| (o - 0.5).abs() < 0.05), "{half:?}");
+    let before = steps(&app);
+    undo(&mut app, &ctx);
+    for _ in 0..3 {
+        settled_at(&mut app, &ctx, 1400.0);
+    }
+    assert_eq!(opacity(&app), was, "put straight back");
+    assert_eq!(steps(&app), before - 1, "an undo step added");
+    assert_eq!(app.tabs[0].history().2, 1, "nothing to redo");
+    key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+    note_and(&mut app, &ctx, &[mid(RECT)]);
+    settled_at(&mut app, &ctx, 1400.0);
+    assert_eq!(opacity(&app), was, "given again when selected again");
+}
+
 /// Several comments selected: Set status and the tick set them on each, one undo step each;
 /// the inspector's Opacity changes each one's, one step; its Colour shows while each has a
 /// colour of its own, not with a text box among them.
@@ -383,20 +429,7 @@ fn several_comments_share_status_tick_opacity_and_colour() {
     let tree = settled_at(&mut app, &ctx, 1400.0);
     let says = inspector_says(&tree);
     assert!(says.iter().any(|s| s == "Colour"), "{says:?}");
-    // The slider's middle, pressed and let go as people do.
-    let slider = (tree.nodes.iter())
-        .find(|(_, n)| n.label() == Some("Opacity") && n.role() == egui::Role::Slider)
-        .and_then(|(_, n)| n.bounds())
-        .expect("the slider");
-    let p = egui::pos2(
-        ((slider.x0 + slider.x1) / 2.0) as f32,
-        ((slider.y0 + slider.y1) / 2.0) as f32,
-    );
-    let down = vec![egui::Event::PointerMoved(p), press(p, true)];
-    window(&mut app, &ctx, 1400.0, down);
-    window(&mut app, &ctx, 1400.0, vec![press(p, false)]);
-    settle(&mut app, &ctx);
-    settled_at(&mut app, &ctx, 1400.0);
+    opacity_halfway(&mut app, &ctx);
     for id in both {
         let o = a(&app, id).opacity;
         assert!((o - 0.5).abs() < 0.05, "{id:?}'s opacity: {o}");
@@ -407,6 +440,101 @@ fn several_comments_share_status_tick_opacity_and_colour() {
     assert!(says.iter().any(|s| s == "Opacity"), "{says:?}");
     let colour = says.iter().any(|s| s == "Colour");
     assert!(!colour, "with a text box: {says:?}");
+}
+
+/// The inspector's Opacity box (not its slider, which has its name too) in `tree`: what it
+/// shows, and its middle.
+fn opacity_box(tree: &egui::accesskit::TreeUpdate) -> (String, egui::Pos2) {
+    let (_, n) = (tree.nodes.iter())
+        .find(|(_, n)| {
+            let boxed = n.role() != egui::Role::Slider && n.value().is_some();
+            n.label() == Some("Opacity") && boxed
+        })
+        .expect("no Opacity box");
+    let b = n.bounds().expect("not placed");
+    let at = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    (n.value().unwrap_or_default().to_string(), at)
+}
+
+/// Several comments whose colours or opacities differ (the stage 4 audit's A2.16): Colour
+/// shows them side by side, saying it is mixed, and Opacity shows no number; the first
+/// one's opacity typed, or its colour picked, gives it to them all, one undo step each. A
+/// shape with only a fill takes the colour as its fill, with no outline added (Q2 B).
+#[test]
+fn mixed_looks_are_shown_so_and_the_first_one_s_is_given_to_all() {
+    let (ctx, mut app) = super::paragraphs::new_app();
+    let mut pdf = Pdf::new();
+    pdf.insert_blank(0, 612.0, 792.0).unwrap();
+    let (yellow, red, blue) = ([1.0, 0.85, 0.2], [1.0, 0.0, 0.0], [0.2, 0.4, 0.9]);
+    let note = pdf.add_note(0, NOTE, yellow, "Walrus note", "Tester");
+    let note = note.unwrap();
+    let look = ShapeLook::default();
+    let rect = pdf.add_shape_annotation(0, Shape::Rect, RECT, Some(red), &look, "Tester");
+    let rect = rect.unwrap();
+    let half = pdf.set_annotation(rect, Some(red), 0.5, "Seal box");
+    half.unwrap();
+    // A rectangle with a fill and no outline, where the other tests' locked one is.
+    let filled = ShapeLook {
+        fill: Some(blue),
+        ..look
+    };
+    let fill = pdf.add_shape_annotation(0, Shape::Rect, LOCKED, None, &filled, "Tester");
+    let fill = fill.unwrap();
+    assert!(app.add_tab(&ctx, pdf, None, None, false));
+    app.act(&ctx, Act::Tool(Tool::Select));
+    settle(&mut app, &ctx);
+    let a = |app: &App, id| app.tabs[0].pdf.annotation(id).unwrap();
+    let first = a(&app, note).color;
+
+    // The note and the rectangle: opaque and half, yellow and red.
+    note_and(&mut app, &ctx, &[mid(RECT)]);
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    let (shown, at) = opacity_box(&tree);
+    assert_eq!(shown, "", "an opacity for both");
+    let mixed = node(&tree, "Colour (mixed)");
+    assert!(mixed.is_some(), "the colour not mixed");
+    let before = steps(&app);
+    let (ctrl, none) = (egui::Modifiers::COMMAND, egui::Modifiers::NONE);
+    let typed = egui::Event::Text("100".into());
+    for e in [
+        egui::Event::PointerMoved(at),
+        press(at, true),
+        press(at, false),
+        key_with(Key::A, ctrl),
+        typed,
+        key_with(Key::Enter, none),
+    ] {
+        window(&mut app, &ctx, 1400.0, vec![e]);
+    }
+    settle(&mut app, &ctx);
+    settled_at(&mut app, &ctx, 1400.0);
+    for id in [note, rect] {
+        let o = a(&app, id).opacity;
+        assert!((o - 1.0).abs() < 1e-3, "{id:?}'s opacity: {o}");
+    }
+    assert_eq!(steps(&app), before + 1, "one undo step for the opacity");
+    click_named(&mut app, &ctx, "Colour (mixed)");
+    settle(&mut app, &ctx);
+    click_named(&mut app, &ctx, "Colour 1 of 2 in the comments");
+    settle(&mut app, &ctx);
+    let tree = settled_at(&mut app, &ctx, 1400.0);
+    assert_eq!(a(&app, rect).color, first, "not the note's colour");
+    assert_eq!(steps(&app), before + 2, "one undo step for the colour");
+    assert!(node(&tree, "Colour").is_some(), "still mixed");
+
+    // The note and the rectangle with only a fill: its fill takes the colour.
+    key(&mut app, &ctx, Key::Escape, none);
+    note_and(&mut app, &ctx, &[mid(LOCKED)]);
+    assert_eq!(heading(&app), "2 comments");
+    click_named(&mut app, &ctx, "Colour (mixed)");
+    settle(&mut app, &ctx);
+    click_named(&mut app, &ctx, "Colour 1 of 2 in the comments");
+    settle(&mut app, &ctx);
+    settled_at(&mut app, &ctx, 1400.0);
+    let f = a(&app, fill);
+    assert_eq!(f.color, None, "an outline added");
+    assert_eq!(f.shape.and_then(|s| s.fill), first, "not filled with it");
+    assert_eq!(steps(&app), before + 3, "one undo step for the fill");
 }
 
 /// The Comments view shows the card of each comment selected on the page as selected.

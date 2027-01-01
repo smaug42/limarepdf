@@ -199,6 +199,19 @@ pub fn glyph_button(ui: &mut egui::Ui, glyph: &str, text: &str) -> egui::Respons
     r
 }
 
+/// A button opening the menu `body`, showing `text` and a caret after it, as the comments'
+/// Filter does: the interface fonts have no ▾. Screen readers say the text alone.
+pub fn menu_button<R>(
+    ui: &mut egui::Ui,
+    text: &str,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    let caret = egui::Atom::from(icon(crate::icon::CARET_DOWN).size(10.0));
+    let r = ui.menu_button((text, caret), body);
+    crate::dialogs::set_name(&r.response, text);
+    r
+}
+
 /// The least an [`icon_button`] is wide and high.
 const ICON_BUTTON: f32 = 26.0;
 /// The size of an [`icon_button`]'s glyph.

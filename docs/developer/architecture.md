@@ -3034,7 +3034,7 @@ paper, or dropped when nothing is left. Annotations move by `move_annotation`'s 
 their border widths, `/RD`, leader lines and `/DA` text sizes (0, fitted, stays), and a turned shape's record by
 `scale_shape`; their drawings scale with their boxes and aren't made again. Destinations to a moved page anywhere
 in the file (`move_in`: XYZ, FitH/FitBH, FitV/FitBV, FitR; a null stays null), paragraph frames and formats
-(`scale_frames`, in the page as shown, y down) and guides (`scale_guides`) follow. It all runs in `atomically`
+(`move_frames`, in the page as shown, y down) and guides (`scale_guides`) follow. It all runs in `atomically`
 after `own_direct_annots` and `flatten` (each page its own inherited boxes); a page already the paper's size with
 its content where it would go is left as it is. `Resized` names the pages changed and those cut (`place`'s `cut`).
 Measurement scales (`/Measure`, `/VP`) aren't adjusted (#436).
@@ -4047,6 +4047,10 @@ form XObject, and per inline image.
   finite, indents and space not below 0, `at` above 0); `/Frames` keeps six numbers, so versions before read the
   paragraph by its edges and leave `/Formats` alone. Undo, Remove hidden data and redaction treat it as
   `/Frames`.
+  A crop (`crop_page`, so Crop, `set_crop_margins` and Trim white margins too) moves the records as far as the
+  page's corner as shown moves (`frames_follow_crop`, the stage 4 audit's A2.15); a turn leaves them: turned, their
+  lines are turned text, edited a line at a time, and turned back they match again. A page turned, cropped, then
+  turned back has them moved as the turned page's corner moved, so they stop matching (#436).
   Lines moved by other means stop matching and the frame is read from them again. Undo restores the page's
   dictionary with the content; Remove hidden data's private data drops `PieceInfo` and `LastModified`
   everywhere; redaction drops a redacted page's `PieceInfo`. The finding's other causes, found by realigning 406

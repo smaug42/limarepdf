@@ -1,5 +1,6 @@
 //! Outside programs run with a deadline (RC-12): CUPS's commands in production (`print.rs`),
-//! and every program and child process the tests start, through [`child_seam`].
+//! and every program and child process the tests start, through [`child_seam`]. Also calls
+//! into the system that can't be stopped, waited for on a thread of their own ([`within`]).
 //!
 //! On Unix one loop on the calling thread does all of it, with no thread of its own: our ends
 //! of the pipes are non-blocking, it waits on them with `poll(2)`, writes the input in pieces
@@ -45,6 +46,34 @@ pub struct Ran {
     pub timed_out: bool,
     /// An output was longer than [`CAP`].
     pub truncated: bool,
+}
+
+/// How a call [`within`] waited for ended.
+pub(crate) enum Waited<T> {
+    Done(T),
+    /// It took longer, and was left to finish on its own thread.
+    TooSlow,
+    /// Its thread ended without a result: it panicked.
+    Lost,
+}
+
+/// Runs `job` on a thread of its own and waits for it for at most `limit`: for a call into
+/// the system that can't be stopped (the print spooler's, a name lookup), which is left to
+/// finish on its own when it takes longer.
+pub(crate) fn within<T: Send + 'static>(
+    limit: Duration,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Waited<T> {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(job());
+    });
+    match rx.recv_timeout(limit) {
+        Ok(t) => Waited::Done(t),
+        Err(RecvTimeoutError::Timeout) => Waited::TooSlow,
+        Err(RecvTimeoutError::Disconnected) => Waited::Lost,
+    }
 }
 
 /// Run `cmd`, writing `input` to its standard input (none gives it no input at all), for at

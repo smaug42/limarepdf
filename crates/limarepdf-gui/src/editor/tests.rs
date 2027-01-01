@@ -78,6 +78,62 @@ fn a_colour_only_looked_at_stays_as_it_was() {
     assert_eq!(c, was);
 }
 
+/// A picture never cropped, at places that aren't round (any a click puts one at), dragged
+/// by its body while it is cropped: its part is its whole, which can't move under itself,
+/// so nothing changes, upright or turned. In f32 the part rebuilt about its middle can
+/// stand a hair outside the whole, which crossed the drag's bounds (and `clamp` panicked
+/// on them, the tab marked broken) or let it move a hair: an undo step for nothing.
+#[test]
+fn a_picture_never_cropped_dragged_by_its_body_stays() {
+    let drags = [(0.0, 0.0), (5.0, -3.0), (-40.0, 40.0), (-400.0, 400.0)];
+    for turn in [0.0, 30.0, 90.0] {
+        for i in 0..200 {
+            let (x, y) = (50.0 + i as f32 * 0.37, 300.0 + i as f32 * 0.13);
+            let b = [x, y, x + 191.77, y + 100.29];
+            for d in drags {
+                let got = crop_dragged((b, b), turn, None, d);
+                assert_eq!(got, (b, b), "{b:?} turned {turn} dragged {d:?}");
+            }
+        }
+    }
+}
+
+/// A crop's handle pressed and let go where it was changes nothing, and a cropped
+/// picture's body dragged still moves it under its crop.
+#[test]
+fn a_crop_dragged_nowhere_changes_nothing() {
+    let (whole, part) = ([50.13, 300.0, 241.77, 400.0], [50.13, 300.0, 140.0, 400.0]);
+    for h in [None, Some(0), Some(3), Some(5)] {
+        let got = crop_dragged((whole, part), 30.0, h, (0.0, 0.0));
+        assert_eq!(got, (whole, part), "{h:?}");
+    }
+    let (moved, kept) = crop_dragged((whole, part), 0.0, None, (-20.0, 0.0));
+    assert!((moved[0] - 30.13).abs() < 1e-3 && (moved[2] - 221.77).abs() < 1e-3);
+    let near = |a: &f32, b: &f32| (a - b).abs() < 1e-3;
+    assert!(kept.iter().zip(&part).all(|(a, b)| near(a, b)), "{kept:?}");
+}
+
+/// ↓ or ↑ onto a line under a point long, near the page's edge, puts the caret on it: in
+/// f32 its two limits half a point in can be an ulp the wrong way round, which `clamp`
+/// panics on.
+#[test]
+fn the_caret_goes_onto_a_line_under_a_point_long() {
+    let lines = [
+        (0.021_777_77_f32, 0.925_414_f32),
+        (-0.340_536_56, 0.605_577_8),
+        (0.307_732_02, 0.825_204_13),
+    ];
+    for (b0, b1) in lines {
+        for caret in [None, Some(-5.0), Some(0.5), Some(10.0)] {
+            let t = caret_onto(caret, b0, b1);
+            assert!((b0..=b1).contains(&t), "{caret:?} on {b0}..{b1}: {t}");
+        }
+    }
+    assert_eq!(caret_onto(Some(3.0), 0.0, 10.0), 3.0);
+    assert_eq!(caret_onto(Some(0.1), 0.0, 10.0), 0.5);
+    assert_eq!(caret_onto(None, 2.0, 10.0), 2.0);
+}
+
 /// Queue the changes that keep what [`Editor::pending`] finds, as the tab does before a
 /// command, and stop typing them.
 fn keep_all(ed: &mut Editor) {

@@ -153,7 +153,19 @@ pub fn sign_document(
     edited: Option<&Pdf>,
     req: &SignRequest,
 ) -> Result<SignedDocument> {
-    sign_at(original, edited, req, chrono::Local::now().fixed_offset())
+    sign_document_unless(original, edited, req, &|| false)
+}
+
+/// [`sign_document`], asking `stop` before the timestamp server is asked: once it says to
+/// stop, the server isn't asked and nothing is signed (an error).
+pub fn sign_document_unless(
+    original: &[u8],
+    edited: Option<&Pdf>,
+    req: &SignRequest,
+    stop: &dyn Fn() -> bool,
+) -> Result<SignedDocument> {
+    let now = chrono::Local::now().fixed_offset();
+    sign_at(original, edited, req, now, stop)
 }
 
 pub(crate) fn sign_at(
@@ -161,6 +173,7 @@ pub(crate) fn sign_at(
     edited: Option<&Pdf>,
     req: &SignRequest,
     now: DateTime<FixedOffset>,
+    stop: &dyn Fn() -> bool,
 ) -> Result<SignedDocument> {
     check_id(&req.id.cert, now.with_timezone(&Utc))?;
     let opened = incremental::open_base(original, req.password)?;
@@ -218,6 +231,7 @@ pub(crate) fn sign_at(
         let unfilled = Unfilled::new(appended, sig_id, room)?;
         let signed = cms_write::sign(req.id, &unfilled.signed(), utc)?;
         let token = match req.timestamp {
+            Some(_) if stop() => bail!("stopped as asked, so {SIGNED_NOTHING}"),
             Some(server) => Some(tsa::timestamp(server, &[signed.value()], SIGNED_NOTHING)?),
             None => None,
         };

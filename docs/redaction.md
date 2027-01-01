@@ -129,7 +129,9 @@ redaction…**, or press **Patterns** next to **Find:** at the top of Search res
   26. Dezember 2026; December 2026).
 - **Identity numbers:** Canada's social insurance number, the U.S. social security number, the U.K. National
   Insurance number, France's social security number, Germany's tax ID and Australia's tax file number, each
-  checked as its issuer checks it where it can be.
+  checked as its issuer checks it where it can be. Nine digits not spaced or dashed (130692544) count only right
+  after the number's name, as order and account numbers are often nine digits too: SIN, S.I.N., NAS, TFN, Social
+  insurance number, Numéro d'assurance sociale or Tax file number, with or without `:`, `#`, No. or n° after it.
 
 Search results list the matches in order, as for words, a number broken across two pages included. Mark them as
 for a search: each has its tick, and **Mark 12 for redaction** marks the ticked ones.
@@ -146,7 +148,8 @@ settings; right-click it > **Remove this pattern** to remove it.
 
 Patterns find text as search reads it, so text in a picture is found only once it has been recognised (see
 [Scanning and OCR](scanning-and-ocr.md)), and text that isn't written in the order it reads may be missed.
-Check what was found before applying.
+Search results say how many pages are scans without text, nothing found on them, beside **Recognise text…**; on
+the command line, `redact` with a text or a pattern names them. Check what was found before applying.
 
 ## What is removed
 
@@ -298,10 +301,11 @@ What is ticked at first:
   complete but whose checksum at the end is wrong is read in full, as other PDF readers read it, and the result
   says so.
 - **Thumbnails and private application data:** page thumbnail pictures, data programs keep for themselves (such
-  as Illustrator's, LimarePDF's note of the paragraphs whose edges or alignment you set, with the date the
-  page was last changed, and its marks on recognised words to check, see
-  [Checking uncertain words](scanning-and-ocr.md#checking-uncertain-words)), and web capture information.
-  Afterwards those paragraphs' edges are worked out from their lines again.
+  as Illustrator's; LimarePDF's note of the paragraphs whose edges, alignment, indents or spacing you set, with
+  the date the page was last changed; its guides; its record of turned rectangles and ellipses; and its marks on
+  recognised words to check, see [Checking uncertain words](scanning-and-ocr.md#checking-uncertain-words)), and
+  web capture information. Afterwards those paragraphs' edges are worked out from their lines again, their
+  indents and spacing go, and a turned rectangle or ellipse is a polygon.
 
 Not ticked at first, as they are often wanted:
 

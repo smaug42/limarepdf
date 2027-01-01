@@ -34,10 +34,13 @@ use der::Decode;
 use lopdf::Object;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long asking one server may take, connecting included.
 pub(crate) const LIMIT: Duration = Duration::from_secs(30);
+/// How long one check may go on asking in all (the user, 2026-12-31): it stops then, saying
+/// so for each certificate left without an answer.
+pub(crate) const ALL: Duration = Duration::from_secs(120);
 /// The longest OCSP answer or certificate read.
 const MOST_OCSP: usize = 1 << 20;
 /// The longest CRL read, fetched or from the document.
@@ -965,11 +968,18 @@ fn crl_addresses(c: &Cert) -> Vec<String> {
 /// Why a certificate is not checked when nothing at all was found for it.
 const NO_ANSWER: &str = "no answer for it was found";
 
+/// How long an OCSP answer that gives no next update counts as current after it was made:
+/// its server has newer information all the time (RFC 6960 4.2.2.1), so it says how things
+/// stood then, not for how long.
+const NO_NEXT_UPDATE: chrono::TimeDelta = chrono::TimeDelta::days(1);
+
 /// What one answer says of one certificate, once it is checked.
 struct Verdict {
     info: AnswerInfo,
     says: Says,
     this_update: DateTime<Utc>,
+    /// When it runs out, if it says; an OCSP answer giving none, a day after it was made
+    /// ([`NO_NEXT_UPDATE`]).
     next_update: Option<DateTime<Utc>>,
     /// Signed with SHA-1: what it says of a withdrawal counts, not that there was none.
     weak: bool,
@@ -1160,7 +1170,7 @@ impl Pool {
             },
             says: s.says,
             this_update: s.this_update,
-            next_update: s.next_update,
+            next_update: Some(s.next_update.unwrap_or(s.this_update + NO_NEXT_UPDATE)),
             weak: digest == DigestAlg::Sha1,
         })
     }
@@ -1324,6 +1334,12 @@ impl OnlineAnswers {
         self.answers.found.is_empty() && self.certs.is_empty() && self.failed.is_empty()
     }
 
+    /// Why asking gave nothing usable, in order, each reason once for each certificate: for
+    /// a certificate checked, or one whose issuer's certificate was fetched.
+    pub fn failures(&self) -> impl Iterator<Item = &str> {
+        self.failed.iter().map(|(_, why)| why.as_str())
+    }
+
     /// Adds what a later check found: its failures replace those of the same certificates.
     pub fn merge(&mut self, other: OnlineAnswers) {
         self.answers.take(&other.answers);
@@ -1479,26 +1495,89 @@ fn fetch(address: &str, ask: Ask, body: Option<&[u8]>, limit: Duration) -> Fetch
 /// An address, and the OCSP request posted to it if there is one.
 type Request = (String, Option<Vec<u8>>);
 
+/// When a check stops asking by itself: [`ALL`] (or a test's time) after it started.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Until {
+    at: Instant,
+    all: Duration,
+}
+
+impl Until {
+    /// `all` from now.
+    pub(crate) fn after(all: Duration) -> Until {
+        Until {
+            at: Instant::now() + all,
+            all,
+        }
+    }
+
+    /// Why nothing more is asked once it has passed.
+    fn reached(&self) -> String {
+        format!(
+            "LimarePDF already asked for as long as it does in one check, {}",
+            in_words(self.all)
+        )
+    }
+}
+
 /// Fetches, keeping what each address gave so it is asked once.
-struct Fetcher {
+struct Fetcher<'a> {
+    /// What each server is given, and when the check stops asking.
     limit: Duration,
+    until: Until,
+    /// Asked before each request: the user stopped the work (the window's Cancel).
+    stop: &'a dyn Fn() -> bool,
     asked: usize,
     kept: Vec<(Request, Fetched)>,
 }
 
-impl Fetcher {
+impl<'a> Fetcher<'a> {
+    fn new(limit: Duration, until: Until, stop: &'a dyn Fn() -> bool) -> Fetcher<'a> {
+        Fetcher {
+            limit,
+            until,
+            stop,
+            asked: 0,
+            kept: Vec::new(),
+        }
+    }
+
     fn get(&mut self, address: &str, ask: Ask, body: Option<Vec<u8>>) -> Fetched {
         let key = (address.to_string(), body);
         if let Some((_, got)) = self.kept.iter().find(|(k, _)| *k == key) {
             return got.clone();
         }
+        if (self.stop)() {
+            return Err("the check was stopped".into());
+        }
+        let left = self.until.at.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(self.until.reached());
+        }
         if self.asked >= MAX_ASKS {
             return Err("LimarePDF already asked as many servers as it does in one check".into());
         }
         self.asked += 1;
-        let got = fetch(address, ask, key.1.as_deref(), self.limit);
+        let cut = left < self.limit;
+        let mut got = fetch(address, ask, key.1.as_deref(), self.limit.min(left));
+        // A wait cut short by the check's end can end a moment before it.
+        let slack = Duration::from_millis(50);
+        if got.is_err() && cut && Instant::now() + slack >= self.until.at {
+            got = Err(self.until.reached());
+        }
         self.kept.push((key, got.clone()));
         got
+    }
+}
+
+/// `d` in words, to the nearest second: "2 minutes", "90 seconds", "1 second".
+fn in_words(d: Duration) -> String {
+    let s = (d.as_millis() + 500) / 1000;
+    match (s / 60, s % 60) {
+        (1, 0) => "1 minute".into(),
+        (m, 0) if m > 1 => format!("{m} minutes"),
+        (0, 1) => "1 second".into(),
+        _ => format!("{s} seconds"),
     }
 }
 
@@ -1506,31 +1585,50 @@ impl Fetcher {
 /// (`SignatureReport::ask_online`): first, for each signer and timestamp authority nothing
 /// trusted vouches for, the certificates of issuers missing from its chain (its issuer's
 /// CA-issuers address); then, for each certificate of a trusted chain no answer covers, its
-/// OCSP server, else its CRL. Each server is asked once, over plain HTTP, within `limit`.
+/// OCSP server, else its CRL. Each server is asked once, over plain HTTP, within `limit`,
+/// none once `until` has passed or `stop` says to.
 pub(crate) fn ask(
     report: &SignatureReport,
     list: &trust::TrustList,
     limit: Duration,
+    until: Until,
+    stop: &dyn Fn() -> bool,
 ) -> OnlineAnswers {
     let mut got = OnlineAnswers::default();
-    let mut fetcher = Fetcher {
-        limit,
-        asked: 0,
-        kept: Vec::new(),
-    };
+    let mut fetcher = Fetcher::new(limit, until, stop);
     let mut work = report.clone();
     for _ in 0..MAX_CHAIN {
         let mut added = false;
         for c in missing_issuers(&work) {
+            // Why none of its addresses gave a certificate, kept unless one did.
+            let (mut fails, mut came) = (Vec::new(), false);
             for address in access_addresses(&c, id::AD_CA_ISSUERS) {
-                let Ok(bytes) = fetcher.get(&address, Ask::Issuer, None) else {
-                    continue;
+                let bytes = match fetcher.get(&address, Ask::Issuer, None) {
+                    Ok(bytes) => bytes,
+                    Err(why) => {
+                        fails.push(why);
+                        continue;
+                    }
                 };
-                for i in trust::read_certificates(&bytes).unwrap_or_default() {
+                let read = trust::read_certificates(&bytes).unwrap_or_default();
+                if read.is_empty() {
+                    let host = http::Address::parse(&address, false).map(|a| a.host);
+                    let who = server_name(&host.unwrap_or_default(), Ask::Issuer);
+                    fails.push(format!("{who} sent no certificate LimarePDF can read"));
+                }
+                for i in read {
+                    came = true;
                     if !got.certs.iter().any(|o| o.sha256 == i.sha256) {
                         got.certs.push(i);
                         added = true;
                     }
+                }
+            }
+            // Each round of looking asks again (answered from what was kept): said once.
+            let sha = c.info().sha256;
+            for why in fails.into_iter().filter(|_| !came) {
+                if !got.failed.iter().any(|(s, w)| *s == sha && *w == why) {
+                    got.failed.push((sha.clone(), why));
                 }
             }
         }
@@ -1562,6 +1660,8 @@ pub(crate) fn ask(
                 };
                 let bytes = match fetcher.get(&address, kind, body) {
                     Ok(bytes) => bytes,
+                    // Said once, though each address left gives it (the check's end).
+                    Err(why) if fails.contains(&why) => continue,
                     Err(why) => {
                         fails.push(why);
                         continue;

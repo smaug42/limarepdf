@@ -340,8 +340,9 @@ git -C win/winget-pkgs sparse-checkout set manifests/c/ClaytonCornell
 ```
 
 Before each version, bring the fork up to date (`gh repo sync smaug42/winget-pkgs`, then `git -C win/winget-pkgs
-pull`). The first pull request asks for Microsoft's contributor licence agreement to be signed. Once the first
-version is in winget (Scoop's bucket has had it since 0.14.1), remove install.md's "Not in winget yet" line.
+pull`). The first pull request asked for Microsoft's contributor licence agreement, which is signed; the first
+version in winget, 0.14.1, went in on 2026-12-31 (winget-pkgs#489711), and Scoop's bucket has had LimarePDF since
+0.14.1 too.
 
 ### Third-party licences
 

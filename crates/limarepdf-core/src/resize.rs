@@ -222,7 +222,7 @@ impl Pdf {
         }
         self.move_annotations(page, m, done)?;
         // The frames are on the page as shown, y down from its top.
-        self.scale_frames(page, s, (x0, ph - y1))?;
+        self.move_frames(page, s, (x0, ph - y1))?;
         self.scale_guides(page, m)?;
         Ok((Some(m), placed.cut))
     }

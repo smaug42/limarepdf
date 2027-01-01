@@ -68,6 +68,11 @@ impl MetaEdit {
         self.now != self.was
     }
 
+    /// Whether Add a field holds something typed, not added yet.
+    fn adding(&self) -> bool {
+        !self.new_name.trim().is_empty() || !self.new_value.is_empty()
+    }
+
     fn field(&self, ns: &str, name: &str) -> Option<&Field> {
         (self.now.fields.iter()).find(|f| f.ns == ns && f.name == name)
     }
@@ -179,10 +184,12 @@ impl MetaEdit {
 }
 
 /// Shows the dialog: `Apply` once OK is pressed, `Open` meanwhile, with [`MetaEdit::want`]
-/// set when a template's file is to be chosen.
+/// set when a template's file is to be chosen. OK adds the field Add a field holds first,
+/// or stays, saying why it can't be added; Esc doesn't close it while that holds anything,
+/// as it doesn't once something changed.
 pub fn window(ctx: &egui::Context, e: &mut MetaEdit) -> Outcome {
-    let shell = Shell::new("More metadata").width(600.0).esc(!e.changed());
-    dialogs::modal(ctx, shell, Btn::primary("OK"), true, |ui| {
+    let shell = (Shell::new("More metadata").width(600.0)).esc(!e.changed() && !e.adding());
+    let out = dialogs::modal(ctx, shell, Btn::primary("OK"), true, |ui| {
         description_ui(ui, e);
         ui.add_space(dialogs::FIELD_GAP);
         egui::ScrollArea::vertical()
@@ -214,7 +221,14 @@ pub fn window(ctx: &egui::Context, e: &mut MetaEdit) -> Outcome {
             }
         }
         false
-    })
+    });
+    if out == Outcome::Apply && e.adding() {
+        e.add();
+        if e.problem.is_some() {
+            return Outcome::Open;
+        }
+    }
+    out
 }
 
 /// The description's fields and the copyright status.
@@ -348,18 +362,27 @@ fn others_ui(ui: &mut egui::Ui, e: &mut MetaEdit) {
     }
 }
 
-/// The row adding a field.
+/// The row adding a field: its name and value as wide as the window leaves beside Add, at
+/// most 160 and 300 points, so the row fits a narrow window.
 fn add_ui(ui: &mut egui::Ui, e: &mut MetaEdit) {
     ui.label("Add a field");
     ui.horizontal(|ui| {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let placeholder = egui::Color32::PLACEHOLDER;
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap("Add".into(), font, placeholder));
+        let add = galley.size().x + 2.0 * ui.spacing().button_padding.x;
+        let gaps = 2.0 * ui.spacing().item_spacing.x;
+        // A point short so rounding never widens the row, as the fields' rows above.
+        let room = (ui.available_width() - add - gaps - 1.0).max(0.0);
+        let name_w = (room * 0.35).min(160.0);
         let name = theme::field(egui::TextEdit::singleline(&mut e.new_name))
             .hint_text("prefix:Name")
-            .desired_width(160.0);
+            .desired_width(name_w);
         let r = ui.add(name);
         dialogs::set_name(&r, "New field's name");
         let value = theme::field(egui::TextEdit::singleline(&mut e.new_value))
             .hint_text("Value")
-            .desired_width(300.0);
+            .desired_width((room - name_w).min(300.0));
         let v = ui.add(value);
         dialogs::set_name(&v, "New field's value");
         let enter = v.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
