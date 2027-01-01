@@ -19,7 +19,8 @@ ext=""
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) ext=.exe ;; esac
 mkdir -p "$dir"
 cp "target/release/limarepdf-cli$ext" "target/release/limarepdf$ext" "$dir/"
-cp README.md CHANGELOG.md SECURITY.md LICENSE-MIT LICENSE-APACHE "$dir/"
+# CHANGELOG.md links to CHANGELOG-history.md, the releases before the latest.
+cp README.md CHANGELOG.md CHANGELOG-history.md SECURITY.md LICENSE-MIT LICENSE-APACHE "$dir/"
 # The README links to docs/, so the docs travel with each version.
 cp -r docs "$dir/docs"
 # Attribution and licence for the OCR model built into the binaries.

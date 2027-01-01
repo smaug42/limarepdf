@@ -1172,7 +1172,7 @@ found again (`Selection::refind`, run by `Editor::objects` whenever it reads a p
 when the object there fits (kind, text, a box meeting the one held, `Selected::fits`), else the fitting one
 overlapping it most, else it is let go, never swapped for another. A change says first where each will be or what
 it will read (`Selection::expect`: `Tab`'s `SetBox` gives the boxes, `EditText` the typed text, keeping its own
-fallback for a line read back differently). With the arrow (`page_ui`'s `start_arrange`), Shift+click toggles one
+fallback for a line read back differently). With the arrow (`Editor::start_arrange`), Shift+click toggles one
 (`Editor::toggle_object`), a press on nothing, on a background not held (`Editor::background`, the read tool's 80 %
 rule) or with Shift away from the held objects starts a `Marquee`, selecting what is wholly inside it
 (`inside_rect`, invisible text only while shown) on release (`marquee_done`; Shift adds), and a press on a held
@@ -1185,9 +1185,17 @@ where it was and where it goes. So with what acts on the selection by its kind, 
 `owns_panel`, `selected_box` and `selection_box`; the app's Paste, `copy_selected` (Copy and Cut) and `duplicate`;
 and `Tab::fill_ctx`, whose `Ctx` flags for what is selected come from one match. The read tool's Shift+click
 toggles a picture or shape too, unless words are selected, which it extends. With both tools a drag begins
-(`page_ui`'s `begins`) only once the pointer is further from the press than egui's click distance: egui takes a
-press held still for 0.8 s for a drag, so it waits in `Editor::still`, and let go before it moves it is a click
-(`still_click`). Ctrl+A is `Act::SelectAllObjects` (the arrow's), sharing the
+(`making::Pointer`'s `begins`) only once the pointer is further from the press than egui's click distance: egui
+takes a press held still for 0.8 s for a drag, so it waits in `Editor::still`, and let go before it moves it is a
+click (`still_click`, the `Pointer`'s `click` then). `page_ui` hands the pointer to the arrow's and the read
+tool's methods (`arrow_tool`, `read_tool`) with the selection as the page shows it, a `SelView`
+(`editor/selected.rs`, #535), made once for each page drawn (`Editor::sel_view`, the drag as it stands read at the
+same time): the objects and comment selected there, the box with the outline, the one with handles, the turn
+handles, a line's ends, a shape's and a callout's points. `SelView::grip_at` says which handle a point is on, one
+`Grip` (a turn handle, a line's end, a point, a box's handle) in the order a press takes them where they overlap,
+and everything that asks goes by it: the cursor (`Grip::show_cursor`), a press (`Editor::start_arrange`, which
+matches the `Grip` first), the read tool's `Editor::grabs`, `Editor::on_handle` for the guides, and the drawing
+over the page after the tool (`paint_over_page`). Ctrl+A is `Act::SelectAllObjects` (the arrow's), sharing the
 key with `SelectAllText` (the read tool's and the Text tool's, `actions::text_tool`) by being enabled for another
 tool, and a page-only key left to a text box. Several held get no handles: each is
 outlined and a dashed box drawn round them all. Core changes several objects of a page in one rewrite
@@ -1220,7 +1228,7 @@ only while shown), kept for the drag. A move snaps the nearest of the box's edge
 within `SNAP_PX` (6) screen pixels, across and down apart; a resize snaps only the edges its handle moves
 (`moving_edges`), and with Shift on a corner the nearer of the two, giving the scale `resize` keeps the proportions
 with. `Snaps::guides` makes a dashed line (`GUIDE`, a pink seen on any paper) through each place meeting a line,
-along the box and every box meeting it there, drawn in `page_ui` after the marquee. Alt (`page_ui`'s `keys`) and
+along the box and every box meeting it there, drawn after the marquee (`paint_over_page`). Alt (`Pointer::keys`) and
 the app's `Settings::snap` (`Act::ToggleSnap`, lent to each tab's `Editor::snap` every frame as `paragraphs` is)
 turn it off; comments (`Dragged::Annot`, `Dragged::Annots`), a line's ends and turns never snap, nor do nudges. The
 band's Align objects (Word's Align, named by its tooltip so it isn't read as aligning text) is a menu button
@@ -1246,9 +1254,9 @@ stay in the file, at most 500 a page. The app's side is `tab/guides.rs`: `Tab::g
 `edit_setting` undo step, the same guides again none; a signed tab's in `own_guides`, by page index, its file
 untouched), `draw_guides` in `show_pages` before the page, `guides_ui` after `page_ui` so a guide's strip
 (`NEAR` either side) wins the press over the objects under it, sensing hover only while `Editor::on_handle` (the
-raw pointer on a selection's or field's handle, worked out in `page_ui` before the guides are), `ruler_drags`
-starting a new one from a ruler and `guide_drag_ui` following it (the place in the units on a tooltip layer)
-and letting it go: on its page it is added or moved, anywhere else a new one is nothing and a moved one removed.
+raw pointer on a selection's or field's handle, `SelView::grip_at` or `field_handle`, worked out in `page_ui`
+before the guides are), `ruler_drags` starting a new one from a ruler and `guide_drag_ui` following it (the
+place in the units on a tooltip layer) and letting it go: on its page it is added or moved, anywhere else a new one is nothing and a moved one removed.
 While `Settings::guides`, the page's guides go to `Editor::page_guides` for `Snaps::with_guides`. The nearest
 line of any kind wins; only object lines (`Snaps::new`) draw the pink line. Rulers, units, grid, snapping and
 whether guides show are settings, handled in `App::act` before the arms that need a document, so they work with

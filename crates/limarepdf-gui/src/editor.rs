@@ -25,6 +25,7 @@ use limarepdf_core::{
     TextPart, TextStyle, Unfollowed, CLOUD_RADIUS, MIN_SIGNATURE_BOX,
 };
 use paragraph::{para_id, ParaEdit, Then};
+use selected::{OnPage, SelView};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ mod paragraph;
 mod redaction;
 mod replace;
 mod replace_all;
+mod selected;
 pub use arrange::{Align, Axis, Extent, Turn};
 /// How a paragraph's text is aligned (NEW-15), as core reads and sets it; [`Align`] lines
 /// objects up.
@@ -3017,6 +3019,14 @@ fn handle_at((b, turn): ([f32; 4], f32), h: usize) -> (f32, f32) {
     frame::turned(handle_pos(b, h), frame::middle(b), turn)
 }
 
+/// Which handle of box `b`, turned `turn` degrees about its middle, `p` is on.
+fn handle_hit((b, turn): ([f32; 4], f32), p: Pos2, tol: f32) -> Option<usize> {
+    (0..8).find(|&h| {
+        let (x, y) = handle_at((b, turn), h);
+        (p.x - x).abs() <= tol && (p.y - y).abs() <= tol
+    })
+}
+
 /// The cursor over handle `h` of a box turned `turn` degrees: the resize arrows nearest
 /// the way the handle pulls.
 fn handle_cursor(h: usize, turn: f32) -> CursorIcon {
@@ -5744,14 +5754,6 @@ impl Editor {
             .map(|(i, _)| own(i))
     }
 
-    /// Which handle of box `b`, turned `turn` degrees about its middle, `p` is on.
-    fn handle_hit(&self, (b, turn): ([f32; 4], f32), p: Pos2, tol: f32) -> Option<usize> {
-        (0..8).find(|&h| {
-            let (x, y) = handle_at((b, turn), h);
-            (p.x - x).abs() <= tol && (p.y - y).abs() <= tol
-        })
-    }
-
     fn default_style(&self) -> PathStyle {
         PathStyle {
             fill: self.fill_on.then_some(self.fill),
@@ -6020,8 +6022,9 @@ impl Editor {
         r: Rect,
         k: f32,
     ) -> egui::Response {
-        let to_screen = |x: f32, y: f32| Pos2::new(r.min.x + x * k, r.min.y + y * k);
-        let to_pt = |p: Pos2| Pos2::new((p.x - r.min.x) / k, (p.y - r.min.y) / k);
+        let on = OnPage::new(page, r, k);
+        let to_screen = |x: f32, y: f32| on.to_screen(x, y);
+        let to_pt = |p: Pos2| on.to_pt(p);
         let click_pt = |resp: &egui::Response| resp.interact_pointer_pos().map(to_pt);
         self.zoom = k;
         self.on_handle = false;
@@ -6038,8 +6041,7 @@ impl Editor {
         self.read_blocks(pdf, page);
         self.follow_then(pdf, page, k);
         self.sync_group();
-        let screen_rect =
-            |b: [f32; 4]| Rect::from_min_max(to_screen(b[0], b[1]), to_screen(b[2], b[3]));
+        let screen_rect = |b: [f32; 4]| on.screen_rect(b);
         let id = ui.scope_id().with(("page-edit", tab_id, page));
         // Clicked and dragged, but no Tab stop (PB-32): the page's keys don't work while it
         // has the keyboard.
@@ -6049,14 +6051,13 @@ impl Editor {
         });
         if resp.secondary_clicked() {
             let p = resp.interact_pointer_pos().map(to_pt);
-            let area = (r.width() / k) * (r.height() / k);
-            self.select_for_menu(pdf, page, p, 3.0 / k, area);
+            self.select_for_menu(pdf, page, p, on.tol, on.area());
             self.point_menu = p.and_then(|p| self.point_menu_at(page, p, k));
         }
         // A picture being cropped (#239): its page takes only the crop's drags, unless a
         // press away ends it; a press on another page ends it too.
-        if let Some(on) = self.picture_crop.as_ref().map(|c| c.page) {
-            if on == page {
+        if let Some(cropped) = self.picture_crop.as_ref().map(|c| c.page) {
+            if cropped == page {
                 self.objects(pdf, page);
                 if self.crop_ui(ui, page, r, k, &resp) {
                     return resp;
@@ -6122,13 +6123,12 @@ impl Editor {
         let shading = theme::text_shading(ui.visuals().dark_mode);
         let accent_strong = ui.visuals().selection.stroke.color;
         let hover_pt = resp.hover_pos().map(to_pt);
-        let tol = 3.0 / k;
-        let htol = 6.0 / k;
+        let (tol, htol) = (on.tol, on.htol);
         let shift = ui.input(|i| i.modifiers.shift);
         // Alt moves and resizes freely, without snapping.
-        let keys = (shift, ui.input(|i| i.modifiers.alt));
-        let size = (r.width() / k, r.height() / k);
-        let area = size.0 * size.1;
+        let alt = ui.input(|i| i.modifiers.alt);
+        let keys = (shift, alt);
+        let area = on.area();
         self.page_areas.insert(page, area);
         // Where a drag with the arrow or the read tool begins, the frame it does: once the
         // pointer has gone further from the press than a click can. One let go before that,
@@ -6150,228 +6150,19 @@ impl Editor {
             .then(|| self.still.take_if(ours).map(|s| s.1))
             .flatten();
 
-        // current selection box on this page: an object's, or an annotation's that the
-        // arrow can move
+        // The selection on this page, as it shows now (#535): an object's, or a comment's
+        // that the tool moves.
         self.annots(pdf, page);
         // A redaction mark the pointer is over shows its look once applied (#253).
         let pointing = hover_pt.filter(|_| !resp.dragged());
         self.show_look(pdf, page, &painter, (r.min, k), pointing);
-        let sel_here = self.sel().filter(|s| s.0 == page);
-        // The objects selected here, as shown, and the box round them all.
-        let held_here = self.held(page);
-        let held_box = held_here.iter().map(|h| h.bbox).reduce(union);
-        let on_held = |p: Pos2| {
-            held_here.iter().any(|h| {
-                let (b, turn) = h.sides();
-                frame::contains(b, turn, (p.x, p.y), tol)
-            })
-        };
-        let sel_annot = self
-            .selected_annot()
-            .filter(|a| a.page == page && self.arranging() && movable(a))
-            .map(|a| (a.id, annot_sides(a), resizable(a)));
-        // A selected line's two ends, which have handles instead of its box.
-        let sel_line = self
-            .selected_annot()
-            .filter(|a| a.page == page && self.arranging() && movable(a))
-            .filter(|a| a.kind == AnnotKind::Line)
-            .and_then(|a| match a.paths.first()?.as_slice() {
-                [p, q, ..] => Some((a.id, [p.0, p.1, q.0, q.1])),
-                _ => None,
-            });
-        let end_hit = |p: Pos2| {
-            let (_, e) = sel_line?;
-            (0..2).find(|&i| p.distance(Pos2::new(e[2 * i], e[2 * i + 1])) <= htol)
-        };
-        // A selected drawing's, polygon's or polyline's box and strokes, a polygon's closed;
-        // it has a rotate handle above its box.
-        let by_points = |a: &&Annot| matches!(a.kind, AnnotKind::Polygon | AnnotKind::PolyLine);
-        let sel_ink = self
-            .selected_annot()
-            .filter(|a| a.page == page && self.arranging() && movable(a) && turns_by_handle(a))
-            .filter(|a| !turns_on_own_box(a))
-            .map(|a| (a.id, a.bbox, a.paths.clone(), a.kind == AnnotKind::Polygon));
-        // A selected rectangle, ellipse or text box, which turns on its own box (#247): as it
-        // is shown, turned along while its turn handle is dragged.
-        let sel_turned = (self.selected_annot())
-            .filter(|a| a.page == page && self.arranging() && movable(a))
-            .and_then(|a| {
-                let mut s = own_turn(a)?;
-                let d = self.drag.as_ref().filter(|d| d.annot() == Some(a.id));
-                if let Some(d) = d.filter(|d| matches!(d.mode, Mode::Rotate)) {
-                    s.turn = frame::normal(s.turn + d.swept);
-                }
-                Some((a.id, s))
-            });
-        // A selected polygon's or polyline's points, each with a round handle that moves it
-        // (#243), and whether it is closed: the handle nearest the pointer takes a press
-        // there.
-        let sel_poly = (self.selected_annot())
-            .filter(|a| a.page == page && self.arranging() && movable(a) && by_points(a))
-            .and_then(|a| Some((a.id, a.paths.first()?.clone(), a.kind == AnnotKind::Polygon)));
-        let point_hit = |p: Pos2| {
-            let (_, pts, _) = sel_poly.as_ref()?;
-            let dist = |(i, q): (usize, &(f32, f32))| (i, p.distance(Pos2::new(q.0, q.1)));
-            let all = pts.iter().enumerate().map(dist);
-            let near = all.min_by(|a, b| a.1.total_cmp(&b.1));
-            near.filter(|n| n.1 <= htol).map(|n| n.0)
-        };
-        // A selected callout's line: its point and its knee each have a round handle that
-        // moves it, its end following to the box (#243).
-        let sel_callout = (self.selected_annot())
-            .filter(|a| a.page == page && self.arranging() && movable(a))
-            .and_then(|a| Some((a.id, a.callout.as_ref()?.line.clone(), annot_sides(a).0)));
-        let callout_hit = |p: Pos2| {
-            let (_, line, _) = sel_callout.as_ref()?;
-            let handles = line.len().saturating_sub(1);
-            (0..handles).find(|&i| p.distance(Pos2::new(line[i].0, line[i].1)) <= htol)
-        };
-        let rotate_at = |b: [f32; 4]| Pos2::new((b[0] + b[2]) / 2.0, b[1] - ROTATE_GAP / k);
-        let sel_note = self
-            .selected_annot()
-            .is_some_and(|a| a.kind == AnnotKind::Note);
-        let sel_held = sel_here.and_then(|(_, id)| held_here.iter().find(|h| h.id == id));
-        // The box with the selection's outline, and how far it is turned (#238).
-        // A rectangle, ellipse or text box on its own sides when tilted, and turned along by
-        // its handle (#247); a tilted one moved or resized along its own sides.
-        // A callout's on its box, without its line (#243).
-        let sel_box = sel_held.map(Shown::sides).or_else(|| {
-            let (id, (b, turn), _) = sel_annot?;
-            let d = self.drag.as_ref().filter(|d| d.annot() == Some(id));
-            let turning = d.is_some_and(|d| matches!(d.mode, Mode::Rotate));
-            if let Some((_, s)) = sel_turned.filter(|_| turning) {
-                return Some((s.frame, s.turn));
-            }
-            let d = d.filter(|d| !matches!(d.mode, Mode::Rotate | Mode::Point(_)));
-            let b = d.map_or(b, |d| d.cur);
-            match tilted(turn) {
-                true => Some((b, turn)),
-                false => Some((shown_box(sel_note, b, k), 0.0)),
-            }
-        });
-        // The box that has handles: not a note's, nor page text's with the read tool, nor
-        // several objects' (they move together, one resizes alone).
-        let sized_box = sel_box.filter(|_| match sel_annot {
-            Some((_, _, r)) => r,
-            None => sel_here.is_some() && self.arrangeable(),
-        });
-        // An object with handles has a turn handle above its own box's top, as a drawing
-        // has above its box (#238): the object, its top's middle and the handle.
-        let knob = (sel_held.filter(|_| sel_annot.is_none() && sized_box.is_some()))
-            .map(|h| (*h, h.knob(ROTATE_GAP / k)));
-        // A rectangle's, ellipse's or text box's, as an object's (#247).
-        let annot_knob = sel_turned.map(|(id, s)| (id, s, s.knob(ROTATE_GAP / k)));
-        let rotate_hit = |p: Pos2| {
-            let at = |(_, b, _, _): &(_, [f32; 4], _, _)| p.distance(rotate_at(*b)) <= htol;
-            let ink = sel_ink.as_ref().is_some_and(at);
-            let own = annot_knob.is_some_and(|(_, _, (_, at))| p.distance(at) <= htol);
-            ink || own || knob.is_some_and(|(_, (_, at))| p.distance(at) <= htol)
-        };
-        let on_point =
-            |p: Pos2| end_hit(p).is_some() || point_hit(p).is_some() || callout_hit(p).is_some();
-        // With the read tool, a press on the selected item (or its handles) moves it.
-        let grabs = |ed: &mut Self, p: Pos2| {
-            let on_handle = sized_box.is_some_and(|b| ed.handle_hit(b, p, htol).is_some());
-            let on_annot = sel_annot.is_some_and(|(id, _, _)| {
-                ed.annot_at(pdf, page, p).is_some_and(|a| a.id == id)
-                    || ed.selected_annot().is_some_and(|a| in_mark_box(a, p))
-            });
-            let on_object = ed.arrangeable() && on_held(p);
-            // One of several comments selected, which move together (#246).
-            let on_annots = ed.arranging() && ed.on_annots(pdf, page, p);
-            on_handle || on_annot || on_object || on_annots || rotate_hit(p) || on_point(p)
-        };
+        let v = self.sel_view(on);
         // On a handle where the pointer is, a guide in front of the page or not (#242).
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let handle_here = pointer.filter(|p| r.contains(*p)).map(to_pt);
-        let handle_here = handle_here.is_some_and(|p| {
-            let sized = sized_box.is_some_and(|b| self.handle_hit(b, p, htol).is_some());
-            let field = self.field_handle(page, p, htol).is_some();
-            sized || field || rotate_hit(p) || on_point(p)
+        self.on_handle = handle_here.is_some_and(|p| {
+            v.grip_at(p, true).is_some() || self.field_handle(page, p, htol).is_some()
         });
-        self.on_handle = handle_here;
-        // A tilted rectangle or ellipse is moved and resized by its own box (#247), a
-        // callout by its box (#243).
-        let annot_drag = |a: &Annot, mode: Mode, start: Pos2| {
-            let (b, turn) = annot_sides(a);
-            Drag::new(page, Dragged::Annot(a.id), mode, start, b, turn)
-        };
-        // A press at `p` starts moving, resizing or turning: by the selected item's
-        // handles; else with the arrow whatever is under it, which is selected, and with
-        // the read tool the selected item itself (see `grabs`); on one of several comments
-        // selected, with Shift too, all of them (#246). With the arrow, a press on nothing,
-        // on a background not selected, or with Shift away from the objects selected,
-        // starts a rectangle that selects what is wholly inside it.
-        let start_arrange = |ed: &mut Self, p: Pos2, read: bool| {
-            let h = sized_box.and_then(|b| ed.handle_hit(b, p, htol));
-            let selected = ed.selected_annot().filter(|_| sel_annot.is_some()).cloned();
-            let under = ed.hit(page, p, tol);
-            if let Some((id, _, paths, _)) = sel_ink.as_ref().filter(|_| rotate_hit(p)) {
-                let (what, b) = (Dragged::Annot(*id), points_box(paths));
-                ed.drag = Some(Drag::new(page, what, Mode::Rotate, p, b, 0.0));
-            } else if let Some((id, s, _)) =
-                annot_knob.filter(|(_, _, (_, at))| p.distance(*at) <= htol)
-            {
-                // Turned about its own box's middle, from the turn it has (#247).
-                let what = Dragged::Annot(id);
-                ed.drag = Some(Drag::new(page, what, Mode::Rotate, p, s.frame, s.turn));
-            } else if let Some((h, _)) = knob.filter(|(_, (_, at))| p.distance(*at) <= htol) {
-                // Turned about its own box's middle, from the turn it has.
-                let what = Dragged::Object(h.id);
-                ed.drag = Some(Drag::new(page, what, Mode::Rotate, p, h.frame, h.turn));
-            } else if let (Some(i), Some((id, ends))) = (end_hit(p), sel_line) {
-                let what = Dragged::Annot(id);
-                ed.drag = Some(Drag::new(page, what, Mode::End(i), p, ends, 0.0));
-            } else if let (Some(i), Some((id, pts, closed))) = (point_hit(p), &sel_poly) {
-                // A point's handle before the box's, where one sits on the other (Q2): with
-                // Shift, its side from the point before it (a polyline's first, after it).
-                let n = pts.len();
-                let from = match i {
-                    0 if !closed => 1.min(n - 1),
-                    0 => n - 1,
-                    _ => i - 1,
-                };
-                let (q, o) = (pts[i], pts[from]);
-                let (what, at) = (Dragged::Annot(*id), [q.0, q.1, o.0, o.1]);
-                ed.drag = Some(Drag::new(page, what, Mode::Point(i), p, at, 0.0));
-            } else if let (Some(i), Some((id, line, _))) = (callout_hit(p), &sel_callout) {
-                // A callout's point or knee (#243), before its box's handles: with Shift, its
-                // side from the other at 45° steps.
-                let (q, o) = (line[i], line[1 - i]);
-                let (what, at) = (Dragged::Annot(*id), [q.0, q.1, o.0, o.1]);
-                ed.drag = Some(Drag::new(page, what, Mode::Point(i), p, at, 0.0));
-            } else if let (Some(h), Some(a)) = (h, &selected) {
-                ed.drag = Some(annot_drag(a, Mode::Handle(h), p));
-            } else if let (Some(h), Some((_, id))) = (h, sel_here) {
-                ed.start_drag(page, id, Mode::Handle(h), p);
-            } else if ed.on_annots(pdf, page, p) {
-                ed.start_annots_move(page, p);
-            } else if read {
-                match &selected {
-                    Some(a) => ed.drag = Some(annot_drag(a, move_mode(a, p), p)),
-                    None => ed.start_move(page, p),
-                }
-            } else if shift {
-                match under.filter(|&i| ed.selection.holds(page, i)) {
-                    Some(_) => ed.start_move(page, p),
-                    None => ed.start_marquee(page, p, true),
-                }
-            } else if let Some(a) = selected.as_ref().filter(|a| in_mark_box(a, p)) {
-                ed.drag = Some(annot_drag(a, Mode::Move, p));
-            } else if let Some(a) = ed.annot_at(pdf, page, p).cloned() {
-                ed.selection = Selection::one_annot(page, a.id);
-                if movable(&a) {
-                    ed.drag = Some(annot_drag(&a, move_mode(&a, p), p));
-                }
-            } else if under.is_some_and(|i| ed.selection.holds(page, i)) {
-                ed.start_move(page, p);
-            } else if let Some(i) = under.filter(|&i| !ed.background(page, i, area)) {
-                ed.select_object(page, i);
-                ed.start_move(page, p);
-            } else {
-                ed.start_marquee(page, p, false);
-            }
-        };
         // A scan's text just made editable (#347): the line clicked opens, as the click opens
         // one on any page.
         let opening = self.scan_line.take_if(|c| c.page == page);
@@ -6417,6 +6208,19 @@ impl Editor {
             .filter(|_| Tool::ANNOTATE.contains(&self.tool) || self.tool == Tool::Sign)
             .and_then(|p| self.annot_at(pdf, page, p))
             .map(|a| a.id);
+        // Where the pointer is and what it did, for the form field tools, the arrow and the
+        // read tool.
+        let click = (resp.clicked())
+            .then(|| click_pt(&resp))
+            .flatten()
+            .or(still_click);
+        let at = making::Pointer {
+            hover: hover_pt,
+            begins,
+            click,
+            shift,
+            alt,
+        };
 
         match self.tool {
             // Ctrl+click on an annotation selects it in the annotation tools; Ctrl+Shift+click
@@ -6432,331 +6236,13 @@ impl Editor {
                 }
             }
             Tool::Field(kind) => {
-                let click = (resp.clicked())
-                    .then(|| resp.interact_pointer_pos().map(to_pt))
-                    .flatten()
-                    .or(still_click);
-                let at = making::Pointer {
-                    hover: hover_pt,
-                    begins,
-                    click,
-                    shift,
-                };
-                let tip = self.field_tool(ui, pdf, page, &resp, (r, k), kind, at, keys);
+                let tip = self.field_tool(ui, pdf, page, &resp, (r, k), kind, at);
                 if let Some(tip) = tip {
                     resp = resp.on_hover_text_at_pointer(tip);
                 }
             }
-            Tool::Select => {
-                // A click selects what is under it, alone; Shift+click adds an object or a
-                // comment to those of its kind selected, or takes it out (#246), and does
-                // nothing on a field.
-                let click = (resp.clicked())
-                    .then(|| resp.interact_pointer_pos().map(to_pt))
-                    .flatten()
-                    .or(still_click);
-                // Form fields first, as a form is made (#231); a comment over one is the
-                // comment's.
-                let at = making::Pointer {
-                    hover: hover_pt,
-                    begins,
-                    click,
-                    shift,
-                };
-                let took = self.fields_ui(ui, pdf, page, k, at);
-                if let Some(tip) = took.tip.filter(|_| !self.dragging()) {
-                    resp = resp.on_hover_text_at_pointer(tip);
-                }
-                if let Some(p) = hover_pt.filter(|_| !took.hover) {
-                    let over_handle =
-                        sized_box.and_then(|b| self.handle_hit(b, p, htol).map(|h| (h, b.1)));
-                    let over_annot = self.annot_at(pdf, page, p).cloned();
-                    if rotate_hit(p) && !self.dragging() {
-                        rotate_cursor(ui.ctx());
-                    } else if on_point(p) {
-                        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                    } else if let Some((h, turn)) = over_handle {
-                        ui.ctx().set_cursor_icon(handle_cursor(h, turn));
-                    } else if let Some(a) = over_annot {
-                        if movable(&a) {
-                            ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                        }
-                        if !self.dragging() {
-                            resp = resp.on_hover_text_at_pointer(annot_tip(&a));
-                        }
-                    } else if let Some(i) = self.hit(page, p, tol).filter(|_| !self.dragging()) {
-                        // A drag moves what is selected, or what isn't but for a
-                        // background, which a drag draws a rectangle over instead.
-                        let held = self.selection.holds(page, i);
-                        if held || !self.background(page, i, area) {
-                            ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                        }
-                        if !held {
-                            if let Some(o) = self.objs.get(&page).and_then(|v| v.get(i)) {
-                                let st = Stroke::new(1.0, accent_strong.gamma_multiply(0.7));
-                                outline(&painter, object_sides(o), to_screen, st);
-                            }
-                        }
-                    }
-                }
-                if let Some(p) = begins.filter(|_| !took.press) {
-                    start_arrange(self, p, false);
-                }
-                if resp.dragged() {
-                    if let Some(pos) = resp.interact_pointer_pos() {
-                        match self.marquee.as_mut().filter(|m| m.page == page) {
-                            Some(m) => m.cur = to_pt(pos),
-                            None => self.drag_to(ui.ctx(), page, to_pt(pos), keys, size),
-                        }
-                    }
-                }
-                if resp.drag_stopped() {
-                    self.marquee_done(page);
-                    self.drag_done(page);
-                }
-                if let Some(p) = click.filter(|_| !took.click) {
-                    let h = sized_box.and_then(|b| self.handle_hit(b, p, htol));
-                    if h.is_none() {
-                        let annot = self.annot_at(pdf, page, p).map(|a| a.id);
-                        match (annot, self.hit(page, p, tol)) {
-                            (Some(id), _) if shift => self.shift_annot(page, id),
-                            (Some(id), _) => self.selection = Selection::one_annot(page, id),
-                            (None, Some(i)) if shift => self.toggle_object(page, i),
-                            (None, Some(i)) => self.select_object(page, i),
-                            (None, None) if shift => {}
-                            (None, None) => {
-                                self.selection.clear_object();
-                                self.selection.clear_annot();
-                                self.selection.clear_field();
-                            }
-                        }
-                    }
-                }
-                if resp.double_clicked() && self.selection.annot().is_some() {
-                    // A file attachment's file opens, as Acrobat's (#245).
-                    let attached = (self.selected_annot())
-                        .filter(|a| a.kind == AnnotKind::Attachment)
-                        .map(|a| (a.page, a.id));
-                    match attached {
-                        Some((p, id)) => self.actions.push(Action::OpenAttached(p, id)),
-                        None => self.write_selected(),
-                    }
-                } else if resp.double_clicked() {
-                    // On page text: edit its line there, the word selected, as the read tool
-                    // does.
-                    let text = self
-                        .selected_object()
-                        .is_some_and(|o| o.kind == ObjectKind::Text);
-                    let at = resp.interact_pointer_pos().map(to_pt);
-                    if let (true, Some((on, i)), Some(p)) = (text, self.sel(), at) {
-                        let words = self.words(pdf, on).to_vec();
-                        let pick = self.word_pick(on, i, p, &words);
-                        self.start_text_edit(pdf, on, i, pick);
-                    }
-                }
-            }
-            Tool::Read => {
-                let words = self.words(pdf, page).to_vec();
-                let inside =
-                    |p: Pos2, b: [f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
-                let lines = Self::line_boxes(&words);
-                // On a line's words, unless a picture or shape in front of them hides them
-                // there.
-                let on_text = |ed: &Self, p: Pos2| {
-                    lines.iter().any(|&b| inside(p, b)) && ed.cover_over_text(page, p).is_none()
-                };
-                // Pictures and shapes a click selects; not ones covering most of the page.
-                let object_at = |ed: &Self, p: Pos2| {
-                    let i = ed.read_hit(page, p, tol, area)?;
-                    (!on_text(ed, p)).then_some(i)
-                };
-                if let Some(p) = hover_pt.filter(|_| !over_link && !self.text_drag) {
-                    let handle =
-                        sized_box.and_then(|b| self.handle_hit(b, p, htol).map(|h| (h, b.1)));
-                    if rotate_hit(p) && !self.dragging() {
-                        rotate_cursor(ui.ctx());
-                    } else if on_point(p) {
-                        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                    } else if let Some((h, turn)) = handle {
-                        ui.ctx().set_cursor_icon(handle_cursor(h, turn));
-                    } else if grabs(self, p) {
-                        ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                    } else if on_text(self, p) {
-                        ui.ctx().set_cursor_icon(CursorIcon::Text);
-                    } else if let Some(i) =
-                        object_at(self, p).filter(|&i| !self.selection.holds(page, i))
-                    {
-                        // What a click would select is outlined.
-                        if let Some(o) = self.objs.get(&page).and_then(|v| v.get(i)) {
-                            let st = Stroke::new(1.0, accent_strong.gamma_multiply(0.7));
-                            outline(&painter, object_sides(o), to_screen, st);
-                        }
-                    }
-                }
-                let nearest = |p: Option<Pos2>| p.and_then(|p| Self::nearest_word(&words, p));
-                // A drag selects the words between the press and the pointer, in reading
-                // order, across pages: whichever visible page the pointer is over (held
-                // inside the view, which scrolls at its edges) moves the end. A drag that
-                // starts on the selected pictures, shapes or comment moves them instead. A
-                // click clears or selects a picture, shape or comment, Shift+click
-                // extends the words or adds a picture or shape, a double-click edits a
-                // line of page text (or selects a word of text that isn't one, such as
-                // recognised text) and a triple-click selects a line; off the text,
-                // neither selects anything.
-                if let Some(p) = begins {
-                    if grabs(self, p) {
-                        start_arrange(self, p, true);
-                    } else {
-                        if let Some(i) = self.cover_over_text(page, p) {
-                            // Not the words it hides.
-                            if !self.selection.holds(page, i) {
-                                self.select_object(page, i);
-                            }
-                        } else {
-                            self.start_word_drag(page, Some(p), &words);
-                        }
-                        // On a picture whose text isn't recognised: a note if it ends there.
-                        self.picture_drag = self.unread_picture(page, p).map(|b| (page, b));
-                    }
-                }
-                if self.drag.is_some() {
-                    if resp.dragged() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            self.drag_to(ui.ctx(), page, to_pt(pos), keys, size);
-                        }
-                    }
-                    if resp.drag_stopped() {
-                        self.drag_done(page);
-                    }
-                }
-                self.follow_word_drag(ui, pdf, page, r, k, &resp, &words);
-                // A drag within a picture whose text isn't recognised selects none of its
-                // text, and the words nearest it aren't what was dragged over: it offers to
-                // recognise the picture instead (#369).
-                if resp.drag_stopped() {
-                    let last = || ui.input(|i| i.pointer.latest_pos());
-                    let end = resp.interact_pointer_pos().or_else(last).map(to_pt);
-                    let held = self.picture_drag.take().filter(|d| d.0 == page);
-                    if let (Some((_, bbox)), Some(at)) = (held, end) {
-                        let b = bbox;
-                        if at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3] {
-                            self.selection.clear_words();
-                            self.picture_note = Some(PictureNote {
-                                page,
-                                bbox,
-                                at,
-                                fresh: true,
-                            });
-                        }
-                    }
-                }
-                let click_at = || resp.interact_pointer_pos().map(to_pt);
-                let on_line = |p: Option<Pos2>| p.and_then(|p| Self::word_on_line(&words, p, tol));
-                let in_front = click_at().and_then(|p| self.cover_over_text(page, p));
-                if resp.triple_clicked() && in_front.is_none() {
-                    let line = on_line(click_at()).and_then(|i| Self::line_of(&words, i));
-                    if let Some((a, b)) = line {
-                        self.selection = Selection::Words {
-                            anchor: (page, a),
-                            end: (page, b),
-                        };
-                    }
-                } else if resp.double_clicked() {
-                    // On a note or text box, open it for typing; on page text, edit its
-                    // line there; on a scan's print, make its text editable (#347), as on a
-                    // picture whose text isn't recognised (#369); else select a word.
-                    let line = click_at().and_then(|p| Some((p, self.text_hit(page, p, tol)?)));
-                    let scan = click_at().filter(|&p| self.on_scan(pdf, page, p, tol));
-                    let picture = (click_at())
-                        .filter(|_| line.is_none() && scan.is_none())
-                        .and_then(|p| Some((p, self.unread_picture(page, p)?)));
-                    let annot = click_at().and_then(|p| self.annot_at(pdf, page, p));
-                    // A file attachment's file opens, as Acrobat's (#245).
-                    let attached =
-                        (annot.filter(|a| a.kind == AnnotKind::Attachment)).map(|a| a.id);
-                    let typed = annot.filter(|a| writable(a)).map(|a| a.id);
-                    if let Some(id) = attached {
-                        self.selection = Selection::one_annot(page, id);
-                        self.actions.push(Action::OpenAttached(page, id));
-                    } else if let Some(id) = typed {
-                        self.selection = Selection::one_annot(page, id);
-                        self.write_selected();
-                    } else if picture.is_some_and(|(at, b)| {
-                        self.scan_edit(ScanClick {
-                            page,
-                            at,
-                            word: true,
-                            area: Some(b),
-                        })
-                    }) {
-                        // Its text being made editable, or asked first.
-                    } else if let Some(i) = in_front {
-                        // A picture in front of text: it is selected, the text it hides left.
-                        if !self.selection.holds(page, i) {
-                            self.select_object(page, i);
-                        }
-                    } else if let Some((p, i)) = line {
-                        let pick = self.word_pick(page, i, p, &words);
-                        self.start_text_edit(pdf, page, i, pick);
-                    } else if scan.is_some_and(|at| {
-                        self.scan_edit(ScanClick {
-                            page,
-                            at,
-                            word: true,
-                            area: None,
-                        })
-                    }) {
-                        // Its text being made editable, or asked first.
-                    } else if let Some(i) = on_line(click_at()) {
-                        self.selection = Selection::word((page, i));
-                    }
-                } else if let Some(p) = resp.clicked().then(click_at).flatten().or(still_click) {
-                    // A click on a comment or markup selects it, as one off the text on a
-                    // picture or shape does; a drag still selects the text under them.
-                    // Shift+click extends the words selected; else, as with the arrow, it
-                    // adds a comment, picture or shape to those of its kind selected or
-                    // takes it out (#246), and changes nothing elsewhere.
-                    let under = self.annot_at(pdf, page, p).map(|a| a.id);
-                    let (annot, added) = match shift {
-                        false => (under, None),
-                        true => (None, under),
-                    };
-                    let object = object_at(self, p);
-                    let extend = shift && self.selection.words().is_some();
-                    let added = added.filter(|_| !extend);
-                    match (annot, object, nearest(Some(p))) {
-                        _ if added.is_some() => {
-                            if let Some(id) = added {
-                                self.shift_annot(page, id);
-                            }
-                        }
-                        (Some(id), _, _) => self.selection = Selection::one_annot(page, id),
-                        (None, _, Some(i)) if extend => self.extend_words(pdf, (page, i)),
-                        (None, Some(i), _) if shift => self.toggle_object(page, i),
-                        (None, Some(i), _) => self.select_object(page, i),
-                        _ if shift
-                            && (self.selection.objects().is_some()
-                                || self.selection.annots().is_some()) => {}
-                        _ => {
-                            self.selection.clear_words();
-                            self.selection.clear_annot();
-                            self.selection.clear_object();
-                            // A link selected from its menu too (#445).
-                            self.selection.clear_link();
-                        }
-                    }
-                }
-                if !over_link && !self.text_drag {
-                    let tip = hover_pt
-                        .and_then(|p| self.annot_at(pdf, page, p))
-                        .map(annot_tip);
-                    if let Some(tip) = tip {
-                        resp = resp.on_hover_text_at_pointer(tip);
-                    }
-                }
-                self.paint_words(&painter, page, &words, screen_rect, shading);
-                self.words_note_at(ui.ctx(), page, &words, screen_rect);
-            }
+            Tool::Select => resp = self.arrow_tool(ui, pdf, &v, at, resp),
+            Tool::Read => resp = self.read_tool(ui, pdf, &v, at, over_link, resp),
             Tool::Text => {
                 ui.ctx().set_cursor_icon(CursorIcon::Text);
                 // A drag selects text, as with the read tool, finishing new text first.
@@ -7234,341 +6720,321 @@ impl Editor {
                 }
             }
         }
-        // A form being made: every field outlined, the selected one framed (#231).
-        if self.outlining() {
-            self.draw_fields(ui, pdf, page, (r, k));
-        }
+        self.paint_over_page(ui, pdf, &v);
+        resp
+    }
 
-        // Selection frame and handles; a line has round handles on its ends instead, and
-        // shows where it goes while dragged.
-        if let Some((id, e)) = sel_line {
-            let d = self.drag.as_ref().filter(|d| d.annot() == Some(id));
-            let e = match d {
-                Some(d) if matches!(d.mode, Mode::End(_)) => d.cur,
-                Some(d) => {
-                    let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
-                    [e[0] + dx, e[1] + dy, e[2] + dx, e[3] + dy]
+    /// The arrow on page `v.on.page` (#535), the pointer `at`: form fields first, as a form
+    /// is made (#231), a comment over one being the comment's. The cursor says what a press
+    /// does where the pointer is, and an object not selected there is outlined; a press
+    /// starts moving, resizing or turning, or a rectangle ([`Self::start_arrange`]), which a
+    /// drag carries on. A click selects what is under it, alone; Shift+click adds an object or
+    /// a comment to those of its kind selected, or takes it out (#246), and does nothing on a
+    /// field. A double-click opens the selected comment for typing or its attached file, or
+    /// edits the selected page text's line there.
+    fn arrow_tool(
+        &mut self,
+        ui: &egui::Ui,
+        pdf: &limarepdf_core::Pdf,
+        v: &SelView,
+        at: making::Pointer,
+        mut resp: egui::Response,
+    ) -> egui::Response {
+        let (on, page) = (v.on, v.on.page);
+        let to_screen = |x: f32, y: f32| on.to_screen(x, y);
+        let to_pt = |p: Pos2| on.to_pt(p);
+        let accent_strong = ui.visuals().selection.stroke.color;
+        let took = self.fields_ui(ui, pdf, page, on.k, at);
+        if let Some(tip) = took.tip.filter(|_| !self.dragging()) {
+            resp = resp.on_hover_text_at_pointer(tip);
+        }
+        if let Some(p) = at.hover.filter(|_| !took.hover) {
+            let over_annot = self.annot_at(pdf, page, p).cloned();
+            // A turn handle while something is dragged: what is under it.
+            if let Some(grip) = v.grip_at(p, !self.dragging()) {
+                grip.show_cursor(ui.ctx());
+            } else if let Some(a) = over_annot {
+                if movable(&a) {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
                 }
-                None => e,
-            };
-            let ends = [to_screen(e[0], e[1]), to_screen(e[2], e[3])];
-            let guide = if d.is_some() {
-                Stroke::new(1.5, accent_strong)
+                if !self.dragging() {
+                    resp = resp.on_hover_text_at_pointer(annot_tip(&a));
+                }
+            } else if let Some(i) = self.hit(page, p, on.tol).filter(|_| !self.dragging()) {
+                // A drag moves what is selected, or what isn't but for a background, which a
+                // drag draws a rectangle over instead.
+                let held = self.selection.holds(page, i);
+                if held || !self.background(page, i, on.area()) {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                }
+                if !held {
+                    if let Some(o) = self.objs.get(&page).and_then(|objs| objs.get(i)) {
+                        let st = Stroke::new(1.0, accent_strong.gamma_multiply(0.7));
+                        outline(ui.painter(), object_sides(o), to_screen, st);
+                    }
+                }
+            }
+        }
+        if let Some(p) = at.begins.filter(|_| !took.press) {
+            self.start_arrange(pdf, v, p, false, at.shift);
+        }
+        if resp.dragged() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                match self.marquee.as_mut().filter(|m| m.page == page) {
+                    Some(m) => m.cur = to_pt(pos),
+                    None => self.drag_to(ui.ctx(), page, to_pt(pos), at.keys(), on.size()),
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            self.marquee_done(page);
+            self.drag_done(page);
+        }
+        // Not on a handle of the box with handles.
+        if let Some(p) = at.click.filter(|&p| !took.click && v.handle(p).is_none()) {
+            let annot = self.annot_at(pdf, page, p).map(|a| a.id);
+            match (annot, self.hit(page, p, on.tol)) {
+                (Some(id), _) if at.shift => self.shift_annot(page, id),
+                (Some(id), _) => self.selection = Selection::one_annot(page, id),
+                (None, Some(i)) if at.shift => self.toggle_object(page, i),
+                (None, Some(i)) => self.select_object(page, i),
+                (None, None) if at.shift => {}
+                (None, None) => {
+                    self.selection.clear_object();
+                    self.selection.clear_annot();
+                    self.selection.clear_field();
+                }
+            }
+        }
+        if resp.double_clicked() && self.selection.annot().is_some() {
+            // A file attachment's file opens, as Acrobat's (#245).
+            let attached = (self.selected_annot())
+                .filter(|a| a.kind == AnnotKind::Attachment)
+                .map(|a| (a.page, a.id));
+            match attached {
+                Some((p, id)) => self.actions.push(Action::OpenAttached(p, id)),
+                None => self.write_selected(),
+            }
+        } else if resp.double_clicked() {
+            // On page text: edit its line there, the word selected, as the read tool does.
+            let text = (self.selected_object()).is_some_and(|o| o.kind == ObjectKind::Text);
+            let pressed = resp.interact_pointer_pos().map(to_pt);
+            if let (true, Some((held, i)), Some(p)) = (text, self.sel(), pressed) {
+                let words = self.words(pdf, held).to_vec();
+                let pick = self.word_pick(held, i, p, &words);
+                self.start_text_edit(pdf, held, i, pick);
+            }
+        }
+        resp
+    }
+
+    /// The read tool on page `v.on.page` (#535), the pointer `at`, `over_link` when it is over
+    /// a link or a form field, which take its clicks. A drag selects the words between the
+    /// press and the pointer, in reading order, across pages: whichever visible page the
+    /// pointer is over (held inside the view, which scrolls at its edges) moves the end. A
+    /// drag that starts on the selection's handles, or on the selected pictures, shapes or
+    /// comment, moves, resizes or turns them instead ([`Self::grabs`]). A click clears or
+    /// selects a picture, shape or comment, Shift+click extends the words or adds a picture
+    /// or shape, a double-click edits a line of page text (or selects a word of text that
+    /// isn't one, such as recognised text) and a triple-click selects a line; off the text,
+    /// neither selects anything.
+    fn read_tool(
+        &mut self,
+        ui: &egui::Ui,
+        pdf: &limarepdf_core::Pdf,
+        v: &SelView,
+        at: making::Pointer,
+        over_link: bool,
+        mut resp: egui::Response,
+    ) -> egui::Response {
+        let (on, page, tol, shift) = (v.on, v.on.page, v.on.tol, at.shift);
+        let to_screen = |x: f32, y: f32| on.to_screen(x, y);
+        let to_pt = |p: Pos2| on.to_pt(p);
+        let screen_rect = |b: [f32; 4]| on.screen_rect(b);
+        let accent_strong = ui.visuals().selection.stroke.color;
+        let shading = theme::text_shading(ui.visuals().dark_mode);
+        let words = self.words(pdf, page).to_vec();
+        let inside =
+            |p: Pos2, b: [f32; 4]| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
+        let lines = Self::line_boxes(&words);
+        // On a line's words, unless a picture or shape in front of them hides them there.
+        let on_text = |ed: &Self, p: Pos2| {
+            lines.iter().any(|&b| inside(p, b)) && ed.cover_over_text(page, p).is_none()
+        };
+        // Pictures and shapes a click selects; not ones covering most of the page.
+        let object_at = |ed: &Self, p: Pos2| {
+            let i = ed.read_hit(page, p, tol, on.area())?;
+            (!on_text(ed, p)).then_some(i)
+        };
+        if let Some(p) = at.hover.filter(|_| !over_link && !self.text_drag) {
+            // A turn handle while something is dragged: what is under it.
+            if let Some(grip) = v.grip_at(p, !self.dragging()) {
+                grip.show_cursor(ui.ctx());
+            } else if self.grabs(pdf, v, p) {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            } else if on_text(self, p) {
+                ui.ctx().set_cursor_icon(CursorIcon::Text);
+            } else if let Some(i) = object_at(self, p).filter(|&i| !self.selection.holds(page, i)) {
+                // What a click would select is outlined.
+                if let Some(o) = self.objs.get(&page).and_then(|objs| objs.get(i)) {
+                    let st = Stroke::new(1.0, accent_strong.gamma_multiply(0.7));
+                    outline(ui.painter(), object_sides(o), to_screen, st);
+                }
+            }
+        }
+        let nearest = |p: Option<Pos2>| p.and_then(|p| Self::nearest_word(&words, p));
+        if let Some(p) = at.begins {
+            if self.grabs(pdf, v, p) {
+                self.start_arrange(pdf, v, p, true, shift);
             } else {
-                Stroke::new(1.0, accent_strong.gamma_multiply(0.6))
-            };
-            painter.line_segment(ends, guide);
-            for c in ends {
-                painter.circle_filled(c, 4.5, Color32::WHITE);
-                painter.circle_stroke(c, 4.5, Stroke::new(1.5, accent_strong));
-            }
-        } else if let Some((_, _, paths, closed)) = sel_ink.as_ref().filter(|_| {
-            self.drag
-                .as_ref()
-                .is_some_and(|d| d.page == page && matches!(d.mode, Mode::Rotate))
-        }) {
-            // Turning a drawing, polygon or polyline: its strokes as they will be, in place of
-            // its box, a polygon's closed.
-            let deg = self.drag.as_ref().map_or(0.0, |d| d.swept);
-            let b = points_box(paths);
-            let c = Pos2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-            let rot = egui::emath::Rot2::from_angle(deg.to_radians());
-            let st = Stroke::new(1.5, accent_strong);
-            for s in paths {
-                let mut pts: Vec<Pos2> = s
-                    .iter()
-                    .map(|&(x, y)| {
-                        let q = c + rot * (Pos2::new(x, y) - c);
-                        to_screen(q.x, q.y)
-                    })
-                    .collect();
-                if let Some(&first) = pts.first().filter(|_| *closed) {
-                    pts.push(first);
-                }
-                painter.add(egui::Shape::line(pts, st));
-            }
-            painter.text(
-                to_screen(c.x, c.y),
-                egui::Align2::CENTER_CENTER,
-                format!("{deg:.0}°"),
-                egui::FontId::proportional(13.0),
-                accent_strong,
-            );
-        } else if self.arranging() {
-            if let Some((_, b, _, _)) = &sel_ink {
-                let (top, knob) = (
-                    to_screen((b[0] + b[2]) / 2.0, b[1]),
-                    to_screen(rotate_at(*b).x, rotate_at(*b).y),
-                );
-                painter.line_segment([top, knob], Stroke::new(1.0, accent_strong));
-                painter.circle_filled(knob, 5.0, Color32::WHITE);
-                painter.circle_stroke(knob, 5.0, Stroke::new(1.5, accent_strong));
-            }
-            let own_knob = annot_knob.map(|(_, _, k)| k);
-            if let Some((top, at)) = knob.map(|(_, k)| k).or(own_knob) {
-                // An object's turn handle, as a drawing's, turned with it; a rectangle's,
-                // ellipse's or text box's too (#247).
-                let (top, at) = (to_screen(top.x, top.y), to_screen(at.x, at.y));
-                painter.line_segment([top, at], Stroke::new(1.0, accent_strong));
-                painter.circle_filled(at, 5.0, Color32::WHITE);
-                painter.circle_stroke(at, 5.0, Stroke::new(1.5, accent_strong));
-            }
-            if held_here.len() > 1 {
-                // Several: each outlined, and a dashed box round them all, with no handles.
-                let st = Stroke::new(1.5, accent_strong);
-                for h in &held_here {
-                    outline(&painter, h.sides(), to_screen, st);
-                }
-                if let Some(b) = held_box {
-                    let sr = screen_rect(b).expand(4.0);
-                    let corners = [sr.left_top(), sr.right_top(), sr.right_bottom()];
-                    let ring = [&corners[..], &[sr.left_bottom(), sr.left_top()]].concat();
-                    let st = Stroke::new(1.0, accent_strong);
-                    painter.extend(egui::Shape::dashed_line(&ring, st, 5.0, 3.0));
-                }
-            } else if let Some(b) = sel_box {
-                outline(&painter, b, to_screen, Stroke::new(1.5, accent_strong));
-                let handles = if sized_box.is_some() { 0..8 } else { 0..0 };
-                for h in handles {
-                    let (x, y) = handle_at(b, h);
-                    let c = to_screen(x, y);
-                    let hr = Rect::from_center_size(c, Vec2::splat(7.0));
-                    painter.rect_filled(hr, 1.0, Color32::WHITE);
-                    painter.rect_stroke(
-                        hr,
-                        1.0,
-                        Stroke::new(1.0, accent_strong),
-                        StrokeKind::Inside,
-                    );
-                }
-            }
-            // A polygon's or polyline's points, round handles over the box's (#243): carried
-            // along as its box is moved or resized, and its shape shown through a point being
-            // dragged.
-            if let Some((id, pts, closed)) = &sel_poly {
-                let d = self.drag.as_ref().filter(|d| d.annot() == Some(*id));
-                let at = |(j, &(x, y)): (usize, &(f32, f32))| match d.map(|d| (d, d.mode)) {
-                    Some((d, Mode::Point(i))) if i == j => Pos2::new(d.cur[0], d.cur[1]),
-                    Some((d, Mode::Move | Mode::Handle(_))) => carried(d.orig, d.cur, x, y),
-                    _ => Pos2::new(x, y),
-                };
-                let shown: Vec<Pos2> = (pts.iter().enumerate().map(at))
-                    .map(|p| to_screen(p.x, p.y))
-                    .collect();
-                if d.is_some_and(|d| matches!(d.mode, Mode::Point(_))) {
-                    let ring = [&shown[..], &shown[..usize::from(*closed).min(shown.len())]];
-                    let st = Stroke::new(1.5, accent_strong);
-                    painter.add(egui::Shape::line(ring.concat(), st));
-                }
-                for &c in &shown {
-                    painter.circle_filled(c, 4.5, Color32::WHITE);
-                    painter.circle_stroke(c, 4.5, Stroke::new(1.5, accent_strong));
-                }
-            }
-            // A callout's point and knee, round handles (#243): its line as it will be laid
-            // out while it, its box or a handle is dragged, its end following the box.
-            if let Some((id, line, b)) = &sel_callout {
-                let d = self.drag.as_ref().filter(|d| d.annot() == Some(*id));
-                let knee = (line.len() == 3).then(|| line[1]);
-                let relaid = |b: [f32; 4], point: (f32, f32), knee: Option<(f32, f32)>| {
-                    let end = limarepdf_core::callout_end(b, knee.unwrap_or(point));
-                    let all = std::iter::once(point).chain(knee).chain([end]);
-                    all.collect::<Vec<_>>()
-                };
-                let shown = match d.map(|d| (d, d.mode)) {
-                    Some((d, Mode::Move)) => {
-                        let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
-                        Some(line.iter().map(|&(x, y)| (x + dx, y + dy)).collect())
+                if let Some(i) = self.cover_over_text(page, p) {
+                    // Not the words it hides.
+                    if !self.selection.holds(page, i) {
+                        self.select_object(page, i);
                     }
-                    Some((d, Mode::Box | Mode::Handle(_))) => Some(relaid(d.cur, line[0], knee)),
-                    Some((d, Mode::Point(i))) => {
-                        let q = (d.cur[0], d.cur[1]);
-                        Some(match i {
-                            0 => relaid(*b, q, knee),
-                            _ => relaid(*b, line[0], Some(q)),
-                        })
-                    }
-                    _ => None,
-                };
-                let now = shown.as_ref().unwrap_or(line);
-                if shown.is_some() {
-                    let pts = now.iter().map(|&(x, y)| to_screen(x, y)).collect();
-                    painter.add(egui::Shape::line(pts, Stroke::new(1.5, accent_strong)));
-                }
-                for &(x, y) in &now[..now.len().saturating_sub(1)] {
-                    let c = to_screen(x, y);
-                    painter.circle_filled(c, 4.5, Color32::WHITE);
-                    painter.circle_stroke(c, 4.5, Stroke::new(1.5, accent_strong));
-                }
-            }
-        }
-        // The rectangle being drawn, and what it would select outlined as it grows.
-        if let Some(rect) = self
-            .marquee
-            .as_ref()
-            .filter(|m| m.page == page)
-            .map(Marquee::rect)
-        {
-            // The comments it holds, which it takes before objects (#246's Q2 A).
-            let objs = self.objs.get(&page).map_or(&[][..], |v| v);
-            let listed = self.annots.get(&page).map_or(&[][..], |v| v);
-            let comments: Vec<[f32; 4]> = (self.annots_inside(page, rect).into_iter())
-                .filter_map(|id| listed.iter().find(|a| a.id == id))
-                .map(|a| shown_box(a.kind == AnnotKind::Note, a.bbox, k))
-                .collect();
-            let objects = match comments.is_empty() {
-                true => {
-                    let inside = self.inside_rect(page, rect);
-                    inside.iter().map(|&i| objs[i].bbox).collect()
-                }
-                false => comments,
-            };
-            for b in objects {
-                let st = Stroke::new(1.0, accent_strong.gamma_multiply(0.8));
-                painter.rect_stroke(screen_rect(b), 0.0, st, StrokeKind::Outside);
-            }
-            let st = Stroke::new(1.0, accent_strong);
-            let fill = accent.gamma_multiply(0.25);
-            painter.rect(screen_rect(rect), 0.0, fill, st, StrokeKind::Inside);
-        }
-        // The lines a move or resize snapped to, dashed along what lines up there.
-        if let Some(d) = self.drag.as_ref().filter(|d| d.page == page) {
-            for g in &d.snapping.guides {
-                let ends = match g.upright {
-                    true => [to_screen(g.at, g.from), to_screen(g.at, g.to)],
-                    false => [to_screen(g.from, g.at), to_screen(g.to, g.at)],
-                };
-                let st = Stroke::new(1.0, GUIDE);
-                painter.extend(egui::Shape::dashed_line(&ends, st, 4.0, 3.0));
-            }
-        }
-        // Notes at a fixed size on screen, over the page's small drawing of them.
-        for a in self.annots.get(&page).into_iter().flatten() {
-            if a.kind != AnnotKind::Note || !a.on_page() {
-                continue;
-            }
-            // Where a move takes it: its own, or several's together (#246).
-            let drag = self.drag.as_ref().filter(|d| d.page == page);
-            let alone = drag.filter(|d| d.annot() == Some(a.id)).map(|d| d.cur);
-            let moved = alone.or_else(|| drag?.carried(a.id));
-            let b = shown_box(true, moved.unwrap_or(a.bbox), k);
-            let sr = Rect::from_min_size(to_screen(b[0], b[1]), Vec2::splat(NOTE_PX));
-            let [cr, cg, cb] = a
-                .color
-                .unwrap_or([1.0, 0.85, 0.2])
-                .map(|v| (v * 255.0) as u8);
-            let fill = Color32::from_rgb(cr, cg, cb).gamma_multiply(a.opacity.max(0.3));
-            let ink = Color32::from_gray(40);
-            // The seven standard note icons, shaped as Acrobat shows them: the symbol
-            // itself in the note's colour, outlined. Other names show Note.
-            let glyph = match a.name.as_str() {
-                "Comment" => icon::CHAT_TEXT,
-                "Key" => icon::KEY,
-                "Help" => icon::QUESTION,
-                "Paragraph" => icon::PARAGRAPH,
-                "Insert" => icon::CARET_UP,
-                "NewParagraph" => {
-                    // No Phosphor symbol: a triangle over the letters NP.
-                    let at = |x: f32, y: f32| sr.min + Vec2::new(x, y) * NOTE_PX;
-                    let tri = vec![at(0.5, 0.08), at(0.82, 0.48), at(0.18, 0.48)];
-                    painter.add(egui::Shape::convex_polygon(
-                        tri,
-                        fill,
-                        Stroke::new(1.0, ink),
-                    ));
-                    painter.text(
-                        at(0.5, 0.74),
-                        egui::Align2::CENTER_CENTER,
-                        "NP",
-                        egui::FontId::new(NOTE_PX * 0.42, theme::semibold()),
-                        ink,
-                    );
-                    continue;
-                }
-                _ => icon::NOTE,
-            };
-            for (family, color) in [(theme::icons_fill(), fill), (theme::icons(), ink)] {
-                painter.text(
-                    sr.center(),
-                    egui::Align2::CENTER_CENTER,
-                    glyph,
-                    egui::FontId::new(NOTE_PX, family),
-                    color,
-                );
-            }
-        }
-        // The selected annotation: each marked line, or its box (unless the arrow has
-        // framed it above).
-        if sel_annot.is_none() && self.selection.annot().is_some_and(|(p, _)| p == page) {
-            self.annots(pdf, page);
-            if let Some(a) = self.selected_annot() {
-                let shown = [shown_box(a.kind == AnnotKind::Note, a.bbox, k)];
-                let boxes = if a.quads.is_empty() {
-                    &shown[..]
                 } else {
-                    &a.quads[..]
-                };
-                for &b in boxes {
-                    painter.rect_stroke(
-                        screen_rect(b).expand(2.0),
-                        2.0,
-                        Stroke::new(2.0, accent_strong),
-                        StrokeKind::Outside,
-                    );
+                    self.start_word_drag(page, Some(p), &words);
+                }
+                // On a picture whose text isn't recognised: a note if it ends there.
+                self.picture_drag = self.unread_picture(page, p).map(|b| (page, b));
+            }
+        }
+        if self.drag.is_some() {
+            if resp.dragged() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    self.drag_to(ui.ctx(), page, to_pt(pos), at.keys(), on.size());
+                }
+            }
+            if resp.drag_stopped() {
+                self.drag_done(page);
+            }
+        }
+        self.follow_word_drag(ui, pdf, page, on.r, on.k, &resp, &words);
+        // A drag within a picture whose text isn't recognised selects none of its text, and
+        // the words nearest it aren't what was dragged over: it offers to recognise the
+        // picture instead (#369).
+        if resp.drag_stopped() {
+            let last = || ui.input(|i| i.pointer.latest_pos());
+            let end = resp.interact_pointer_pos().or_else(last).map(to_pt);
+            let held = self.picture_drag.take().filter(|d| d.0 == page);
+            if let (Some((_, bbox)), Some(at)) = (held, end) {
+                let b = bbox;
+                if at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3] {
+                    self.selection.clear_words();
+                    self.picture_note = Some(PictureNote {
+                        page,
+                        bbox,
+                        at,
+                        fresh: true,
+                    });
                 }
             }
         }
-        // Several comments selected (#246): each framed, a mark's lines or its box, as one is
-        // with the read tool, and a dashed box round them all, with no handles; while they
-        // move, those that move go as far as the pointer has.
-        if self.several_annots() && self.selection.annots().is_some_and(|(p, _)| p == page) {
-            let drag = self.drag.as_ref().filter(|d| d.page == page);
-            let mut round: Option<[f32; 4]> = None;
-            for a in self.selected_annots() {
-                let moved = drag.and_then(|d| d.carried(a.id));
-                let (dx, dy) = moved.map_or((0.0, 0.0), |b| (b[0] - a.bbox[0], b[1] - a.bbox[1]));
-                let shown = [shown_box(a.kind == AnnotKind::Note, a.bbox, k)];
-                let boxes = match a.quads.is_empty() {
-                    true => &shown[..],
-                    false => &a.quads[..],
+        let click_at = || resp.interact_pointer_pos().map(to_pt);
+        let on_line = |p: Option<Pos2>| p.and_then(|p| Self::word_on_line(&words, p, tol));
+        let in_front = click_at().and_then(|p| self.cover_over_text(page, p));
+        if resp.triple_clicked() && in_front.is_none() {
+            let line = on_line(click_at()).and_then(|i| Self::line_of(&words, i));
+            if let Some((a, b)) = line {
+                self.selection = Selection::Words {
+                    anchor: (page, a),
+                    end: (page, b),
                 };
-                for &b in boxes {
-                    let b = shifted(b, dx, dy);
-                    round = Some(round.map_or(b, |r| union(r, b)));
-                    painter.rect_stroke(
-                        screen_rect(b).expand(2.0),
-                        2.0,
-                        Stroke::new(2.0, accent_strong),
-                        StrokeKind::Outside,
-                    );
+            }
+        } else if resp.double_clicked() {
+            // On a note or text box, open it for typing; on page text, edit its line there; on
+            // a scan's print, make its text editable (#347), as on a picture whose text isn't
+            // recognised (#369); else select a word.
+            let line = click_at().and_then(|p| Some((p, self.text_hit(page, p, tol)?)));
+            let scan = click_at().filter(|&p| self.on_scan(pdf, page, p, tol));
+            let picture = (click_at())
+                .filter(|_| line.is_none() && scan.is_none())
+                .and_then(|p| Some((p, self.unread_picture(page, p)?)));
+            let annot = click_at().and_then(|p| self.annot_at(pdf, page, p));
+            // A file attachment's file opens, as Acrobat's (#245).
+            let attached = (annot.filter(|a| a.kind == AnnotKind::Attachment)).map(|a| a.id);
+            let typed = annot.filter(|a| writable(a)).map(|a| a.id);
+            if let Some(id) = attached {
+                self.selection = Selection::one_annot(page, id);
+                self.actions.push(Action::OpenAttached(page, id));
+            } else if let Some(id) = typed {
+                self.selection = Selection::one_annot(page, id);
+                self.write_selected();
+            } else if picture.is_some_and(|(at, b)| {
+                self.scan_edit(ScanClick {
+                    page,
+                    at,
+                    word: true,
+                    area: Some(b),
+                })
+            }) {
+                // Its text being made editable, or asked first.
+            } else if let Some(i) = in_front {
+                // A picture in front of text: it is selected, the text it hides left.
+                if !self.selection.holds(page, i) {
+                    self.select_object(page, i);
                 }
+            } else if let Some((p, i)) = line {
+                let pick = self.word_pick(page, i, p, &words);
+                self.start_text_edit(pdf, page, i, pick);
+            } else if scan.is_some_and(|at| {
+                self.scan_edit(ScanClick {
+                    page,
+                    at,
+                    word: true,
+                    area: None,
+                })
+            }) {
+                // Its text being made editable, or asked first.
+            } else if let Some(i) = on_line(click_at()) {
+                self.selection = Selection::word((page, i));
             }
-            if let Some(b) = round {
-                let sr = screen_rect(b).expand(6.0);
-                let corners = [sr.left_top(), sr.right_top(), sr.right_bottom()];
-                let ring = [&corners[..], &[sr.left_bottom(), sr.left_top()]].concat();
-                let st = Stroke::new(1.0, accent_strong);
-                painter.extend(egui::Shape::dashed_line(&ring, st, 5.0, 3.0));
-            }
-        }
-        // The selected link: its areas framed (the Link tool frames it with its handles). One
-        // gone from the page (taken away by Undo) is let go.
-        if let Some((_, id)) = self.selection.link().filter(|(p, _)| *p == page) {
-            let areas = (self.page_links(pdf, page).iter())
-                .find(|l| l.id == id)
-                .map(|l| l.areas.clone());
-            match areas {
-                None => self.selection.clear_link(),
-                Some(_) if self.tool == Tool::Link => {}
-                Some(areas) => {
-                    for b in areas {
-                        let shown = screen_rect(b).expand(2.0);
-                        let line = Stroke::new(2.0, accent_strong);
-                        painter.rect_stroke(shown, 2.0, line, StrokeKind::Outside);
+        } else if let Some(p) = at.click {
+            // A click on a comment or markup selects it, as one off the text on a picture or
+            // shape does; a drag still selects the text under them. Shift+click extends the
+            // words selected; else, as with the arrow, it adds a comment, picture or shape to
+            // those of its kind selected or takes it out (#246), and changes nothing
+            // elsewhere.
+            let under = self.annot_at(pdf, page, p).map(|a| a.id);
+            let (annot, added) = match shift {
+                false => (under, None),
+                true => (None, under),
+            };
+            let object = object_at(self, p);
+            let extend = shift && self.selection.words().is_some();
+            let added = added.filter(|_| !extend);
+            match (annot, object, nearest(Some(p))) {
+                _ if added.is_some() => {
+                    if let Some(id) = added {
+                        self.shift_annot(page, id);
                     }
                 }
+                (Some(id), _, _) => self.selection = Selection::one_annot(page, id),
+                (None, _, Some(i)) if extend => self.extend_words(pdf, (page, i)),
+                (None, Some(i), _) if shift => self.toggle_object(page, i),
+                (None, Some(i), _) => self.select_object(page, i),
+                _ if shift
+                    && (self.selection.objects().is_some()
+                        || self.selection.annots().is_some()) => {}
+                _ => {
+                    self.selection.clear_words();
+                    self.selection.clear_annot();
+                    self.selection.clear_object();
+                    // A link selected from its menu too (#445).
+                    self.selection.clear_link();
+                }
             }
         }
+        if !over_link && !self.text_drag {
+            let tip = (at.hover)
+                .and_then(|p| self.annot_at(pdf, page, p))
+                .map(annot_tip);
+            if let Some(tip) = tip {
+                resp = resp.on_hover_text_at_pointer(tip);
+            }
+        }
+        self.paint_words(ui.painter(), page, &words, screen_rect, shading);
+        self.words_note_at(ui.ctx(), page, &words, screen_rect);
         resp
     }
 
@@ -7608,15 +7074,11 @@ impl Editor {
         let links = self.page_links(pdf, page).to_vec();
         let chosen = self.selection.link().filter(|(on, _)| *on == page);
         let selected = chosen.and_then(|(_, id)| links.iter().find(|l| l.id == id).cloned());
-        let handle = |ed: &Self, p: Pos2| {
-            selected
-                .as_ref()
-                .and_then(|l| ed.handle_hit((l.bbox, 0.0), p, tol))
-        };
+        let handle = |p: Pos2| (selected.as_ref()).and_then(|l| handle_hit((l.bbox, 0.0), p, tol));
         let mut tip = None;
         let still = self.link_drag.is_none() && self.draw.is_none();
         if let Some(p) = resp.hover_pos().map(to_pt).filter(|_| still) {
-            let icon = match (handle(self, p), self.link_under(pdf, page, p).cloned()) {
+            let icon = match (handle(p), self.link_under(pdf, page, p).cloned()) {
                 (Some(h), _) => handle_cursor(h, 0.0),
                 (None, Some(l)) => {
                     tip = Some(link_tip(&l.target));
@@ -7642,7 +7104,7 @@ impl Editor {
                     start: p,
                     handle,
                 };
-                match (handle(self, p), self.link_under(pdf, page, p).cloned()) {
+                match (handle(p), self.link_under(pdf, page, p).cloned()) {
                     (Some(h), _) => self.link_drag = selected.as_ref().map(|l| drag(l, Some(h))),
                     (None, Some(l)) => {
                         self.selection = Selection::Link { page, id: l.id };
