@@ -5230,15 +5230,23 @@ impl Editor {
     /// The page of the objects or form fields selected, and the box round them all (page
     /// points), to bring them into view.
     pub fn selected_box(&mut self, pdf: &limarepdf_core::Pdf) -> Option<(usize, [f32; 4])> {
-        if let Some((page, held)) = self.selection.objects() {
-            return Some((page, held.iter().map(|h| h.bbox).reduce(union)?));
+        match self.selection {
+            Selection::Objects { page, ref held, .. } => {
+                Some((page, held.iter().map(|h| h.bbox).reduce(union)?))
+            }
+            Selection::Fields { page, ref ids } => {
+                self.form.load(pdf);
+                let boxes = ids
+                    .iter()
+                    .filter_map(|&id| self.form.widget(id).map(|(_, w)| w.bbox));
+                Some((page, boxes.reduce(union)?))
+            }
+            Selection::Annots { .. }
+            | Selection::Link { .. }
+            | Selection::Pages(_)
+            | Selection::Words { .. }
+            | Selection::None => None,
         }
-        let (page, ids) = self.selection.fields()?;
-        self.form.load(pdf);
-        let boxes = ids
-            .iter()
-            .filter_map(|&id| self.form.widget(id).map(|(_, w)| w.bbox));
-        Some((page, boxes.reduce(union)?))
     }
 
     /// The selected object's page and index.
@@ -8222,11 +8230,14 @@ impl Editor {
             return false;
         }
         self.tool.has_options()
-            || self.has_object()
-            || self.selection.annots().is_some()
-            || self.selection.link().is_some()
-            || self.selection.fields().is_some()
-            || self.words_panel()
+            || match self.selection {
+                Selection::Objects { .. }
+                | Selection::Annots { .. }
+                | Selection::Link { .. }
+                | Selection::Fields { .. } => true,
+                Selection::Words { .. } => self.words_panel(),
+                Selection::Pages(_) | Selection::None => false,
+            }
     }
 
     /// The inspector's heading for the editor's section, as it shows them: the selected
@@ -8234,34 +8245,32 @@ impl Editor {
     /// objects ("Comment", "3 comments", "Selected text", "New rectangle", "Image",
     /// "3 objects").
     pub fn heading(&self) -> String {
-        if let Some((_, ids)) = self.selection.annots().filter(|(_, ids)| ids.len() > 1) {
-            return format!("{} comments", ids.len());
-        }
-        if self.selection.annot().is_some() {
-            return match self.selected_annot() {
+        match self.selection {
+            Selection::Annots { ref ids, .. } if ids.len() > 1 => {
+                format!("{} comments", ids.len())
+            }
+            Selection::Annots { .. } => match self.selected_annot() {
                 Some(a) if a.reply_to.is_some() => "Reply".into(),
                 Some(a) => a.label(),
                 None => "Comment".into(),
-            };
-        }
-        if self.selection.link().is_some() {
-            return "Link".into();
-        }
-        // As the field being filled in is headed (#230); several as objects are (#402).
-        match self.selection.fields() {
-            Some((_, [_])) => return "Form field".into(),
-            Some((_, ids)) => return format!("{} form fields", ids.len()),
-            None => {}
-        }
-        if self.words_panel() {
-            return "Selected text".into();
-        }
-        if let Some(tool) = self.tool_heading() {
-            return tool.into();
-        }
-        match self.selection.objects() {
-            Some((_, held)) if held.len() > 1 => format!("{} objects", held.len()),
-            _ => self.object_heading().unwrap_or("Selection").into(),
+            },
+            Selection::Link { .. } => "Link".into(),
+            // As the field being filled in is headed (#230); several as objects are (#402).
+            Selection::Fields { ref ids, .. } if ids.len() == 1 => "Form field".into(),
+            Selection::Fields { ref ids, .. } => format!("{} form fields", ids.len()),
+            Selection::Words { .. } if self.words_panel() => "Selected text".into(),
+            Selection::Objects { .. }
+            | Selection::Words { .. }
+            | Selection::Pages(_)
+            | Selection::None => {
+                if let Some(tool) = self.tool_heading() {
+                    return tool.into();
+                }
+                match self.selection.objects() {
+                    Some((_, held)) if held.len() > 1 => format!("{} objects", held.len()),
+                    _ => self.object_heading().unwrap_or("Selection").into(),
+                }
+            }
         }
     }
 
@@ -8320,52 +8329,58 @@ impl Editor {
     /// object's its turn handle, wherever its turn puts it (#238), so the toolbar doesn't
     /// cover it; a note's, its icon as shown, and several comments', the box round them all.
     pub fn selection_box(&self) -> Option<(usize, [f32; 4])> {
-        if let Some((page, held)) = self.selection.objects() {
-            let objs = self.objs.get(&page)?;
-            let b = (held.iter()).filter_map(|h| objs.get(h.id).map(|o| o.bbox));
-            let mut b = b.reduce(union)?;
-            let one = self.held(page).pop().filter(|_| held.len() == 1);
-            if let Some(h) = one.filter(|_| self.arranging() && self.arrangeable()) {
-                let (_, at) = h.knob((ROTATE_GAP + 8.0) / self.zoom.max(0.01));
-                b = union(b, [at.x, at.y, at.x, at.y]);
-            }
-            // A picture being cropped is drawn whole (#239): the bar goes beside all of it.
-            let cropped = self.picture_crop().and_then(|(_, id)| objs.get(id));
-            if let Some(o) = cropped {
-                b = union(b, frame::bounds(o.uncropped.unwrap_or(o.frame), o.turn));
-            }
-            return Some((page, b));
-        }
         // A note by its icon as shown, which is bigger than its box when zoomed out.
         let shown = |a: &Annot| shown_box(a.kind == AnnotKind::Note, a.bbox, self.zoom);
-        if let Some(a) = self.selected_annot() {
-            let mut b = shown(a);
-            // Room for a turn handle, the floating bar above it (#243), on its own box's top
-            // for a rectangle, ellipse or text box (#247).
-            if turns_by_handle(a) && self.arranging() && movable(a) {
-                let gap = (ROTATE_GAP + 8.0) / self.zoom.max(0.01);
-                match own_turn(a) {
-                    Some(s) => {
-                        let (_, at) = s.knob(gap);
-                        b = union(b, [at.x, at.y, at.x, at.y]);
-                    }
-                    None => b[1] -= gap,
+        match self.selection {
+            Selection::Objects { page, ref held, .. } => {
+                let objs = self.objs.get(&page)?;
+                let b = (held.iter()).filter_map(|h| objs.get(h.id).map(|o| o.bbox));
+                let mut b = b.reduce(union)?;
+                let one = self.held(page).pop().filter(|_| held.len() == 1);
+                if let Some(h) = one.filter(|_| self.arranging() && self.arrangeable()) {
+                    let (_, at) = h.knob((ROTATE_GAP + 8.0) / self.zoom.max(0.01));
+                    b = union(b, [at.x, at.y, at.x, at.y]);
                 }
+                // A picture being cropped is drawn whole (#239): the bar goes beside all of it.
+                let cropped = self.picture_crop().and_then(|(_, id)| objs.get(id));
+                if let Some(o) = cropped {
+                    b = union(b, frame::bounds(o.uncropped.unwrap_or(o.frame), o.turn));
+                }
+                Some((page, b))
             }
-            return Some((a.page, b));
+            Selection::Annots { ref ids, .. } if ids.len() == 1 => {
+                let a = self.selected_annot()?;
+                let mut b = shown(a);
+                // Room for a turn handle, the floating bar above it (#243), on its own box's
+                // top for a rectangle, ellipse or text box (#247).
+                if turns_by_handle(a) && self.arranging() && movable(a) {
+                    let gap = (ROTATE_GAP + 8.0) / self.zoom.max(0.01);
+                    match own_turn(a) {
+                        Some(s) => {
+                            let (_, at) = s.knob(gap);
+                            b = union(b, [at.x, at.y, at.x, at.y]);
+                        }
+                        None => b[1] -= gap,
+                    }
+                }
+                Some((a.page, b))
+            }
+            // Several comments (#246): the box round them all.
+            Selection::Annots { page, .. } => {
+                let boxes = self.selected_annots().into_iter().map(shown);
+                Some((page, boxes.reduce(union)?))
+            }
+            Selection::Words { end: (page, _), .. } => {
+                let words = self.words.get(&page)?;
+                let run = &words[self.selection.words_on(page, words.len())?];
+                let bbox = run.iter().map(|w| w.bbox).reduce(union)?;
+                Some((page, bbox))
+            }
+            Selection::Link { .. }
+            | Selection::Fields { .. }
+            | Selection::Pages(_)
+            | Selection::None => None,
         }
-        // Several comments (#246): the box round them all.
-        if let Some((page, _)) = self.selection.annots().filter(|_| self.several_annots()) {
-            let boxes = self.selected_annots().into_iter().map(shown);
-            return Some((page, boxes.reduce(union)?));
-        }
-        let Selection::Words { end: (page, _), .. } = self.selection else {
-            return None;
-        };
-        let words = self.words.get(&page)?;
-        let run = &words[self.selection.words_on(page, words.len())?];
-        let bbox = run.iter().map(|w| w.bbox).reduce(union)?;
-        Some((page, bbox))
     }
 
     /// Whether the box with the keyboard takes text styles from its keys (Ctrl+B, Ctrl+I,
@@ -8499,69 +8514,86 @@ impl Editor {
     /// Delete the selected objects, or the selected annotations unless locked: several
     /// together, with their replies (#246).
     pub fn delete_selected(&mut self) {
-        let annots: Vec<(u32, u16)> = (self.selected_annots().iter())
-            .filter(|a| !a.locked())
-            .map(|a| a.id)
-            .collect();
-        if let Some((p, ids)) = self.selection.object_ids() {
-            self.actions.push(Action::Delete(p, ids));
-        } else if let Some((p, id)) = self.selection.link() {
-            self.actions.push(Action::RemoveLink(p, id));
-        } else if let Some((p, _)) = self.selection.annots().filter(|_| !annots.is_empty()) {
-            self.actions.push(Action::DeleteAnnots(p, annots));
-        } else if let Some((p, fields)) = self.changeable_fields() {
-            let ids = fields.into_iter().map(|f| f.0).collect();
-            self.actions.push(Action::DeleteFields(p, ids));
-        }
+        let change = match self.selection {
+            Selection::Objects { .. } => match self.selection.object_ids() {
+                Some((page, ids)) => Action::Delete(page, ids),
+                None => return,
+            },
+            Selection::Link { page, id } => Action::RemoveLink(page, id),
+            Selection::Annots { page, .. } => {
+                let annots: Vec<(u32, u16)> = (self.selected_annots().iter())
+                    .filter(|a| !a.locked())
+                    .map(|a| a.id)
+                    .collect();
+                if annots.is_empty() {
+                    return;
+                }
+                Action::DeleteAnnots(page, annots)
+            }
+            Selection::Fields { .. } => match self.changeable_fields() {
+                Some((page, fields)) => {
+                    Action::DeleteFields(page, fields.into_iter().map(|f| f.0).collect())
+                }
+                None => return,
+            },
+            Selection::Pages(_) | Selection::Words { .. } | Selection::None => return,
+        };
+        self.actions.push(change);
     }
 
     /// Move the selected objects, or annotation (arrow tool), by (dx, dy) points.
     pub fn nudge(&mut self, dx: f32, dy: f32) {
-        // Form fields, unless one of them is locked or signed (#231, #402).
-        if self.selection.fields().is_some() {
-            if let Some((p, fields)) = self.changeable_fields() {
-                let to = (fields.into_iter())
-                    .map(|(id, b)| (id, shifted(b, dx, dy)))
-                    .collect();
-                self.actions.push(Action::MoveFields(p, to));
-            }
-            return;
-        }
-        // A link selected with the Link tool, as a drag moves it.
-        if let Some(l) = self.selected_link().filter(|_| self.tool == Tool::Link) {
-            if let Some((p, _)) = self.selection.link() {
-                let to = shifted(l.bbox, dx, dy);
-                self.actions.push(Action::MoveLink(p, l.id, to));
-            }
-            return;
-        }
-        if self.annot_moves() {
-            if let Some(a) = self.selected_annot() {
-                let b = a.bbox;
-                let to = [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy];
-                self.actions.push(Action::MoveAnnot(a.page, a.id, to));
-                return;
-            }
-            // Several, as a drag moves them (#246).
-            if let Some((p, _)) = self.selection.annots() {
-                let (to, said) = self.annots_moved(dx, dy);
-                self.actions.push(Action::MoveAnnots(p, to));
-                if said.is_some() {
-                    self.select_note = said;
+        let change = match self.selection {
+            // Form fields, unless one of them is locked or signed (#231, #402).
+            Selection::Fields { .. } => match self.changeable_fields() {
+                Some((page, fields)) => Action::MoveFields(
+                    page,
+                    (fields.into_iter())
+                        .map(|(id, b)| (id, shifted(b, dx, dy)))
+                        .collect(),
+                ),
+                None => return,
+            },
+            // A link selected with the Link tool, as a drag moves it.
+            Selection::Link { page, .. } => {
+                match self.selected_link().filter(|_| self.tool == Tool::Link) {
+                    Some(l) => Action::MoveLink(page, l.id, shifted(l.bbox, dx, dy)),
+                    None => return,
                 }
-                return;
             }
-        }
-        let Some((p, ids)) = self.selection.object_ids().filter(|_| self.object_moves()) else {
-            return;
+            Selection::Annots { .. } if !self.annot_moves() => return,
+            Selection::Annots { page, .. } => match self.selected_annot() {
+                Some(a) => {
+                    let b = a.bbox;
+                    let to = [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy];
+                    Action::MoveAnnot(a.page, a.id, to)
+                }
+                // Several, as a drag moves them (#246).
+                None => {
+                    let (to, said) = self.annots_moved(dx, dy);
+                    if said.is_some() {
+                        self.select_note = said;
+                    }
+                    Action::MoveAnnots(page, to)
+                }
+            },
+            Selection::Objects { .. } => {
+                let moving = self.selection.object_ids().filter(|_| self.object_moves());
+                let Some((page, ids)) = moving else {
+                    return;
+                };
+                let objs = self.objs.get(&page).map_or(&[][..], |v| v);
+                let boxes: Vec<(usize, [f32; 4])> = (ids.into_iter())
+                    .filter_map(|id| Some((id, shifted(objs.get(id)?.bbox, dx, dy))))
+                    .collect();
+                if boxes.is_empty() {
+                    return;
+                }
+                Action::SetBox(page, boxes)
+            }
+            Selection::Pages(_) | Selection::Words { .. } | Selection::None => return,
         };
-        let objs = self.objs.get(&p).map_or(&[][..], |v| v);
-        let boxes: Vec<(usize, [f32; 4])> = (ids.into_iter())
-            .filter_map(|id| Some((id, shifted(objs.get(id)?.bbox, dx, dy))))
-            .collect();
-        if !boxes.is_empty() {
-            self.actions.push(Action::SetBox(p, boxes));
-        }
+        self.actions.push(change);
     }
 
     /// Line up the objects selected, if the tool in use can move them (NEW-08), or the form
@@ -8570,22 +8602,28 @@ impl Editor {
     /// change. Already lined up, nothing changes.
     pub fn align(&mut self, how: Align, sizes: &[(f32, f32)]) {
         let size = |page: usize| sizes.get(page).copied();
-        if self.selection.fields().is_some() {
-            if let Some((page, fields)) = self.changeable_fields() {
-                let to = size(page).map(|s| arrange::align(&fields, how, s));
-                self.move_fields(page, to.unwrap_or_default());
+        match self.selection {
+            Selection::Fields { .. } => {
+                if let Some((page, fields)) = self.changeable_fields() {
+                    let to = size(page).map(|s| arrange::align(&fields, how, s));
+                    self.move_fields(page, to.unwrap_or_default());
+                }
             }
-            return;
-        }
-        let Some((page, _)) = self.selection.objects().filter(|_| self.object_moves()) else {
-            return;
-        };
-        let Some(size) = size(page) else {
-            return;
-        };
-        let boxes = arrange::align(&self.held_boxes(page), how, size);
-        if !boxes.is_empty() {
-            self.actions.push(Action::SetBox(page, boxes));
+            Selection::Objects { page, .. } if self.object_moves() => {
+                let Some(size) = size(page) else {
+                    return;
+                };
+                let boxes = arrange::align(&self.held_boxes(page), how, size);
+                if !boxes.is_empty() {
+                    self.actions.push(Action::SetBox(page, boxes));
+                }
+            }
+            Selection::Objects { .. }
+            | Selection::Annots { .. }
+            | Selection::Link { .. }
+            | Selection::Pages(_)
+            | Selection::Words { .. }
+            | Selection::None => {}
         }
     }
 
@@ -8593,18 +8631,24 @@ impl Editor {
     /// if the tool in use can move them, or three or more form fields, unless one is locked
     /// or signed (#402), in one change.
     pub fn distribute(&mut self, axis: Axis) {
-        if self.selection.fields().is_some() {
-            if let Some((page, fields)) = self.changeable_fields() {
-                self.move_fields(page, arrange::distribute(&fields, axis));
+        match self.selection {
+            Selection::Fields { .. } => {
+                if let Some((page, fields)) = self.changeable_fields() {
+                    self.move_fields(page, arrange::distribute(&fields, axis));
+                }
             }
-            return;
-        }
-        let Some((page, _)) = self.selection.objects().filter(|_| self.object_moves()) else {
-            return;
-        };
-        let boxes = arrange::distribute(&self.held_boxes(page), axis);
-        if !boxes.is_empty() {
-            self.actions.push(Action::SetBox(page, boxes));
+            Selection::Objects { page, .. } if self.object_moves() => {
+                let boxes = arrange::distribute(&self.held_boxes(page), axis);
+                if !boxes.is_empty() {
+                    self.actions.push(Action::SetBox(page, boxes));
+                }
+            }
+            Selection::Objects { .. }
+            | Selection::Annots { .. }
+            | Selection::Link { .. }
+            | Selection::Pages(_)
+            | Selection::Words { .. }
+            | Selection::None => {}
         }
     }
 
@@ -8630,25 +8674,39 @@ impl Editor {
     /// Q2), if the tool in use can move them, in one change; or the annotation selected,
     /// about its middle, a text box by quarter turns only (#247).
     pub fn turn(&mut self, how: Turn) {
-        let (quarters, any) = self.annot_turns();
-        if let Some(a) = self.selected_annot().filter(|_| quarters) {
-            let deg = how.degrees();
-            if any || frame::quarter(deg).is_some() {
-                self.actions.push(Action::RotateAnnot(a.page, a.id, deg));
+        let deg = how.degrees();
+        let change = match self.selection {
+            Selection::Annots { .. } => {
+                let (quarters, any) = self.annot_turns();
+                match self.selected_annot().filter(|_| quarters) {
+                    Some(a) if any || frame::quarter(deg).is_some() => {
+                        Action::RotateAnnot(a.page, a.id, deg)
+                    }
+                    _ => return,
+                }
             }
-            return;
-        }
-        let Some((page, held)) = self.selection.objects().filter(|_| self.object_moves()) else {
-            return;
+            Selection::Objects { .. } if self.object_moves() => {
+                let Some((page, held)) = self.selection.objects() else {
+                    return;
+                };
+                let objs = self.objs.get(&page).map_or(&[][..], |v| v);
+                let to = |id: usize, o: &PageObject| (id, o.frame, frame::normal(o.turn + deg));
+                let frames: Vec<_> = (held.iter())
+                    .filter_map(|h| Some(to(h.id, objs.get(h.id)?)))
+                    .collect();
+                if frames.is_empty() {
+                    return;
+                }
+                Action::SetFrames(page, frames)
+            }
+            Selection::Objects { .. }
+            | Selection::Link { .. }
+            | Selection::Fields { .. }
+            | Selection::Pages(_)
+            | Selection::Words { .. }
+            | Selection::None => return,
         };
-        let objs = self.objs.get(&page).map_or(&[][..], |v| v);
-        let to = |id: usize, o: &PageObject| (id, o.frame, frame::normal(o.turn + how.degrees()));
-        let frames: Vec<_> = (held.iter())
-            .filter_map(|h| Some(to(h.id, objs.get(h.id)?)))
-            .collect();
-        if !frames.is_empty() {
-            self.actions.push(Action::SetFrames(page, frames));
-        }
+        self.actions.push(change);
     }
 
     /// Flip the objects selected, each across the line through its own middle (#239); none
@@ -8881,22 +8939,28 @@ impl Editor {
             self.end_paragraph(false);
             return;
         }
-        if self.selection.annots().is_some() {
-            self.selection.clear_annot();
-            return;
-        }
-        // A link first lets go of the link; the Link tool then gives way to the read tool.
-        if self.selection.link().is_some() {
-            self.selection.clear_link();
-            return;
-        }
-        // So with form fields, what was typed in the inspector kept; a radio button put down
-        // next then starts a group of its own (#231).
-        if self.selection.fields().is_some() {
-            let change = self.take_props_change();
-            self.actions.extend(change);
-            self.selection.clear_field();
-            return;
+        match self.selection {
+            Selection::Annots { .. } => {
+                self.selection.clear_annot();
+                return;
+            }
+            // A link first lets go of the link; the Link tool then gives way to the read tool.
+            Selection::Link { .. } => {
+                self.selection.clear_link();
+                return;
+            }
+            // So with form fields, what was typed in the inspector kept; a radio button put
+            // down next then starts a group of its own (#231).
+            Selection::Fields { .. } => {
+                let change = self.take_props_change();
+                self.actions.extend(change);
+                self.selection.clear_field();
+                return;
+            }
+            Selection::Objects { .. }
+            | Selection::Words { .. }
+            | Selection::Pages(_)
+            | Selection::None => {}
         }
         match self.tool {
             Tool::Read => {
@@ -10074,21 +10138,17 @@ impl Editor {
     }
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
-        if self.selection.annot().is_some() {
-            self.annot_inspector(ui);
-            return;
-        }
-        if self.several_annots() {
-            self.annots_inspector(ui);
-            return;
-        }
-        if self.selection.link().is_some() {
-            self.link_inspector(ui);
-            return;
-        }
-        if self.selection.fields().is_some() {
-            self.field_inspector(ui);
-            return;
+        match self.selection {
+            Selection::Annots { ref ids, .. } if ids.len() == 1 => {
+                return self.annot_inspector(ui);
+            }
+            Selection::Annots { .. } => return self.annots_inspector(ui),
+            Selection::Link { .. } => return self.link_inspector(ui),
+            Selection::Fields { .. } => return self.field_inspector(ui),
+            Selection::Objects { .. }
+            | Selection::Words { .. }
+            | Selection::Pages(_)
+            | Selection::None => {}
         }
         self.sync_insp();
         let page = self.selection.objects().map(|(p, _)| p);

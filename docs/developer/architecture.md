@@ -1180,10 +1180,14 @@ object moves them all (`start_move`: `Dragged::Objects`, the box round them all 
 draws them moved). What a drag takes is one `Dragged` (an object, objects, a comment, comments or form fields):
 `drag_done`, the change it ends in, and `drag_to`'s snapping match on it with no `_` arm, so that a new kind is a
 compile error there until it is handled (#535); a turn's angle is `Drag::swept`, so `orig` and `cur` are always
-where it was and where it goes. The read tool's Shift+click toggles a picture or shape too, unless words are
-selected, which it extends. With both tools a drag begins (`page_ui`'s `begins`) only once the pointer is further
-from the press than egui's click distance: egui takes a press held still for 0.8 s for a drag, so it waits in `Editor::still`, and let
-go before it moves it is a click (`still_click`). Ctrl+A is `Act::SelectAllObjects` (the arrow's), sharing the
+where it was and where it goes. So with what acts on the selection by its kind, each matching `Selection` with no
+`_` arm: `Editor::delete_selected`, `nudge`, `align`, `distribute`, `turn`, `escape`, `inspector`, `heading`,
+`owns_panel`, `selected_box` and `selection_box`; the app's Paste, `copy_selected` (Copy and Cut) and `duplicate`;
+and `Tab::fill_ctx`, whose `Ctx` flags for what is selected come from one match. The read tool's Shift+click
+toggles a picture or shape too, unless words are selected, which it extends. With both tools a drag begins
+(`page_ui`'s `begins`) only once the pointer is further from the press than egui's click distance: egui takes a
+press held still for 0.8 s for a drag, so it waits in `Editor::still`, and let go before it moves it is a click
+(`still_click`). Ctrl+A is `Act::SelectAllObjects` (the arrow's), sharing the
 key with `SelectAllText` (the read tool's and the Text tool's, `actions::text_tool`) by being enabled for another
 tool, and a page-only key left to a text box. Several held get no handles: each is
 outlined and a dashed box drawn round them all. Core changes several objects of a page in one rewrite
@@ -1218,12 +1222,13 @@ within `SNAP_PX` (6) screen pixels, across and down apart; a resize snaps only t
 with. `Snaps::guides` makes a dashed line (`GUIDE`, a pink seen on any paper) through each place meeting a line,
 along the box and every box meeting it there, drawn in `page_ui` after the marquee. Alt (`page_ui`'s `keys`) and
 the app's `Settings::snap` (`Act::ToggleSnap`, lent to each tab's `Editor::snap` every frame as `paragraphs` is)
-turn it off; comments (`Dragged::Annot`, `Dragged::Annots`), a line's ends and turns never snap, nor do nudges. The band's Align objects
-(Word's Align, named by its tooltip so it isn't read as aligning text) is a menu button (`band::ALIGN_MENU`), the
-objects' right-click menu shows `actions::ALIGNS` as an Align objects submenu (`menu_of`), which `toolbar_items`
-leaves off the floating bar and the docked buttons (as word processors' bars do), and the band's menus draw the
-File menu's separators between commands of one of its submenus (`actions::menu_list`, `menu::line_between`). `Ctx::objects` counts the objects held,
-for Distribute's three (`why_not`: "Select three or more objects first.").
+turn it off; comments (`Dragged::Annot`, `Dragged::Annots`), a line's ends and turns never snap, nor do nudges. The
+band's Align objects (Word's Align, named by its tooltip so it isn't read as aligning text) is a menu button
+(`band::ALIGN_MENU`), the objects' right-click menu shows `actions::ALIGNS` as an Align objects submenu (`menu_of`),
+which `toolbar_items` leaves off the floating bar and the docked buttons (as word processors' bars do), and the
+band's menus draw the File menu's separators between commands of one of its submenus (`actions::menu_list`,
+`menu::line_between`). `Ctx::objects` counts the objects held, for Distribute's three (`why_not`: "Select three
+or more objects first.").
 
 Rulers, the grid and guides (#242). The rulers (`rulers.rs`, `Tab::rulers_ui`) are two strips along the pages'
 view, `rulers::THICK` points thick, drawn while `Settings::rulers`: `rulers::ticks` gives each tick and label in

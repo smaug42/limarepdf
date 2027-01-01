@@ -4014,13 +4014,20 @@ impl Tab {
         c.cover = self.cover;
         c.can_undo = self.can_undo();
         c.can_redo = self.can_redo();
-        c.words = self.ed.selected_text().is_some();
-        c.object = self.ed.has_object();
-        let held = self
-            .ed
-            .selection
-            .objects()
-            .map_or(&[][..], |(_, held)| held);
+        // What is selected, by its kind (#535: each matched, none left to a catch-all), looked
+        // up as the commands look it up: words by their text, a link or comments once their
+        // page's are read.
+        let (mut held, mut link, mut annots) = (&[][..], None, Vec::new());
+        (c.words, c.object, c.pages, c.field_sel, c.fields) = (false, false, false, false, 0);
+        match self.ed.selection {
+            Selection::Words { .. } => c.words = self.ed.selected_text().is_some(),
+            Selection::Objects { held: ref h, .. } => (c.object, held) = (true, h.as_slice()),
+            Selection::Pages(_) => c.pages = true,
+            Selection::Link { .. } => link = self.ed.selected_link().map(|l| &l.target),
+            Selection::Annots { .. } => annots = self.ed.selected_annots(),
+            Selection::Fields { ref ids, .. } => (c.field_sel, c.fields) = (true, ids.len()),
+            Selection::None => {}
+        }
         c.objects = held.len();
         c.obj_kind = match held {
             [one] => Some(one.kind),
@@ -4030,7 +4037,6 @@ impl Tab {
         c.obj_lines = held.iter().any(|h| h.kind == ObjKind::Text);
         c.obj_only_text = (!held.is_empty())
             && (held.iter()).all(|h| matches!(h.kind, ObjKind::Text | ObjKind::HiddenText));
-        c.pages = self.ed.selection.pages().is_some();
         c.organise = self.organising();
         c.cut = !self.cut.is_empty();
         c.tool = Some(self.ed.tool);
@@ -4043,13 +4049,11 @@ impl Tab {
         c.field = field.is_some();
         c.field_button = field.is_some_and(|f| f.kind == limarepdf_core::FieldKind::Button);
         c.fields_shown = self.ed.form.highlight;
-        let link = self.ed.selected_link().map(|l| &l.target);
         c.link = link.is_some();
         c.link_opens = link.is_some_and(|t| !matches!(t, LinkTarget::Unfollowed(_)));
         c.link_address = link.is_some_and(|t| matches!(t, LinkTarget::Uri(_)));
         // One comment or several (#246): their status when they share it, and ticked when
         // each is.
-        let annots = self.ed.selected_annots();
         let annot = self.ed.selected_annot();
         c.annot = !annots.is_empty();
         c.annots = annots.len();
@@ -4067,8 +4071,6 @@ impl Tab {
         (c.annot_turns, c.annot_steps) = self.ed.annot_turns();
         c.point_side = self.ed.point_side() && !c.annot_locked;
         c.point_corner = self.ed.point_corner() && !c.annot_locked;
-        c.field_sel = self.ed.selection.fields().is_some();
-        c.fields = self.ed.selection.fields().map_or(0, |(_, ids)| ids.len());
         c.many_pages = self.page_count() > 1;
         (c.field_locked, c.field_changes) = self.ed.field_state().unwrap_or_default();
         c.field_look = self.ed.field_look().is_some();
