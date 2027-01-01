@@ -28,8 +28,8 @@ A selection across pages gets one highlight on each page, all in one undo step.
 ## Add a note or a text box
 
 **Review** in the command band holds the commenting tools: **Note**, **Text box** (its ▾ has callouts), **Draw**
-(the pen; its ▾ has rectangles, ellipses and lines), **Stamp** and **Attach file** ([Attach a file](#attach-a-file);
-also in ☰ > Review).
+(the pen; its ▾ has rectangles, ellipses, polygons, clouds, lines and polylines), **Stamp** and **Attach file**
+([Attach a file](#attach-a-file); also in ☰ > Review).
 
 **A note** (a sticky note with a comment):
 
@@ -277,7 +277,7 @@ one annotation on several pages: each of them shows it, and it has one card, und
   the page. With nothing selected, Next starts from the page you are reading.
 - **Search** with the box at the top: the cards whose comment, replies or marked words hold what you type stay.
 - **Filter ▾** shows only some types (Note, Highlight and so on), some authors, some statuses (None, Accepted,
-  Rejected, Cancelled, Completed), those you ticked or not, or the page you are reading (with any annotation on it
+  Cancelled, Completed, Rejected), those you ticked or not, or the page you are reading (with any annotation on it
   that an earlier page has too). **Clear filters** shows them all again. The count above the
   cards says how many show, such as "4 of 12 comments". The filter and the search belong to the document's tab, and
   nothing about them is saved in the file.

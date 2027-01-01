@@ -220,6 +220,18 @@ LimarePDF only trusts signers you have told it to trust. Compare the certificate
 the signer, then choose Trust this signer…, or trust their organisation's authority. See
 [Trusting signers](signatures.md#trusting-signers).
 
+A signer you trust shows red too when their certificate was withdrawn before the signature, or with no trusted
+timestamp to show the signature came first: the **Revocation** group in Details says "withdrawn on …". Trusting
+them again doesn't change that; ask the signer to sign again with a certificate that is still good. See
+[Withdrawn certificates](signatures.md#withdrawn-certificates).
+
+### Signing says no timestamp came
+
+The timestamp server set in **Settings > Signing** couldn't be reached, refused, answered with something that
+doesn't check, or didn't answer in 30 seconds; the window says which. Nothing was signed. Check the address and
+your network (the server is asked straight, never through a proxy), then sign again, or choose **Sign without
+timestamp** to sign with your computer's time. See [Timestamps](signatures.md#timestamps).
+
 ### I forgot my digital ID's password
 
 There is no way back in, by design. Make a new digital ID, and send the people who trusted the old one your new

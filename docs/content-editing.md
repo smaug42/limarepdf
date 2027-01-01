@@ -192,8 +192,9 @@ its own edges, as text sits inside a text box in Acrobat: the outline stays wher
 - **Increase indent** and **Decrease indent** in **Edit > Paragraph** in the band, or Ctrl+M and Ctrl+Shift+M
   (⌘M and ⇧⌘M on a Mac), move its left indent in to the next half inch or back to the one before, the first line
   with it.
-- Ctrl+T and Ctrl+Shift+T move the lines after the first in half an inch, or back, the first line staying where it
-  starts: a hanging indent.
+- **Hanging indent** and **Reduce hanging indent** (in ☰ > Edit > Indents and spacing, or Ctrl+T and Ctrl+Shift+T)
+  move the lines after the first in half an inch, or back, the first line staying where it starts: a hanging
+  indent.
 - **Line spacing** in **Edit > Paragraph** spaces its lines **Single spacing**, **1.15 lines**, **1.5 lines** or
   **Double spacing**, multiples of its font's own line height as in Word; the spacing it has is ticked. **Line
   spacing options…**, at its foot, opens the inspector's **Indents and spacing**.
@@ -590,7 +591,8 @@ Pictures, shapes and lines of text turn as they do in PowerPoint or Google Slide
   Rotate, in the command search (Ctrl+Shift+P: type "rotate" or "flip"), and in a **Rotate** submenu when you
   right-click selected objects.
 - **Alt+→** and **Alt+←** (Option on a Mac) turn the selected objects 15° clockwise or counter-clockwise.
-- **Rotation**, under **Position and size** in the inspector, sets the angle in degrees, clockwise, from 0 to 359.
+- **Rotation**, under **Position and size** in the inspector, sets the angle in degrees, clockwise: type from −360
+  to 360 (−90 is 270), and it shows from 0 to 359.
 
 Several objects selected each turn about their own middle, staying where they are, as in Word and PowerPoint. Each
 turn is one undo step, and the objects stay selected.
@@ -672,8 +674,8 @@ pasted as it would be, and LimarePDF lets go of the objects.
 
 A copy brings what it needs, so it looks the same in another document: its fonts, pictures, colours, gradients and
 patterns, and layers, a layer hidden where it came from staying hidden. Pasted again in the same document, the
-copies add only their drawing to the file. Objects from a password-protected document make the document you paste
-them into protected too, as its pages do: LimarePDF keeps no recovery copies of it.
+copies add only their drawing to the file. Objects from a password-protected document are treated as its pages
+are: LimarePDF keeps no recovery copies of the document you paste them into (it doesn't get the password).
 
 A click where objects overlap selects the one in front. An object is hidden where a picture or a filled shape
 drawn after it covers it, so a click there doesn't find it; once you bring it to the front, it is what a click

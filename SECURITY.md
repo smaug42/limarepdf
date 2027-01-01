@@ -34,6 +34,10 @@ Report privately anything that lets a document or another person do what LimareP
 - password protection weaker than [Password protection](docs/security.md) describes, or a digital ID's key or
   password leaking;
 - a document that makes LimarePDF run a program, open a link or website, or read or write a file without asking;
+- LimarePDF using the network other than when it says it does ([Features](docs/features.md): printing, a
+  timestamp when you sign with one, checking signatures online and adding long-term validation), or sending more
+  than it says (a digest to the timestamp server, which certificates to the certificates' servers, nothing of the
+  document);
 - release files that don't match their signatures or build attestations.
 
 A crash, a hang, or a document that is drawn wrongly is an ordinary bug: report it in the

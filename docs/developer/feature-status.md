@@ -7,9 +7,10 @@ people working on LimarePDF. The user guide's [Features](../features.md) is the 
 text can be highlighted and marked; notes, text boxes, shapes, lines, freehand drawings, replies and attached files
 added, and comments given a review status and ticked. Content can be redacted for good, and documents filled in and
 signed with a picture of your signature. Digital signatures
-can be checked, made with your own or an imported digital ID, certified, and kept valid when a signed document is
-saved, in the app and from the command line; Adobe Acrobat Reader shows LimarePDF's signatures, and fuller round trips
-with Acrobat are still to be tested.
+can be checked (withdrawn certificates too, online when asked), made with your own or an imported digital ID, with
+a trusted timestamp, in password-protected documents too, certified, given long-term validation, and kept valid when
+a signed document is saved, in the app and from the command line; Adobe Acrobat Reader shows LimarePDF's
+signatures, and fuller round trips with Acrobat are still to be tested.
 
 ## What LimarePDF does
 

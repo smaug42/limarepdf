@@ -1306,8 +1306,6 @@ fn trust_unsure(why: Option<String>) -> String {
     })
 }
 
-/// Why a document set to be saved with a password isn't signed: signing writes it with the
-/// protection its file has, so the signed file wouldn't have the password set (#251).
 /// A file LimarePDF wrote from a tab, to open in its place ([`App::open_written`]).
 struct WrittenFile {
     path: PathBuf,
@@ -1318,6 +1316,8 @@ struct WrittenFile {
     confirmed: bool,
 }
 
+/// Why a document set to be saved with a password isn't signed: signing writes it with the
+/// protection its file has, so the signed file wouldn't have the password set (#251).
 fn protected_save_not_signed() -> String {
     format!(
         "You set a password that applies when you save, but signing writes the document with \

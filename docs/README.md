@@ -20,7 +20,8 @@ it.
   merge, split, crop and resize pages.
 - [Comments and markup](comments-and-markup.md): highlights, notes, text boxes, shapes, drawings, attached
   files, replies, and a status or tick on each.
-- [Editing text and pictures](content-editing.md): change what is on the page, and add text and pictures.
+- [Editing text and pictures](content-editing.md): change what is on the page, a paragraph's indents and spacing
+  too; add text and pictures; move, turn, flip and crop them.
 - [Checking spelling](spelling.md): words spelt wrongly marked as you type, Review > Spelling, languages and
   dictionaries.
 - [Filling in forms](forms.md): fill in, reset and flatten forms.
@@ -33,12 +34,13 @@ it.
 - [Export and printing](export-and-printing.md): printing, pages as pictures, and text.
 - [Password protection](security.md): protect a document, or open a protected one.
 - [Redaction](redaction.md): remove content for good, and remove hidden information.
-- [Digital signatures](signatures.md): check signed documents, and sign with a digital ID.
+- [Digital signatures](signatures.md): check signed documents, sign with a digital ID (with a timestamp,
+  protected documents too), and add long-term validation.
 
 ## Reference
 
-- [The desktop app](gui.md): every part of the window, the tools, saving and recovery copies, document properties,
-  keyboard shortcuts and settings.
+- [The desktop app](gui.md): every part of the window, the tools, saving and recovery copies, document properties
+  (custom properties and XMP metadata too), keyboard shortcuts and settings.
 - [The command line](cli.md): `limarepdf-cli`, for scripts and batches.
 - [Rendering](rendering.md): how pages are drawn, and what isn't drawn right yet.
 - [Digital signatures in depth](signatures-in-depth.md): what each result means, which changes after signing are

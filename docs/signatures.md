@@ -6,8 +6,9 @@ Check the digital signatures on a PDF you receive, see what changed after each o
 own digital ID. A valid signature proves that what it signed hasn't changed since the signer's key signed it; whose
 key that is, you confirm once, by trusting the signer. Checking needs nothing: no network, no account, no
 certificates installed. LimarePDF goes online only when you ask it to: to check a signature ([Withdrawn
-certificates](#withdrawn-certificates)) or to add what checks it offline ([Long-term
-validation](#long-term-validation)). It follows Adobe Acrobat's rules so
+certificates](#withdrawn-certificates)), to add what checks it offline ([Long-term
+validation](#long-term-validation)), and to ask the timestamp server you set for a timestamp when you sign
+([Timestamps](#timestamps)). It follows Adobe Acrobat's rules so
 signed documents can go back and forth between them; round trips with Acrobat itself are still to be tested (see
 [Compatibility](#compatibility)). It trusts only the signers and authorities you add, and a password-protected
 document it signs keeps its protection ([Password protection](security.md#sign-a-protected-document)).

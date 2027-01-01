@@ -38,7 +38,11 @@ commands…: type to find one, Enter to run it.
 right of the commands row, or View > Show > Compact commands, turns it on and off; windows under 600 points high
 show the commands compact by themselves. It belongs to the Full interface and is greyed in the Minimal one.
 
-**Crop.** Trimming the margins of a page as it is shown. The content outside is hidden, not deleted.
+**Callout.** A text box with a line from it to what it is about, ending in an arrowhead there, as in Acrobat
+(see [Add a note or a text box](comments-and-markup.md#add-a-note-or-a-text-box)).
+
+**Crop.** Trimming the margins of a page as it is shown, or the edges of a picture on it (see [Crop a
+picture](content-editing.md#crop-a-picture)). What is outside is hidden, not deleted.
 
 **Digital ID.** What you sign digital signatures with: a certificate and the private key that goes with it, kept
 in a password-protected file. You can make your own in LimarePDF or import one from an organisation.
@@ -64,6 +68,13 @@ reader. What was drawn is ordinary page content, which content editing can still
 (see [Move, resize or delete](content-editing.md#move-resize-or-delete)).
 
 **Form field.** A box in a form to fill in: a text field, checkbox, radio button or list.
+
+**Grid.** Lines shown over the pages, as graph paper, at a spacing you choose; with Snap to grid on, what you move
+or resize snaps to them. It isn't saved or printed (see [Rulers, grid and
+guides](content-editing.md#rulers-grid-and-guides)).
+
+**Guide.** A line across a page, dragged out of a ruler, which what you move or resize snaps to. Guides are kept
+with each page in the document, but aren't printed.
 
 **Header and footer.** Text repeated at the top or bottom of every page, such as page numbers or a date.
 
@@ -131,6 +142,10 @@ Unlike covering something with a black box, nothing can bring it back.
 **Redaction code.** Text written over a redacted area to say why it was removed, usually the part of a law that
 allows it, such as (b)(6) under the U.S. Freedom of Information Act or 19(1) under Canada's Access to Information
 Act.
+
+**Review status.** What a reviewer says of a comment, as in Acrobat: Accepted, Cancelled, Completed, Rejected or
+None, kept under the reviewer's name with the earlier ones (see [Set a comment's status, or tick
+it](comments-and-markup.md#set-a-comments-status-or-tick-it)).
 
 **Revocation.** A certificate authority withdrawing a certificate before it runs out, when its key was stolen, say.
 The authority says which it withdrew in OCSP answers and certificate revocation lists (CRLs), which a signed
