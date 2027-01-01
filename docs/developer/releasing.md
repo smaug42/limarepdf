@@ -7,8 +7,9 @@ How a release is made, for maintainers.
 1. On a branch from `main`:
    - set the new version in `Cargo.toml` (`[workspace.package]`), and run a build so `Cargo.lock` follows;
    - update the status line in `docs/developer/feature-status.md` if it names the version;
-   - in `CHANGELOG.md`, rename the `## [Unreleased]` section to `## [x.y.z] - date`. Changes are added to
-     Unreleased as they are made;
+   - in `CHANGELOG.md`, rename the `## [Unreleased]` section to `## [x.y.z] - date`, and move the release below
+     it, word for word, to the top of `CHANGELOG-history.md`, under its title, so `CHANGELOG.md` holds the latest
+     release and what has changed since. Changes are added to Unreleased as they are made;
    - check the signature crates listed in [How it is built](architecture.md#signature-crates) are at their latest
      versions, and update the table's versions;
    - run `cargo deny check` (`cargo install cargo-deny --locked --version` with the version `ci.yml`'s `deny` job
@@ -117,8 +118,8 @@ released, but without link-time optimisation, which every test executable would 
 That build can't be reused by the release build, so one job doing both took as long as the two together (about 38
 minutes on the Intel Mac). Its `build` job builds the binaries with `--release` and packages (both jobs build with
 `--locked`: from `Cargo.lock` exactly, the versions the `deny` job checked; a `Cargo.lock` out of date with
-`Cargo.toml` fails the job instead of being updated on the runner)
-`limarepdf-<version>-<platform>.tar.gz` (`.zip` on Windows), holding the binaries, the README, `CHANGELOG.md`, `SECURITY.md`, `docs/` and
+`Cargo.toml` fails the job instead of being updated on the runner) `limarepdf-<version>-<platform>.tar.gz` (`.zip`
+on Windows), holding the binaries, the README, `CHANGELOG.md`, `CHANGELOG-history.md`, `SECURITY.md`, `docs/` and
 the licences. The archives are made on the runner because Actions artifacts lose Unix file permissions; on the
 Actions page each artifact therefore downloads as a zip with the archive inside. The Mac builds target macOS 11
 (`MACOSX_DEPLOYMENT_TARGET` at the top of the workflow; Rust's own default for Intel is 10.12).

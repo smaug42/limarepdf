@@ -66,7 +66,8 @@ package() {
   install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/256x256/apps" io.github.smaug42.limarepdf.png
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-* *-LICENSE-*.txt THIRD-PARTY-LICENSES.html
   # The guide, whose links reach the README and the licences beside it, as in the archive.
-  install -Dm644 -t "$pkgdir/usr/share/doc/limarepdf" README.md CHANGELOG.md SECURITY.md OCR-MODEL.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/limarepdf" README.md CHANGELOG.md CHANGELOG-history.md SECURITY.md \
+    OCR-MODEL.md
   cp -r --no-preserve=mode docs "$pkgdir/usr/share/doc/limarepdf/"
   ln -s "../../licenses/$pkgname/LICENSE-MIT" "$pkgdir/usr/share/doc/limarepdf/LICENSE-MIT"
   ln -s "../../licenses/$pkgname/LICENSE-APACHE" "$pkgdir/usr/share/doc/limarepdf/LICENSE-APACHE"
