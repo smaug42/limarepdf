@@ -1092,8 +1092,7 @@ enum Mode {
     /// where it goes and that point.
     Point(usize),
     /// Turning a drawing about the middle of its box (`orig`), or an object about the
-    /// middle of its own box (`orig`, its turn `Drag::turn`); `cur[0]` holds the angle
-    /// swept, in degrees, clockwise.
+    /// middle of its own box (`orig`, its turn `Drag::turn`), by `Drag::swept`.
     Rotate,
 }
 
@@ -1126,25 +1125,39 @@ fn rotate_cursor(ctx: &egui::Context) {
     );
 }
 
+/// What a drag moves, resizes or turns: one kind at a time, as the selection holds them. The
+/// change a drag ends in ([`Editor::drag_done`]) and what snaps ([`Editor::drag_to`]) match
+/// on it with no `_` arm, so that a new kind is a compile error there until it is handled
+/// (#535).
+enum Dragged {
+    /// One object, by its index in its page's objects: resized by a handle, or turned.
+    Object(usize),
+    /// Objects moved together (`Mode::Move`), each with its box as it was: `orig` and `cur`
+    /// are the box round them all.
+    Objects(Vec<(usize, [f32; 4])>),
+    /// One annotation: moved, resized or turned, or by a line's end, a point or a callout's
+    /// box.
+    Annot((u32, u16)),
+    /// Several annotations moved together (#246): each that can move, with its box as it
+    /// was; `orig` and `cur` the box round them.
+    Annots(Vec<AnnotBox>),
+    /// Form fields' widgets (#231, #402), each with its box as it was. A move takes them
+    /// all, `orig` and `cur` the box round them; a resize one, the field framed with
+    /// handles.
+    Fields(Vec<making::FieldBox>),
+}
+
 struct Drag {
     page: usize,
-    id: usize,
-    /// Moving an annotation, not object `id`.
-    annot: Option<(u32, u16)>,
-    /// Moving or resizing form fields' widgets (#231, #402), not object `id`: each with its
-    /// box as it was. A move takes them all, `orig` and `cur` the box round them; a resize
-    /// one, the field framed with handles.
-    fields: Vec<making::FieldBox>,
-    /// Moving several annotations together (#246), not object `id`: each that can move, with
-    /// its box as it was; `orig` and `cur` the box round them.
-    annots: Vec<AnnotBox>,
+    what: Dragged,
     mode: Mode,
     start: Pos2,
+    /// Where it was and where it goes (page points): a box, a line's ends, or a point and
+    /// the point Shift keeps its side from (see [`Mode`]).
     orig: [f32; 4],
     cur: [f32; 4],
-    /// Objects moved together (`Mode::Move`), with their boxes as they were: `orig` and
-    /// `cur` are the box round them all.
-    group: Vec<(usize, [f32; 4])>,
+    /// The angle swept since the press (`Mode::Rotate`), in degrees, clockwise.
+    swept: f32,
     /// What a move or resize of objects snaps to, and the lines it meets now (NEW-08).
     snapping: Snapping,
     /// The object's turn when `orig` and `cur` are its own box (#238): while it is turned,
@@ -1153,9 +1166,36 @@ struct Drag {
 }
 
 impl Drag {
+    /// A drag of `what` on `page` in `mode`, pressed at `start`, from `orig` (and `cur`
+    /// there too), turned `turn` when that is its own box.
+    fn new(page: usize, what: Dragged, mode: Mode, start: Pos2, orig: [f32; 4], turn: f32) -> Self {
+        Drag {
+            page,
+            what,
+            mode,
+            start,
+            orig,
+            cur: orig,
+            swept: 0.0,
+            snapping: Snapping::default(),
+            turn,
+        }
+    }
+
+    /// The annotation dragged, when it is one alone.
+    fn annot(&self) -> Option<(u32, u16)> {
+        match self.what {
+            Dragged::Annot(id) => Some(id),
+            _ => None,
+        }
+    }
+
     /// Annotation `id`'s box where a move of several takes it (#246), if it is one of them.
     fn carried(&self, id: (u32, u16)) -> Option<[f32; 4]> {
-        let (_, b) = self.annots.iter().find(|m| m.0 == id)?;
+        let Dragged::Annots(moving) = &self.what else {
+            return None;
+        };
+        let (_, b) = moving.iter().find(|m| m.0 == id)?;
         let (dx, dy) = (self.cur[0] - self.orig[0], self.cur[1] - self.orig[1]);
         Some(shifted(*b, dx, dy))
     }
@@ -4622,7 +4662,9 @@ impl Editor {
 
     /// Several annotations are selected (#246), not one alone.
     pub fn several_annots(&self) -> bool {
-        self.selection.annots().is_some_and(|(_, ids)| ids.len() > 1)
+        self.selection
+            .annots()
+            .is_some_and(|(_, ids)| ids.len() > 1)
     }
 
     /// Shift+click on annotation `id` on `page` (#246): added to those selected there, or
@@ -4697,20 +4739,8 @@ impl Editor {
             self.select_note = Some(STAY_ON_TEXT.into());
             return;
         };
-        self.drag = Some(Drag {
-            page,
-            id: 0,
-            annot: None,
-            fields: Vec::new(),
-            annots: moving,
-            mode: Mode::Move,
-            start,
-            orig: b,
-            cur: b,
-            group: Vec::new(),
-            snapping: Snapping::default(),
-            turn: 0.0,
-        });
+        let what = Dragged::Annots(moving);
+        self.drag = Some(Drag::new(page, what, Mode::Move, start, b, 0.0));
     }
 
     /// The several annotations selected that can move, each with its box moved by `(dx, dy)`
@@ -5145,15 +5175,16 @@ impl Editor {
             return Vec::new();
         };
         let objs = self.objs.get(&on).map_or(&[][..], |v| v);
-        let drag = self
-            .drag
-            .as_ref()
-            .filter(|d| d.page == page && d.annot.is_none());
-        // A move takes them all (its group is what is selected), a resize or turn the one.
-        let moved = drag
-            .filter(|d| matches!(d.mode, Mode::Move) && !d.group.is_empty())
-            .map(|d| (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]));
-        let one = drag.filter(|d| d.group.is_empty());
+        let drag = self.drag.as_ref().filter(|d| d.page == page);
+        // A move takes them all (what it moves is what is selected), a resize or turn the one.
+        let moved = drag.and_then(|d| match (&d.what, d.mode) {
+            (Dragged::Objects(_), Mode::Move) => Some((d.cur[0] - d.orig[0], d.cur[1] - d.orig[1])),
+            _ => None,
+        });
+        let one = drag.and_then(|d| match d.what {
+            Dragged::Object(id) => Some((d, id)),
+            _ => None,
+        });
         held.iter()
             .filter_map(|h| {
                 let o = objs.get(h.id)?;
@@ -5163,14 +5194,15 @@ impl Editor {
                     frame: o.frame,
                     turn: o.turn,
                 };
-                match (moved, one.filter(|d| d.id == h.id)) {
+                let one = one.filter(|&(_, id)| id == h.id).map(|(d, _)| d);
+                match (moved, one) {
                     (Some((dx, dy)), _) => {
                         s.bbox = shifted(s.bbox, dx, dy);
                         s.frame = shifted(s.frame, dx, dy);
                     }
                     (_, Some(d)) if matches!(d.mode, Mode::Rotate) => {
                         s.frame = d.orig;
-                        s.turn = frame::normal(d.turn + d.cur[0]);
+                        s.turn = frame::normal(d.turn + d.swept);
                         s.bbox = frame::bounds(s.frame, s.turn);
                     }
                     (_, Some(d)) if tilted(d.turn) => {
@@ -6157,9 +6189,9 @@ impl Editor {
             .filter(|a| a.page == page && self.arranging() && movable(a))
             .and_then(|a| {
                 let mut s = own_turn(a)?;
-                let d = self.drag.as_ref().filter(|d| d.annot == Some(a.id));
+                let d = self.drag.as_ref().filter(|d| d.annot() == Some(a.id));
                 if let Some(d) = d.filter(|d| matches!(d.mode, Mode::Rotate)) {
-                    s.turn = frame::normal(s.turn + d.cur[0]);
+                    s.turn = frame::normal(s.turn + d.swept);
                 }
                 Some((a.id, s))
             });
@@ -6197,7 +6229,7 @@ impl Editor {
         // A callout's on its box, without its line (#243).
         let sel_box = sel_held.map(Shown::sides).or_else(|| {
             let (id, (b, turn), _) = sel_annot?;
-            let d = self.drag.as_ref().filter(|d| d.annot == Some(id));
+            let d = self.drag.as_ref().filter(|d| d.annot() == Some(id));
             let turning = d.is_some_and(|d| matches!(d.mode, Mode::Rotate));
             if let Some((_, s)) = sel_turned.filter(|_| turning) {
                 return Some((s.frame, s.turn));
@@ -6254,20 +6286,7 @@ impl Editor {
         // callout by its box (#243).
         let annot_drag = |a: &Annot, mode: Mode, start: Pos2| {
             let (b, turn) = annot_sides(a);
-            Drag {
-                page,
-                id: 0,
-                annot: Some(a.id),
-                fields: Vec::new(),
-                annots: Vec::new(),
-                mode,
-                start,
-                orig: b,
-                cur: b,
-                group: Vec::new(),
-                snapping: Snapping::default(),
-                turn,
-            }
+            Drag::new(page, Dragged::Annot(a.id), mode, start, b, turn)
         };
         // A press at `p` starts moving, resizing or turning: by the selected item's
         // handles; else with the arrow whatever is under it, which is selected, and with
@@ -6280,69 +6299,21 @@ impl Editor {
             let selected = ed.selected_annot().filter(|_| sel_annot.is_some()).cloned();
             let under = ed.hit(page, p, tol);
             if let Some((id, _, paths, _)) = sel_ink.as_ref().filter(|_| rotate_hit(p)) {
-                ed.drag = Some(Drag {
-                    page,
-                    id: 0,
-                    annot: Some(*id),
-                    fields: Vec::new(),
-                    annots: Vec::new(),
-                    mode: Mode::Rotate,
-                    start: p,
-                    orig: points_box(paths),
-                    cur: [0.0; 4],
-                    group: Vec::new(),
-                    snapping: Snapping::default(),
-                    turn: 0.0,
-                });
+                let (what, b) = (Dragged::Annot(*id), points_box(paths));
+                ed.drag = Some(Drag::new(page, what, Mode::Rotate, p, b, 0.0));
             } else if let Some((id, s, _)) =
                 annot_knob.filter(|(_, _, (_, at))| p.distance(*at) <= htol)
             {
                 // Turned about its own box's middle, from the turn it has (#247).
-                ed.drag = Some(Drag {
-                    page,
-                    id: 0,
-                    annot: Some(id),
-                    fields: Vec::new(),
-                    annots: Vec::new(),
-                    mode: Mode::Rotate,
-                    start: p,
-                    orig: s.frame,
-                    cur: [0.0; 4],
-                    group: Vec::new(),
-                    snapping: Snapping::default(),
-                    turn: s.turn,
-                });
+                let what = Dragged::Annot(id);
+                ed.drag = Some(Drag::new(page, what, Mode::Rotate, p, s.frame, s.turn));
             } else if let Some((h, _)) = knob.filter(|(_, (_, at))| p.distance(*at) <= htol) {
                 // Turned about its own box's middle, from the turn it has.
-                ed.drag = Some(Drag {
-                    page,
-                    id: h.id,
-                    annot: None,
-                    fields: Vec::new(),
-                    annots: Vec::new(),
-                    mode: Mode::Rotate,
-                    start: p,
-                    orig: h.frame,
-                    cur: [0.0; 4],
-                    group: Vec::new(),
-                    snapping: Snapping::default(),
-                    turn: h.turn,
-                });
+                let what = Dragged::Object(h.id);
+                ed.drag = Some(Drag::new(page, what, Mode::Rotate, p, h.frame, h.turn));
             } else if let (Some(i), Some((id, ends))) = (end_hit(p), sel_line) {
-                ed.drag = Some(Drag {
-                    page,
-                    id: 0,
-                    annot: Some(id),
-                    fields: Vec::new(),
-                    annots: Vec::new(),
-                    mode: Mode::End(i),
-                    start: p,
-                    orig: ends,
-                    cur: ends,
-                    group: Vec::new(),
-                    snapping: Snapping::default(),
-                    turn: 0.0,
-                });
+                let what = Dragged::Annot(id);
+                ed.drag = Some(Drag::new(page, what, Mode::End(i), p, ends, 0.0));
             } else if let (Some(i), Some((id, pts, closed))) = (point_hit(p), &sel_poly) {
                 // A point's handle before the box's, where one sits on the other (Q2): with
                 // Shift, its side from the point before it (a polyline's first, after it).
@@ -6353,38 +6324,14 @@ impl Editor {
                     _ => i - 1,
                 };
                 let (q, o) = (pts[i], pts[from]);
-                ed.drag = Some(Drag {
-                    page,
-                    id: 0,
-                    annot: Some(*id),
-                    fields: Vec::new(),
-                    annots: Vec::new(),
-                    mode: Mode::Point(i),
-                    start: p,
-                    orig: [q.0, q.1, o.0, o.1],
-                    cur: [q.0, q.1, o.0, o.1],
-                    group: Vec::new(),
-                    snapping: Snapping::default(),
-                    turn: 0.0,
-                });
+                let (what, at) = (Dragged::Annot(*id), [q.0, q.1, o.0, o.1]);
+                ed.drag = Some(Drag::new(page, what, Mode::Point(i), p, at, 0.0));
             } else if let (Some(i), Some((id, line, _))) = (callout_hit(p), &sel_callout) {
                 // A callout's point or knee (#243), before its box's handles: with Shift, its
                 // side from the other at 45° steps.
                 let (q, o) = (line[i], line[1 - i]);
-                ed.drag = Some(Drag {
-                    page,
-                    id: 0,
-                    annot: Some(*id),
-                    fields: Vec::new(),
-                    annots: Vec::new(),
-                    mode: Mode::Point(i),
-                    start: p,
-                    orig: [q.0, q.1, o.0, o.1],
-                    cur: [q.0, q.1, o.0, o.1],
-                    group: Vec::new(),
-                    snapping: Snapping::default(),
-                    turn: 0.0,
-                });
+                let (what, at) = (Dragged::Annot(*id), [q.0, q.1, o.0, o.1]);
+                ed.drag = Some(Drag::new(page, what, Mode::Point(i), p, at, 0.0));
             } else if let (Some(h), Some(a)) = (h, &selected) {
                 ed.drag = Some(annot_drag(a, Mode::Handle(h), p));
             } else if let (Some(h), Some((_, id))) = (h, sel_here) {
@@ -7287,7 +7234,7 @@ impl Editor {
         // Selection frame and handles; a line has round handles on its ends instead, and
         // shows where it goes while dragged.
         if let Some((id, e)) = sel_line {
-            let d = self.drag.as_ref().filter(|d| d.annot == Some(id));
+            let d = self.drag.as_ref().filter(|d| d.annot() == Some(id));
             let e = match d {
                 Some(d) if matches!(d.mode, Mode::End(_)) => d.cur,
                 Some(d) => {
@@ -7314,7 +7261,7 @@ impl Editor {
         }) {
             // Turning a drawing, polygon or polyline: its strokes as they will be, in place of
             // its box, a polygon's closed.
-            let deg = self.drag.as_ref().map_or(0.0, |d| d.cur[0]);
+            let deg = self.drag.as_ref().map_or(0.0, |d| d.swept);
             let b = points_box(paths);
             let c = Pos2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
             let rot = egui::emath::Rot2::from_angle(deg.to_radians());
@@ -7391,7 +7338,7 @@ impl Editor {
             // along as its box is moved or resized, and its shape shown through a point being
             // dragged.
             if let Some((id, pts, closed)) = &sel_poly {
-                let d = self.drag.as_ref().filter(|d| d.annot == Some(*id));
+                let d = self.drag.as_ref().filter(|d| d.annot() == Some(*id));
                 let at = |(j, &(x, y)): (usize, &(f32, f32))| match d.map(|d| (d, d.mode)) {
                     Some((d, Mode::Point(i))) if i == j => Pos2::new(d.cur[0], d.cur[1]),
                     Some((d, Mode::Move | Mode::Handle(_))) => carried(d.orig, d.cur, x, y),
@@ -7413,7 +7360,7 @@ impl Editor {
             // A callout's point and knee, round handles (#243): its line as it will be laid
             // out while it, its box or a handle is dragged, its end following the box.
             if let Some((id, line, b)) = &sel_callout {
-                let d = self.drag.as_ref().filter(|d| d.annot == Some(*id));
+                let d = self.drag.as_ref().filter(|d| d.annot() == Some(*id));
                 let knee = (line.len() == 3).then(|| line[1]);
                 let relaid = |b: [f32; 4], point: (f32, f32), knee: Option<(f32, f32)>| {
                     let end = limarepdf_core::callout_end(b, knee.unwrap_or(point));
@@ -7494,7 +7441,7 @@ impl Editor {
             }
             // Where a move takes it: its own, or several's together (#246).
             let drag = self.drag.as_ref().filter(|d| d.page == page);
-            let alone = drag.filter(|d| d.annot == Some(a.id)).map(|d| d.cur);
+            let alone = drag.filter(|d| d.annot() == Some(a.id)).map(|d| d.cur);
             let moved = alone.or_else(|| drag?.carried(a.id));
             let b = shown_box(true, moved.unwrap_or(a.bbox), k);
             let sr = Rect::from_min_size(to_screen(b[0], b[1]), Vec2::splat(NOTE_PX));
@@ -7888,20 +7835,7 @@ impl Editor {
     fn start_drag(&mut self, page: usize, id: usize, mode: Mode, start: Pos2) {
         if let Some(o) = self.objs.get(&page).and_then(|v| v.get(id)) {
             let (b, turn) = object_sides(o);
-            self.drag = Some(Drag {
-                page,
-                id,
-                annot: None,
-                fields: Vec::new(),
-                annots: Vec::new(),
-                mode,
-                start,
-                orig: b,
-                cur: b,
-                group: Vec::new(),
-                snapping: Snapping::default(),
-                turn,
-            });
+            self.drag = Some(Drag::new(page, Dragged::Object(id), mode, start, b, turn));
         }
     }
 
@@ -7912,20 +7846,8 @@ impl Editor {
         let Some(b) = group.iter().map(|g| g.1).reduce(union) else {
             return;
         };
-        self.drag = Some(Drag {
-            page,
-            id: group[0].0,
-            annot: None,
-            fields: Vec::new(),
-            annots: Vec::new(),
-            mode: Mode::Move,
-            start,
-            orig: b,
-            cur: b,
-            group,
-            snapping: Snapping::default(),
-            turn: 0.0,
-        });
+        let what = Dragged::Objects(group);
+        self.drag = Some(Drag::new(page, what, Mode::Move, start, b, 0.0));
     }
 
     /// Start a rectangle on `page` at `start`, selecting what it wholly holds; with `add`,
@@ -8023,9 +7945,10 @@ impl Editor {
         let placed = if free { &[][..] } else { &self.page_guides[..] };
         let reach = arrange::SNAP_PX / self.zoom.max(0.01);
         // Form fields snap to the page's other fields too (#231), not those moving with them.
-        let moved: Vec<(u32, u16)> = (self.drag.iter())
-            .flat_map(|d| d.fields.iter().map(|f| f.0))
-            .collect();
+        let moved: Vec<(u32, u16)> = match self.drag.as_ref().map(|d| &d.what) {
+            Some(Dragged::Fields(fields)) => fields.iter().map(|f| f.0).collect(),
+            _ => Vec::new(),
+        };
         let fields: Vec<[f32; 4]> = match moved.is_empty() {
             false => (self.form.fields().iter())
                 .flat_map(|x| &x.widgets)
@@ -8037,7 +7960,7 @@ impl Editor {
         // An annotation dragged that turns on its own box (#247): whether it is a text box,
         // which turns by quarter turns.
         let own = (self.drag.as_ref()).and_then(|d| {
-            let id = d.annot?;
+            let id = d.annot()?;
             let a = self.annots.get(&d.page)?.iter().find(|a| a.id == id)?;
             turns_on_own_box(a).then_some(a.kind == AnnotKind::TextBox)
         });
@@ -8048,18 +7971,25 @@ impl Editor {
         // The lines, read the first time: the page's, and those of the other objects a click
         // could select. Comments, a line's ends and turns don't snap, nor a tilted object's
         // resize, whose sides no line meets along their length (#238).
-        let objects = d.annot.is_none()
-            && d.annots.is_empty()
+        let snappable = match d.what {
+            Dragged::Object(_) | Dragged::Objects(_) | Dragged::Fields(_) => true,
+            Dragged::Annot(_) | Dragged::Annots(_) => false,
+        };
+        let objects = snappable
             && match d.mode {
                 Mode::Move => true,
                 Mode::Handle(_) => !tilted(d.turn),
                 _ => false,
             };
-        let (id, group) = (d.id, &d.group);
+        let what = &d.what;
         let snaps = match (snap || grid.is_some() || !placed.is_empty()) && objects {
             true => Some(&*d.snapping.lines.get_or_insert_with(|| {
-                let moving =
-                    |i: usize| moved.is_empty() && (i == id || group.iter().any(|g| g.0 == i));
+                // The objects moving, which snap to the others.
+                let moving = |i: usize| match what {
+                    Dragged::Object(id) => i == *id,
+                    Dragged::Objects(group) => group.iter().any(|g| g.0 == i),
+                    Dragged::Annot(_) | Dragged::Annots(_) | Dragged::Fields(_) => false,
+                };
                 let others = (objs.iter().enumerate())
                     .filter(|&(i, o)| !moving(i) && (shown || !o.hidden))
                     .filter(|(_, o)| o.decorates.is_none())
@@ -8146,7 +8076,8 @@ impl Editor {
                 if let Some(step) = step {
                     deg = ((d.turn + deg) / step).round() * step - d.turn;
                 }
-                [deg, 0.0, 0.0, 0.0]
+                d.swept = deg;
+                d.cur
             }
         };
         d.snapping.guides = guides;
@@ -8156,8 +8087,8 @@ impl Editor {
             Mode::End(_) | Mode::Point(_) => ctx.set_cursor_icon(CursorIcon::Crosshair),
             Mode::Rotate => {
                 rotate_cursor(ctx);
-                if d.annot.is_none() || own.is_some() {
-                    turn_by_pointer(ctx, d.turn + d.cur[0]);
+                if d.annot().is_none() || own.is_some() {
+                    turn_by_pointer(ctx, d.turn + d.swept);
                 }
             }
         }
@@ -8169,87 +8100,102 @@ impl Editor {
             return;
         };
         let moved = match d.mode {
-            Mode::Rotate => d.cur[0].abs() > 0.1,
+            Mode::Rotate => d.swept.abs() > 0.1,
             _ => d.cur.iter().zip(&d.orig).any(|(a, b)| (a - b).abs() > 0.5),
         };
-        if !d.fields.is_empty() && d.page == page && moved {
-            let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
-            let to = match d.mode {
-                Mode::Handle(_) => vec![(d.fields[0].0, d.cur)],
-                _ => (d.fields.iter())
+        if d.page != page || !moved {
+            return;
+        }
+        let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
+        // An annotation as listed: its box, and whether it is a callout.
+        let listed = |id| {
+            let a = self.annots.get(&page)?.iter().find(|a| a.id == id)?;
+            Some((a.bbox, a.callout.is_some()))
+        };
+        let change = match (&d.what, d.mode) {
+            // Form fields: the one framed with handles resized, or all of them moved.
+            (Dragged::Fields(fields), Mode::Handle(_)) => {
+                Action::MoveFields(d.page, vec![(fields[0].0, d.cur)])
+            }
+            (Dragged::Fields(fields), _) => Action::MoveFields(
+                d.page,
+                (fields.iter())
                     .map(|&(id, b)| (id, shifted(b, dx, dy)))
                     .collect(),
-            };
-            self.actions.push(Action::MoveFields(d.page, to));
-        } else if !d.annots.is_empty() && d.page == page && moved {
+            ),
             // Several comments, as far as the box round them went (#246); marks on text
             // among those selected stayed on it.
-            let to = (d.annots.iter()).filter_map(|&(id, _)| Some((id, d.carried(id)?)));
-            self.actions.push(Action::MoveAnnots(d.page, to.collect()));
-            if self.selected_annots().iter().any(|a| !movable(a)) {
-                self.select_note = Some(STAY_ON_TEXT.into());
+            (Dragged::Annots(moving), _) => {
+                let to = (moving.iter()).filter_map(|&(id, _)| Some((id, d.carried(id)?)));
+                if self.selected_annots().iter().any(|a| !movable(a)) {
+                    self.select_note = Some(STAY_ON_TEXT.into());
+                }
+                Action::MoveAnnots(d.page, to.collect())
             }
-        } else if let (Some(id), Mode::Point(i), true) = (d.annot, d.mode, d.page == page && moved)
-        {
             // The point moved among the others, as listed (#243); a callout's point or knee,
             // the other staying.
-            let listed = self.annots.get(&page);
-            let a = listed.and_then(|v| v.iter().find(|a| a.id == id));
-            let q = (d.cur[0], d.cur[1]);
-            if let Some(line) = a.and_then(|a| Some(&a.callout.as_ref()?.line)) {
-                let knee = (line.len() == 3).then(|| line[1]);
-                let (point, knee) = match i {
-                    0 => (q, knee),
-                    _ => (line[0], Some(q)),
-                };
-                self.actions
-                    .push(Action::CalloutPoints(page, id, point, knee));
-            } else if let Some(mut pts) = a.and_then(|a| a.paths.first().cloned()) {
-                if let Some(p) = pts.get_mut(i) {
+            (&Dragged::Annot(id), Mode::Point(i)) => {
+                let listed = self.annots.get(&page);
+                let a = listed.and_then(|v| v.iter().find(|a| a.id == id));
+                let q = (d.cur[0], d.cur[1]);
+                if let Some(line) = a.and_then(|a| Some(&a.callout.as_ref()?.line)) {
+                    let knee = (line.len() == 3).then(|| line[1]);
+                    let (point, knee) = match i {
+                        0 => (q, knee),
+                        _ => (line[0], Some(q)),
+                    };
+                    Action::CalloutPoints(page, id, point, knee)
+                } else {
+                    let Some(mut pts) = a.and_then(|a| a.paths.first().cloned()) else {
+                        return;
+                    };
+                    let Some(p) = pts.get_mut(i) else {
+                        return;
+                    };
                     *p = q;
-                    self.actions.push(Action::SetVertices(page, id, pts));
+                    Action::SetVertices(page, id, pts)
                 }
             }
-        } else if d.page == page && moved {
-            let (dx, dy) = (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]);
-            // An annotation dragged by its own box, a tilted rectangle's or ellipse's (#247)
-            // or a callout's (#243): moved whole, its box goes as far.
-            let listed = |id| {
-                let a = self.annots.get(&page)?.iter().find(|a| a.id == id)?;
-                Some((a.bbox, a.callout.is_some()))
-            };
-            let callout = d.annot.and_then(listed).is_some_and(|(_, c)| c);
-            self.actions.push(match (d.annot, d.mode) {
-                (Some(id), Mode::End(_)) => Action::LineEnds(d.page, id, d.cur),
-                (Some(id), Mode::Rotate) => Action::RotateAnnot(d.page, id, d.cur[0]),
-                (Some(id), Mode::Handle(_)) if tilted(d.turn) => {
-                    Action::ShapeFrame(d.page, id, d.cur, d.turn)
-                }
-                // A callout's box alone, moved or resized (#243's Q4).
-                (Some(id), Mode::Box) => Action::CalloutBox(d.page, id, d.cur),
-                (Some(id), Mode::Handle(_)) if callout => Action::CalloutBox(d.page, id, d.cur),
-                (Some(id), Mode::Move) => match listed(id) {
-                    Some((b, _)) => Action::MoveAnnot(d.page, id, shifted(b, dx, dy)),
-                    None => return,
-                },
-                (Some(id), _) => Action::MoveAnnot(d.page, id, d.cur),
-                // Turned about its own box's middle, or resized along its sides (#238).
-                (None, Mode::Rotate) => {
-                    let turn = frame::normal(d.turn + d.cur[0]);
-                    Action::SetFrames(d.page, vec![(d.id, d.orig, turn)])
-                }
-                (None, Mode::Handle(_)) if tilted(d.turn) => {
-                    Action::SetFrames(d.page, vec![(d.id, d.cur, d.turn)])
-                }
-                (None, Mode::Move) => Action::SetBox(
-                    d.page,
-                    (d.group.iter())
-                        .map(|&(id, b)| (id, shifted(b, dx, dy)))
-                        .collect(),
-                ),
-                (None, _) => Action::SetBox(d.page, vec![(d.id, d.cur)]),
-            });
-        }
+            (&Dragged::Annot(id), Mode::End(_)) => Action::LineEnds(d.page, id, d.cur),
+            (&Dragged::Annot(id), Mode::Rotate) => Action::RotateAnnot(d.page, id, d.swept),
+            // A tilted rectangle or ellipse dragged by its own box (#247).
+            (&Dragged::Annot(id), Mode::Handle(_)) if tilted(d.turn) => {
+                Action::ShapeFrame(d.page, id, d.cur, d.turn)
+            }
+            // A callout's box alone, moved or resized (#243's Q4).
+            (&Dragged::Annot(id), Mode::Box) => Action::CalloutBox(d.page, id, d.cur),
+            (&Dragged::Annot(id), Mode::Handle(_)) if listed(id).is_some_and(|(_, c)| c) => {
+                Action::CalloutBox(d.page, id, d.cur)
+            }
+            // Moved whole, by its own box or a callout's: its box goes as far.
+            (&Dragged::Annot(id), Mode::Move) => match listed(id) {
+                Some((b, _)) => Action::MoveAnnot(d.page, id, shifted(b, dx, dy)),
+                None => return,
+            },
+            (&Dragged::Annot(id), Mode::Handle(_)) => Action::MoveAnnot(d.page, id, d.cur),
+            // Turned about its own box's middle, or resized along its sides (#238).
+            (&Dragged::Object(id), Mode::Rotate) => {
+                let turn = frame::normal(d.turn + d.swept);
+                Action::SetFrames(d.page, vec![(id, d.orig, turn)])
+            }
+            (&Dragged::Object(id), Mode::Handle(_)) if tilted(d.turn) => {
+                Action::SetFrames(d.page, vec![(id, d.cur, d.turn)])
+            }
+            (&Dragged::Object(id), Mode::Handle(_)) => Action::SetBox(d.page, vec![(id, d.cur)]),
+            (Dragged::Objects(group), Mode::Move) => Action::SetBox(
+                d.page,
+                (group.iter())
+                    .map(|&(id, b)| (id, shifted(b, dx, dy)))
+                    .collect(),
+            ),
+            // No drag starts these: one object only resizes or turns, several only move.
+            (Dragged::Object(_), Mode::Move | Mode::Box | Mode::End(_) | Mode::Point(_))
+            | (
+                Dragged::Objects(_),
+                Mode::Box | Mode::Handle(_) | Mode::End(_) | Mode::Point(_) | Mode::Rotate,
+            ) => return,
+        };
+        self.actions.push(change);
     }
 
     /// Select every word on page `page` (read tool).

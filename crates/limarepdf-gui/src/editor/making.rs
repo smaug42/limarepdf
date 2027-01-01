@@ -7,8 +7,8 @@
 //! order. Core makes each change (`form_make.rs`); filling stays `fields.rs`'.
 
 use super::{
-    color_button, handle_cursor, handle_pos, norm, settled, shifted, union, Action, Drag, Draw,
-    Editor, Mode, Selection, Snapping, Tool,
+    color_button, handle_cursor, handle_pos, norm, settled, shifted, union, Action, Drag, Dragged,
+    Draw, Editor, Mode, Selection, Tool,
 };
 use crate::dialogs;
 use crate::fields::{self, FormUi};
@@ -783,11 +783,16 @@ impl Editor {
     fn selected_on(&self, page: usize) -> Vec<((u32, u16), [f32; 4], bool)> {
         let d = self.drag.as_ref().filter(|d| d.page == page);
         let (dx, dy) = d.map_or((0.0, 0.0), |d| (d.cur[0] - d.orig[0], d.cur[1] - d.orig[1]));
+        // The fields it moves or resizes.
+        let moving: &[FieldBox] = match d.map(|d| &d.what) {
+            Some(Dragged::Fields(fields)) => fields,
+            _ => &[],
+        };
         (self.field_sel.iter())
             .filter(|f| f.key.0 == page)
             .map(|f| {
                 let id = f.key.1;
-                let b = match d.filter(|d| d.fields.iter().any(|g| g.0 == id)) {
+                let b = match d.filter(|_| moving.iter().any(|g| g.0 == id)) {
                     Some(d) if matches!(d.mode, Mode::Handle(_)) => d.cur,
                     Some(_) => shifted(f.bbox, dx, dy),
                     None => f.bbox,
@@ -846,20 +851,8 @@ impl Editor {
         }
         let drag = |fields: Vec<FieldBox>, mode: Mode, start: Pos2| {
             let b = fields.iter().map(|f| f.1).reduce(union)?;
-            Some(Drag {
-                page,
-                id: 0,
-                annot: None,
-                fields,
-                annots: Vec::new(),
-                mode,
-                start,
-                orig: b,
-                cur: b,
-                group: Vec::new(),
-                snapping: Snapping::default(),
-                turn: 0.0,
-            })
+            let what = Dragged::Fields(fields);
+            Some(Drag::new(page, what, mode, start, b, 0.0))
         };
         if let Some(p) = at.begins {
             if let (Some(h), Some(lead)) = (handle(self, p), lead_box) {

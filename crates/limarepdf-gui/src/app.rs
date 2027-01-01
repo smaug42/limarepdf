@@ -11930,9 +11930,7 @@ impl eframe::App for App {
             // As the floating bar: words, comments or objects, not pages or nothing.
             let selected = matches!(
                 t.ed.selection,
-                Selection::Words { .. }
-                    | Selection::Annots { .. }
-                    | Selection::Objects { .. }
+                Selection::Words { .. } | Selection::Annots { .. } | Selection::Objects { .. }
             );
             let groups = if self.settings.controls_docked && selected {
                 actions::toolbar_items(&t.ed.selection, &c)

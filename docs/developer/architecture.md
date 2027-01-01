@@ -421,7 +421,7 @@ handles (`lead_field`); never together with objects. The selected fields are rea
 change (`FieldSel`s, through `sync_field`), each with `Pdf::field_changeable`'s reason when it can't change, so
 nothing is read a frame. `fields_ui` takes the pointer on a page before the arrow's own hits (a comment over a field
 stays the comment's): Shift+click toggles a field (`toggle_field`), a press on the framed field's handle or on a
-field starts the shared `Drag` with its `fields` set (all those selected for a move, unless one can't change; the
+field starts the shared `Drag` of `Dragged::Fields` (all those selected for a move, unless one can't change; the
 framed one for a resize), so `drag_to` snaps their box against the page, the objects and the other fields' boxes as
 it does objects, and `drag_done` gives one `Action::MoveFields`. The arrow's rectangle (`marquee_done`) selects the
 fields wholly inside it before any objects (`fields_inside`). Nudges, Delete and Lock act on them all, each one step
@@ -1176,10 +1176,13 @@ fallback for a line read back differently). With the arrow (`page_ui`'s `start_a
 (`Editor::toggle_object`), a press on nothing, on a background not held (`Editor::background`, the read tool's 80 %
 rule) or with Shift away from the held objects starts a `Marquee`, selecting what is wholly inside it
 (`inside_rect`, invisible text only while shown) on release (`marquee_done`; Shift adds), and a press on a held
-object moves them all (`start_move`: `Drag::group`, the box round them all as `orig` and `cur`; `held_boxes` draws
-them moved). The read tool's Shift+click toggles a picture or shape too, unless words are selected, which it
-extends. With both tools a drag begins (`page_ui`'s `begins`) only once the pointer is further from the press than
-egui's click distance: egui takes a press held still for 0.8 s for a drag, so it waits in `Editor::still`, and let
+object moves them all (`start_move`: `Dragged::Objects`, the box round them all as `orig` and `cur`; `held_boxes`
+draws them moved). What a drag takes is one `Dragged` (an object, objects, a comment, comments or form fields):
+`drag_done`, the change it ends in, and `drag_to`'s snapping match on it with no `_` arm, so that a new kind is a
+compile error there until it is handled (#535); a turn's angle is `Drag::swept`, so `orig` and `cur` are always
+where it was and where it goes. The read tool's Shift+click toggles a picture or shape too, unless words are
+selected, which it extends. With both tools a drag begins (`page_ui`'s `begins`) only once the pointer is further
+from the press than egui's click distance: egui takes a press held still for 0.8 s for a drag, so it waits in `Editor::still`, and let
 go before it moves it is a click (`still_click`). Ctrl+A is `Act::SelectAllObjects` (the arrow's), sharing the
 key with `SelectAllText` (the read tool's and the Text tool's, `actions::text_tool`) by being enabled for another
 tool, and a page-only key left to a text box. Several held get no handles: each is
@@ -1215,7 +1218,7 @@ within `SNAP_PX` (6) screen pixels, across and down apart; a resize snaps only t
 with. `Snaps::guides` makes a dashed line (`GUIDE`, a pink seen on any paper) through each place meeting a line,
 along the box and every box meeting it there, drawn in `page_ui` after the marquee. Alt (`page_ui`'s `keys`) and
 the app's `Settings::snap` (`Act::ToggleSnap`, lent to each tab's `Editor::snap` every frame as `paragraphs` is)
-turn it off; comments (`Drag::annot`), a line's ends and turns never snap, nor do nudges. The band's Align objects
+turn it off; comments (`Dragged::Annot`, `Dragged::Annots`), a line's ends and turns never snap, nor do nudges. The band's Align objects
 (Word's Align, named by its tooltip so it isn't read as aligning text) is a menu button (`band::ALIGN_MENU`), the
 objects' right-click menu shows `actions::ALIGNS` as an Align objects submenu (`menu_of`), which `toolbar_items`
 leaves off the floating bar and the docked buttons (as word processors' bars do), and the band's menus draw the
@@ -1804,7 +1807,7 @@ Ctrl+Shift+click with a tool that adds comments toggle one
 (`Editor::shift_annot`); the arrow's rectangle takes those wholly inside it (`annots_inside`, after fields and
 before objects, `select_annots`), drawn outlined as it grows. `leave_out_locked` lets a locked one go from several,
 `Editor::select_note` saying so through the tab's `info`; one alone stays selected. A press on one of them
-(`on_annots`, in `grabs` and `start_arrange`) starts the shared `Drag` with its `annots` set (each one that can
+(`on_annots`, in `grabs` and `start_arrange`) starts the shared `Drag` of `Dragged::Annots` (each one that can
 move, with its box; text markup stays on its text, `STAY_ON_TEXT` said), which doesn't snap; `Drag::carried` draws
 each frame and note where the move takes it, and `drag_done` gives one `Action::MoveAnnots` (core's
 `move_annotation` for each, in one `edit_pages`), as the arrow keys do (`nudge`, `annots_moved`). Delete gives
