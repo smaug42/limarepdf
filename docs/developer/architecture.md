@@ -9,11 +9,12 @@ LimarePDF is written entirely in Rust, with no C or C++ dependencies.
 | `limarepdf-gui` | The desktop app |
 
 The desktop app's window is `App`, in `crates/limarepdf-gui/src/app.rs`: its state, the commands (`act`), opening
-files and the tasks in the background, and `update`, which lays out each frame. Its parts are in `app/`, each an
-`impl App` block with the types it keeps (#535):
+files and the tasks in the background, and `eframe::App::ui`, which lays out each frame. Its parts are in `app/`,
+each an `impl App` block with the types it keeps (#535):
 
-- `chrome.rs`: the tab strip, the inspector (panel, strip and pop-out), the status bar, Minimal's row, the side
-  panel's views, the toasts, the command palette, and the window with no document or one that can't be shown;
+- `chrome.rs`: the tab strip, the inspector (panel, strip and pop-out), the status bar's page box and zoom,
+  Minimal's row, the side panel's views, the toasts, the command palette, and the window with no document or one
+  that can't be shown;
 - `dialog.rs`: `Dialog`, the questions and messages shown one at a time, and `dialogs`, which draws the one open
   and acts on its answer;
 - `closing.rs`: closing a tab and quitting, asked about unsaved work and tasks still running;
@@ -3056,7 +3057,7 @@ worked out by `crop_dragged` (a handle's sides inside the whole and `MIN_PART` a
 stays inside), one `Action::CropPicture` on release; a press away ends it and goes on to what it does there.
 `Tab::show_whole_picture`, after each batch of actions, keeps `Tab::whole_picture` in step and redraws the pages it
 leaves and enters; `shown_snapshot` draws from `whole_picture_snapshot` meanwhile (the document as it is when the
-picture has gone, by an undo say). Esc (`Editor::escape`: a drag first), Enter (`App::update`), a click beside the
+picture has gone, by an undo say). Esc (`Editor::escape`: a drag first), Enter (`eframe::App::ui`), a click beside the
 pages (the canvas's click, as the page crop's) and `set_tool` end it; the status bar says "Cropping a picture:
 click away or press Esc to finish".
 

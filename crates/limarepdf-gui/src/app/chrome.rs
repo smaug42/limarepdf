@@ -1,7 +1,7 @@
 //! The window's chrome around the pages: the document tabs' strip, the inspector (its panel,
 //! strip and pop-out), the status bar's page box and zoom, Minimal's row, the side panel's
 //! views, the toasts, the command palette, and what shows for no document or one that
-//! can't be shown. `App::update` lays them out.
+//! can't be shown. `eframe::App::ui`, in `app.rs`, lays them out.
 
 use super::{pages_said, App, OCR_AREA_EDIT_JOB};
 use crate::about;
