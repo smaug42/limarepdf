@@ -1,7 +1,10 @@
 use super::ocr::editable_summary;
 use super::*;
 use crate::page_text;
-use limarepdf_core::{password_seam, Cipher, Encryption, FontChoice, Restrictions, SignPlace};
+use crate::signatures::SigState;
+use limarepdf_core::{
+    password_seam, Cipher, Encryption, FontChoice, Restrictions, SignPlace, TrustRole,
+};
 
 mod add_validation;
 mod align;
