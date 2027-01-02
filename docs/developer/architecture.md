@@ -8,6 +8,26 @@ LimarePDF is written entirely in Rust, with no C or C++ dependencies.
 | `limarepdf-cli` | The command-line tool |
 | `limarepdf-gui` | The desktop app |
 
+The desktop app's window is `App`, in `crates/limarepdf-gui/src/app.rs`: its state, the commands (`act`), opening
+files and the tasks in the background, and `eframe::App::ui`, which lays out each frame. Its parts are in `app/`,
+each an `impl App` block with the types it keeps (#535):
+
+- `chrome.rs`: the tab strip, the inspector (panel, strip and pop-out), the status bar's page box and zoom,
+  Minimal's row, the side panel's views, the toasts, the command palette, and the window with no document or one
+  that can't be shown;
+- `dialog.rs`: `Dialog`, the questions and messages shown one at a time, and `dialogs`, which draws the one open
+  and acts on its answer;
+- `closing.rs`: closing a tab and quitting, asked about unsaved work and tasks still running;
+- `save.rs`: saving on a thread of its own, and what waits for a save;
+- `destinations.rs`: the files being written, each reserved until its writer ends;
+- `recover.rs`: crash recovery's copies, written and offered at start;
+- `clipboard.rs`: Copy, Cut, Paste and Duplicate;
+- `form_data.rs`: form data's import, export and gathering;
+- `ocr.rs`: recognising text and making it editable, the jobs' summaries and the languages' files;
+- `sign_and_trust.rs`: checking signatures, the trust list, and signing;
+- `ltv.rs`: adding long-term validation;
+- `tests.rs` and `tests/`: the app's tests.
+
 It uses:
 
 - [`lopdf`](https://crates.io/crates/lopdf) for the document structure and encryption;
@@ -476,7 +496,7 @@ through `theme::field`), `columns` (two fields side by side, one under the other
 `fact` (a name and a value to read) and `footer` (a note and the buttons, in the platform's order). Margins are
 smaller in windows under 600 points wide. A button on a list's row is named with what the row is (`set_name`), and
 `list_rows` gives each row its own id for what it remembers. Tests draw a dialog with `dialogs::drawn_window` and
-check it with `fits` (inside the screen, its buttons inside it) and `unclear_names`. The command palette (`palette_ui` in `app.rs`) uses the same look
+check it with `fits` (inside the screen, its buttons inside it) and `unclear_names`. The command palette (`palette_ui` in `app/chrome.rs`) uses the same look
 without `Shell`, as a launcher with no title or buttons. egui's `Modal` centres its window each frame, so a dialog
 whose content grew moved up by half of what was added (BUG-50): `Shell::show` keeps the window's top from the
 first frame it was seen (in egui's data under the dialog's id, with the screen's rect) and anchors it there
@@ -927,7 +947,7 @@ pages since, is put aside with a message, as a job's is. `replace_all` plans, th
 
 `Prepared` holds the `Pass` with every replacement and, when some run over and others don't, one written again
 without the changes that ran over (`fits`). The review, `dialogs::replace_all` (`ReplaceReview`, made by
-`Tab::replace_review`, the pages named by `page_name`, the first eight), joins app.rs's `question` list; Replace all
+`Tab::replace_review`, the pages named by `page_name`, the first eight), joins `app/tests.rs`'s `question` list; Replace all
 or Replace where it fits takes that copy through `Tab::take_replaced`: `edit_pages` over the pages changed, the
 whole document swapped in as `spawn_job`'s result is, one undo step, a notice with Undo. Nothing replaceable is a
 message from the same review.
@@ -3037,7 +3057,7 @@ worked out by `crop_dragged` (a handle's sides inside the whole and `MIN_PART` a
 stays inside), one `Action::CropPicture` on release; a press away ends it and goes on to what it does there.
 `Tab::show_whole_picture`, after each batch of actions, keeps `Tab::whole_picture` in step and redraws the pages it
 leaves and enters; `shown_snapshot` draws from `whole_picture_snapshot` meanwhile (the document as it is when the
-picture has gone, by an undo say). Esc (`Editor::escape`: a drag first), Enter (`App::update`), a click beside the
+picture has gone, by an undo say). Esc (`Editor::escape`: a drag first), Enter (`eframe::App::ui`), a click beside the
 pages (the canvas's click, as the page crop's) and `set_tool` end it; the status bar says "Cropping a picture:
 click away or press Esc to finish".
 
@@ -3664,7 +3684,7 @@ go, keeps the panel's width (`Settings::keep_width`, saved when it changed); a p
 `panels::edge_keys` and `edge_shown` take that id. The panel sets its minimum width to its available width, since
 egui narrows a panel to its contents, such as one short line wrapped ("This document has no comments or markup.").
 The status bar says what is selected or the tool in use (`Editor::heading` while the editor owns the panel), then
-the page box (#453, `app.rs`'s `page_box`): "Page", a frameless `TextEdit` (id `PAGE_BOX`) holding `Tab::page_name`,
+the page box (#453, `app/chrome.rs`'s `page_box`): "Page", a frameless `TextEdit` (id `PAGE_BOX`) holding `Tab::page_name`,
 centred in a control's height as the words beside it are, as wide as its text or the page count, outlined when
 pointed at or typed in, then the count with the other name where they differ. Given the keyboard (a click, Tab,
 F6, or `Act::GoToPage`, Ctrl+Shift+N, which leaves Organise first, `of_the_page`), `App::page_box` holds what is

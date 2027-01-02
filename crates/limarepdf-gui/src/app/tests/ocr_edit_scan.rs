@@ -2,10 +2,12 @@
 //! text's click: asked the first time in a document, then done at once, the line clicked
 //! opened. With app.rs's helpers.
 
+use super::super::ocr::page_editable_summary;
 use super::ocr_area::{task_done, test_ctx};
 use super::ocr_editable::{prose_page, scanned};
 use super::paragraphs::{content, key, status_says, type_in};
 use super::*;
+use limarepdf_core::Tilt;
 
 /// An app with `pdf` open, the window settled.
 fn scan_tab(ctx: &egui::Context, pdf: Pdf) -> App {

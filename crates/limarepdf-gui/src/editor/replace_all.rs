@@ -298,7 +298,7 @@ fn plan_page(
     (pp, left)
 }
 
-/// [`write`], again without the changes that failed, until none does: a failed change may
+/// [`write()`], again without the changes that failed, until none does: a failed change may
 /// have left some of itself, such as a font it added to its page, in the copy.
 fn settle(job: &AllJob, plan: &[PagePlan], left: &[LeftOut], unfit: &HashSet<Key>) -> Pass {
     let mut failed = HashSet::new();
