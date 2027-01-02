@@ -4,6 +4,7 @@
 //! double-click), asked first as on a scan (#347), and a drag over it that selects none of
 //! its text. With app.rs's helpers.
 
+use super::super::ocr::area_editable_summary;
 use super::ocr_area::{lines_png, scan, task_done, test_ctx};
 use super::paragraphs::{key, status_says, type_in};
 use super::*;
