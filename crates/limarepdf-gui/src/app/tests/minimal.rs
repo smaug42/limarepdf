@@ -4,6 +4,7 @@
 //! that changes nothing but what is shown. Stage 3: Tools, the inspector's Font group while
 //! text is the target, and More for a row without room.
 
+use super::super::chrome::{ROW_ORDER, SWITCH_TO_FULL, SWITCH_TO_MINIMAL};
 use super::paragraphs::{double_click_word, new_app, prose_tab, status_says};
 use super::*;
 use egui::accesskit::{Role, Toggled};

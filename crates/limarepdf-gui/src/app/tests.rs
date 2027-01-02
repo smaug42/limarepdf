@@ -1,3 +1,4 @@
+use super::chrome::{SIDE_WIDTH, SWITCH_TO_MINIMAL, TOAST_SECONDS};
 use super::ocr::editable_summary;
 use super::*;
 use crate::page_text;
