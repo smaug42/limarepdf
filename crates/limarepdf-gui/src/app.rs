@@ -735,7 +735,7 @@ pub struct App {
     page_box: Option<String>,
     page_box_select: bool,
     /// When Paste asked the system for its clipboard (egui input time), waiting for what it
-    /// holds; nothing coming in [`PASTE_WAIT`] is said.
+    /// holds; nothing coming in `clipboard::PASTE_WAIT` is said.
     paste_asked: Option<f64>,
     /// Redactions or hidden information to remove once the busy sign is shown.
     removing: Option<Removing>,
@@ -2623,7 +2623,7 @@ impl App {
     }
 
     /// The first of `folders` that is there: where a file chooser starts. Tests see each
-    /// in [`tests::STARTED_IN`] (#464).
+    /// in `tests::STARTED_IN` (#464).
     fn first_there(folders: &[PathBuf]) -> Option<PathBuf> {
         let there = folders.iter().find(|d| d.is_dir()).cloned();
         #[cfg(test)]
@@ -4061,7 +4061,8 @@ impl App {
 
     /// Paragraph editing on or off (Edit > Text flow's Paragraph, the inspector's Editing
     /// row, the menus and the command search; NEW-01), for every tab and remembered between
-    /// runs; the text being edited in the tab in front follows ([`Editor::set_paragraph`]).
+    /// runs; the text being edited in the tab in front follows
+    /// ([`Editor::set_paragraph`](editor::Editor::set_paragraph)).
     fn set_paragraphs(&mut self, on: bool) {
         self.settings.paragraphs = on;
         self.settings.save();

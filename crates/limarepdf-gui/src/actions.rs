@@ -3403,7 +3403,7 @@ pub fn matches(a: &Action, query: &str) -> bool {
         .all(|w| hay.contains(w))
 }
 
-/// The commands the command search lists for `query`, those in it that [`matches`] finds,
+/// The commands the command search lists for `query`, those in it that [`matches()`] finds,
 /// the closest names first (#392): the command named as typed, then those whose names start
 /// with it, then those whose names hold every word, then those found by their menu's name;
 /// each kind in the commands' order.
